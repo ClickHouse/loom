@@ -90,12 +90,14 @@ async def find_expired_candidates(
         extra += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
     extra += org_registry.ch_refused_sql("org", refused, params)
-    demote_at = "addDays(created_at, capture_demote_days)"
-    due_at = f"coalesce(expires_at, {demote_at})"
+    # DateTime wraps at 2106. A future timer must never take a due row's
+    # slot. Count fixed days in seconds, as the head recheck does.
+    demote_at = "(toUInt64(toUnixTimestamp(created_at)) + toUInt64(capture_demote_days) * 86400)"
+    due_at = f"coalesce(toUInt64(toUnixTimestamp(expires_at)), {demote_at})"
     due = f"""tombstoned_at IS NULL AND (
           (expires_at IS NOT NULL AND expires_at <= now(){expiry_scope})
           OR (expires_at IS NULL AND capture_demote_days IS NOT NULL
-              AND {demote_at} <= now() AND pinned = 0 AND verified_by = '')
+              AND {demote_at} <= toUnixTimestamp(now()) AND pinned = 0 AND verified_by = '')
           ){extra}"""
     # Ask whether anything has expired before any read under FINAL. The probe
     # is narrow and not FINAL: a live version that qualifies is a physical

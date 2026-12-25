@@ -84,6 +84,32 @@ def test_capture_keeps_the_table_window_in_both_orders(
 
 
 @pytest.mark.slow
+def test_a_far_future_timer_leaves_the_only_slot_for_a_due_row(
+    admin: httpx.Client, ns: str
+) -> None:
+    from tests.integration._spawn import loom_server
+
+    # This timer falls beyond the range of ClickHouse DateTime.
+    env = {"LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS": "36500", "LOOM_BACKGROUND_WORKERS": "off"}
+    with (
+        loom_server("long-observation", env) as base,
+        httpx.Client(base_url=base, headers=admin.headers, timeout=30.0) as client,
+    ):
+        saved = _post(
+            client, "observe.record", _ident(ns, tool_name="Read", demote_after_capture=True)
+        )
+        assert saved.status_code == 200 and saved.json()["capture_demote_days"] == 36500, saved.text
+        _set(client, ns, "temporary", "Short note", ttl_seconds=1)
+        _wait_hidden(client, ns, "temporary")
+        body = {"org": ORG, "namespace": ns, "limit": 1}
+        result = _post(client, "memory.sweep_expired", body)
+        assert result.status_code == 200 and result.json()["tombstoned"] == 1, result.text
+        assert _post(client, "memory.sweep_expired", body).json()["scanned"] == 0
+        key = saved.json()["memory_key"]
+        assert _post(client, "memory.get", _ident(ns, memory_key=key)).json()["confidence"] == 1.0
+
+
+@pytest.mark.slow
 def test_each_post_action(admin: httpx.Client, ns: str) -> None:
     _set(admin, ns, "gone", "tombstone me", ttl_seconds=1)
     _set(admin, ns, "stale", "demote me", ttl_seconds=1, on_expire="demote", expire_reason="aging")

@@ -31,8 +31,9 @@ A row leaves the served set only when:
 With `LOOM_PLUGIN_RUN_RETAIN=expire`, the coding plugins request
 `demote_after_capture` on each `observe.record`, even after the run closes or without
 a run. The reply's `capture_demote_days` gives the interval from receipt
-(`LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS`, 7 by default). Null means no timer. Wait for
-every server and worker to upgrade before relying on it.
+(`LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS`, 7 by default). Null means no timer. This
+includes a setting too large to fit in an unsigned 32-bit day count. Wait for every
+server and worker to upgrade before relying on it.
 
 The expiry sweep lowers confidence once and leaves an already lower score alone.
 The observation remains readable. Repeating the same value keeps its timer. Editing
@@ -198,10 +199,10 @@ worker then applies the writer's `on_expire` as a new version:
 | `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05). |
 | `anonymize`           | The value is replaced by a marker and embeddings dropped; the row stays as proof it existed.                                 |
 
-Under the ClickHouse authority the sweep leaves out a namespace with its own
-`retention_days`: that namespace's table TTL deletes its rows at their `expires_at`.
-Under the Postgres authority no TTL deletes memory, and the sweep acts on every expired
-row.
+In a ClickHouse namespace with its own `retention_days`, the table TTL handles
+rows with an `expires_at`. The sweep still processes observation timers there.
+Under the Postgres authority no table TTL deletes memory. The sweep handles both
+expiries and observation timers.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the

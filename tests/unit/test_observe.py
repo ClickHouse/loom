@@ -98,7 +98,8 @@ async def test_record_single_insert_no_llm_no_embedding(install_ch, monkeypatch)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("run_id", ["-", "closed-run"])
 @pytest.mark.parametrize("ready", [False, True])
-async def test_capture_is_independent_of_deletion(install_ch, monkeypatch, run_id, ready):
+@pytest.mark.parametrize("days", [3, 36500, 2**32])
+async def test_capture_is_independent_of_deletion(install_ch, monkeypatch, run_id, ready, days):
     from server.settings import settings
 
     async def fleet_at(migration: int) -> bool:
@@ -106,7 +107,7 @@ async def test_capture_is_independent_of_deletion(install_ch, monkeypatch, run_i
         return ready
 
     monkeypatch.setattr(observe_handlers, "fleet_at_cached", fleet_at)
-    monkeypatch.setattr(settings, "memory_run_complete_expire_days", 3)
+    monkeypatch.setattr(settings, "memory_run_complete_expire_days", days)
     ch = install_ch(StubCH())
     answer = await handle_observe_record(
         ObserveRecordInput(
@@ -121,7 +122,8 @@ async def test_capture_is_independent_of_deletion(install_ch, monkeypatch, run_i
     )
     assert len(ch.insert_calls) == 1
     row = ch.insert_calls[0][1][0]
-    assert row["capture_demote_days"] == answer.capture_demote_days == (3 if ready else None)
+    expected = days if ready and days < 2**32 else None
+    assert row["capture_demote_days"] == answer.capture_demote_days == expected
     assert row["expires_at"] is None
     assert row["on_expire"] == row["expire_reason"] == ""
 

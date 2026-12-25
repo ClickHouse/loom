@@ -120,7 +120,11 @@ def _due_at(row: MemoryRow) -> datetime | None:
         return to_naive_utc(row.expires_at)
     if row.capture_demote_days is None or row.pinned or row.verified_by:
         return None
-    return to_naive_utc(row.created_at) + timedelta(days=row.capture_demote_days)
+    try:
+        return to_naive_utc(row.created_at) + timedelta(days=row.capture_demote_days)
+    except OverflowError:
+        # A renewed timer beyond the last representable day cannot be due.
+        return None
 
 
 def _still_expired(head: MemoryRow, now: datetime) -> bool:

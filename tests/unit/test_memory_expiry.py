@@ -120,6 +120,11 @@ def test_restating_an_observation_keeps_its_timer_unless_cleared(clear: bool) ->
     assert w.memory_row["capture_demote_days"] == (None if clear else 7)
 
 
+def test_a_renewed_timer_past_the_last_calendar_day_is_not_due() -> None:
+    row = _row(expires_at=None, capture_demote_days=2**32 - 1)
+    assert not X._still_expired(row, _NOW)
+
+
 def test_plans() -> None:
     cfg = X.ExpiryConfig(demote_factor=0.5, demote_floor=0.05)
     t = X.plan(_row(), now=_NOW, cfg=cfg)
@@ -540,7 +545,8 @@ async def test_the_batch_statement_reads_the_projection_of_its_own_keys() -> Non
     due = probe[probe.index("WHERE ") + len("WHERE ") : probe.index(" LIMIT 1")]
     for term in (
         "expires_at <= now()",
-        "addDays(created_at, capture_demote_days) <= now()",
+        "(toUInt64(toUnixTimestamp(created_at)) + toUInt64(capture_demote_days) * 86400)"
+        " <= toUnixTimestamp(now())",
         "AND NOT (lock_mode",
         "org = {org_filter:String}",
         "namespace = {ns_filter:String}",
@@ -549,7 +555,10 @@ async def test_the_batch_statement_reads_the_projection_of_its_own_keys() -> Non
         assert due.count(term) == 1, term
     key = "org, namespace, agent, user_id, session_id, memory_key"
     holders = f"({key}) IN ( SELECT {key} FROM loom.memory WHERE {due} )"
-    order = "ORDER BY coalesce(expires_at, addDays(created_at, capture_demote_days)) ASC"
+    order = (
+        "ORDER BY coalesce(toUInt64(toUnixTimestamp(expires_at)), "
+        "(toUInt64(toUnixTimestamp(created_at)) + toUInt64(capture_demote_days) * 86400)) ASC"
+    )
     heads = (
         f"({key}) IN ( SELECT {key} FROM loom.memory FINAL WHERE {holders} AND {due} "
         f"{order} LIMIT {{lim:UInt32}} )"

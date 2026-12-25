@@ -339,7 +339,9 @@ async def _capture_demote_days(input: ObserveRecordInput) -> int | None:
     from server.settings import settings
 
     if input.demote_after_capture and await fleet_at_cached(_CAPTURE_DEMOTION_MIGRATION):
-        return max(0, settings.memory_run_complete_expire_days)
+        days = max(0, settings.memory_run_complete_expire_days)
+        # A setting outside the UInt32 interval cannot be stored. Still record the step.
+        return days if days < 2**32 else None
     return None
 
 
