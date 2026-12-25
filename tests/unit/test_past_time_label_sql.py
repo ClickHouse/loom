@@ -305,7 +305,7 @@ def _utc(at: object) -> datetime:
     ],
     ids=["stamped_head_expired", "served_shadow_head_expired", "served_newer_head_expired"],
 )
-async def test_a_retention_window_judges_the_served_shadow_head(
+async def test_a_retention_window_judges_the_head_a_read_by_key_serves(
     expired_in: str, stamped: bool, judged: tuple[int, str], shadow_read: None
 ) -> None:
     """Under a retention window, the namespace holds the key's newest version and the

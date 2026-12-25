@@ -770,7 +770,9 @@ def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> N
     by key serves, tested in the outer `WHERE` after the join and not in the heads leg,
     below its pick of one head a key, and the aggregate's `HAVING` tests the life of the
     version that counts at `until`. Fails when the head is read from the lives begun by
-    `until`: a key written again later is then judged by a life that is not its head's."""
+    `until`: a key written again later is then judged by a life that is not its head's;
+    or when a head term is tested in the heads leg, below `LIMIT 1 BY`, which then passes
+    over a due head to another."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store.past_time import _changes
 
