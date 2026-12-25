@@ -1105,9 +1105,10 @@ async def _write_identities(
 
 def _blocked(src: KnowledgeSource, reason: str) -> KnowledgeSourceWorkerAttention:
     """A source this claim starts no turn on, named with `reason`: what could not be read
-    (its exclusion list, its controls, or legal holds unread or a hold placed since the
-    read) is read again at the next claim, and a tier hold lasts until a namespace admin
-    sets the source's tier, or an override for that tier and this deployment's."""
+    (its exclusion list, its controls, its mail fields, or legal holds unread or a hold
+    placed since the read) is read again at the next claim, and a tier hold lasts until a
+    namespace admin sets the source's tier, or an override for that tier and this
+    deployment's."""
     return KnowledgeSourceWorkerAttention(
         namespace=src.namespace, name=src.name, status=schedule.BLOCKED, reason=reason
     )
