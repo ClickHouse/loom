@@ -446,6 +446,16 @@ operation.
   `loom call knowledge.source.update` with `profile`; over MCP, an update through
   `loom_op`. Links to those schemes are counted apart and never looked up
   ([unresolvable schemes](../guides/source-profiles.md#unresolvable-schemes)).
+- A source's environment tier (`tier` and `tier_override_reason` on
+  `knowledge.source.add` and `update`, answered with `tier_check`; `tier` and
+  `tier_check` on `knowledge.source.list` and `knowledge.source.inspect`): in the
+  dashboard, the **Environment tier** of Add a source, and the source's details, whose Access section
+  changes the tier for a namespace admin; `loom knowledge source add` or `update` with
+  `--tier` (`update --tier inherit` takes the deployment's) and `--tier-override-reason`,
+  and `loom knowledge source list` prints a `TIER` line for a source whose sync the
+  mismatch stopped; `loom call knowledge.source.update`. Over MCP an update that sends
+  `tier_override_reason` is refused: only a namespace admin, a person, gives it
+  ([environment tiers](../architecture/security.md#environment-tiers)).
 - A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
   `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
   **Rolling window (days)** and **Re-derive copies within the window**;

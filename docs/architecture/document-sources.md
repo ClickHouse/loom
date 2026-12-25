@@ -602,6 +602,30 @@ messages for a pause; its calls draw on the budget of a source not paused when o
 the same token. A worker source keeps its own pause in its registration or assignment
 ([a worker subject's turn](#a-worker-subjects-turn)).
 
+### A source of another environment tier
+
+A source may carry an environment tier (`tier`: `production`, `staging` or
+`development`), and one with none takes the deployment's (`LOOM_ENVIRONMENT_TIER`). A
+source whose tier differs from the deployment's with no override for the pair is held
+([environment tiers](security.md#environment-tiers)): every sync turn of it ends
+`blocked` with `tier_mismatch` before it reads anything, a connected source's credential
+refresh included (`source_tiers.hold`, the first step of `_kind_turn`); the
+change-notification renewal skips its channels, which lapse as a paused source's do and
+are watched again by the first renewal once the tiers agree; a worker's claim skips it and
+names it in `attention` with `blocked` and `tier_mismatch`, taking no lease; and when the
+deployment's tier changes, an upload or commit on a claim taken before releases the turn's
+lease and answers `CLAIM_LOST` with `reason: tier_mismatch`. A `knowledge.source.update`
+of the tier rewrites the row, which ends an open claim as any registration rewrite does
+(`CLAIM_LOST` with no reason), and the next claim names the held source in `attention`.
+`tier_mismatch` comes first among the blocked reasons, and every turn checks it, so it
+clears at the first turn after the tiers agree. `knowledge.source.list` and
+`knowledge.source.inspect` show a held source `blocked` with `tier_mismatch` whatever its
+stored state says, a worker source's included, with its `tier` and `tier_check`; a source
+with no tier on a deployment with none answers neither key. The sync pass over every
+source counts the held ones in `loom.knowledge.source.tier_held`; a held turn is no failure
+of the pass, and a held source is left out of the freshness gauges that
+`LoomSourceSyncBehind` reads, as a paused one is.
+
 ### Source media jobs
 
 A recording source with `transcribe: true` and a Drive source whose `include` names
@@ -1191,10 +1215,16 @@ the Postgres authority a copy whose newest commit still waits on its publication
 held. The copies are retired in one bulk delete under the turn's
 lease, with one `knowledge.delete` audit row that carries the source id, the count and
 the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
-removal that was not applied. The answer's `retired` is the number of copies retired,
-and the source's `sync.removed` is the total its turn's commits retired. A worker
-reader whose upstream marks each document it deletes sends no `absent` observation at
-all, so a copy its listing no longer names stays: a table profile with
+removal that was not applied. A copy a legal hold covers is kept, with a deferral the
+hold's release runs. A reported copy has no retirement queue entry, so when the holds
+cannot be read, or a hold placed since the read refuses the delete, the commit is
+refused with 503 `HOLDS_UNREADABLE` before its checkpoint is written, and the next turn
+reads again from the checkpoint before it. A copy past the source's retention that the
+retention funnel already removed stays removed, and the retry no longer counts it. The
+answer's `retired` is the number of copies retired, and the source's `sync.removed` is
+the total its turn's commits retired.
+A worker reader whose upstream marks each document it deletes sends no `absent`
+observation at all, so a copy its listing no longer names stays: a table profile with
 `deletion_mode: column` ([the table reader](source-mapping.md#the-table-reader)). One
 with `deletion_mode: snapshot` reports absence only after a listing whose row counts held
 while it was read, under the share below.

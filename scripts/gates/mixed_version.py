@@ -62,6 +62,10 @@ Then it writes from each build and reads from the other, and checks:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
   has stopped, N takes the add past the gate to its probe, which refuses the placeholder
   credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
+- while N-1 serves without a document source's tier columns, N answers a
+  `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
+  and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
+  its inspect answers it (skipped where N-1 carries the migration);
 - while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
   it (beside an N-1 with the store, at once);
@@ -1290,6 +1294,7 @@ class Scenario:
         self.recheck_across()
         self.write_labels_across()
         self.facets_across()
+        self.source_tier_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -8896,6 +8901,64 @@ class Scenario:
                 ),
                 "the Python SDK raises NotAppliedError for the facet counts N-1 did not apply",
             )
+
+    def source_tier_across(self) -> None:
+        """A document source's environment tier on a mixed fleet (rule 855 of
+        `docs/architecture/rolling-upgrades.md`): N-1 holds no source, and its rewrite of
+        a source row drops the tier, so N stores none while N-1 serves. N answers an
+        update that sets one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
+        retry, the source still with no tier, and once N-1 has stopped stores it and
+        answers it from inspect. The source is retired after the check. A base build that
+        carries the migration is no such replica."""
+        from server.knowledge.domain.sources import KnowledgeSource, retired
+        from server.knowledge.store import sources as sources_store
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_knowledge_source_tier.sql")):
+            print("  skip  a source tier: N-1 stores one")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-tiered",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        rows = StoreRows(self.ch_port)
+        asyncio.run(sources_store.insert_source(source, ch=rows))
+        named = {**scope, "name": source.name}
+        tiered = {**named, "tier": "production"}
+        try:
+            status, detail = self.answer("N", "knowledge.source.update", tiered)
+            refused = (status, detail.get("code"), detail.get("retry_after_s"))
+            self.check(
+                (*refused, detail.get("reason")) == (503, "OVERLOADED", 30, "rollout_incomplete"),
+                f"N stores no source tier while N-1 serves {refused}",
+            )
+            shown = self.call("N", "knowledge.source.inspect", named)
+            self.check("tier" not in shown, "N holds no tier for the source while N-1 serves")
+            base = self.builds["N-1"]
+            base.stop()
+            try:
+                deadline = time.monotonic() + REOPEN_WAIT_S
+                while (
+                    self.answer("N", "knowledge.source.update", tiered)[0] == 503
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(2)
+                shown = self.call("N", "knowledge.source.inspect", named)
+                self.check(
+                    shown.get("tier") == "production",
+                    "N stores a source's tier once N-1 has stopped",
+                )
+            finally:
+                base.start()
+        finally:
+            asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the
