@@ -9541,6 +9541,12 @@ type ExportMatchedID struct {
 	Step     string `json:"step"`
 }
 
+// ExportPartial is a model used by Loom operations.
+type ExportPartial struct {
+	CodeRefsHidden *int64    `json:"code_refs_hidden,omitempty"`
+	Unreadable     *[]string `json:"unreadable,omitempty"`
+}
+
 // ExportPersonScope is a model used by Loom operations.
 type ExportPersonScope struct {
 	Namespaces []string  `json:"namespaces"`
@@ -21187,6 +21193,33 @@ type NamespaceEntry struct {
 	Classification       *string           `json:"classification,omitempty"`
 	CreatedAt            string            `json:"created_at"`
 	UpdatedAt            string            `json:"updated_at"`
+}
+
+// NamespaceExportOntologyInput is the request to namespace.export_ontology.
+type NamespaceExportOntologyInput struct {
+	Audience        Optional[string] `json:"audience,omitempty"`
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string] `json:"reply_set,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Format          *string          `json:"format,omitempty"`
+	WithMeta        *bool            `json:"with_meta,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// NamespaceExportOntologyOutput is the response from namespace.export_ontology.
+type NamespaceExportOntologyOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Audience    Optional[string]   `json:"audience,omitempty"`
+	Document    string             `json:"document"`
+	Format      string             `json:"format"`
+	Terms       int64              `json:"terms"`
+	Partial     ExportPartial      `json:"partial"`
 }
 
 // NamespaceFindingsHistoryInput is the request to namespace.findings_history.
