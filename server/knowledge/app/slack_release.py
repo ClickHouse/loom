@@ -26,7 +26,9 @@ Registered at import for the release leg of `knowledge_source_governance`
   wrote (`exclude_authors`) is removed while the source's list still names every entry
   that left its messages out (the record's `rule_id`, `slack_domain.excluded_by`), and
   when the source is gone; once the list drops one of them the thread is kept (`cancel`),
-  as the next pass writes it again.
+  as the next pass writes it again. A thread the bot thread rule left out
+  (`slack_domain.BOT_THREAD_MARK`) is removed while the rule is on and does not keep its
+  channel, and kept (`cancel`) once either changes; the next pass decides it again.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ from server.knowledge.app import document_state, hold_release, source_controls
 from server.knowledge.app.hold_release import Verdict
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.removals import Removal
-from server.knowledge.domain.source_controls import ControlsUnreadable
+from server.knowledge.domain.source_controls import BotThreads, ControlsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource, channel_items, json_object
 from server.knowledge.store import sources as sources_store
 
@@ -169,9 +171,10 @@ async def excluded_author(
 ) -> dict[str, Verdict]:
     """Remove each record while an active Slack source's `exclude_authors` still names
     every entry that left the thread's messages out (the record's `rule_id`), so the
-    next pass would leave it empty again; `cancel` once the list drops one of them, as
-    the next pass writes the thread again. `keep` (asked next pass) when the controls
-    cannot be read. No Slack request."""
+    next pass would leave it empty again, or for a thread the bot thread rule left out,
+    while the rule is on and does not keep the thread's channel; `cancel` once that no
+    longer holds, as the next pass writes the thread again. `keep` (asked next pass) when
+    the controls cannot be read. No Slack request."""
     if src is None or not src.active or src.kind != "slack":
         return {r.removal_id: "remove" for r in removals}
     try:
@@ -179,12 +182,17 @@ async def excluded_author(
     except ControlsUnreadable:
         return {r.removal_id: "keep" for r in removals}
     listed = {slack_domain.excluded_mark(e) for e in controls.exclude_authors}
-    return {r.removal_id: _excluded_verdict(r, listed) for r in removals}
+    rule = controls.bot_threads
+    return {r.removal_id: _excluded_verdict(r, listed, rule) for r in removals}
 
 
-def _excluded_verdict(r: Removal, listed: set[str]) -> Verdict:
+def _excluded_verdict(r: Removal, listed: set[str], rule: BotThreads) -> Verdict:
     """`remove` while `listed` (the source's entries, each as `excluded_mark` records it)
-    holds every entry the record names (`slack_domain.excluded_by`), else `cancel`."""
+    holds every entry the record names (`slack_domain.excluded_by`), the bot thread mark
+    counting as listed while `rule` leaves out threads of the record's channel; else
+    `cancel`."""
+    if rule.exclude and slack_domain.channel_of(r.source_uri) not in rule.keep_channels:
+        listed = listed | {slack_domain.BOT_THREAD_MARK}
     named = set(filter(None, r.rule_id.split(",")))
     return "remove" if named and named <= listed else "cancel"
 

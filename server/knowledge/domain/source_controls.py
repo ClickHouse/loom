@@ -19,8 +19,18 @@ from typing import Any, Final, NamedTuple
 from server.core.errors import BadConfigError
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
-from server.knowledge.domain.slack import ANSWER_APP_AUTHOR, EXCLUDE_AUTHOR_RE, EXCLUDE_AUTHORS_MAX
-from server.knowledge.domain.sources import KnowledgeSource, recording_mirrored
+from server.knowledge.domain.slack import (
+    ANSWER_APP_AUTHOR,
+    BOT_THREAD_KEEPS_MAX,
+    EXCLUDE_AUTHOR_RE,
+    EXCLUDE_AUTHORS_MAX,
+    excluding_entries,
+)
+from server.knowledge.domain.sources import (
+    PRIVATE_CHANNEL_ID_RE,
+    KnowledgeSource,
+    recording_mirrored,
+)
 from server.memory.domain.lineage import ITEM_TYPES
 
 # The migration that creates the controls tables; tests/unit/test_source_controls.py ties
@@ -40,13 +50,18 @@ HELD_DECISIONS_MIGRATION = 312
 # build reads such a controls row as unreadable and blocks the source's turns
 # (schemas/migrations/376_github_retention_gate.sql).
 GITHUB_RETENTION_MIGRATION = 376
+# The migration that adds a chat source's bot thread rule (`Controls.bot_threads`): the
+# rule is written only once every live replica runs it, since an older build's controls
+# write leaves its columns to their defaults (schemas/migrations/413_bot_thread_controls.sql).
+BOT_THREADS_MIGRATION = 413
 MAX_RETENTION_DAYS = 36500  # not a setting: the wire contract, as namespace and org retention
 PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person may cancel)
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract
 PREVIEW_BUCKET = timedelta(minutes=5)  # not a setting: how finely a preview's as_of is kept
 SCOPES = ("discussions", "all")
-# The kinds whose sync leaves the authors of `Controls.exclude_authors` out of its copies:
-# the chat kind. Another kind neither takes the list nor shows it.
+# The kinds whose sync leaves the authors of `Controls.exclude_authors` out of its copies,
+# and applies `Controls.bot_threads`: the chat kind. Another kind neither takes nor shows
+# either.
 AUTHORED_KINDS = frozenset({"slack"})
 DISCUSSION_TYPES = frozenset({"meeting_transcript", "slack_thread", "slack_channel_day"})
 ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a discussion
@@ -142,6 +157,28 @@ def retention_cutoff(retention_days: int, now: datetime) -> datetime | None:
 
 
 @dataclass(frozen=True, slots=True)
+class BotThreads:
+    """A chat source's rule for threads no person wrote in. With `exclude`, a thread whose
+    every message a bot, app, integration or webhook wrote is not copied, unless its
+    channel is one of `keep_channels` or one of its messages is by an author of
+    `keep_authors` (the entry forms of `Controls.exclude_authors`)."""
+
+    exclude: bool = False
+    keep_channels: tuple[str, ...] = ()
+    keep_authors: tuple[str, ...] = ()
+
+    def keeps(self, channel_id: str, messages: Iterable[Mapping[str, Any]]) -> bool:
+        """Whether the rule keeps a thread of `channel_id` whoever wrote it: it is off, the
+        channel is one it keeps such threads in, or one of `messages` is by an author it
+        keeps (`slack.excluding_entries`)."""
+        return (
+            not self.exclude
+            or channel_id in self.keep_channels
+            or any(excluding_entries(m, self.keep_authors) for m in messages)
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Controls:
     source_id: str
     retention_days: int = 0
@@ -158,6 +195,7 @@ class Controls:
     # whose metadata event type is `loom_answer` (`slack.excluded_author`), which the
     # default leaves out.
     exclude_authors: tuple[str, ...] = (ANSWER_APP_AUTHOR,)
+    bot_threads: BotThreads = BotThreads()
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
@@ -214,9 +252,12 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         patterns = row["secret_allow_patterns"]
         if not isinstance(patterns, list | tuple) or not all(isinstance(p, str) for p in patterns):
             raise TypeError("secret_allow_patterns")
-        authors = row["exclude_authors"]
-        if not isinstance(authors, list | tuple) or not all(isinstance(a, str) for a in authors):
-            raise TypeError("exclude_authors")
+        authors = _strings_of(row["exclude_authors"])
+        bot_threads = BotThreads(
+            _switch(row["bot_threads_exclude"]),
+            _strings_of(row["bot_threads_keep_channels"]),
+            _strings_of(row["bot_threads_keep_authors"]),
+        )
     except (KeyError, TypeError, ValueError):
         raise ControlsUnreadable("a column is missing or not its type") from None
     if not 0 <= days <= MAX_RETENTION_DAYS or raw not in ("", *SCOPES):
@@ -237,6 +278,7 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         EXCLUDE_AUTHOR_RE.fullmatch(a) for a in authors
     ):
         raise ControlsUnreadable("an excluded author this build does not write")
+    _check_bot_threads(bot_threads, kind)
     controls = Controls(
         source_id,
         days,
@@ -246,9 +288,39 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         reaction,
         policy,
         tuple(patterns),
-        tuple(authors),
+        authors,
+        bot_threads,
     )
     return StoredControls(controls, raw, version)
+
+
+def _strings_of(raw: Any) -> tuple[str, ...]:
+    """A stored list of strings; TypeError for anything else."""
+    if not isinstance(raw, list | tuple) or not all(isinstance(v, str) for v in raw):
+        raise TypeError("not a list of strings")
+    return tuple(raw)
+
+
+def _switch(raw: Any) -> bool:
+    """A stored UInt8 switch; ValueError for any value but 0 and 1."""
+    value = int(raw)
+    if value not in (0, 1):
+        raise ValueError("a switch out of range")
+    return bool(value)
+
+
+def _check_bot_threads(rule: BotThreads, kind: str) -> None:
+    """ControlsUnreadable for a bot thread rule this build does not write: on a kind it
+    does not apply to, or a list past its bound or holding an id of another form."""
+    if rule != BotThreads() and kind not in AUTHORED_KINDS:
+        raise ControlsUnreadable("a bot thread rule on a kind this build does not apply")
+    channels, authors = rule.keep_channels, rule.keep_authors
+    if max(len(channels), len(authors)) > BOT_THREAD_KEEPS_MAX:
+        raise ControlsUnreadable("a bot thread list past its bound")
+    if not all(PRIVATE_CHANNEL_ID_RE.fullmatch(c) for c in channels) or not all(
+        EXCLUDE_AUTHOR_RE.fullmatch(a) for a in authors
+    ):
+        raise ControlsUnreadable("a bot thread entry this build does not write")
 
 
 def store_kind_refused(kind: str, field: str) -> BadConfigError:

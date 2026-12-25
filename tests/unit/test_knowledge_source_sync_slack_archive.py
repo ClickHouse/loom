@@ -765,6 +765,37 @@ def test_an_author_the_source_excludes_by_id_never_reaches_the_screen(
     assert (counts.documents, counts.messages, counts.threads) == (2, 5, 1)
 
 
+@pytest.mark.parametrize(
+    ("channels", "skipped", "documents"),
+    [([], {"bot_thread": 2}, 1), ([DESIGN], {}, 2)],
+    ids=["left_out", "kept_channel"],
+)
+def test_a_thread_no_person_wrote_in_is_left_out_of_an_import_as_live_sync_leaves_it(
+    world: _World,
+    docs: _Docs,
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    channels: list[str],
+    skipped: dict[str, int],
+    documents: int,
+) -> None:
+    # Under the bot thread rule a thread only a bot wrote in plans nothing, and one a
+    # person replied in is planned; in a channel the rule keeps, both are.
+    _excluding(monkeypatch)
+    src = _added(world, links=LINKS)
+    world.set_controls(src)
+    world.controls[src.name] |= {"bot_threads_exclude": 1, "bot_threads_keep_channels": channels}
+    alone = _thread(world, DESIGN, OLD, [OLD + timedelta(hours=1)])
+    for m in world.slack.threads[(DESIGN, alone)]:
+        m.update(user=HELPER, bot_id=HELPER_BOT)
+    answered = _thread(world, DESIGN, OLD + timedelta(days=1), [OLD + timedelta(days=1, hours=1)])
+    world.slack.threads[(DESIGN, answered)][0].update(user=HELPER, bot_id=HELPER_BOT)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed" and counts.skipped == skipped
+    assert counts.documents == documents
+
+
 @pytest.mark.parametrize("status", [s for s in slack_domain.CHANNEL_STATUSES if s != "ok"])
 def test_every_status_a_turn_stops_a_channel_for_skips_it_under_its_own_word(
     status: str,

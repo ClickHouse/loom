@@ -234,6 +234,12 @@ ANSWER_APP_AUTHOR = "answer_app"
 # not a setting: the wire's bound, and a list one build stored is read by every other
 EXCLUDE_AUTHORS_MAX = 100
 EXCLUDE_AUTHOR_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
+# At most this many channels, and as many authors, whose bot-only threads a source keeps
+# (`source_controls.BotThreads`). not a setting: the wire's bound, as EXCLUDE_AUTHORS_MAX
+BOT_THREAD_KEEPS_MAX = 100
+# The `excluded_author` removal's entry for a thread the bot thread rule left out: no
+# member or bot id, whose sha256 a removal records, nor `answer_app`, is this word.
+BOT_THREAD_MARK = "bot_thread"
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _NOT_A_CHANNEL = "not a channel link; link the channel (…/archives/C…)"
 
@@ -791,6 +797,12 @@ def excluded_by(messages: Sequence[Mapping[str, Any]], entries: Collection[str])
     they emptied records them (its `rule_id`)."""
     named = set().union(*(excluding_entries(m, entries) for m in _written(messages)))
     return ",".join(sorted(excluded_mark(e) for e in named))
+
+
+def bot_written(rendered: Rendered) -> bool:
+    """Whether a bot, app, integration or webhook wrote every message of a render: each
+    of its turns has author kind `bot` (`render`)."""
+    return all(turn.author_kind == "bot" for turn in rendered.turn_map.turns)
 
 
 MEMBER_RE = re.compile(r"[UW][A-Z0-9]{6,20}")  # a workspace member's id
@@ -1735,6 +1747,8 @@ __all__ = [
     "ADDRESS_PREFIX",
     "ANSWER_APP_AUTHOR",
     "ANSWER_APP_EVENT",
+    "BOT_THREAD_KEEPS_MAX",
+    "BOT_THREAD_MARK",
     "CHANNEL_STATUSES",
     "ENTRY_DEFAULTS",
     "EXCLUDE_AUTHORS_MAX",
@@ -1758,6 +1772,7 @@ __all__ = [
     "Rendered",
     "SlackAddress",
     "SlackLink",
+    "bot_written",
     "channel_entry",
     "channel_floor",
     "channel_of",

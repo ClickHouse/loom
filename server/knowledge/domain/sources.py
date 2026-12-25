@@ -2100,6 +2100,8 @@ SYNC_FIELDS: dict[str, type] = {
     "secrets_masked": int,
     "secrets_held": int,
     "documents_refused": int,
+    # A Slack source's: the threads the last turn left out under its bot thread rule.
+    "bot_threads_left_out": int,
     # The dependency a held turn waits for, shown while the status names it
     # (`dependency_hold_of`). The failed items by class are counted when read (`sync_of`).
     "dependency_hold": dict,

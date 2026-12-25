@@ -760,11 +760,19 @@ _EXCLUDE_AUTHORS = (
     "stored one, so it names `answer_app` to keep the posts marked `loom_answer` out. Tell "
     f"the user which authors to leave out. {_NO_WORKAROUND}"
 )
+_BOT_THREADS = (
+    "A namespace admin sets whether a chat source leaves out the threads no person wrote "
+    "in, with `loom call knowledge.source.update org=<org> namespace=<ns> name=<source> "
+    '\'bot_threads:={"exclude": true, "keep_channels": ["<channel id>"]}\'` (the SDK '
+    "CLI): the rule replaces the stored one. Tell the user which channels and authors to "
+    f"keep. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,
+    "bot_threads": _BOT_THREADS,
     "reads_as": (
         "A namespace admin maps a bot's identity labels to source principals on their own "
         "sign-in with the SDK CLI: `loom call knowledge.source.update org=<org> "

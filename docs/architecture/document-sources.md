@@ -4392,6 +4392,21 @@ message is left out is removed (cause `optout` or `rule`). The walk lists no day
 the cut-off's. A reply round reads a stored thread again only when its stored listing
 still passes the gate, and removes it when the re-read shows the reaction.
 
+**Threads no person wrote in.** With the source's bot thread rule on
+(`Controls.bot_threads`, set with `knowledge.source.update` and `bot_threads`), a thread
+the gate admits is not written when every turn of its render has author kind `bot`, unless
+the rule keeps its channel or one of its messages is by an author it keeps, named as
+`exclude_authors` names one (`_left_out_bot_thread`). The turn counts each such thread in
+`skipped` and in `bot_threads_left_out`. A stored copy of one is removed when the thread is
+next read, by a listing that sees it changed or by a reply round, with cause
+`excluded_author` and the entry `bot_thread` (`slack_domain.BOT_THREAD_MARK`) as its rule
+id. No pass removes the stored copies when the rule changes. A thread left out with no
+copy is kept in the sync state at its revision under the lists that decided it
+(`slack_bot_threads_left_out`, the threads leg 1 still lists, at most 10,000): a later
+listing at that revision leaves it out again unread, and a reply moves the revision, so
+the thread is read and written once a person replies. The turn applies the rule only once
+every live process runs migration 413 (`BOT_THREADS_MIGRATION`).
+
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,
 a round reads again, about once every `RETURNS_ROUND_S` (7 days), each day whose Slack
@@ -4553,8 +4568,10 @@ Each planned document meets, in order:
 - live sync's rules, with nothing recorded: the exclusion list (`excluded`), the bound on
   one item's messages (`too_large`), the opt-out reaction (`opted_out`, a thread whole or
   a day's message), retention (`retention`, by the message for a thread), the source's
-  rules (`rule`) and the authors it excludes (`answer_app_post`, each message, so a
-  thread such an author started keeps the replies others wrote);
+  rules (`rule`), the authors it excludes (`answer_app_post`, each message, so a
+  thread such an author started keeps the replies others wrote) and its bot thread rule
+  (`bot_thread`, a thread whose every message left is a bot's, unless the rule keeps its
+  channel or one of its authors);
 - the namespace's keep-out entries (`excluded: person`, by the message);
 - the source's refuse policy on the text the write would store, without the boilerplate
   the source's profile strips (`secret_refused`); a detector failure holds the text, as a

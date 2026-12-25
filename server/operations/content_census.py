@@ -1125,6 +1125,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceAssignment.selection": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceBlockIssue.address": "address",
     "server.knowledge.api.models_sources:KnowledgeSourceBlockIssue.block": "id",
+    "server.knowledge.api.models_sources:KnowledgeSourceBotThreads.keep_authors": "config",
+    "server.knowledge.api.models_sources:KnowledgeSourceBotThreads.keep_channels": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceChannel.follow": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceChannel.followed_since": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceChannel.hint": "server_text",

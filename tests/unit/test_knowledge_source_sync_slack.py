@@ -40,6 +40,7 @@ from server.knowledge.domain import failures
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, held_set_of
+from server.knowledge.domain.source_controls import BOT_THREADS_MIGRATION
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import PurgeResult
@@ -658,6 +659,142 @@ def test_a_stored_day_left_with_only_excluded_posts_is_removed_naming_their_entr
         assert docs.written() == [uri]
     else:
         assert docs.removals == [] and docs.written() == [uri, uri]
+
+
+# ---- threads no person wrote in ---------------------------------------------------------
+
+ALERTS, ALERTS_BOT = "U0ALERTS1", "B0ALERTS1"  # an alerting app's member and bot ids
+
+
+def _alert(at: datetime, text: str, **kw: Any) -> dict[str, Any]:
+    return _msg(at, text, ALERTS, bot_id=ALERTS_BOT, **kw)
+
+
+def _alert_thread(world: _World, cid: str, at: datetime, replies: list[datetime]) -> str:
+    """A thread the alerting app started and replied in alone; its ts."""
+    ts, latest = _ts(at), _ts(replies[-1])
+    parent = _alert(
+        at, "disk full on db-1", thread_ts=ts, reply_count=len(replies), latest_reply=latest
+    )
+    world.slack.messages.setdefault(cid, []).append(parent)
+    world.slack.threads[(cid, ts)] = [parent] + [
+        _alert(r, f"still firing {i}", thread_ts=ts) for i, r in enumerate(replies)
+    ]
+    return ts
+
+
+def _reply(world: _World, cid: str, ts: str, message: dict[str, Any]) -> None:
+    """`message` added to the thread, its parent's listing moved with it."""
+    thread = world.slack.threads[(cid, ts)]
+    thread.append({**message, "thread_ts": ts})
+    thread[0].update(reply_count=len(thread) - 1, latest_reply=message["ts"])
+
+
+def _bot_rule(
+    world: _World,
+    src: KnowledgeSource,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    ready: bool = True,
+    channels: Sequence[str] = (),
+    authors: Sequence[str] = (),
+) -> None:
+    """The source leaves out the threads no person wrote in, once every live process
+    stores the rule (`ready`)."""
+
+    async def fleet(migration: int) -> bool:
+        return ready or migration != BOT_THREADS_MIGRATION
+
+    monkeypatch.setattr(source_sync_slack, "fleet_at_cached", fleet)
+    world.set_controls(src)
+    world.controls[src.name] |= {
+        "bot_threads_exclude": 1,
+        "bot_threads_keep_channels": list(channels),
+        "bot_threads_keep_authors": list(authors),
+    }
+
+
+def test_a_thread_no_person_wrote_in_is_left_out_until_a_person_replies(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a thread only bots wrote in is copied under the rule, read again each
+    turn though nothing changed, still left out once a person replied, or when the rule
+    keeps a bot's channel-day out."""
+    src = _added(world)
+    _bot_rule(world, src, monkeypatch)
+    ts = _alert_thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    world.slack.messages[DESIGN].append(_alert(DAY + timedelta(hours=1), "deploy done"))
+    first = _turn(world, src, monkeypatch)
+    assert docs.written() == [_day_uri(DESIGN, DAY)] and docs.removals == []
+    assert first.kind_state["bot_threads_left_out"] == 1 and first.skipped == 1
+    world.slack.requests.clear()
+    world.advance(900)
+    again = _turn(world, src, monkeypatch)
+    assert again.kind_state["bot_threads_left_out"] == 1
+    assert not _requests_of(world, "conversations.replies")  # nothing changed: not read
+    _reply(world, DESIGN, ts, _alert(DAY + timedelta(minutes=20), "still firing"))
+    world.advance(900)
+    grew = _turn(world, src, monkeypatch)
+    assert grew.kind_state["bot_threads_left_out"] == 1
+    assert [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")] == [ts]
+    _reply(world, DESIGN, ts, _msg(DAY + timedelta(minutes=30), "looking", BEN))
+    world.advance(900)
+    answered = _turn(world, src, monkeypatch)
+    assert docs.written()[1:] == [_thread_uri(DESIGN, ts)]
+    assert answered.kind_state["bot_threads_left_out"] == 0
+    kinds = [t.author_kind for t in docs.items[-1][1].turn_map.turns]
+    assert kinds == ["bot", "bot", "bot", "person"]
+
+
+@pytest.mark.parametrize(
+    ("ready", "channels", "authors"),
+    [
+        (True, [DESIGN], []),  # a channel where people read the alerts
+        (True, [], [ALERTS_BOT]),  # an author kept wherever it posts
+        (True, [], [ALERTS]),  # by its member id too
+        (False, [], []),  # an older build still copies such threads
+    ],
+    ids=["kept_channel", "kept_bot", "kept_member", "older_build"],
+)
+def test_a_bot_thread_is_copied_where_the_rule_keeps_it_or_before_every_process_applies_it(
+    world: _World,
+    docs: _Docs,
+    monkeypatch: pytest.MonkeyPatch,
+    ready: bool,
+    channels: list[str],
+    authors: list[str],
+) -> None:
+    src = _added(world)
+    _bot_rule(world, src, monkeypatch, ready=ready, channels=channels, authors=authors)
+    ts = _alert_thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    result = _turn(world, src, monkeypatch)
+    assert docs.written() == [_thread_uri(DESIGN, ts)]
+    assert result.kind_state["bot_threads_left_out"] == 0
+
+
+@pytest.mark.parametrize("changed", [True, False], ids=["it_changed", "a_reply_round"])
+def test_a_stored_bot_thread_is_removed_when_it_is_next_read_naming_the_rule(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    """Fails when a copy stored before the rule stays once the sync reads its thread
+    again, by a listing that saw it change or by a reply round, or when it is removed
+    under another cause or entry, which a hold's release would not judge as the rule's."""
+    src = _added(world)
+    start = DAY if changed else world.now[0] - timedelta(days=10)
+    ts = _alert_thread(world, DESIGN, start, [start + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)  # the rule off: copied
+    uri = _thread_uri(DESIGN, ts)
+    assert docs.written() == [uri]
+    _bot_rule(world, src, monkeypatch)
+    if changed:
+        _reply(world, DESIGN, ts, _alert(start + timedelta(minutes=20), "still firing"))
+        world.advance(3601)  # past the hour a thread that only grew waits
+    else:
+        world.advance(900)
+    result = _turn(world, src, monkeypatch)
+    assert docs.removals == [("excluded_author", [uri])]
+    assert docs.removal_rules == [slack_domain.BOT_THREAD_MARK]
+    assert docs.written() == [uri] and result.kind_state["bot_threads_left_out"] == 1
 
 
 # ---- archived copies --------------------------------------------------------------------
