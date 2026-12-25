@@ -391,7 +391,7 @@ async def _widen_by_question(
                             # The name is drawn from the pool's hits: its trace row
                             # stores their class, copied when any of them is, and no
                             # query text, since no read tells whether a memory holds a
-                            # rolling copy's words (`_query_not_rolling` stays unset).
+                            # rolling copy's words (`_query_storable` stays unset).
                             _query_class=copied_of(*pooled_classes) or "derived",
                         )
                     )

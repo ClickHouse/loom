@@ -2034,18 +2034,22 @@ async def test_the_restatement_search_keeps_its_statement_only_off_a_rolling_cop
 ) -> None:
     """The restatement search's query is the mined decision's text, which the trace log
     and the query nodes would keep past a rolling copy's window. A Drive copy, mined while
-    its source keeps no window, may be one later, so its search is marked as such and
-    neither store keeps the statement; a Notion copy's search keeps it. Fails when the mark
-    is not read from the mined document's metadata."""
+    its source keeps no window, may be one later, so its search's trace row stores no
+    statement even where the namespace captures text; a Notion copy's row stores it.
+    Fails when the mark is not read from the mined document's metadata."""
     from server.knowledge.app import document_reads
     from server.memory.app import search
+    from server.memory.app.search.telemetry import _build_trace_row
+    from server.observability import genai
 
     world = _World(monkeypatch, [_candidate()])
     world.metadata = metadata
-    sent: list[Any] = []
+    queries: list[tuple[str, str]] = []
 
     async def mem_search(inp):
-        sent.append(inp)
+        if inp._query_class:
+            row = _build_trace_row(inp, SimpleNamespace(results=[]), SimpleNamespace(), 1)
+            queries.append((inp.query, row["query"]))
         return SimpleNamespace(results=[])
 
     async def no_window(*_a: Any) -> None:
@@ -2053,9 +2057,14 @@ async def test_the_restatement_search_keeps_its_statement_only_off_a_rolling_cop
 
     monkeypatch.setattr(document_reads, "rolling_window", no_window)
     monkeypatch.setattr(search, "handle_memory_search", mem_search)
-    await _run()
+    genai.set_identity(org="o", namespace="ns", capture_level="all")
+    try:
+        await _run()
+    finally:
+        genai.set_identity()
     assert len(world.recorded) == 1
-    assert [i._query_not_rolling for i in sent if i._query_class] == [kept]
+    ((statement, stored),) = queries
+    assert statement and stored == (statement if kept else "")
 
 
 def _cut(cap: int) -> str:

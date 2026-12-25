@@ -528,13 +528,15 @@ class MemorySearchFields(BaseModel):
     # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
     # Internal: the class of a query Loom composed from records (`memory.ask`'s entity
-    # follow, a mined decision's restatement check), which the search's trace row stores;
-    # '' for the query the caller sent, stored as `asserted`.
+    # follow, a mined decision's restatement check, a quality search's iterative retry),
+    # which the search's trace row stores; '' for the query the caller sent, stored as
+    # `asserted`.
     _query_class: str = ""
-    # Internal: a composed query whose composer read its records as no copy that may be
-    # rolling (`rolling.may_be_rolling`). The trace row and the query node keep the text of
-    # such a query only; any other composed query is stored as not captured.
-    _query_not_rolling: bool = False
+    # Internal: a composed query (`_query_class` set) whose text the trace row and the
+    # query node may store, its composer having read its records as no copy that may be
+    # rolling (`rolling.may_be_rolling`); any other composed query is stored as not
+    # captured.
+    _query_storable: bool = False
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
     _scope_settled: bool = False

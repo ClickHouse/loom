@@ -335,7 +335,7 @@ def test_the_trace_row_stores_the_class_of_its_query(composed, stored):
 
 
 @pytest.mark.parametrize(
-    ("composed", "not_rolling", "kept"),
+    ("composed", "storable", "kept"),
     [
         ("", False, True),
         ("derived", False, False),
@@ -344,7 +344,7 @@ def test_the_trace_row_stores_the_class_of_its_query(composed, stored):
     ],
 )
 def test_a_composed_query_keeps_its_text_only_when_no_rolling_copy_lent_it(
-    _consented, composed, not_rolling, kept
+    _consented, composed, storable, kept
 ):
     """A query Loom composed from records that may hold a rolling copy's words is stored
     as not captured: the trace row keeps its keys, scores and class with an empty query,
@@ -353,7 +353,7 @@ def test_a_composed_query_keeps_its_text_only_when_no_rolling_copy_lent_it(
     that may be rolling, keep their text. Fails when a composed query is written whatever
     its records."""
     inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="Robin Doe: where?", top_k=2)
-    inp = inp.model_copy(update={"_query_class": composed, "_query_not_rolling": not_rolling})
+    inp = inp.model_copy(update={"_query_class": composed, "_query_storable": storable})
     out = SimpleNamespace(
         results=[SimpleNamespace(memory_key="k1", rank_score=0.7)],
         abstain=False,
@@ -369,11 +369,11 @@ def test_a_composed_query_keeps_its_text_only_when_no_rolling_copy_lent_it(
 
 
 @pytest.mark.parametrize(
-    ("composed", "not_rolling", "stored"),
+    ("composed", "storable", "stored"),
     [("", False, "asserted"), ("imported", False, "imported"), ("derived", True, "derived")],
 )
 async def test_a_composed_query_s_class_reaches_the_row_its_search_pass_logs(
-    monkeypatch: pytest.MonkeyPatch, composed: str, not_rolling: bool, stored: str
+    monkeypatch: pytest.MonkeyPatch, composed: str, storable: bool, stored: str
 ) -> None:
     """The class a composed search is sent with, and whether its records may hold a
     rolling copy's words, ride every copy the search pass makes of its input
@@ -388,7 +388,7 @@ async def test_a_composed_query_s_class_reaches_the_row_its_search_pass_logs(
 
     def schedule(input: MemorySearchInput, out: object, embedder: object, ms: int, **_: object):
         row = _build_trace_row(input, out, embedder, ms)
-        logged.append((row["source_class"], input._query_not_rolling))
+        logged.append((row["source_class"], input._query_storable))
 
     monkeypatch.setattr(output, "_schedule_trace_log", schedule)
     inp = MemorySearchInput(
@@ -401,6 +401,6 @@ async def test_a_composed_query_s_class_reaches_the_row_its_search_pass_logs(
         auto_touch=False,
     )
     if composed:
-        inp = inp.model_copy(update={"_query_class": composed, "_query_not_rolling": not_rolling})
+        inp = inp.model_copy(update={"_query_class": composed, "_query_storable": storable})
     await handle_memory_search(inp)
-    assert logged and set(logged) == {(stored, not_rolling)}
+    assert logged and set(logged) == {(stored, storable)}

@@ -16,7 +16,8 @@ copy from its own derivation, so a shorter one never makes a copy due or expire 
 The governance pass removes every copy, retired copy and older version that reached its
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
 store outside its reach that could hold text derived from a copy is named in
-`DERIVED_STORES`, with why it needs no step.
+`DERIVED_STORES`, with why it needs no step: its class says what this build writes, and
+its reason what the rows an earlier build wrote there keep.
 """
 
 from __future__ import annotations
@@ -104,12 +105,16 @@ DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
     "loom.search_trace_log": (
         NEVER_WRITTEN,
         "the returned keys and their scores; a query Loom composed is stored as not captured "
-        "unless its composer read its records as no copy that may be rolling",
+        "unless its composer read its records as no copy that may be rolling. A row an "
+        "earlier build logged keeps such a query to the log's 180-day TTL, and no step "
+        "removes it sooner",
     ),
     "loom.query_nodes": (
         NEVER_WRITTEN,
         "past queries; a query Loom composed writes no node unless its composer read its "
-        "records as no copy that may be rolling",
+        "records as no copy that may be rolling. A node an earlier build wrote keeps such a "
+        "query with no TTL, and a provider rebuild embeds it again; no step but a namespace's "
+        "erasure removes it",
     ),
     "loom.code_search_trace": (NO_COPY_TEXT, "ids, paths and scores"),
     "loom.knowledge_gaps": (NO_COPY_TEXT, "the questions asked, as samples"),

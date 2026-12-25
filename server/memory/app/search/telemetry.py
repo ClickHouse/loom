@@ -111,12 +111,12 @@ def _build_trace_row(
 
 def _query_kept(input: MemorySearchInput) -> bool:
     """Whether the trace row and the query node may keep the search's query text: the
-    caller's own query, or one Loom composed whose composer read its records as no copy
-    that may be rolling (`_query_not_rolling`). Any other composed query may hold a
-    rolling copy's words, which both stores would keep past the copy's window, so neither
-    stores it, as an ask over a rolling passage writes no response cache
-    (`rolling.DERIVED_STORES`)."""
-    return not input._query_class or input._query_not_rolling
+    caller's own query, or one Loom composed (`_query_class` set) that its composer marked
+    `_query_storable`, having read its records as no copy that may be rolling. Any other
+    composed query may hold a rolling copy's words, which both stores would keep past the
+    copy's window, so neither stores it, as an ask over a rolling passage writes no
+    response cache (`rolling.DERIVED_STORES`)."""
+    return not input._query_class or input._query_storable
 
 
 def _ledger_run_label() -> str:

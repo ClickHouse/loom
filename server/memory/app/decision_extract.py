@@ -2440,7 +2440,7 @@ async def _frozen_restatement(
     # The statement is the decision's text: its trace row stores the decision's class, and
     # the statement only when the document cannot be a rolling copy.
     search._query_class = inp.source_class or "derived"
-    search._query_not_rolling = not rolling
+    search._query_storable = not rolling
     # A frozen row an instruction file carries still counts: this search decides a write.
     with without_request_repo():
         res = await handle_memory_search(search)
