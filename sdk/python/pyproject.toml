@@ -77,8 +77,9 @@ langchain = ["langchain-core>=1.0,<2"]
 llamaindex = ["llama-index-core>=0.14,<0.15"]
 # The OpenAI Agents SDK is pre-1.0: each minor version may change its tool API.
 openai-agents = ["openai-agents>=0.24,<0.25"]
-# CrewAI moves its memory API between minor versions.
-crewai = ["crewai>=1.15,<1.16"]
+# CrewAI moves its memory API between minor versions. Importing memory also
+# loads the flow renderer, which imports Jinja2.
+crewai = ["crewai>=1.15,<1.16", "jinja2>=3.1.6"]
 # AutoGen is pre-1.0: each minor version may change its memory protocol.
 autogen = ["autogen-core>=0.7,<0.8"]
 # Pydantic AI 2.68 has the ToolFailed result the adapter raises; 3.0 may change its tool API.
