@@ -234,7 +234,8 @@ def test_a_revision_names_the_class_of_the_record_it_folded(
     out = write(record(key="k1", summary="Still the retry loop."))
 
     assert out.fold and out.source_class == named
-    assert world.head((NS, SCHEMA, "k1")).source_class == "asserted"  # type: ignore[union-attr]
+    assert (head := world.head((NS, SCHEMA, "k1"))) is not None
+    assert head.source_class == "asserted"
 
 
 def test_a_revision_naming_the_same_item_keeps_its_confirmation(world: World) -> None:
