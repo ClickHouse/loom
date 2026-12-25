@@ -241,17 +241,25 @@ drained writers:
   endpoint-specific entries when the model label is unchanged. The served cache
   remains untouched until its replacement is published.
 - The coded copy of document vectors (`chunk_ivf`) has the `derive_copy` action: its
-  rows are copies of `chunks` vectors, so it is staged as the cache is. Its snapshot is
-  created empty from the live table's columns (`EMPTY AS`), and its target from the
-  snapshot (`AS`), so both stay empty; the cache's snapshot is created empty the same
-  way. The table publication swaps in is prepared from the live table's definition with
-  the codec declared for the new width (`provider_prepared_ddl`), filled from the empty
-  target. The copy then holds only the rows of chunks written after publication, until
-  the `ivf` build of a namespace, or the copy back-fill, fills that namespace's copy
-  from the new vectors
-  ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)). Publication
-  clears the copies' `copy/documents` rows and waits `SEARCH_HOLD_SECONDS` before the
-  swap, so no search whose cached state still says a copy is complete reads it empty.
+  rows are the vectors of `chunks`, where most of them are stored alone, so it carries
+  no live row. Its snapshot is created empty from the live table's columns
+  (`EMPTY AS`), and its target from the snapshot (`AS`); the cache's snapshot is
+  created empty the same way. The copy's own step, before the `chunks` step in
+  `REBUILD_TABLES`, empties its target, and each page of the `chunks` rebuild then
+  writes the copy rows of the vectors it embedded into it, in the fresh tier, every
+  column the chunk's own but those that place the row in a cluster and the partition
+  key, which takes the live table's default (`provider_copy_twin.write_copy_page`). A
+  chunk with no vector and a derived shadow's chunk take none. The verification refuses
+  until the copy's target holds a row for each vector the `chunks` target holds
+  (`verify_copy_twin`), so a rebuild a build before this one began is started again.
+  The table publication swaps in is prepared from the live table's definition with the
+  codec declared for the new width (`provider_prepared_ddl`), filled from that target.
+  Publication clears the namespaces' `generation`, `copy/documents`, `maintenance` and
+  `recentre` rows, so each clustered namespace is read whole until its `ivf` build
+  trains again ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)),
+  and then counts the copy's rows of the new model (`vector_copy_state.recount`). The
+  `chunks` twin keeps every vector it embedded; the clear pass empties those of the
+  namespaces whose vector is in the copy after publication.
 - Tracker pages hydrate title/body text through the namespace's existing source
   gate and normal indexing recipe. Matching includes tenant, kind, item number,
   repository source ID and stored text digest. Tombstones need no source read.

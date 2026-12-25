@@ -32422,7 +32422,7 @@ class ClassStatus(TypedDict, total=False):
 
 
 class VectorCopyStatus(TypedDict, total=False):
-    "The namespace's coded copy of a class's vectors, which searches rescore from once"
+    "The namespace's coded copy of a class's vectors, which holds every vector its"
 
     state: Required[Literal["waiting", "queued", "backfilling", "ready"]]
     copied: NotRequired[int]

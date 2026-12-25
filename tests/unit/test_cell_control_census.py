@@ -591,6 +591,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("cleanup_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
         ("discard_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
     },
+    "server/insights/store/provider_copy_twin.py": {
+        ("write_copy_page", "INSERT INTO", "loom.{names.target}"): 1
+    },
     "server/insights/store/provider_empty_twins.py": {
         ("empty_staged_twin", "TRUNCATE TABLE", "loom.{names.target}"): 1
     },

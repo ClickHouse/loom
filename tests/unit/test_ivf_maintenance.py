@@ -800,7 +800,7 @@ async def test_a_pass_counts_each_settled_namespace_into_its_row_and_the_gauge(
     assert await _run_once([state("exact")], 0.0) == {}
     assert methods.MAINTENANCE_SLOT not in w.slots
 
-    # an hnsw namespace with a complete copy and a serving generation is counted, and
+    # an hnsw namespace with a copy and a serving generation is counted, and
     # its oversized cluster split
     w.state = state(vi.HNSW)
     assert await _run_once([state(vi.HNSW)], time.monotonic()) == {"maintenance.split": 1}

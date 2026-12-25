@@ -8,7 +8,6 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from server.core.vectors.index import domain as vi
 from server.embedding.fake import FakeNGramEmbedder
 from server.insights.app import provider_rebuild_backend as storage
 from server.insights.app import provider_rebuild_runner as runner
@@ -44,6 +43,7 @@ def setup(monkeypatch):
         "rebuild_snapshot_page": AsyncMock(return_value=runner.BatchCheckpoint(0, 0, True)),
         "verify_reembedded_target": AsyncMock(return_value=2),
         "verify_empty_twin": AsyncMock(return_value=0),
+        "verify_copy_twin": AsyncMock(return_value=2),
         "verify_staged_prefixes": AsyncMock(return_value=0),
         "prepare_live_table": AsyncMock(side_effect=lambda *args, **kwargs: uuid4()),
         "publish_prepared_table": AsyncMock(),
@@ -67,8 +67,8 @@ def setup(monkeypatch):
     )
     effects["clear_slots"] = AsyncMock()
     monkeypatch.setattr(storage.index_state, "clear_slots", effects["clear_slots"])
-    effects["sleep"] = AsyncMock()
-    monkeypatch.setattr(storage, "_sleep", effects["sleep"])
+    effects["recount"] = AsyncMock(return_value={})
+    monkeypatch.setattr(storage.vector_copy_state, "recount", effects["recount"])
     writes = []
     monkeypatch.setattr(
         runner, "write_configuration", AsyncMock(side_effect=lambda row: writes.append(row))
@@ -91,10 +91,8 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     backend, manifest, effects, barrier, writes, current = setup
 
     async def publish(names, original, prepared, **kwargs):
-        # no copy reads as complete from the swap on: its row is cleared, and the swap
-        # waits out every search whose cached state still says it is
-        assert [c.args[1] for c in effects["clear_slots"].await_args_list] == [("copy/documents",)]
-        effects["sleep"].assert_awaited_once_with(vi.SEARCH_HOLD_SECONDS)
+        # every copy is whole on both sides of the swap: no row is cleared before it
+        assert effects["clear_slots"].await_args_list == []
         checkpoint = json.loads(writes[-1]["progress"])
         assert checkpoint["phase"] == "publish"
         saved = RebuildManifest.from_dict(checkpoint["manifest"])
@@ -109,8 +107,8 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
             break
     assert current["state"] == "active"
     assert effects["rebuild_snapshot_page"].await_count == len(REBUILD_TABLES)
-    # The cache, the vector copy and the centroids are published empty; the prefixes
-    # are derived.
+    # The cache and the centroids are published empty, the vector copy holds a row for
+    # each new vector of the chunks; the prefixes are derived.
     assert effects["verify_reembedded_target"].await_count == len(REBUILD_TABLES) - 4
     # A raw-passage table is verified with its text column, so a row it staged empty whose
     # text reads as high is accepted; every other table without one.
@@ -123,9 +121,9 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     assert text_column["memory_embeddings"] is None
     assert {c.args[0].table for c in effects["verify_empty_twin"].await_args_list} == {
         "embedding_cache",
-        "chunk_ivf",
         "vector_centroids",
     }
+    assert [c.args[0].table for c in effects["verify_copy_twin"].await_args_list] == ["chunk_ivf"]
     effects["verify_staged_prefixes"].assert_awaited_once()
     assert effects["prepare_live_table"].await_count == len(REBUILD_TABLES)
     assert effects["publish_prepared_table"].await_count == len(REBUILD_TABLES)
@@ -135,15 +133,15 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     assert [c.args for c in effects["request_reset_every_index"].await_args_list] == [
         (spec, "reembed") for spec in INDEX_SPECS
     ]
-    # no read routes by a generation, or reads a coded copy as complete, of the old model,
-    # and no upkeep row names a cluster of the old copy
+    # no read routes by a generation, or bounds a copy by a count, of the old model, and
+    # no upkeep row names a cluster of the old copy; the new model's rows are counted
     assert [(c.args, c.kwargs) for c in effects["clear_slots"].await_args_list] == [
-        ((DOCUMENT_INDEX, slots), {"actor": "process:embedding-rebuild", "ch": None})
-        for slots in (
-            ("copy/documents",),
-            ("generation", "copy/documents", "maintenance", "recentre"),
+        (
+            (DOCUMENT_INDEX, ("generation", "copy/documents", "maintenance", "recentre")),
+            {"actor": "process:embedding-rebuild", "ch": None},
         )
     ]
+    effects["recount"].assert_awaited_once_with(backend.target.model_name)
     effects["cleanup_rebuild_copies"].assert_awaited_once()
     assert barrier.await_count > len(REBUILD_TABLES)
 

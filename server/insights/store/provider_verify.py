@@ -5,7 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core.repo_base import _CHClient, _default_client
-from server.insights.domain.provider_rebuild import EMBEDDING_SURFACES
+from server.insights.domain.provider_rebuild import EMBEDDING_SURFACES, VECTOR_IN_COPY
 from server.insights.store.provider_staging import (
     _ORDINAL,
     SourceSchema,
@@ -41,13 +41,17 @@ def _vector_checks(schema: SourceSchema, columns: list[str]) -> str:
     return " OR ".join(checks)
 
 
-def _emptied(schema: SourceSchema, columns: list[str]) -> str:
+def _emptied(table: str, schema: SourceSchema, columns: list[str]) -> str:
     """A live row staged without a vector whose source holds a real one. An all-zero
     source is a placeholder (vectors/placeholders.py) and rebuilds empty, as in
-    provider_rebuild_batch._inputs."""
+    provider_rebuild_batch._inputs. A row of a table whose vector may be in its copy
+    (`VECTOR_IN_COPY`) holds one wherever its `embedding_dim` is positive, its own
+    column empty or not."""
     active = "isNull(s.tombstoned_at)" if "tombstoned_at" in schema.columns else "1"
+    held = " OR s.embedding_dim > 0" if table in VECTOR_IN_COPY else ""
     return " OR ".join(
-        f"(empty(t.{_identifier(c)}) AND arrayExists(x -> x != 0, s.{_identifier(c)}) AND {active})"
+        f"(empty(t.{_identifier(c)}) AND (arrayExists(x -> x != 0, s.{_identifier(c)}){held})"
+        f" AND {active})"
         for c in columns
     )
 
@@ -157,7 +161,7 @@ async def verify_reembedded_target(
         or "0"
     )
     vector_checks = _vector_checks(schema, vectors)
-    emptied = _emptied(schema, vectors)
+    emptied = _emptied(names.table, schema, vectors)
     joined = (
         f"loom.{names.snapshot} AS s FULL OUTER JOIN "
         f"(SELECT * FROM loom.{names.target} FINAL) AS t ON s.{_ORDINAL} = t.{_ORDINAL}"

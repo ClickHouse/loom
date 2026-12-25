@@ -541,6 +541,7 @@ def test_the_journal_files() -> None:
         "438_github_boards_gate.sql",
         "439_person_erasure_copies_gate.sql",
         "440_documents_source_link_index.sql",
+        "411_chunk_vectors_in_copy.sql",
     ]
 
 

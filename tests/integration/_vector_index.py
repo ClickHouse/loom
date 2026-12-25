@@ -8,9 +8,10 @@ connects the client and closes the Postgres pool. `audit_due` makes the ready in
 hourly audit due at its next turn. `ivf_until_ready` runs the `ivf` build's turns for a
 namespace until it is `ready`: as one cluster below the scan threshold, past it once its
 clusters pass their recall check. `ivf_turn` runs one more, and `fills_aged` makes the
-build's last fill batch two hours old, so an erasure waits out none. `copy_until_ready`
-fills a namespace's coded copy as the copy back-fill does. `delete_user_copies` deletes
-a user's copy rows as the user step does, without the re-centre around the deletes.
+build's last fill batch two hours old, so an erasure waits out none. `copy_counted`
+writes a namespace's `copy/documents` row as the daily count does. `delete_user_copies`
+deletes a user's copy rows as the user step does, without the re-centre around the
+deletes.
 """
 
 from __future__ import annotations
@@ -21,12 +22,12 @@ from typing import Any
 
 from server.core import instances, pg
 from server.core.ch import get_client
-from server.core.vectors.index import budget, ivf, pg_state
+from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.store import steps_memory
-from server.knowledge.app import vector_copy_fill, vector_ivf_build, vector_ivf_maintenance
+from server.knowledge.app import vector_copy_state, vector_ivf_build, vector_ivf_maintenance
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.chunk_terms import TERMS, TERMS_RESET
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -128,19 +129,13 @@ async def audit_due(org: str, namespace: str) -> None:
 
 async def ivf_until_ready(org: str, namespace: str, *, turns: int = 8) -> list[str]:
     """The `ivf` build's turns for a namespace until it is `ready`: below the scan
-    threshold a walk that copies the chunks the copy lacks, its catch-up walk, and
-    `ready` as one cluster; past it a training, the walk, the rewrite into the clusters
-    and the recall check first. The test is the namespace's only writer, so the walk
-    does not wait out its settle."""
-    settle_ms, vector_copy_fill.settle_ms = vector_copy_fill.settle_ms, lambda: 0
-    try:
-        outcomes: list[str] = []
-        while vi.READY not in outcomes[-1:] and len(outcomes) < turns:
-            outcomes.append(await ivf_turn(org, namespace))
-        assert outcomes[-1] == vi.READY, outcomes
-        return outcomes
-    finally:
-        vector_copy_fill.settle_ms = settle_ms
+    threshold `ready` as one cluster; past it a training, the rewrite into the clusters
+    and the recall check first."""
+    outcomes: list[str] = []
+    while vi.READY not in outcomes[-1:] and len(outcomes) < turns:
+        outcomes.append(await ivf_turn(org, namespace))
+    assert outcomes[-1] == vi.READY, outcomes
+    return outcomes
 
 
 async def ivf_turn(org: str, namespace: str) -> str:
@@ -172,35 +167,16 @@ async def fills_aged(org: str, namespace: str) -> None:
     )
 
 
-async def copy_until_ready(
-    org: str, namespace: str, *, model: str, cents: ivf.Centroids | None = None
-) -> None:
-    """The namespace's coded copy walked until it is `ready`, as the copy back-fill
-    walks it: a walk, its catch-up, and one more for a catch-up that found rows; each
-    row into its nearest cluster of `cents`, when given. The test is the namespace's only
-    writer, so the walk does not wait to settle."""
-    settle_ms, vector_copy_fill.settle_ms = vector_copy_fill.settle_ms, lambda: 0
-    try:
-        walked: list[str] = []
-        while vi.READY not in walked[-1:] and len(walked) < 8:
-            copied = await copy_repo.copy_rows(org, namespace, model=model)
-            walked.append(
-                await vector_copy_fill.walk(
-                    org,
-                    namespace,
-                    model=model,
-                    cents=cents,
-                    spent=lambda: False,
-                    before=vector_copy_fill.stamp_batches(
-                        org, namespace, actor=DOCUMENT_INDEX.actor
-                    ),
-                    actor=DOCUMENT_INDEX.actor,
-                    copied=copied,
-                )
-            )
-        assert walked[-1] == vi.READY, walked
-    finally:
-        vector_copy_fill.settle_ms = settle_ms
+async def copy_counted(org: str, namespace: str, *, model: str) -> None:
+    """The namespace's `copy/documents` row written `ready` with its count of `model`'s
+    rows, as the daily count writes it (`vector_copy_state`): every write took its copy
+    row first, so the copy holds them all. The count is of this namespace alone, so the
+    test writes no other test's row."""
+    rows = await copy_repo.chunk_rows(org, namespace, model=model)
+    detail = vector_copy_state.counted("", {}, model=model, rows=rows)
+    await vector_copy_state.write_ready(
+        org, namespace, detail, actor=DOCUMENT_INDEX.actor, stamp=(vi.READY_AT,)
+    )
 
 
 async def delete_user_copies(org: str, user_id: str) -> int:

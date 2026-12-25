@@ -23,6 +23,7 @@ from clickhouse_connect.driver.binding import bind_query, format_bind_value
 
 from server.core.ch_params import FIELD_BYTES
 from server.core.label_scope import _PLACE as _LABEL_PLACE
+from server.core.naming import shadow_name_sql
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -220,6 +221,22 @@ STREAM_CHUNK_BYTES = 4093
 # one embedding at the codec's declared width, and the setup its table needs
 VECTOR = "[" + ",".join(["0.1"] * 3072) + "]"
 EMBEDDINGS = ("SET enable_quantized_codec = 1", ddl("memory_embeddings"))
+# The copy row of each chunk that holds a vector, but a derived shadow's, which has none:
+# where a search reads a namespace's vectors from. A fixture that stores its chunks with
+# their vectors runs `COPIED_CHUNKS` after them, or creates `COPYING_CHUNKS` before them,
+# which copies each later insert too; both on a `loom.chunk_ivf` it creates.
+_CHUNK_COPIES = (
+    "SELECT org, namespace, embedding_model, source_uri, chunk_idx, doc_version, hidden, "
+    "agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, embedding, "
+    "created_at FROM loom.chunks WHERE embedding_dim > 0 AND length(embedding) = embedding_dim "
+    f"AND NOT {shadow_name_sql()}"
+)
+COPIED_CHUNKS = (
+    "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, source_uri, chunk_idx, "
+    "doc_version, hidden, agent, user_id, session_id, label_set_id, reach_removed, "
+    f"embed_input_sha256, embedding, created_at) {_CHUNK_COPIES}"
+)
+COPYING_CHUNKS = f"CREATE MATERIALIZED VIEW loom.chunk_copies TO loom.chunk_ivf AS {_CHUNK_COPIES}"
 # loom.shared, the history of its rows and the view that fills it
 SHARED = (ddl("shared"), ddl("shared_versions"), view("shared_versions_mv"))
 

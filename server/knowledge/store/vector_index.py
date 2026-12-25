@@ -1,6 +1,7 @@
 """The chunk statements of a namespace's document vector index: the rows a write copies
-into `loom.chunk_vectors`, and what the index build (`server/core/vectors/index/build.py`)
-sends on `loom.chunks` and the index table. The module is the build's `IndexStore`. The
+into `loom.chunk_vectors`, their vectors read from the coded copy (`loom.chunk_ivf`), and
+what the index build (`server/core/vectors/index/build.py`) sends on `loom.chunks`, the
+copy and the index table. The module is the build's `IndexStore`. The
 statements on `loom.chunk_vector_state` are core's (`server/core/vectors/index/state.py`).
 
 Every insert into `loom.chunk_vectors` carries `materialize_skip_indexes_on_insert = 0`:
@@ -27,6 +28,7 @@ from server.core.vectors.index.domain import (
 )
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
 from server.knowledge.domain.vector_copy import TABLE as COPY_TABLE
+from server.knowledge.domain.vector_copy import keyed_copy_sql
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX, INDEX_COLUMNS
 from server.knowledge.store.chunks import (
     MOVED_SQL,
@@ -63,11 +65,28 @@ _INDEX_COLUMNS = f"({', '.join(INDEX_COLUMNS)})"
 # partition holds one model, and a part that holds a vector of another width cannot be
 # merged into a part with a graph. A hidden chunk gets none either: the candidate read
 # filters nothing after the graph, so it would take a slot a default search then drops.
-_OF_MODEL = (
-    "embedding_model = {model:String} AND embedding_dim = {dim:UInt16} "
-    "AND length(embedding) = {dim:UInt16}"
-)
+_OF_MODEL = "embedding_model = {model:String} AND embedding_dim = {dim:UInt16}"
 _INDEXABLE = f"{_OF_MODEL} AND hidden = 0"
+# Every statement that writes index rows inside ClickHouse picks their chunk rows on
+# `loom.chunks` and takes each one's vector from its copy row (`vector_copy.keyed_copy_sql`):
+# a chunk stores none of its own once its copy holds it. These are the chunk columns the
+# pick reads, and what an index row takes of them.
+_PICKED = (
+    "org, namespace, embedding_model, embedding_dim, source_uri, chunk_idx, doc_version, "
+    "agent, user_id, session_id"
+)
+_TAKEN = (
+    "k.org, k.namespace, k.embedding_model, k.source_uri, k.chunk_idx, k.doc_version, "
+    "k.agent, k.user_id, k.session_id, c.embedding"
+)
+
+
+def _from_copy(columns: str, pick: str, addresses: str) -> str:
+    """The insert of the index rows `columns` names, of the chunks of `{ns:String}` that
+    `pick` selects, their vectors from the copy rows at `addresses`."""
+    return f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} " + keyed_copy_sql(
+        columns, pick, namespace="{ns:String}", addresses=addresses
+    )
 
 
 # The index rows of the chunks `chunks.copy_revision` copies, under the key the copy
@@ -76,13 +95,14 @@ _INDEXABLE = f"{_OF_MODEL} AND hidden = 0"
 # of the source that raced, until the overtaken one is retired) is one key: its row is
 # the newer ingestion's, the one that stays live where the chunks came from.
 def _copy_revision(indexable: str) -> str:
-    return (
-        f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} "
-        "SELECT org, {to_ns:String}, embedding_model, source_uri, chunk_idx, {to_v:UInt64}, "
-        "agent, user_id, session_id, embedding FROM loom.chunks "
+    return _from_copy(
+        "k.org, {to_ns:String}, k.embedding_model, k.source_uri, k.chunk_idx, {to_v:UInt64}, "
+        "k.agent, k.user_id, k.session_id, c.embedding",
+        f"SELECT {_PICKED} FROM loom.chunks "
         "WHERE org = {org:String} AND source_uri = {uri:String} AND namespace = {ns:String} "
         f"AND {SERVED_SQL} AND {indexable} "
-        "ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx"
+        "ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx",
+        "c.source_uri = {uri:String}",
     )
 
 
@@ -93,30 +113,30 @@ COPY_REVISION_SHOWN = _copy_revision(f"{_OF_MODEL} AND has({{shown:Array(UInt32)
 
 # The index rows of the chunks `chunks.copy_revisions` copies, as `COPY_REVISION` gives
 # one document's: one row per (address, chunk), the newest ingestion's.
-COPY_REVISIONS = (
-    f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} "
-    "SELECT org, namespace, embedding_model, source_uri, chunk_idx, "
-    "{to_vs:Array(UInt64)}[indexOf({uris:Array(String)}, source_uri)], "
-    "agent, user_id, session_id, embedding FROM loom.chunks "
-    "WHERE org = {org:String} AND namespace = {ns:String} "
+COPY_REVISIONS = _from_copy(
+    "k.org, k.namespace, k.embedding_model, k.source_uri, k.chunk_idx, "
+    "{to_vs:Array(UInt64)}[indexOf({uris:Array(String)}, k.source_uri)], "
+    "k.agent, k.user_id, k.session_id, c.embedding",
+    f"SELECT {_PICKED} FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}} "
     f"AND {MOVED_SQL} AND {_INDEXABLE} "
-    "ORDER BY source_uri, chunk_idx, doc_version DESC LIMIT 1 BY source_uri, chunk_idx"
+    "ORDER BY source_uri, chunk_idx, doc_version DESC LIMIT 1 BY source_uri, chunk_idx",
+    "c.source_uri IN {uris:Array(String)}",
 )
 
 # The index rows of a document's ingestions that hold none yet: a version retired
 # before its namespace took the method has no row, and one written under it kept its
 # row when it was retired. A chunk an erasure stamped is not copied.
-FILL_VERSIONS = (
-    f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} "
-    "SELECT org, namespace, embedding_model, source_uri, chunk_idx, doc_version, "
-    "agent, user_id, session_id, embedding FROM loom.chunks "
+FILL_VERSIONS = _from_copy(
+    _TAKEN,
+    f"SELECT {_PICKED} FROM loom.chunks "
     "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
     "AND doc_version IN {vs:Array(UInt64)} AND doc_superseded_at IS NULL "
     f"AND {_INDEXABLE} AND (chunk_idx, doc_version) NOT IN ("
     "SELECT chunk_idx, doc_version FROM loom.chunk_vectors "
     "WHERE org = {org:String} AND namespace = {ns:String} "
     "AND embedding_model = {model:String} AND source_uri = {uri:String}) "
-    "LIMIT 1 BY chunk_idx, doc_version"
+    "LIMIT 1 BY chunk_idx, doc_version",
+    "c.source_uri = {uri:String}",
 )
 
 # --- The index build (`server/core/vectors/index/build.py`) ---
@@ -146,10 +166,12 @@ _MISSING_ROWS = (
 MISSING = f"SELECT count() AS n FROM (SELECT {_KEY} {_MISSING_ROWS})"
 # The fill: the index rows of at most `rows` of those chunks, copied inside ClickHouse.
 # The limit bounds one statement by rows, whatever a single address holds. Run again,
-# it copies the next rows, and nothing once the range lacks none.
-FILL = (
-    f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} "
-    f"SELECT {', '.join(INDEX_COLUMNS)} {_MISSING_ROWS} LIMIT {{rows:UInt32}}"
+# it copies the next rows, and nothing once the range lacks none. The copy is read at
+# the range's addresses, which its `source_bloom` index prunes by in a clustered copy too.
+FILL = _from_copy(
+    _TAKEN,
+    f"SELECT {_PICKED} {_MISSING_ROWS} LIMIT {{rows:UInt32}}",
+    f"c.source_uri IN (SELECT source_uri FROM loom.chunks WHERE {_OF_INDEX} AND {_RANGE})",
 )
 # How much sooner than FILL_TIME_LIMIT_SECONDS a fill statement is stopped. A drop waits
 # that limit from the fill start, which is stamped before the statement begins, and a
@@ -269,19 +291,11 @@ NEAREST_KEYS = (
     f"AND ({_KEY}) != {_OF_KEY} "
     f"ORDER BY distance ASC, {_KEY} LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
 )
-# The nearest live chunks of that vector by the exact scan of `loom.chunks`, without
-# codes, each with its distance, the chunk the vector came from left out: what the
-# recall check compares with. One row per key, its nearest: `loom.chunks` can hold a
-# key in two live rows, and the index holds it once.
+# The nearest live chunks of that vector by the exact scan of the namespace's coded copy,
+# without codes, each with its distance, the chunk the vector came from left out: what
+# the recall check compares with. One row per key, its nearest: the copy can hold a key
+# in two rows, and the index holds it once.
 EXACT_NEIGHBOURS = (
-    f"SELECT {_KEY}, cosineDistance(embedding, {_STORED_VECTOR}) AS distance "
-    "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
-    f"AND {_INDEXABLE} AND {_LIVE} AND ({_KEY}) != {_OF_KEY} "
-    f"ORDER BY distance ASC, {_KEY} LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
-)
-# The same neighbours from the namespace's coded copy, once it is complete for the model:
-# its rows hold the chunks' values, each of the model's width.
-EXACT_NEIGHBOURS_IN_COPY = (
     f"SELECT {_KEY}, cosineDistance(embedding, {_STORED_VECTOR}) AS distance "
     f"FROM {COPY_TABLE} WHERE {_OF_INDEX} AND hidden = 0 "
     f"AND {live_copy_sql(namespace='ns', model='model')} AND ({_KEY}) != {_OF_KEY} "
@@ -721,14 +735,13 @@ async def exact_neighbours(
     dim: int,
     of: tuple[str, int, int],
     count: int,
-    from_copy: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, int, int], float]:
     """The keys of the `count` live chunks nearest to the stored vector of the key `of`
-    by the exact scan, each with its distance and nearest first, without the chunk
-    `of`: of their copy rows with `from_copy`."""
+    by the exact scan of their copy rows, each with its distance and nearest first,
+    without the chunk `of`."""
     rows = await (ch or _default_client()).query_all(
-        EXACT_NEIGHBOURS_IN_COPY if from_copy else EXACT_NEIGHBOURS,
+        EXACT_NEIGHBOURS,
         params={
             "org": org,
             "ns": namespace,

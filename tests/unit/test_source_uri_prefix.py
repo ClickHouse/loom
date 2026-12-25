@@ -169,8 +169,9 @@ def test_an_assigned_source_names_the_prefix_its_copies_are_stored_under(
 
 
 class _Chunks:
-    """A chunk table that answers a search leg by the `startsWith(source_uri, ...)`
-    ranges the statement carries: the rows whose address starts with a bound prefix."""
+    """A chunk table and its copy that answer a search leg by the `startsWith(source_uri,
+    ...)` ranges the statement carries: the rows whose address starts with a bound
+    prefix, to the copy's ranking and to the read of the ranked rows alike."""
 
     def __init__(self, *addresses: str) -> None:
         self.addresses = addresses

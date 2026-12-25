@@ -1509,7 +1509,7 @@ async def _clustered_of(client: _SettingsRecorder) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(index_state, "org_build_states", building)
-        state = await saga_steps.vector_copy_backfill.cluster_state("acme")
+        state = await saga_steps.vector_copy_state.cluster_state("acme")
         assert await saga_steps._clustered_of("acme", "ada", state) == ([], [])
     assert len(client.sent) == 3
 

@@ -2,7 +2,8 @@
 ranking statement names, which statements each case of the page rule sends, and that
 the page equals the one a single statement ordered by `(score DESC, distance ASC, key)`
 returns. The chunks here are hand-built `(key, score, distance)` rows behind a client
-that answers the leg's three statements as ClickHouse does."""
+that answers the leg's three statements, and the read of the rows' distances from their
+copy beside the rows', as ClickHouse does."""
 
 from __future__ import annotations
 
@@ -44,6 +45,8 @@ class Chunks:
         self.retired = retired or set()
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.settings: list[dict[str, Any]] = []
+        # The parameters of each read of the copy's distances.
+        self.measured: list[dict[str, Any]] = []
 
     async def query_all(
         self,
@@ -53,6 +56,16 @@ class Chunks:
     ) -> list[dict[str, Any]]:
         params = dict(params or {})
         sql = " ".join(sql.split())
+        if "FROM loom.chunk_ivf" in sql and "keys" in params:
+            # The copy's distances at the keys, read beside the rows (`vector_copy.distances`):
+            # each key's first row's.
+            self.measured.append(params)
+            wanted = {tuple(key) for key in params["keys"]}
+            first: dict[Key, float] = {}
+            for key, _score, d in self.rows:
+                if key in wanted:
+                    first.setdefault(key, d)
+            return [{**self._named(key), "distance": d} for key, d in first.items()]
         self.settings.append(dict(settings or {}))
         if "{keys:Array(Tuple(" in sql:
             self.calls.append(("rows", sql, params))
@@ -241,11 +254,15 @@ async def test_a_group_that_overflows_the_window_issues_one_group_statement() ->
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
     _kind, sql, params = ch.calls[1]
     assert params["bits"] == _bits(5.0) and params["places"] == 3
+    # The group's copy rows are ranked, among the keys of the chunks the group selects.
     assert sql.startswith(
-        "WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words "
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
-        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunks WHERE"
+        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunk_ivf WHERE"
     )
+    assert (
+        "IN (WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words "
+        "SELECT namespace, source_uri, chunk_idx, doc_version FROM loom.chunks WHERE"
+    ) in sql
     assert "AND hasAny(words, {toks:Array(String)}) AND content_lc != ''" in sql
     assert "AND reinterpretAsUInt64(arraySum(" in sql and ") = {bits:UInt64}" in sql
     # One ascending sort key that is the bare distance: the shape the compact-code read

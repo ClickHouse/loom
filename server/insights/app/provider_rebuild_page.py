@@ -7,8 +7,9 @@ from server.core.repo_base import _CHClient
 from server.insights.app.provider_rebuild_batch import RebuildTarget, rebuild_batch
 from server.insights.app.provider_rebuild_runner import BatchCheckpoint
 from server.insights.app.provider_tracker_text import reconcile_tracker_page
-from server.insights.domain.provider_rebuild import EMPTY_TWIN_TABLES
+from server.insights.domain.provider_rebuild import COPY_TWINS, EMPTY_TWIN_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest
+from server.insights.store.provider_copy_twin import write_copy_page
 from server.insights.store.provider_empty_twins import empty_staged_twin
 from server.insights.store.provider_prefix import derive_staged_prefixes
 from server.insights.store.provider_staging import SourceSchema, StagingNames, snapshot_page
@@ -38,7 +39,9 @@ async def rebuild_snapshot_page(
     hydration uses the namespace's source gate unless supplied by the caller;
     derived prefixes require the durable manifest and frozen projection policy.
     Cache invalidation, and a vector copy's twin, clear only their owned staging
-    target. No global provider is changed and no live table is written.
+    target; a page of a table a copy copies (`COPY_TWINS`) then writes the copy rows of
+    its new vectors into the copy's, which needs the durable manifest too. No global
+    provider is changed and no live table is written.
     """
     if names.table == "code_chunks_prefix":
         if manifest is None or type(after) is not int or after != 0:
@@ -90,10 +93,39 @@ async def rebuild_snapshot_page(
         after=after,
         ch=ch,
     )
+    for copy, table in COPY_TWINS.items():
+        if table == names.table:
+            await _write_copy(names, schema, copy, manifest, after, len(rows), ch)
     return BatchCheckpoint(
         cursor=after + len(rows),
         rows_written=len(rows),
         done=len(rows) < PAGE_SIZE,
         rows_waiting=rebuilt.rows_waiting,
         retry_after_s=rebuilt.retry_after_s,
+    )
+
+
+async def _write_copy(
+    names: StagingNames,
+    schema: SourceSchema,
+    copy: str,
+    manifest: RebuildManifest | None,
+    after: int,
+    rows: int,
+    ch: _CHClient | None,
+) -> None:
+    """Write the copy rows of a page of `names.table` into the twin of `copy`."""
+    plan = next((t for t in manifest.tables if t.table == copy), None) if manifest else None
+    if manifest is None or manifest.job_id != names.job_id or plan is None:
+        raise ValueError("A page of a copied table requires the manifest of its copy's twin")
+    await write_copy_page(
+        StagingNames(names.job_id, copy),
+        SourceSchema(plan.source_uuid, plan.engine, plan.columns, plan.schema_fingerprint),
+        plan.snapshot_uuid,
+        plan.target_uuid,
+        manifest.embedding_fingerprint,
+        schema.columns,
+        after=after,
+        rows=rows,
+        ch=ch,
     )

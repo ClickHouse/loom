@@ -3,7 +3,8 @@ statement names, which statements each case of the page rule sends, and that the
 equals the one a single statement ordered by `(keys matched DESC, distance ASC, key)`
 returns (`tests/keys_leg_reference.py`). Most chunks here are hand-built
 `(key, keys held, distance)` rows behind a client that answers the leg's three
-statements as ClickHouse does; one case runs the statements on clickhouse-local against
+statements, and the read of the rows' distances from their copy beside the rows', as
+ClickHouse does; one case runs the statements on clickhouse-local against
 the real `loom.chunks`."""
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from server.knowledge.store import lexical
 from server.observability import degradations
 from server.settings import settings
 from tests import keys_leg_reference
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, KeptCH, ddl
 
 Key = tuple[str, str, int, int]
 Row = tuple[Key, tuple[str, ...], float]  # key, the keys the chunk holds, distance
@@ -45,12 +46,21 @@ class Chunks:
         self.rows = rows
         self.retired = retired or set()
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        # The parameters of each read of the copy's distances.
+        self.measured: list[dict[str, Any]] = []
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         params = dict(params or {})
         sql = " ".join(sql.split())
+        if "FROM loom.chunk_ivf" in sql and "keys" in params:
+            # The copy's distances at the keys, read beside the rows (`vector_copy.distances`).
+            self.measured.append(params)
+            wanted = {tuple(key) for key in params["keys"]}
+            return [
+                {**self._named(key), "distance": d} for key, _k, d in self.rows if key in wanted
+            ]
         asked = params["query_keys"]
         if "{keys:Array(Tuple(" in sql:
             self.calls.append(("rows", sql, params))
@@ -140,14 +150,14 @@ async def test_the_ranking_statement_names_no_vector_and_no_text() -> None:
     # Twice the page, so a tie group that ends inside it is ordered by exact distance.
     assert params["window"] == 10 and params["query_keys"] == ["orders", "Orders"]
     assert "q" not in params and "top_k" not in params
-    # The row read returns the hit columns, the exact distance and the keys matched.
+    # The row read returns the hit columns and the keys matched, and the exact distance
+    # is read from the copy rows beside it.
     kind, sql, params = ch.calls[1]
     assert kind == "rows" and len(ch.calls) == 2
-    assert (
-        "arrayIntersect(keys, {query_keys:Array(String)}) AS matched, "
-        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunks"
-    ) in sql
-    assert params["q"] == [0.1] * 4 and len(params["keys"]) == 3
+    assert "arrayIntersect(keys, {query_keys:Array(String)}) AS matched FROM loom.chunks" in sql
+    assert "q" not in params and len(params["keys"]) == 3
+    [measured] = ch.measured
+    assert measured["q"] == [0.1] * 4 and len(measured["keys"]) == 3
 
 
 async def test_a_hit_carries_its_row_its_distance_and_the_keys_it_holds() -> None:
@@ -185,53 +195,20 @@ async def test_a_group_past_the_window_is_ordered_by_one_group_statement() -> No
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
     _kind, sql, params = ch.calls[1]
     assert (params["matched_n"], params["places"]) == (1, 3)
+    # The group's copy rows are ranked, among the keys of the chunks the group selects.
     assert sql.startswith(
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
-        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunks WHERE"
+        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunk_ivf WHERE"
     )
     assert (
         "AND hasAny(keys, {query_keys:Array(String)}) "
-        "AND length(arrayIntersect(keys, {query_keys:Array(String)})) = {matched_n:UInt32} "
+        "AND length(arrayIntersect(keys, {query_keys:Array(String)})) = {matched_n:UInt32}) "
         # One ascending sort key that is the bare distance: the shape the compact-code
         # read serves. A second key would read every candidate's vector.
         "ORDER BY distance ASC LIMIT {places:UInt32}"
     ) in sql
     assert not re.search(r"\b(content|context)\b", sql)
     assert len(ch.calls[2][2]["keys"]) == 4
-    assert [h.source_uri for h in page.hits] == [_key(i)[1] for i in (0, 399, 398, 397)]
-
-
-@pytest.mark.parametrize("copies", [False, True])
-async def test_the_group_statement_ranks_the_copy_rows_exactly_when_the_scope_reads_them(
-    monkeypatch: pytest.MonkeyPatch, copies: bool
-) -> None:
-    """Fails when the group statement ranks the copy rows of a scope one of whose names
-    holds no complete copy, or the chunks' own vectors once every name holds one
-    (`vector_copy_fill.copies_serve`)."""
-    top = [(_key(0), ("orders", "events"), 0.9)]
-    tied = [(_key(i), ("orders",), 1.0 - i / 1000) for i in range(1, 400)]
-    ch = Chunks([*top, *tied])
-    asked: list[tuple[str, tuple[str, ...], str]] = []
-    grouped: list[bool] = []
-    unread = lexical.keys_tie_group
-
-    async def serve(org: str, namespaces: Any, *, model: str) -> bool:
-        asked.append((org, tuple(namespaces), model))
-        return copies
-
-    async def group(*args: Any, copy: bool, **kw: Any) -> list[dict[str, Any]]:
-        grouped.append(copy)
-        return await unread(*args, **kw)
-
-    async def distances(org: str, model: str, q: Any, keys: Any, *, ch: Any) -> dict[Any, float]:
-        held = {key: d for key, _held, d in [*top, *tied]}
-        return {key: held[key] for key in keys}
-
-    monkeypatch.setattr(lexical_leg.vector_copy_fill, "copies_serve", serve)
-    monkeypatch.setattr(lexical_leg.lexical, "keys_tie_group", group)
-    monkeypatch.setattr(lexical_leg.copy_repo, "distances", distances)
-    page = await lexical_leg.keys_page(_q(top_k=4), ch=ch)
-    assert grouped == [copies] and set(asked) == {("o", ("ns",), "m")}
     assert [h.source_uri for h in page.hits] == [_key(i)[1] for i in (0, 399, 398, 397)]
 
 
@@ -439,6 +416,7 @@ def chunks(tmp_path_factory: pytest.TempPathFactory) -> KeptCH:
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
         ddl("chunk_supersessions"),
+        ddl("chunk_ivf"),
     )
     asyncio.run(
         kept.execute(
@@ -453,6 +431,7 @@ def chunks(tmp_path_factory: pytest.TempPathFactory) -> KeptCH:
             {"model": MODEL, "asked": ASKED},
         )
     )
+    asyncio.run(kept.execute(COPIED_CHUNKS))
     return kept
 
 

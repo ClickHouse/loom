@@ -41,7 +41,7 @@ from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS
 from server.settings import settings
-from tests.integration import _in_process, _vector_index
+from tests.integration import _copy_vectors, _in_process, _vector_index
 from tests.integration._eventually import overrides_adopted
 from tests.integration._resources import past_rate_limit, unique_org
 
@@ -105,6 +105,8 @@ class _Namespace:
         assert width, "the index table declares no vector index"
         params = {"org": self.org, "ns": self.ns, "model": MODEL, "dim": width, "docs": docs}
         await get_client().execute(_INSERT_ONE_VECTOR if one_vector else _INSERT_CHUNKS, params)
+        # Their copy rows, which the index fill takes each vector from.
+        await _copy_vectors.copy_written(self.org, self.ns)
 
     async def set_hnsw(self) -> None:
         await _vector_index.set_method(self.org, self.ns, vi.HNSW)

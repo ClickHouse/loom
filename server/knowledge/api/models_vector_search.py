@@ -146,22 +146,24 @@ class VectorIvfStatus(BaseModel):
 
 
 class VectorCopyStatus(BaseModel):
-    """The namespace's coded copy of a class's vectors, which searches rescore from once
-    ready."""
+    """The namespace's coded copy of a class's vectors, which holds every vector its
+    searches read."""
 
-    # 'waiting' (the upgrade that writes copies is not on every replica yet), 'queued'
-    # (a build slot is to come), 'backfilling' or 'ready'.
+    # 'ready': every chunk write stores its vector in the copy first. 'waiting', 'queued'
+    # and 'backfilling' are the states of a copy still being filled, which only an older
+    # server answers during a rolling upgrade.
     state: CopyState
-    # Rows copied and rows to copy, of the serving model. `copied` is an upper bound (a
-    # batch counts every row of the addresses it walked), never shown past `total`.
+    # The namespace's live chunk rows of the serving model, each of which has its copy
+    # row: `copied` equals `total`.
     copied: int = 0
     total: int = 0
-    # Whole percent of copied over total, rounded down; 100 only once ready. The CLI and
-    # the dashboard print this figure.
+    # Whole percent of copied over total, rounded down: 100 once ready. The CLI and the
+    # dashboard print this figure.
     progress: int = Field(default=0, ge=0, le=100)
     started_at: datetime | None = None
     ready_at: datetime | None = None
-    # Why a copy that was ready is filled again: 'copy_rows_missing', or ''.
+    # Why a copy that was ready is filled again; '' from this server, which never fills
+    # a copy again.
     reason: str = ""
 
 
