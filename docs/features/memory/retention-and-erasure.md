@@ -1677,7 +1677,11 @@ answers, per namespace:
   name them, each with its basis and path, 500 of each kind listed. Those the erasure
   reaches that are past the list, in namespaces the caller does not administer or
   behind a label the caller cannot read are counted in `derived_more`, and those outside
-  its reach in `derived_outside_scope`;
+  its reach in `derived_outside_scope`. A row stored in a mirror, or whose label carries
+  per-item entries, is listed only when every item's permission list admits the caller;
+  otherwise it is in none of these figures and counts only on its mirror line's
+  `derived`, which a platform admin alone sees
+  ([per-item rows](../../architecture/speaker-erasure.md#per-item-rows));
 - the forms a text may name the person by: emails, ids, `@` handles and names, which the
   identifier search looks for elsewhere
   ([rows found by the identifier search](#rows-found-by-the-identifier-search)).
@@ -1796,10 +1800,13 @@ turns removed, titles rewritten and kept, decisions deleted, documents found aft
 preview, name-only documents not erased and deleted documents purged, and, once the
 erasure has judged its derived rows, those erased and scrubbed by kind (`derived_erased`,
 `derived_scrubbed`) and those left outside its reach (`derived_outside_scope`);
-`erasure.list` answers the same three counts. A held derived document is erased at its
-hold's release and counted then, in namespaces you administer, where `held_derived` lists
-those still waiting; one its writer revised during the hold loses only the revisions up
-to the one judged, and is not counted. Its receipt adds the
+`erasure.list` answers the same three counts. A row stored in a mirror or whose label
+carries per-item entries is erased the same way but counted only on its mirror line,
+whose `derived` figure a platform admin alone reads in `mirror_lines`. A held derived
+document is erased at its hold's release and counted then, in namespaces you
+administer, where `held_derived` lists those still waiting; one its writer revised
+during the hold loses only the revisions up to the one judged, and is not counted. Its
+receipt adds the
 documents whose current text no longer held the person while an older version did
 (`copies_purged`, every version purged), listed or found by an older version, the listed
 ones no stored version held any more (`already_removed`) and those the

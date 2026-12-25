@@ -104,6 +104,8 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         ]
     },
     "knowledge.source.worker_assign": {"selection": "listed", "items": [{"id": "canary"}]},
+    # The synthesised operation is an op name, which no catalogue operation's pattern takes.
+    "live.catalogue.confirm": {"source_name": "canary", "operation": "accounts"},
     "live.source.approve": {"digest": "a" * 64},
     "memory_schema.register": {"fields": [{"name": "canary"}]},
     "tracker.source.add": {"namespaces": [{"namespace": "qa-canary"}]},

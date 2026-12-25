@@ -162,6 +162,9 @@ _CALLERS = {
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
+    "server/memory/app/proposals_ops.py": "the barrier only holds memory.proposals until "
+    "ClickHouse has the queue's rows and refuses it while a delivery is parked; a list to "
+    "the caller, sends nothing",
     "server/memory/app/records.py": "the heads `memory.record.query` serves (sends nothing); "
     "a record rewrite's Postgres step only leaves records out of its ClickHouse insert, whose "
     "rows were read from ClickHouse, and commits the head it rewrites first",
@@ -199,6 +202,8 @@ _CALLERS = {
     "copy's head check reads durably before it tombstones the copy",
     "server/memory/store/history.py": "history to the caller; sends nothing",
     "server/memory/store/lifecycle.py": "decides a delete, which commits",
+    "server/memory/store/lookups.py": "the classes of a chunk's parent rows: the class a "
+    "served chunk names, and whether memory.ask holds it out of its answer; sends nothing",
     "server/memory/store/past_time.py": "the heads decide whether a read at another time "
     "serves a key's history; sends nothing",
     "server/memory/store/pg_publish.py": "the policy generations a commit holds, which it "

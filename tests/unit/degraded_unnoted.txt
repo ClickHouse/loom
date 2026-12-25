@@ -211,6 +211,9 @@ server/knowledge/app/document_removals.py::_after_removals::1                   
 server/knowledge/app/document_removals.py::record_org::1                               logged_only_nonanswer  # one purged batch's record write: its records stay removed for the next pass
 server/knowledge/app/drafts.py::_dry_run::1                                            write  # the draft is stored without its publish dry run; its publish closes no part and anchors at the tip
 server/knowledge/app/drafts.py::_token_creator::1                                      telemetry  # the decision's audit row names no token creator when the service-account registry is unread
+server/knowledge/app/entity_catalog.py::expire::1                                      logged_only_nonanswer  # the entity catalogue worker's removal past the history window after a run is recorded: the next run removes the rest
+server/knowledge/app/entity_catalog.py::mark_removed::1                                logged_only_nonanswer  # the entity catalogue worker's removal pass: a catalogue whose retirement failed is retried by the next pass
+server/knowledge/app/entity_catalog.py::purge_removed::1                               logged_only_nonanswer  # the entity catalogue worker's purge pass: a removed catalogue whose records failed to go is resumed by the next pass
 server/knowledge/app/extractors.py::answers.answered::timeout::1                       answer  # a service that does not answer its capabilities within timeout_s is down: False is what the outage check asks
 server/knowledge/app/extractors.py::capabilities_refresh_loop::1                       logged_only_nonanswer  # the hidden-text snapshot's refresh loop: a failed refresh is logged, and health and ops.capabilities keep the last snapshot
 server/knowledge/app/extractors.py::refresh_hidden_text_routes.read::timeout::1        answer  # a service not read in time is kept with hidden_text None, the value ops.capabilities answers for a route whose capabilities were not read
@@ -337,7 +340,7 @@ server/knowledge/app/source_notices.py::namespace_title::1                      
 server/knowledge/app/source_passages.py::CheckedPassages._fallback::1                  noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
 server/knowledge/app/source_passages.py::CheckedPassages.current::1                    fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_passages.py::collect::1                                    noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
-server/knowledge/app/source_passes.py::record::1                                       write  # a turn's pass records, after its state write: a failed insert is counted and logged, and the sync turn or the worker's commit answers as it would
+server/knowledge/app/source_passes.py::record::1                                       write  # a turn's pass records, after its state write: a failed insert is counted and logged, and the sync turn, the worker's commit or the worker's claim folding a lapsed turn answers as it would
 server/knowledge/app/source_profile.py::known_numbers::1                               write  # a link derive's or a write's key outputs' read of the highest number stored under a container prefix: unread, the range check of its items abstains (range_unchecked), the links or chunks are stored, and the failure is logged once a call
 server/knowledge/app/source_push.py::_stop_channels::1                                 write  # provider channel cleanup on renewal; expiry and polling recover a failed stop
 server/knowledge/app/source_retirements.py::_expire_unverified::1                      logged_only_nonanswer  # the source-retirement worker's copy age scan; a failed read is counted and expires nothing
@@ -802,7 +805,7 @@ server/memory/app/sensitivity_sweep.py::_close_mined_facts::1                   
 server/memory/app/sensitivity_sweep.py::_close_owed_now::1                             logged_only_nonanswer
 server/memory/app/sensitivity_sweep.py::apply::1                                       logged_only_nonanswer
 server/memory/app/served_duplicates.py::_substitute::1                                 full_answer_fallback
-server/memory/app/served_reads.py::records_served.wrap.handle::1                       telemetry
+server/memory/app/served_reads.py::records_served.wrap.handle.record::1                telemetry  # the served-day row of an answer already built; the read returns it whole
 server/memory/app/served_reads.py::schedule_served._write::1                           telemetry
 server/memory/app/session_outcomes.py::distil_contrasts::1                             logged_only_nonanswer
 server/memory/app/session_outcomes.py::label_sessions::1                               logged_only_nonanswer

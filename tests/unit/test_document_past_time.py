@@ -194,6 +194,20 @@ async def test_an_earlier_revision_names_the_class_its_passages_were_written_wit
     assert passages.model_dump()["_meta"]["ifc"]["source_class"] == "derived"
 
 
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_an_earlier_revision_whose_passages_name_no_class_is_read_as_copied(
+    now: datetime, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when an earlier revision whose passages store no class, or one Loom does not
+    know, names the stored class as it is, so the MCP fence does not reach its passages."""
+    _revisions(now, monkeypatch, 60.0, source_class="asserted")
+    written = AsyncMock(return_value=[_passage(now, _stamp(now, 60.0), 1, source_class=stored)])
+    monkeypatch.setattr(past_store, "passages_of_revision", written)
+    passages = await _by_revision(1)
+    assert (passages.as_recorded, passages.source_class) == ("identified", "imported")
+    assert passages.model_dump()["_meta"]["ifc"]["source_class"] == "imported"
+
+
 async def test_a_read_that_finds_no_passages_names_only_access_as_todays(
     now: datetime, monkeypatch: pytest.MonkeyPatch
 ) -> None:

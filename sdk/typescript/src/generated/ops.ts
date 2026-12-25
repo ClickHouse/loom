@@ -3402,6 +3402,7 @@ export interface WithheldTarget {
   namespace: string;
   rows: number;
   counted?: boolean;
+  by_rule?: Record<string, number>;
 }
 
 export interface RepoAudienceCounts {
@@ -7285,6 +7286,7 @@ export interface ErasureListRow {
   derived_erased?: Record<string, number> | null;
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
+  mirror_lines?: SpeakerReceiptMirror[] | null;
 }
 
 export interface WaitingOnHold {
@@ -7292,6 +7294,13 @@ export interface WaitingOnHold {
   namespace: string;
   documents: number;
   turns?: number;
+}
+
+export interface SpeakerReceiptMirror {
+  code: string;
+  choice: "include" | "leave";
+  count?: number | null;
+  derived?: number | null;
 }
 
 export interface ErasureListOutput {
@@ -7531,6 +7540,7 @@ export interface SpeakerMirrorLine {
   sources: string[];
   retiring?: string[];
   count?: number | null;
+  derived?: number | null;
 }
 
 export interface SpeakerDerivedRow {
@@ -7627,12 +7637,6 @@ export interface SpeakerReceiptId {
   kind: string;
   id_sha256: string;
   step: string;
-}
-
-export interface SpeakerReceiptMirror {
-  code: string;
-  choice: "include" | "leave";
-  count?: number | null;
 }
 
 export interface HeldDerived {
@@ -8149,6 +8153,44 @@ export interface GrantsCreateInput {
   field_classes?: string[] | null;
   expires_at?: string | null;
   reason?: string;
+  dry_run?: boolean;
+  preview_sha256?: string;
+}
+
+export interface PublicGrantPreview {
+  items_without_removals: number;
+  feeding_sources?: FeedingSource[];
+  feeding_sources_truncated?: boolean;
+  items_readable: number;
+  rows_readable: number;
+  lapsed_withheld?: WithheldTarget[];
+  lapsed_withheld_truncated?: boolean;
+  shadow_rows_withheld: number;
+  preview_sha256: string;
+}
+
+export interface FeedingSource {
+  name: string;
+  kind: string;
+  sync_status: string;
+  last_synced_at?: string | null;
+}
+
+export interface PublicGrantOpened {
+  items_without_removals: number;
+  feeding_sources?: FeedingSource[];
+  feeding_sources_truncated?: boolean;
+}
+
+export interface PublicGrantCounts {
+  items_without_removals: number;
+  feeding_sources?: FeedingSource[];
+  feeding_sources_truncated?: boolean;
+  items_readable: number;
+  rows_readable: number;
+  lapsed_withheld?: WithheldTarget[];
+  lapsed_withheld_truncated?: boolean;
+  shadow_rows_withheld: number;
 }
 
 export interface GrantsCreateOutput {
@@ -8156,9 +8198,13 @@ export interface GrantsCreateOutput {
   namespace: string;
   subject: string;
   role: "viewer" | "writer" | "admin";
-  granted_at: string; // date-time
+  granted?: boolean;
+  granted_at?: string | null;
   field_classes?: string[];
   expires_at?: string | null;
+  preview?: PublicGrantPreview | null;
+  previewed?: PublicGrantOpened | null;
+  applied?: PublicGrantCounts | null;
 }
 
 export interface GrantsInviteInput {
@@ -17305,6 +17351,31 @@ export interface LearningsReviewOutput {
   report_id?: string;
 }
 
+export interface LiveCatalogueConfirmInput {
+  org: string;
+  namespace: string;
+  /** The live source whose spec declares the catalogue. */
+  source_name: string;
+  /** The catalogue's operation in that spec. */
+  operation: string;
+  /** The held partition; '' for a catalogue that declares no partition column. */
+  partition?: string;
+  /** The preview_sha256 a dry run of this confirmation answered; without it the call is that dry run and confirms nothing. */
+  preview_sha256?: string;
+}
+
+export interface LiveCatalogueConfirmOutput {
+  source_name: string;
+  operation: string;
+  partition: string;
+  accepted_rows: number;
+  proposed_rows: number;
+  would_retire: number;
+  preview_sha256: string;
+  confirmed: boolean;
+  refresh_requested: boolean;
+}
+
 export interface LiveCallIn {
   id?: string | null;
   op?: string | null;
@@ -17638,6 +17709,14 @@ export interface LiveCataloguePartition {
   name: string;
   rows: number;
   accepted_at: string;
+  held?: HeldView | null;
+}
+
+export interface HeldView {
+  accepted: number;
+  proposed: number;
+  first_held_at: string;
+  agreeing_runs: number;
 }
 
 export interface CatalogueColumns {
@@ -24840,6 +24919,8 @@ export interface OpsIncidentSources {
   sample?: OpsFailingSource[];
   notice_waiting?: number;
   notice_waiting_sample?: OpsNoticeWaiting[];
+  catalogues_held?: number;
+  catalogues_held_sample?: OpsHeldCatalogue[];
   read?: "read" | "not_permitted" | "unread";
 }
 
@@ -24857,6 +24938,16 @@ export interface OpsNoticeWaiting {
   channel_name: string;
   waiting_since: string;
   status?: "source_notice_waiting";
+}
+
+export interface OpsHeldCatalogue {
+  namespace: string;
+  source_name: string;
+  operation: string;
+  accepted_rows: number;
+  proposed_rows: number;
+  held_since: string;
+  status?: "catalogue_held";
 }
 
 export interface OpsObjective {
@@ -29838,6 +29929,7 @@ export type OpName =
   | "learnings.list"
   | "learnings.quality"
   | "learnings.review"
+  | "live.catalogue.confirm"
   | "live.query"
   | "live.source.add"
   | "live.source.approve"
@@ -30451,6 +30543,7 @@ export interface OpMap {
   "learnings.list": { input: LearningsListInput; output: LearningsListOutput };
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
+  "live.catalogue.confirm": { input: LiveCatalogueConfirmInput; output: LiveCatalogueConfirmOutput };
   "live.query": { input: LiveQueryInput; output: LiveQueryOutput };
   "live.source.add": { input: LiveSourceAddInput; output: LiveSourceRow };
   "live.source.approve": { input: LiveSourceApproveInput; output: LiveSourceRow };
@@ -31064,6 +31157,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
+  { name: "live.catalogue.confirm", group: "live", method: "catalogueConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "live.query", group: "live", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, clientTimeoutMs: 130000, appliedFields: {"audience": "audience"} },
   { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "live.source.approve", group: "live", method: "sourceApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 65000, audit: true, readOnly: false, clientTimeoutMs: 90000, appliedFields: {"audience": "audience"} },

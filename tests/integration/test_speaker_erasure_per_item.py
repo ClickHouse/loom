@@ -1,0 +1,191 @@
+"""A person erasure's per-item row end to end, in this process over HTTP on a server that
+requires a token (`per_item_world`).
+
+The shadow row `roadmap` of `eng~derived` carries the copy `P`, whose list names x and l,
+and quotes Ana's words in a planning call of `eng` that a `derived_from` edge names as its
+source. x and r administer `eng` and `r1`, the label's namespace; `P`'s list leaves r out.
+Previewing Ana, x sees the row listed with its basis and path. r, an org admin and a
+platform admin see it in no field of a block, and r's block reads the same as before the
+edge existed; the platform admin alone reads it on `P`'s mirror line, and a viewer gets no
+preview. r's person export serves the same derived sections with and without the row,
+x's serves it once. r's confirmation erases it and its census finds nothing left: the
+receipt counts it in no derived figure for r, the org admin or the viewer, and on `P`'s
+mirror line for the platform admin, in `erasure.status` and `erasure.list` alike.
+
+A defect these fail on: a per-item row the requester's lists do not admit listed or
+counted in a preview block, an export or a receipt figure, a mirror line's figure
+answered to anyone but a platform admin, or a hidden row the confirmation leaves.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from loom.erasure import speaker_request_from_preview
+
+from server.knowledge.domain.discussion import Participant
+from server.knowledge.store import sources as sources_store
+from tests.integration import _speakers
+from tests.integration._eventually import eventually
+from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
+    AGENT,
+    ENG,
+    R1,
+    ROWS,
+    PerItemWorld,
+    per_item,
+    served,
+)
+
+pytestmark = pytest.mark.asyncio
+
+ANA = Participant("Ana Ruiz", "ana.ruiz@example.com", "zoom-ana")
+BEN = Participant("Ben Ortiz", "ben.ortiz@example.com", "zoom-ben")
+KEY = "roadmap"  # the shadow row the planning call's words reach
+PREVIEW = {"namespaces": [ENG], "identifiers": {"emails": [ANA.email]}}
+REQUESTER = "ops@example.com"
+DERIVED_SECTIONS = ("derived_rows", "decisions", "added_rows")
+NO_ROWS = {"document": 0, "memory": 0, "shadow": 0}
+# Who probes each surface, beside x, who administers `eng` and is on `P`'s list.
+HIDDEN_FROM = ("r-admin", "org-admin", "platform")
+
+
+def _tokens(w: PerItemWorld, mint: Callable[..., str]) -> None:
+    """x and r as admins of `eng` and `r1`, an org admin and a platform admin."""
+    person = {"roles": ["admin"], "is_service_account": False, "first_party": True}
+    for who in ("x", "r"):
+        w.tokens[f"{who}-admin"] = mint(
+            org=w.org,
+            namespaces=[ENG, R1],
+            subject=who,
+            session_id=f"s-{uuid.uuid4().hex[:8]}",
+            **person,
+        )
+    w.tokens["org-admin"] = mint(org=w.org, namespaces=["*"], roles=["org_admin"], subject="sa:org")
+    w.tokens["platform"] = mint(
+        org=w.org, namespaces=["*"], roles=["platform_admin"], subject="sa:platform"
+    )
+
+
+async def _planning(w: PerItemWorld) -> str:
+    """A planning call of `eng` in which Ana says the row's words; its address."""
+    weekly = _speakers.source(w.org, ENG, "Weekly planning", "recording")
+    await sources_store.insert_source(weekly)
+    lines = [("Ana Ruiz", ROWS[KEY]), ("Ben Ortiz", "Then the demo moves to Monday morning.")]
+    return await _speakers.meeting(weekly, "Planning 2026-11-03", lines, [ANA, BEN])
+
+
+async def _preview(w: PerItemWorld, who: str) -> dict[str, Any]:
+    return await w.ok(who, "erasure.speaker_preview", PREVIEW)
+
+
+def _block(answer: dict[str, Any]) -> dict[str, Any]:
+    [block] = answer["namespaces"]
+    return block
+
+
+def _shown(answer: dict[str, Any]) -> tuple[Any, ...]:
+    """What a block answers of its derived rows and its mirror lines."""
+    b = _block(answer)
+    return (b["derived_rows"], b["derived_more"], b["derived_outside_scope"], b["mirrors"])
+
+
+def _request(answer: dict[str, Any]) -> dict[str, Any]:
+    return speaker_request_from_preview({"request": PREVIEW, "answer": answer}, requester=REQUESTER)
+
+
+async def _derived_sections(w: PerItemWorld, who: str, answer: dict[str, Any]) -> Any:
+    """`who`'s person export of the preview `answer`: its derived sections and their
+    counts."""
+    body = _request(answer)
+    sent = {k: body[k] for k in ("scope_type", "scope_value", "requester")}
+    exported = await w.ok(who, "erasure.export", sent)
+    counts = {s: exported["counts"].get(s) for s in DERIVED_SECTIONS}
+    return {s: exported[s] for s in DERIVED_SECTIONS}, counts
+
+
+async def _receipts(w: PerItemWorld, who: str, erasure_id: str) -> tuple[Any, Any]:
+    """The erasure's status and list row as `who` reads them (None for one not
+    answered)."""
+    headers = {"Authorization": f"Bearer {w.tokens[who]}"}
+    got = await w.http.post(
+        "/v1/erasure.status", json={"org": w.org, "erasure_id": erasure_id}, headers=headers
+    )
+    listed = await w.http.post("/v1/erasure.list", json={"org": w.org}, headers=headers)
+    assert got.status_code == 200 and listed.status_code == 200, (who, got.text, listed.text)
+    status = got.json() if got.json().get("found") else None
+    rows = [r for r in listed.json()["rows"] if r["erasure_id"] == erasure_id]
+    return status, rows[0] if rows else None
+
+
+async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
+    per_item: PerItemWorld,  # noqa: F811
+    mint_test_token: Callable[..., str],
+) -> None:
+    w = per_item
+    _tokens(w, mint_test_token)
+    planning = await _planning(w)
+    before = await _preview(w, "r-admin")
+    exported_before = await _derived_sections(w, "r-admin", before)
+
+    link = {"namespace": ENG, "from_key": KEY, "to_key": planning, "relation": "derived_from"}
+    await w.ok("w", "memory.link", link)
+
+    # The preview: listed for x alone, the line's figure for the platform admin alone.
+    answers = {who: await _preview(w, who) for who in ("x-admin", *HIDDEN_FROM)}
+    listed = _block(answers["x-admin"])["derived_rows"]
+    assert [(r["kind"], r["namespace"], r["key"], r["basis"], r["path"]) for r in listed] == [
+        ("shadow", ENG, KEY, "quotes", f"derived_from {planning}")
+    ]
+    assert _shown(answers["r-admin"]) == _shown(before)
+    for who in HIDDEN_FROM:
+        derived_rows, more, outside, mirrors = _shown(answers[who])
+        assert (derived_rows, more, outside) == ([], 0, 0), who
+        figure = 1 if who == "platform" else None
+        assert [(m["code"], m["derived"]) for m in mirrors] == [(w.p.mirror, figure)], who
+    viewer = await w.http.post(
+        "/v1/erasure.speaker_preview",
+        json={"org": w.org, **PREVIEW},
+        headers={"Authorization": f"Bearer {w.tokens['r']}"},
+    )
+    assert viewer.status_code == 403 and KEY not in viewer.text, viewer.text[:500]
+
+    # The export: the same derived sections for r with and without the row, the row once
+    # for x.
+    assert await _derived_sections(w, "r-admin", answers["r-admin"]) == exported_before
+    sections, counts = await _derived_sections(w, "x-admin", answers["x-admin"])
+    assert [(r["namespace"], r["key"]) for r in sections["derived_rows"]["rows"]] == [(ENG, KEY)]
+    assert counts["derived_rows"] == 1
+
+    # r's confirmation erases the row x could read, and its census finds nothing left.
+    body = {"agent": AGENT, "namespace": ENG, "memory_key": KEY}
+    assert (await w.ok("x", "memory.get", body))["found"]
+    started = await w.ok("r-admin", "erasure.request", _request(answers["r-admin"]))
+    erasure_id = started["erasure_id"]
+
+    async def ended() -> dict[str, Any]:
+        status = await w.ok("r-admin", "erasure.status", {"erasure_id": erasure_id})
+        return status if status.get("status") in ("completed", "failed", "abandoned") else {}
+
+    status = await eventually(ended, max_wait=420, interval=1, description="the erasure's end")
+    assert status["status"] == "completed" and status["residue_count"] == 0, status
+    assert not (await w.ok("x", "memory.get", body))["found"]
+
+    # The receipt: the line the request included, its figure for the platform admin
+    # alone, and no derived figure. A list row answers the line to the platform admin only.
+    for who in ("r-admin", "org-admin", "r", "platform"):
+        status, row = await _receipts(w, who, erasure_id)
+        platform = who == "platform"
+        line = (w.p.mirror, "include", 1 if platform else None)
+        for answered, lines in ((status, [line]), (row, [line] if platform else None)):
+            if answered is None:
+                assert who == "r", (who, "an admin reads the receipt")
+                continue
+            got = answered.get("mirror_lines")
+            shown = got and [(m["code"], m["choice"], m.get("derived")) for m in got]
+            assert shown == lines, (who, answered)
+            assert answered["derived_erased"] == NO_ROWS, (who, answered)
+            assert answered["derived_outside_scope"] == 0, (who, answered)

@@ -1464,10 +1464,12 @@ async def _check_catalogues(
 ) -> None:
     """Refuse a spec's entity catalogues until every live replica reads them (503
     `rollout_incomplete`: an older build would approve or rewrite the spec without them),
-    and any catalogue a check against the namespace's entity kinds `kinds` refuses (422,
-    `reason` the first problem's code), before anything is stored."""
+    and any catalogue a check against the namespace's entity kinds `kinds` and its
+    catalogues' states refuses (422, `reason` the first problem's code), before anything is
+    stored."""
     await machines.require_fleet(get_client(), ENTITY_CATALOG_MIGRATION)
-    found = catalogues.problems(kinds, ns, head, parsed)
+    states = await catalogues.namespace_states(head.org, ns)
+    found = catalogues.problems(kinds, states, ns, head, parsed)
     if found:
         raise ValidationError(
             "; ".join(p.text for p in found),

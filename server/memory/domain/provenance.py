@@ -70,7 +70,8 @@ def copied_of(*stored: str) -> str:
 # digest, an entity summary and a current-state observation (`chunk_class`,
 # `summary_sources._classed`), and a governed definition (`definitions._name_class`),
 # which no `source` marks. Any other hit's '' names no class (a row that stores none, a
-# record, a computed date interval) and is read as copied text.
+# computed date interval) and is read as copied text; a record hit names the class its
+# typed record is read by (`fenced_class`).
 COPIED_FORM_SOURCES: Final[frozenset[str]] = frozenset(
     {"chunk", "summary", "entity_summary", "observation"}
 )

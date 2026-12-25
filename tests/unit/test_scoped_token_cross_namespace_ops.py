@@ -43,7 +43,7 @@ from server.memory import store as memory_repo
 from server.memory.store import MemoryRow
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit import test_copy_embeds_in_the_call
+from tests.unit.copy_fakes import unlabelled_copies
 from tests.unit.join_fake import JoinCH, directory_row, wire_join
 
 ORG = "o"
@@ -149,7 +149,7 @@ def copies(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(memory_repo, "insert_documented_versions", _insert)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", _none)
     monkeypatch.setattr("server.observability.audit.emit", _none)
-    test_copy_embeds_in_the_call.unlabelled_copies(monkeypatch)
+    unlabelled_copies(monkeypatch)
     return written
 
 
