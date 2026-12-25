@@ -15,6 +15,7 @@ import pytest
 from server.core.errors import ValidationError
 from server.erasure.app import speaker_preview as sp
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.person_hash import person_hash
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import Participant
@@ -27,6 +28,7 @@ from tests.unit.test_speaker_preview import (
     World,
     _ids,
     _preview,
+    built_uid_hashes,
     install_world,
 )
 
@@ -362,6 +364,24 @@ async def test_rows_read_from_another_repository_are_listed_under_it(world: Worl
         world, namespaces=["code-app"], identifiers=_ids(upstream_ids=["github:octo-ana"])
     )
     assert [(r.repository, r.number) for r in out.namespaces[0].code_rows] == [("org/app", 1)]
+
+
+async def test_the_copies_earlier_erasures_left_are_looked_up_by_the_login_a_request_names(
+    world: World,
+) -> None:
+    """Fails when the preview looks up the copies earlier erasures left outside their
+    reach by other upstream ids than a request built from its answer names, which its
+    confirmation judges them by: by none, so a preview by a login alone lists no copy an
+    erasure of that login recorded, or by the login as given where the history writes it
+    otherwise, so it lists a copy its confirmation never judges."""
+    world.admin_of = {"code-app"}
+    world.repositories = {"code-app": "acme/app"}
+    _rows(world, "code-app", "Octo-Ana", 1)
+    given = _ids(upstream_ids=["github:octo-ana"])
+    out = await _preview(world, namespaces=["code-app"], identifiers=given)
+    written = person_hash(ORG, "uid", "github:Octo-Ana")
+    assert built_uid_hashes(given, out) == [written]
+    assert world.outside_asked == [(["code-app"], [written])]
 
 
 async def test_rows_past_the_bound_are_counted(world: World) -> None:

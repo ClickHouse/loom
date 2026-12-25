@@ -132,6 +132,37 @@ def test_chase_respects_the_hop_and_row_caps(monkeypatch: Any) -> None:
     assert hops == 1 and len(added) == 1
 
 
+def test_the_chase_counts_as_injected_only_the_rows_its_caps_keep(monkeypatch: Any) -> None:
+    """A hop that reads more fact and chunk rows than the caps hold adds, and counts in the
+    injected-row counters, only the rows the caps keep. Fails when the rows the caps cut
+    are counted too."""
+    from server.core import request_work as rw
+    from server.settings import settings
+
+    async def fake_inject(search_input: Any, idents: list[str], ranked: list[Any]) -> list[Any]:
+        facts = [_hit(f"fact_{n}", "no identifier") for n in range(5)]
+        return [*facts, *(_hit(f"chunk:{n}", "no identifier") for n in range(3))]
+
+    monkeypatch.setattr(identifiers, "_inject_identifier_memories", fake_inject)
+    monkeypatch.setattr(settings, "memory_ask_identifier_chase_chunk_cap", 1)
+    bag = rw.RequestWork()
+    frontier = [_hit("kv_0", f"Key: {K0}, Value: {K1}")]
+    with rw.bind(bag):
+        added, hops = asyncio.run(
+            identifiers._chase_identifiers(
+                SimpleNamespace(query=K0),
+                seen=[K0],
+                frontier=frontier,
+                ranked=frontier,
+                hops=1,
+                cap=2,
+                keep=list,
+            )
+        )
+    assert [h.memory_key for h in added] == ["fact_0", "fact_1", "chunk:0"] and hops == 1
+    assert (bag.injected_facts, bag.injected_chunks) == (2, 1)
+
+
 def test_chase_fails_open_on_a_read_error(monkeypatch: Any) -> None:
     async def boom(*a: Any, **k: Any) -> list[Any]:
         raise RuntimeError("ch down")
