@@ -38,6 +38,7 @@ from server.code.app.grep_source import (
     CompleteContexts,
     ContextSource,
     collect_contexts,
+    marked_fragment,
     match_revisions,
     match_window_source,
     page_contexts,
@@ -1749,7 +1750,7 @@ async def _unit_spans(
 
     A chunk normally IS the unit, so its own span answers. Oversized units
     are indexed as several windows, each carrying only its own span: those
-    are detected (continuation prefix, or two windows of one scope in the
+    are detected (a continuation marker or two windows of one scope in the
     result) and resolved to the symbol row's full span in one batched
     lookup — only then, so the common grep pays no extra query. Should the
     symbol lookup miss, the union of the fetched windows stands in."""
@@ -1768,7 +1769,7 @@ async def _unit_spans(
         else:
             spans[key] = (min(prev[0], start) if start else prev[0], max(prev[1], end))
             windowed.add(key)
-        if str(c.get("content") or "").startswith(continuation_prefixes()):
+        if marked_fragment(c) or str(c.get("content") or "").startswith(continuation_prefixes()):
             windowed.add(key)
         sym_ids.setdefault(key, []).extend(str(s) for s in (c.get("symbol_ids") or []) if s)
     ids = list(dict.fromkeys(s for key in windowed for s in sym_ids.get(key, [])))

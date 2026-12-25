@@ -525,12 +525,12 @@ async def _read_verified(
         span_attrs(span, results=recovered, truncated=recovered + eof < len(missing))
 
 
-def _marked_fragment(row: dict[str, Any]) -> bool:
+def marked_fragment(row: dict[str, Any]) -> bool:
     """The chunker can split one long line or end a window with a continuation note."""
     if row.get("kind") == "class_skeleton" or row.get("source_from_git"):
         return False
-    text = str(row["content"])
-    if row["start_line"] == row["end_line"] and text.endswith(
+    text = str(row.get("content") or "")
+    if row.get("start_line") == row.get("end_line") and text.endswith(
         (CONTINUED_LINE_SUFFIX, CONTINUED_LINE_SUFFIX + "\n")
     ):
         return True
@@ -557,7 +557,7 @@ async def recover_split_lines(
         commit = str(row.get("indexed_commit") or "")
         if revisions.setdefault(path, commit) != commit:
             revisions[path] = ""
-        if commit and _marked_fragment(row):
+        if commit and marked_fragment(row):
             start, end = int(row["start_line"]), int(row["end_line"])
             missing[path, start, end] = CodeReadRange(
                 path=path, start_line=start, end_line=end, status="not_indexed"

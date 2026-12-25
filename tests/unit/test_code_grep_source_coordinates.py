@@ -355,6 +355,59 @@ async def test_grep_confirms_a_split_line_before_reporting_it(
         assert grep._line_coverage_fields(pool, None)["partial"]
 
 
+@pytest.mark.parametrize("language", ["python", "sql"])
+async def test_one_matching_first_fragment_keeps_its_enclosing_span(
+    monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    from server.code.app import grep, grep_source
+    from server.code.domain.extract.chunker import _split_oversized
+    from server.code.domain.extract.lang_sql import _split_lines
+
+    if language == "python":
+        source = "def flags(value='" + "a" * 190 + "needle" + "b" * 7200 + "'):\n    return value\n"
+        pieces = _split_oversized(source, source.splitlines()[0], 1, 6000, leader="#")
+    else:
+        source = "INSERT INTO flags VALUES ('needle" + "a" * 3800 + "'),\n('" + "b" * 3700 + "');\n"
+        pieces = _split_lines(source, 1, 6000)
+    [(text, start, end)] = [piece for piece in pieces if "needle" in piece[0]]
+    assert start == end == 1
+    path = "flags.py" if language == "python" else "flags.sql"
+    chunk = {
+        "path": path,
+        "start_line": start,
+        "end_line": end,
+        "content": text,
+        "scope": "flags",
+        "symbol_ids": ["id"],
+        "indexed_commit": "a" * 40,
+        "kind": "function" if language == "python" else "other",
+    }
+
+    async def spans(org, ns, ids):
+        assert ids == ["id"]
+        return [{"path": path, "symbol_id": "id", "start_line": 1, "end_line": 2}]
+
+    async def fill(repo, org, ns, ranges, **kwargs):
+        from server.code.app.read import _fill_ranges
+
+        _fill_ranges(source.encode(), ranges, len(source))
+
+    monkeypatch.setattr(grep_source, "fill_verified_ranges", fill)
+    _, hits, _, _ = await grep._read_line_matches(
+        cast(CodeRepo, SimpleNamespace(symbol_spans_by_ids=spans)),
+        "org",
+        "ns",
+        [chunk],
+        CodeGrepInput(pattern="needle"),
+        None,
+        10,
+        None,
+    )
+    assert [(hit["line"], hit["scope_start_line"], hit["scope_end_line"]) for hit in hits] == [
+        (1, 1, 2)
+    ]
+
+
 async def test_cursor_does_not_recover_across_mixed_source_revisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
