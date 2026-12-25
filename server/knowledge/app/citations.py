@@ -131,7 +131,7 @@ def _found_documents(
                 answer._doc_namespace,
                 citation.ref.key,
                 citation.ref.version or answer._doc_revision,
-                answer._doc_version,
+                doc_version=answer._doc_version,
             )
 
 

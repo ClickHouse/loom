@@ -26,7 +26,7 @@ from server.assistant.domain.feedback import AnswerRecord, CitedItem
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed
 from server.auth import context as auth_context
-from server.core import instances, label_scope, naming, request_work
+from server.core import instances, label_scope, naming, pg, request_work
 from server.core.diagnostics import private_work
 from server.core.logging_config import request_id_var
 from server.identity.app import request_scope as scope_mod
@@ -41,6 +41,7 @@ from server.knowledge.app import citation_credits, citations, discussion_hits
 from server.knowledge.domain.citation_credits import BASIS_OPERATION, CreditItem, distinct
 from server.knowledge.store import citation_credits as store
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.store import pg_documents
 from server.memory.app import handlers
 from server.memory.app import read_receipts as receipts_app
 from server.memory.store import read_receipts as receipts_store
@@ -767,3 +768,60 @@ async def test_a_document_is_live_for_a_label_only_where_its_label_scope_admits_
         "kb://acme/a.md"
     }
     assert await documents_repo.admitted_sources(ORG, HOME, [], ch=ch) == set()  # type: ignore[arg-type]
+
+
+async def test_a_document_is_live_for_a_label_as_the_postgres_head_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the newer of a source's head and its ClickHouse row
+    answers, as the citation check reads it: a commit ClickHouse does not hold yet is
+    live, a deleted head hides ClickHouse's older live row, a head carrying a removed
+    entry the labeler does not hold is not admitted, and a source with no head is read
+    from ClickHouse."""
+
+    def row(
+        key: str, version: int, *, gone: bool = False, removed: tuple[str, ...] = ()
+    ) -> dict[str, Any]:
+        return {
+            "source_uri": f"kb://acme/{key}.md",
+            "version": version,
+            "superseded_at": datetime(2026, 1, 5) if gone else None,
+            "label_set_id": 0,
+            "reach_removed": list(removed),
+        }
+
+    heads = {
+        "kb://acme/new.md": row("new", 1),
+        "kb://acme/deleted.md": row("deleted", 3, gone=True),
+        "kb://acme/held.md": row("held", 2, removed=("user:bo@example.com",)),
+    }
+
+    async def read_heads(
+        org: str, ns: str, uris: list[str], *, columns: tuple[str, ...] = ()
+    ) -> dict[str, pg_documents.Head]:
+        # the head's state and label alone, never its text
+        assert (org, ns) == (ORG, HOME)
+        assert columns == (
+            "source_uri",
+            "version",
+            "superseded_at",
+            "label_set_id",
+            "reach_removed",
+        )
+        # each delivery still owed: ClickHouse is behind, not erased
+        return {u: pg_documents.Head(heads[u], owed=True) for u in uris if u in heads}
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=(HOME,), unheld={HOME: ("user:bo@example.com",)})
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "heads", read_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    ch = RecordingCH().on(
+        "FROM loom.documents FINAL", [row("deleted", 2), row("held", 1), row("settled", 4)]
+    )
+    uris = [f"kb://acme/{key}.md" for key in ("new", "deleted", "held", "settled")]
+    assert await documents_repo.admitted_sources(ORG, HOME, uris, ch=ch) == {  # type: ignore[arg-type]
+        "kb://acme/new.md",
+        "kb://acme/settled.md",
+    }

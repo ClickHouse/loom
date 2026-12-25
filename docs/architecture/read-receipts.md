@@ -1798,9 +1798,10 @@ names five users counts once.
 A label credits a cited item only in a namespace the answer read that the labeler reads
 as a viewer now, and only when a read now still finds the item: a source with a live
 document of the namespace that the labeler's label scope admits, as the citation check
-reads one, or a memory key the labeler reads a row of. The asker and an audience member
-may label an answer without reading every namespace it read, and a label can come long
-after the answer.
+reads one (under the Postgres authority, a commit ClickHouse does not hold yet counts),
+or a memory key the labeler reads a row of. The asker and an audience member may label
+an answer without reading every namespace it read, and a label can come long after the
+answer.
 
 A credit never fails its call, and is written like a receipt: it joins the process's read
 batch, so a slow store loses credits, never a call. None is written for an answer made

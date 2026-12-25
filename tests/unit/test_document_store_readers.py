@@ -64,6 +64,7 @@ REASONS = {
 READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
+            "admitted_sources",
             "committed_lists",
             "copies_owed",
             "copies_owed_at",
@@ -254,6 +255,7 @@ NOT_READS: dict[str, frozenset[str]] = {
 APPLIES = frozenset(
     {
         "knowledge.app.access_explain._withheld",
+        "knowledge.app.citation_credits.live_items",
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
         "knowledge.app.copy_freshness.withheld_at",
