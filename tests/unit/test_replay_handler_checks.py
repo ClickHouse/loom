@@ -910,7 +910,7 @@ def _an_org_admin_erases(
     """The body of an erasure of `names` as a namespace list by an org admin of `o` whose
     token names `claims` and that holds no grant on any of `names`: `erasure.request` asks
     the org-wide view's check of each (`_refuse_hidden_namespace`), and the org admin's own
-    reach admits it there at viewer."""
+    reach admits each there at viewer but a collection, which the view erases unread."""
     _an_org_admin(served, monkeypatch, claims)
     served.grants.update(dict.fromkeys(names))
     value = json.dumps(names)
