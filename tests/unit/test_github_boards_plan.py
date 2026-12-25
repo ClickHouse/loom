@@ -1,0 +1,144 @@
+"""The pure board rules of a `github` source (`kinds.github_boards`): which boards its items
+select, the class each board's rows are asserted as, which titles a rule proposes, and
+what a complete listing makes of its items: members with their attributes keyed by field
+id, and the withheld, unindexed, draft and pending items counted, never members."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.knowledge.domain.item_links import owns
+from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds.github_boards import (
+    BoardId,
+    ListedItem,
+    asserter,
+    attributes,
+    board_address,
+    board_of,
+    matching_rule,
+    plan,
+    selected,
+)
+
+REPO, OTHER = "acme/widgets", "acme/gadgets"
+FIELDS = {
+    "PVTSSF_status": ("Status", "SINGLE_SELECT"),
+    "PVTF_points": ("Points", "NUMBER"),
+    "PVTF_notes": ("Notes", "TEXT"),
+    "PVTF_due": ("Due", "DATE"),
+}
+
+
+def _item(kind: str = "issue", name: str = REPO, n: int = 1, **kw: object) -> ListedItem:
+    return ListedItem(kind, name, n, bool(kw.get("archived")), kw.get("values") or {})  # type: ignore[arg-type]
+
+
+def test_two_items_of_one_owner_naming_a_board_select_it_once() -> None:
+    items = [
+        {"type": "repository", "owner": "Acme", "name": "widgets", "boards": [7, 10]},
+        {"type": "repository", "owner": "acme", "name": "gadgets", "boards": [7]},
+        {"type": "repository", "owner": "other", "name": "tools"},
+    ]
+    assert selected(items) == [BoardId("acme", 7), BoardId("acme", 10)]
+    assert board_address(BoardId("acme", 7)) == "github://acme/projects/7"
+    assert board_of("acme/7") == BoardId("acme", 7) and board_of("acme/x") is None
+
+
+def test_a_boards_class_owns_its_rows_and_no_other_boards() -> None:
+    seven, seventy = asserter(BoardId("acme", 7)), asserter(BoardId("acme", 70))
+    assert seven == "board:acme/7/"
+    assert owns(seven, seven) and not owns(seven, seventy)
+
+
+@pytest.mark.parametrize(
+    ("rules", "title", "rule"),
+    [
+        (["Roadmap *"], "roadmap 2027", "Roadmap *"),
+        (["Roadmap *"], "The roadmap 2027", ""),
+        (["*bugs", "q?"], "Q4", "q?"),
+        (["[ab]*"], "Backlog", "[ab]*"),
+        ([], "Roadmap", ""),
+    ],
+)
+def test_a_rule_matches_the_whole_title_without_case(
+    rules: list[str], title: str, rule: str
+) -> None:
+    assert matching_rule(rules, title) == rule
+
+
+def test_the_rules_option_takes_twenty_rules_of_a_hundred_characters() -> None:
+    assert github.parse_board_rules(["a*", "a*", "b"]) == ("a*", "b")
+    assert github.parse_board_rules([]) == ()
+    for bad in (["r"] * 21, ["x" * 101], [""], ["tab\there"], "Roadmap *", [7]):
+        with pytest.raises(ValueError):
+            github.parse_board_rules(bad)
+
+
+def test_a_listing_counts_what_it_does_not_link() -> None:
+    items = [
+        _item(n=1),
+        _item("hidden", "", 0),
+        _item(name="elsewhere/tools", n=2),
+        _item(name="elsewhere/tools", n=3),
+        _item("draft", "", 0),
+        _item("change", REPO, 4),
+        _item(name="acme/unheld", n=5),
+        _item(n=6),
+        _item(n=8, archived=True),
+    ]
+    stored = {github.address(REPO, 1)}
+    p = plan(
+        items,
+        fields=FIELDS,
+        installed={REPO, OTHER, "acme/unheld"},
+        indexed={REPO: False},
+        stored=stored,
+        attribute_cap=16,
+    )
+    assert list(p.members) == [github.address(REPO, 1)]
+    assert dict(p.counts) == {
+        "member": 1,
+        "withheld": 3,
+        "not_indexed": 2,
+        "drafts": 1,
+        "pending": 1,
+    }
+    assert dict(p.withheld_by_repository) == {"elsewhere/tools": 2}
+    assert p.pending == {github.address(REPO, 6)}
+
+
+def test_a_change_of_a_repository_that_reads_pulls_is_a_member() -> None:
+    uri = github.pull_address(REPO, 4)
+    p = plan(
+        [_item("change", REPO, 4)],
+        fields={},
+        installed={REPO},
+        indexed={REPO: True},
+        stored={uri},
+        attribute_cap=16,
+    )
+    assert p.members == {uri: {}}
+
+
+def test_attributes_are_the_status_then_each_carried_field_by_its_id() -> None:
+    values = {
+        "PVTSSF_status": ("SINGLE_SELECT", "Done"),
+        "PVTF_points": ("NUMBER", "3"),
+        "PVTF_notes": ("TEXT", "free text"),
+        "PVTF_due": ("DATE", "2027-03-01"),
+    }
+    assert attributes(values, FIELDS, cap=16) == {
+        "status": "Done",
+        "field.PVTSSF_status": "Done",
+        "field.PVTF_points": "3",
+        "field.PVTF_due": "2027-03-01",
+    }
+    # The cap keeps the status and the first fields in the board's order.
+    assert attributes(values, FIELDS, cap=2) == {"status": "Done", "field.PVTSSF_status": "Done"}
+    # A renamed field keeps its key: the name is a label, never the key.
+    renamed = {**FIELDS, "PVTF_points": ("Estimate", "NUMBER")}
+    assert attributes(values, renamed, cap=16)["field.PVTF_points"] == "3"
+    # No field named Status: no `status`.
+    plain = {k: v for k, v in FIELDS.items() if k != "PVTSSF_status"}
+    assert "status" not in attributes(values, plain, cap=16)

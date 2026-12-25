@@ -520,7 +520,8 @@ operation.
   duplicate to the item kept (`duplicate_of`), and an item to each commit it names by
   its full hash, which reaches the pull request holding that commit, since each pull
   request's commits, up to `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` (50), are aliases
-  of it. Backport rules in its profile link a pull request to the original it carries
+  of it, and an item on a board the source selects to that board, under `member_of`
+  ([boards](#boards)). Backport rules in its profile link a pull request to the original it carries
   (`backport_of`): Library → Sources → the source's details → **Content** → **Link
   profile** → **Backport rules**. An issue's links follow its facts at its next change
   ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
@@ -5835,6 +5836,77 @@ catalogue's, as its last refresh counted them; a count that cannot be read admit
 The follow item's patterns and the follow block's channel names go to the admins alone. A
 public source shows every channel to every reader, with `documents` counted over every
 copy.
+
+### Boards
+
+A `github` source reads the boards an admin selects on its repository items: `boards`
+lists the numbers of boards of the repository's owner, so
+`{"type":"repository","owner":"acme","name":"widgets","boards":[7]}` selects board 7 of
+`acme`, and two repositories of one owner that both name 7 select one board. A source
+selects at most `LOOM_KNOWLEDGE_BOARDS_PER_SOURCE_MAX` (50) boards over all its items; an
+add or update past it is refused with 422 `BOARDS_MAX`, naming `selected` and `limit`. An
+added item replaces the held item of its repository, so a board is added with the whole
+held item as `loom knowledge source list` shows it:
+
+```bash
+loom knowledge source update --namespace docs --name widgets \
+  --item-json '{"type":"repository","owner":"acme","name":"widgets","pulls":true,"boards":[7]}'
+```
+
+The same item without `"pulls":true` would turn its pull requests off and retire their
+documents. The update answers `boards_added` and `boards_removed`, each
+`<owner>/<number>`, and its audit row names them.
+
+The kind option `board_rules` holds up to 20 name patterns of up to 100 characters
+(`*` any run, `?` one character, `[...]` one of a set, matched against the whole title
+without case): `--kind-option 'board_rules:=["Roadmap *"]'`. Each open board of the
+repositories' owners whose title a rule matches, and that no item selects, is proposed:
+`knowledge.source.inspect` lists it in `proposed_boards` with its title, the rule and
+when it was first proposed. A proposal is read from the owners' board lists, titles
+only; its items are never read. Approving one is an update that adds its number to an
+item of its owner. A proposal stays while its board is open and its title matches a
+rule; to drop one, narrow the rule, and the next sync turn lists the owners' boards
+again. Proposals take only the room selection leaves under the limit; the rest are
+counted in `proposals_capped`.
+
+Boards and board rules need the App's `organization_projects: read`. An add or update
+that sets either without it is refused with 422 `BAD_CONFIG`, reason
+`permission_missing`, naming `organization_projects:read`, and stores nothing; a
+projects write permission is refused as any permission beyond read is. A sync turn of a
+source whose installation lost it reads no board, removes nothing and shows each board
+`no_permission`.
+
+A sync turn lists each selected board whole every 15 minutes at most, the board listed
+longest ago first, and the owners' boards for proposals every hour at most and at the
+first turn after the rules change. Each board item the source stores as a document gets
+one strong `member_of` link from the item to the board, `github://<owner>/projects/<n>`,
+whose attributes are the board's status (`status`) and each set value of a single
+select, number, date or iteration field, keyed by the field's id (`field.<id>`), so a
+renamed field keeps its key; a text field is never carried. A board's fields beyond
+`LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` attributes are left off. A move rewrites the
+link's attributes, and an item gone from the board has its link removed, but only after
+a complete listing: a listing that fails, stops at a rate limit, runs past 10,000 items
+or the pass's time writes nothing and removes nothing, and an item listed but not stored
+yet keeps its link. A board no item selects any more has its links removed at the next
+turn.
+
+An item the installation may not see, or one of a repository outside it, is counted
+`withheld` and never fetched another way; a draft is counted in `drafts`, an issue of a
+repository the source does not hold, or a pull request of one whose item does not set
+`pulls`, in `not_indexed`, and one listed before the source stored it in `pending`.
+`knowledge.source.inspect` answers each selected board in `boards`, to a caller shown the
+source's details: its title, status (`ok`, `pending`, `no_permission`, `no_access`,
+`too_large` or `failed`), when its last complete listing started, its carried fields'
+names by id, the counts, and the withheld items by repository. A board approved since
+the last turn is no longer proposed.
+
+In the dashboard, Edit items shows a **Boards** field on each repository: its selected
+boards with their titles and statuses, the boards proposed for its owner, and **Another
+board number** for a board neither lists. It also takes the **Board rules**, and lists
+the **Proposed boards** with their owner, number and rule, each with **Approve**, which
+adds the board to the first repository of its owner. A board of an owner with no
+repository in the source cannot be approved until one is added. The source's details
+show each selected board's status and counts under Coverage.
 
 ### Syncing a project's documents
 

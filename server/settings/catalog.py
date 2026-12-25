@@ -4163,7 +4163,8 @@ class KnowledgeSettings(BaseModel):
     # namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`.
     knowledge_relations_max: Annotated[int, LIVE] = Field(default=256, ge=16, le=RELATIONS_CEILING)
     # The most typed attributes one relation declares, 1 to 64; more is refused with 422
-    # `relation_attributes_max`.
+    # `relation_attributes_max`. Also the most a link of a relation with an attribute
+    # family (`member_of`'s `field.*`) carries; a board's fields past it are left off.
     knowledge_relation_attributes_max: Annotated[int, LIVE] = Field(
         default=16, ge=1, le=RELATION_ATTRIBUTES_CEILING
     )
@@ -4249,6 +4250,10 @@ class KnowledgeSettings(BaseModel):
     # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
     # 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`.
     knowledge_change_alias_commits_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=5_000)
+    # The boards a github source reads at most, 1 to 500, selected on its repository items;
+    # an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the
+    # room selection leaves are counted, not listed.
+    knowledge_boards_per_source_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=500)
     # The facet rules one source profile declares, 1 to 2,048; a profile past it is
     # refused with 422 `facet_rules_max`.
     knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(

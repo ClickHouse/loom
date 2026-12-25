@@ -722,6 +722,10 @@ Raised in `server/knowledge/app/download_routes.py`, `server/knowledge/app/sourc
 
 Raised in `server/memory/app/promote.py`.
 
+#### `BOARDS_MAX`
+
+Raised in `server/knowledge/app/sources.py`.
+
 #### `BRIEF_KEY_REQUIRED`
 
 Raised in `server/memory/app/session_brief.py`.

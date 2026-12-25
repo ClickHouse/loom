@@ -84,6 +84,7 @@ from server.knowledge.domain.item_links import (
     SEED_ORDER_MAX,
     WALK_START,
     AliasReason,
+    AsserterClass,
     Authority,
     AuthorityTerms,
     CursorMode,
@@ -2238,3 +2239,68 @@ async def expand(
     ]
     await _with_entities(scope.org, linked)
     return [built.get(at, _UNEXPANDED) if at is not None else _UNEXPANDED for at in placed]
+
+
+# ---- a writer's read-back of its own rows ----
+
+OWNED_ENDS_MAX: Final = 20_000  # not a setting: a bound on one read, not a page
+
+
+@dataclass(frozen=True, slots=True)
+class OwnedEnd:
+    """One live row a writer's class holds at an end: the item owning it, the asserter,
+    the other end, the stored authority, the attributes and the revision asserted at."""
+
+    owner_uri: str
+    asserter: str
+    other_address: str
+    authority: Authority
+    attributes: Mapping[str, str]
+    asserted_revision: int
+
+
+async def owned_ends(
+    org: str,
+    namespace: str,
+    ends: Sequence[str],
+    *,
+    relation: str,
+    direction: Literal["out", "in"],
+    asserters: AsserterClass,
+    authority: Authority | None = None,
+    limit: int = OWNED_ENDS_MAX,
+) -> dict[str, list[OwnedEnd]]:
+    """The caller's own live links in `namespace` whose `direction` end is one of `ends`,
+    by end: rows of `asserters` only (`item_links.owns`), at their stored authority, which
+    `authority` filters. Neither another writer's rows on the same end nor the serving
+    rule of an extractor's audit apply: a reader reads those through `neighbours`. No
+    reach check: the caller's own gate admitted `namespace` (a worker for its own source,
+    an op for the namespace it serves). `limit` rows at most in all. ValueError for an
+    empty class or an empty entry of one, which would read other writers' rows."""
+    prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)
+    if not prefixes or not all(prefixes):
+        raise ValueError("owned_ends: an empty asserter class reads other writers' rows")
+    with query_tag("knowledge.links.owned_ends"):
+        rows = await store.owned_end_rows(
+            org,
+            namespace,
+            ends,
+            relation=relation,
+            direction=direction,
+            prefixes=prefixes,
+            authority=str(authority or ""),
+            limit=limit,
+        )
+    out: dict[str, list[OwnedEnd]] = {e: [] for e in ends}
+    for r in rows:
+        out.setdefault(str(r["end_address"]), []).append(
+            OwnedEnd(
+                str(r["owner_uri"]),
+                str(r["asserter"]),
+                str(r["other_address"]),
+                Authority(str(r["authority"])),
+                dict(r["attributes"] or {}),
+                int(r["asserted_revision"]),
+            )
+        )
+    return out

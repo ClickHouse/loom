@@ -174,6 +174,10 @@ export interface KnowledgeSourceUpdateResult {
   card?: Partial<SourceCardSummary> | null;
   /** A tier change: the source's tier check as stored. */
   tier_check?: TierCheck | null;
+  /** A github source: the boards (`<owner>/<number>`) this call added to or removed from
+   *  its repository items; absent from an older server. */
+  boards_added?: string[];
+  boards_removed?: string[];
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }

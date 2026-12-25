@@ -986,6 +986,248 @@ async def exist(inst: Installation, full_name: str, numbers: Sequence[int]) -> d
     return {n: isinstance(repo.get(f"i{k}"), dict) for k, n in enumerate(numbers)}
 
 
+BOARD_LIST_PAGE = 100  # not a setting: the API's page ceiling
+BOARD_ITEM_PAGE = 100  # not a setting: as BOARD_LIST_PAGE
+BOARD_FIELDS = 50  # not a setting: the fields a board's answer names, its declared ones first
+ITEM_VALUES = 30  # not a setting: the field values one board item's answer holds
+BOARD_TITLE_CHARS = 256  # not a setting: a board's title as an answer keeps it
+# The field types whose values a board item's answer reads: declared fields, never text.
+BOARD_VALUE_TYPES = frozenset({"SINGLE_SELECT", "NUMBER", "DATE", "ITERATION"})
+_FIELD_ID = "field { ... on ProjectV2FieldCommon { id } }"
+# An owner's boards, a page at a time; the login is a typed variable.
+_BOARD_LIST_QUERY = f"""
+query($owner: String!, $after: String) {{
+  repositoryOwner(login: $owner) {{
+    ... on ProjectV2Owner {{
+      projectsV2(first: {BOARD_LIST_PAGE}, after: $after) {{
+        pageInfo {{ hasNextPage endCursor }}
+        nodes {{ number title closed }}
+      }}
+    }}
+  }}
+}}
+"""
+# A page of one board's items with its title and fields; login and number are variables.
+_BOARD_PAGE_QUERY = f"""
+query($owner: String!, $number: Int!, $after: String) {{
+  repositoryOwner(login: $owner) {{
+    ... on ProjectV2Owner {{
+      projectV2(number: $number) {{
+        title
+        fields(first: {BOARD_FIELDS}) {{
+          nodes {{ ... on ProjectV2FieldCommon {{ id name dataType }} }}
+        }}
+        items(first: {BOARD_ITEM_PAGE}, after: $after) {{
+          totalCount
+          pageInfo {{ hasNextPage endCursor }}
+          nodes {{
+            type isArchived
+            content {{
+              ... on Issue {{ {_REF} }}
+              ... on PullRequest {{ {_REF} }}
+            }}
+            fieldValues(first: {ITEM_VALUES}) {{
+              nodes {{
+                ... on ProjectV2ItemFieldSingleSelectValue {{ name {_FIELD_ID} }}
+                ... on ProjectV2ItemFieldNumberValue {{ number {_FIELD_ID} }}
+                ... on ProjectV2ItemFieldDateValue {{ date {_FIELD_ID} }}
+                ... on ProjectV2ItemFieldIterationValue {{ title {_FIELD_ID} }}
+              }}
+            }}
+          }}
+        }}
+      }}
+    }}
+  }}
+}}
+"""
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# A board item's type as GitHub answers it, as `BoardItem.kind` reads it; any other type
+# (a redacted item) is `hidden`.
+_ITEM_KINDS: Mapping[str, Literal["issue", "change", "draft"]] = MappingProxyType(
+    {"ISSUE": "issue", "PULL_REQUEST": "change", "DRAFT_ISSUE": "draft"}
+)
+# The key of each field value type's own value in an answer.
+_VALUE_KEYS = MappingProxyType(
+    {"SINGLE_SELECT": "name", "NUMBER": "number", "DATE": "date", "ITERATION": "title"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class BoardRef:
+    number: int
+    title: str
+    closed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class BoardListPage:
+    boards: list[BoardRef]
+    next_cursor: str  # '' on the last page
+
+
+@dataclass(frozen=True, slots=True)
+class BoardItem:
+    """One board item: an issue, a change request, a draft, or one whose content the
+    installation may not see (`hidden`: no repository or number is answered for it)."""
+
+    kind: Literal["issue", "change", "draft", "hidden"]
+    full_name: str  # `owner/name` lower-cased; '' for a draft or a hidden item
+    number: int
+    archived: bool
+    # each value of a field of BOARD_VALUE_TYPES by field id: (its type, its text as a
+    # link carries it, `board_value`)
+    values: Mapping[str, tuple[str, str]]
+
+
+@dataclass(frozen=True, slots=True)
+class BoardPage:
+    title: str
+    fields: dict[str, tuple[str, str]]  # field id -> (name, data type), in board order
+    items: list[BoardItem]
+    next_cursor: str  # '' on the last page
+    total: int
+
+
+def board_value(data_type: str, raw: Any) -> str:
+    """A field value's text as a link carries it: a single select's option name and an
+    iteration's title cut to BOARD_TITLE_CHARS, a number as Python writes a float with no
+    trailing `.0`, a date as `YYYY-MM-DD`; '' for a value of another type or shape."""
+    if data_type in ("SINGLE_SELECT", "ITERATION"):
+        return raw.strip()[:BOARD_TITLE_CHARS] if isinstance(raw, str) else ""
+    if data_type == "NUMBER":
+        if isinstance(raw, bool) or not isinstance(raw, int | float) or not math.isfinite(raw):
+            return ""
+        return repr(float(raw)).removesuffix(".0")
+    if data_type == "DATE" and isinstance(raw, str) and _DATE.fullmatch(raw[:10]):
+        return raw[:10]
+    return ""
+
+
+def _owner_field(data: Any, what: str, key: str) -> Any:
+    """The owner's field `key` in a board query's answer. RateLimited is `_send`'s;
+    NotFound for an owner or a field GitHub answers null or `NOT_FOUND` for, as it answers
+    one the installation may not see; VendorError for any other error or shape."""
+    if not isinstance(data, dict):
+        raise VendorError(f"{what}: unexpected answer")
+    errors = data.get("errors")
+    if errors is not None:
+        if isinstance(errors, list) and all(
+            isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors
+        ):
+            raise NotFound(f"{what}: not_found", status=404)
+        raise VendorError(f"{what}: graphql_error")
+    found = data.get("data")
+    owner = found.get("repositoryOwner") if isinstance(found, dict) else None
+    if not isinstance(owner, dict) or not isinstance(owner.get(key), dict):
+        raise NotFound(f"{what}: not_found", status=404)
+    return owner[key]
+
+
+def _next_cursor(connection: Mapping[str, Any]) -> str:
+    """The cursor of a connection's next page; '' on its last."""
+    info = connection.get("pageInfo")
+    if not isinstance(info, dict) or not info.get("hasNextPage"):
+        return ""
+    cursor = info.get("endCursor")
+    return cursor if isinstance(cursor, str) else ""
+
+
+async def board_list(inst: Installation, owner: str, *, after: str = "") -> BoardListPage:
+    """A page of `owner`'s boards, open and closed, from the cursor `after`: each one's
+    number, title (cut to BOARD_TITLE_CHARS) and whether it is closed. NotFound when the
+    owner is absent or not visible to the installation; RateLimited and VendorError as a
+    query's answer is classified (`_owner_field`)."""
+    what = "github boards"
+    variables = {"owner": owner, "after": after or None}
+    data, _ = await _send(
+        "POST",
+        GRAPHQL,
+        inst.token,
+        "graphql",
+        what,
+        body={"query": _BOARD_LIST_QUERY, "variables": variables},
+    )
+    listed = _owner_field(data, what, "projectsV2")
+    boards = [
+        BoardRef(
+            n["number"], str(n.get("title") or "")[:BOARD_TITLE_CHARS], n.get("closed") is True
+        )
+        for n in _nodes(listed)
+        if type(n.get("number")) is int and n["number"] > 0
+    ]
+    return BoardListPage(boards, _next_cursor(listed))
+
+
+def _board_item(node: Mapping[str, Any], fields: Mapping[str, tuple[str, str]]) -> BoardItem:
+    """One item node of a board page as `BoardItem`: a redacted one, or one with no
+    content or no repository and number answered, is `hidden`."""
+    archived = node.get("isArchived") is True
+    kind = _ITEM_KINDS.get(str(node.get("type") or ""))
+    if kind == "draft":
+        return BoardItem("draft", "", 0, archived, {})
+    if kind is None or (found := _content_ref(node.get("content"))) is None:
+        return BoardItem("hidden", "", 0, archived, {})
+    values: dict[str, tuple[str, str]] = {}
+    for value in _nodes(node.get("fieldValues") or {}):
+        on = value.get("field")
+        fid = on.get("id") if isinstance(on, dict) else None
+        data_type = fields.get(fid, ("", ""))[1] if isinstance(fid, str) else ""
+        key = _VALUE_KEYS.get(data_type)
+        if key is not None and (text := board_value(data_type, value.get(key))):
+            values[str(fid)] = (data_type, text)
+    return BoardItem(kind, found[0], found[1], archived, values)
+
+
+def _content_ref(content: Any) -> tuple[str, int] | None:
+    """(`owner/name` lower-cased, number) of an issue's or a change request's content
+    node, `{number, repository {nameWithOwner}}`; None without both."""
+    if not isinstance(content, dict):
+        return None
+    repo, number = content.get("repository"), content.get("number")
+    name = repo.get("nameWithOwner") if isinstance(repo, dict) else None
+    if not isinstance(name, str) or type(number) is not int or number < 1:
+        return None
+    try:
+        return github_values.repository(name).lower(), number
+    except github_values.FeedInputError:
+        return None
+
+
+async def board_page(inst: Installation, owner: str, number: int, *, after: str = "") -> BoardPage:
+    """A page of the board `owner/number`'s items from the cursor `after`, with its title,
+    its fields (id -> (name, data type), in board order) and its item count. NotFound when
+    the owner or the board is absent or not visible to the installation; RateLimited and
+    VendorError as a query's answer is classified (`_owner_field`)."""
+    what = "github board"
+    variables = {"owner": owner, "number": number, "after": after or None}
+    data, _ = await _send(
+        "POST",
+        GRAPHQL,
+        inst.token,
+        "graphql",
+        what,
+        body={"query": _BOARD_PAGE_QUERY, "variables": variables},
+    )
+    board = _owner_field(data, what, "projectV2")
+    fields = {
+        f["id"]: (str(f.get("name") or ""), str(f.get("dataType") or ""))
+        for f in _nodes(board.get("fields") or {})
+        if isinstance(f.get("id"), str) and f["id"]
+    }
+    items = board.get("items")
+    if not isinstance(items, dict):
+        raise VendorError(f"{what}: unexpected answer")
+    total = items.get("totalCount")
+    return BoardPage(
+        title=str(board.get("title") or "")[:BOARD_TITLE_CHARS],
+        fields=fields,
+        items=[_board_item(n, fields) for n in _nodes(items)],
+        next_cursor=_next_cursor(items),
+        total=total if type(total) is int else 0,
+    )
+
+
 def _moved_to(location: str) -> int | None:
     """The id of the repository an issue's lookup was sent on to, on this host; None for
     any other address."""
@@ -1025,6 +1267,12 @@ async def lookup(inst: Installation, full_name: str, number: int, *, repo_id: in
 
 __all__ = [
     "API",
+    "BOARD_FIELDS",
+    "BOARD_ITEM_PAGE",
+    "BOARD_LIST_PAGE",
+    "BOARD_TITLE_CHARS",
+    "BOARD_VALUE_TYPES",
+    "ITEM_VALUES",
     "CLOSED_BY_MAX",
     "CLOSES_MAX",
     "COMMIT_PAGE",
@@ -1041,6 +1289,10 @@ __all__ = [
     "REQUIRED",
     "UNRECOGNISED_LEVEL",
     "UNRECOGNISED_PERMISSION",
+    "BoardItem",
+    "BoardListPage",
+    "BoardPage",
+    "BoardRef",
     "CredentialRefused",
     "Installation",
     "InstalledRepo",
@@ -1054,6 +1306,9 @@ __all__ = [
     "TooLarge",
     "Unreachable",
     "VendorError",
+    "board_list",
+    "board_page",
+    "board_value",
     "comments",
     "exist",
     "installation",

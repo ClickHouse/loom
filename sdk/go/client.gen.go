@@ -275,6 +275,9 @@ type BlockLink = wire.BlockLink
 // BlockRule is a model used by Loom operations.
 type BlockRule = wire.BlockRule
 
+// BoardView is a model used by Loom operations.
+type BoardView = wire.BoardView
+
 // BoilerplateRule is a model used by Loom operations.
 type BoilerplateRule = wire.BoilerplateRule
 
@@ -5659,6 +5662,9 @@ type ProposalPolicy = wire.ProposalPolicy
 
 // ProposalSource is a model used by Loom operations.
 type ProposalSource = wire.ProposalSource
+
+// ProposedBoard is a model used by Loom operations.
+type ProposedBoard = wire.ProposedBoard
 
 // ProtectedCounts is a model used by Loom operations.
 type ProtectedCounts = wire.ProtectedCounts

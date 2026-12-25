@@ -155,10 +155,12 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("loom.knowledge.item_links_write")
 
-# The asserter prefixes a source's rules write: what removing the source retracts, and
-# what an item no source wrote loses. Explicit declarers write `board:`, `person:` and
-# `agent:` rows, which only they and the owner's deletion remove.
+# The asserter prefixes a source's rules write: what an item no source wrote loses.
+# Explicit declarers write `board:`, `person:` and `agent:` rows, which only they and the
+# owner's deletion remove; a source's sync writes the `board:` ones (`github_boards`).
 SOURCE_ASSERTERS: Final = ("field:", "stated:", "extractor:", "block:")
+# What removing a source retracts of its items' rows: its rules' and its board listings'.
+REMOVAL_ASSERTERS: Final = (*SOURCE_ASSERTERS, "board:")
 # What an owner's deletion retracts: the prefix of every asserter `asserter_kind` accepts
 # but decision lineage, whose rows the decision owns and only `assert_lineage_links`
 # retracts.
@@ -473,7 +475,9 @@ def _checked(
         if isinstance(n, relations.Refusal):
             counts[n.reason] += 1
             continue
-        attrs = relations.check_attributes(n.definition, a.attributes)
+        attrs = relations.check_attributes(
+            n.definition, a.attributes, attributes_max=settings.knowledge_relation_attributes_max
+        )
         if isinstance(attrs, relations.Refusal):
             counts[attrs.reason] += 1
             continue
@@ -924,6 +928,54 @@ async def assert_links(
         )
         await _write(p, records=None)
     return p.counts[item.owner_uri]
+
+
+ASSERT_BATCH_OWNERS: Final = 500  # not a setting: the owners one keyed read and write take
+
+
+@dataclass(frozen=True, slots=True)
+class Asserted:
+    """One owner's whole set of links of a batch's asserter class: () retracts its rows."""
+
+    item: ItemRef
+    assertions: Sequence[LinkAssertion]
+
+
+def _summed(counts: Iterable[WriteCounts]) -> WriteCounts:
+    """The counts of many owners' writes as one."""
+    reasons: Counter[str] = Counter()
+    written = retracted = capped = 0
+    for c in counts:
+        reasons.update(c.reasons)
+        written, retracted, capped = written + c.written, retracted + c.retracted, capped + c.capped
+    return WriteCounts.of(reasons, written=written, retracted=retracted, capped=capped)
+
+
+async def assert_batch(
+    owned: Sequence[Asserted], *, writer: Writer, asserters: AsserterClass
+) -> WriteCounts:
+    """`assert_links` for many owners of one (org, namespace), every row written as
+    `writer`: ASSERT_BATCH_OWNERS owners at a time, each chunk one `plan` (one keyed read
+    of its owners' live rows) and one `_write`, so its rows, versions and counters are
+    `assert_links`'s. The counts summed. Raises OverloadedError(rollout_incomplete)
+    before the gate, and any store error, as `assert_links` does."""
+    if not owned:
+        return WriteCounts()
+    if not await links_open():
+        raise not_ready()
+    org, namespace = owned[0].item.org, owned[0].item.namespace
+    if any((o.item.org, o.item.namespace) != (org, namespace) for o in owned):
+        raise ValueError("assert_batch: every owner of one org and namespace")
+    counts: list[WriteCounts] = []
+    with query_step_tag("knowledge.links.assert"):
+        for chunk in batched(owned, ASSERT_BATCH_OWNERS):
+            entries = [Entry(o.item, writer, links=tuple(o.assertions)) for o in chunk]
+            p = await plan(
+                org, namespace, entries, asserters=asserters, aliases=frozenset(), records=False
+            )
+            await _write(p, records=None)
+            counts += p.counts.values()
+    return _summed(counts)
 
 
 async def assert_exact(
@@ -1874,7 +1926,7 @@ def record_key(src: KnowledgeSource) -> str:
 
 
 async def retract_source(src: KnowledgeSource) -> int:
-    """Tombstone every live link of the source classes, every alias and every facet value
+    """Tombstone every live link of REMOVAL_ASSERTERS, every alias and every facet value
     the source's items own, a page of items at a time, between marking their records
     `pending` and `retracted` (`store.retract_source_rows`, its first page sized for
     items at the per-item cap's upper bound, since lowering the cap keeps the links an
@@ -1887,7 +1939,7 @@ async def retract_source(src: KnowledgeSource) -> int:
         written = await store.retract_source_rows(
             src.org,
             *records,
-            SOURCE_ASSERTERS,
+            REMOVAL_ASSERTERS,
             actor=writer_actor(),
             now_ns=time.time_ns(),
             links_per_item=links_per_item_cap(),

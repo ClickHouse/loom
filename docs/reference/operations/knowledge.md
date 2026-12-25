@@ -2111,6 +2111,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its done, total and unprocessed counts; null for a worker source, before every live… |
 | `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); absent when it takes the deployment's. |
 | `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
+| `proposed_boards` | `list[ProposedBoard]` | github only, to a caller shown the source's details: the boards its `board_rules` propose, as the last listing of the owners' boards found them; [] otherwise. |
+| `boards` | `list[BoardView]` | github only, to a caller shown the source's details: each board its repository items select, in board order; [] otherwise. |
+| `proposals_capped` | `int` | github only: the matching boards left out of `proposed_boards` past the room selection leaves under knowledge_boards_per_source_max; 0 otherwise. |
 
 ## `knowledge.source.list`
 
@@ -2549,6 +2552,8 @@ Add items to a registered document source or remove them, change a gdrive source
 | `group_evidence` | `KnowledgeSourceGroupEvidencePreview \| None` | With group_evidence and dry_run: what the change admits; left out otherwise. |
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. |
 | `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's after the call: unchecked, inherited, match, override or mismatch (the source does not sync until resolved); null when the call set no tier. |
+| `boards_added` | `list[str]` | github only: the boards the call selected that no item selected before, each `<owner>/<number>`, sorted; [] otherwise. |
+| `boards_removed` | `list[str]` | github only: the boards no item selects any more after the call, each `<owner>/<number>`, sorted; the next sync retracts their member links. |
 
 ## `knowledge.source.worker.claim`
 

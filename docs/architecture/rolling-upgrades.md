@@ -21030,6 +21030,29 @@ in ClickHouse as before.
      `tests/unit/test_memory_chain_walk.py` and `tests/unit/test_decision_ops.py` check
      N's side; the mixed-version gate does not check this rule.
 
+867. **A github source reads boards once every process runs the build that does**
+     (`430_github_boards_gate.sql`, no statement; `sources.GITHUB_BOARDS_MIGRATION`). N
+     reads a repository item's `boards` and the kind option `board_rules`, lists the
+     selected boards in the source's sync turn, writes `member_of` links as the board's
+     asserter class `board:<owner>/<number>/`, and keeps the boards' state in a
+     `knowledge_source_boards:<name>` row of `loom.code_index_state`. N-1 refuses
+     `boards` on an item as a field it does not know and keeps no board state. An add or
+     update that leaves an item with `boards`, or that sends `board_rules`, answers 503
+     `OVERLOADED` (`retry_after_s` 30, reason `rollout_incomplete`) until
+     `machines.fleet_at` says every live process runs the gate migration, so no N-1
+     process is live when a source first stores either; a dry run is answered at once.
+     The links are written only once the link write gate is open as well. N's
+     `member_of` seed relation declares the attributes `status` and `field.*`; N-1's
+     declares none, and reads N's stored rows as rows with attributes it does not check.
+     The `boards_added` and `boards_removed` of `knowledge.source.update` and the
+     `proposed_boards`, `boards` and `proposals_capped` of `knowledge.source.inspect` are
+     additive: N-1 serves none, and an older SDK ignores them. Rolled back to N-1, a
+     stored item keeps `boards` and the kind options keep `board_rules`, which N-1 reads
+     nothing from; the board links stay as written until their item's deletion, since
+     N-1's source removal retracts only its rules' rows, and N-1 never reads the board
+     state row. `tests/unit/test_knowledge_source_boards_wire.py` checks the gate; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

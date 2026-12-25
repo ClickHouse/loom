@@ -384,6 +384,61 @@ async def live_aliases(
     return out
 
 
+# The live rows one writer's class holds at given ends of one relation and direction, in
+# one namespace: the key prefix bounds the read to those ends' rows of the relation and
+# direction, in every namespace, and the rest filters inside that range. The class term is
+# `item_links.owns` in SQL, as a source's retraction binds it.
+_OWNED_END_ROWS: Final = (
+    "SELECT end_address, owner_uri, asserter, other_address, "
+    "toString(authority) AS authority, attributes, asserted_revision "
+    f"FROM {ENDS_TABLE} FINAL "
+    "WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} "
+    "AND relation = {relation:String} AND direction = {direction:String} "
+    "AND namespace = {ns:String} AND removed = 0 "
+    "AND arrayExists(p -> if(match(p, '[:/@]$'), startsWith(asserter, p), asserter = p), "
+    "{prefixes:Array(String)}) "
+    "AND ({authority:String} = '' OR toString(authority) = {authority:String}) "
+    "LIMIT {limit:UInt32}"
+)
+
+
+async def owned_end_rows(
+    org: str,
+    namespace: str,
+    ends: Sequence[str],
+    *,
+    relation: str,
+    direction: Literal["out", "in"],
+    prefixes: Sequence[str],
+    authority: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live `item_link_ends` rows of `relation` whose `direction` end is one of `ends`
+    and whose asserter the class `prefixes` owns, in `namespace`, at their stored
+    authority (`authority` '' for either), `limit` at most: one read per form field's
+    worth of ends, `limit` in all."""
+    client = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    for part in ch_params.chunks(sorted({key(org, e) for e in ends})):
+        if len(rows) >= limit:
+            break
+        rows += await client.query_all(
+            _OWNED_END_ROWS,
+            params={
+                "org": org,
+                "keys": part,
+                "relation": relation,
+                "direction": direction,
+                "ns": namespace,
+                "prefixes": list(prefixes),
+                "authority": authority,
+                "limit": limit - len(rows),
+            },
+        )
+    return rows
+
+
 ENTITY_ALIASES_PER_KEY: Final = 32  # not a setting: the alias rows one address resolves by
 # The live aliases of entity addresses under the given alias keys, in the given namespaces
 # only: the `(org, alias_key, namespace)` prefix of the table's key, so a row of another

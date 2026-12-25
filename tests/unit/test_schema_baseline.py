@@ -529,6 +529,7 @@ def test_the_journal_files() -> None:
         "427_label_item_sets.sql",
         "428_entity_catalog_gate.sql",
         "429_live_source_tier.sql",
+        "430_github_boards_gate.sql",
     ]
 
 

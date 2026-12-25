@@ -107,6 +107,7 @@ from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_held import HELD_LIST_MAX
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
+    BoardView,
     ExtractorDefault,
     KnowledgeSourceAccessRule,
     KnowledgeSourceAddInput,
@@ -156,6 +157,7 @@ from server.knowledge.api.models_sources import (
     ListingDecision,
     MissingScopeFeature,
     ProfilePreview,
+    ProposedBoard,
     ReadsAsLabel,
     RetirementCount,
     SourceDecisions,
@@ -229,7 +231,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.item_links import ExtractorCount
-from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds import github, github_boards
 from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.kinds import notion as notion_kind
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
@@ -256,7 +258,7 @@ from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import catalog as catalog_store
-from server.knowledge.store import discussion_turns, pg_source_lock, revocation_queue
+from server.knowledge.store import discussion_turns, pg_source_lock, revocation_queue, source_boards
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import held_items as held_store
 from server.knowledge.store import link_audits as audit_store
@@ -625,7 +627,8 @@ async def _probe_new(
         probed = input.config if kind == "recording" and input.config is not None else config
         # An attestation, if any, is the call's own: it covers every private repository.
         attested = bool(input.kind_options and input.kind_options.private_repositories_attested)
-        probed = _probe_options(kind, probed, attested)
+        rules = bool(input.kind_options and input.kind_options.board_rules)
+        probed = _probe_options(kind, probed, attested, board_rules=rules)
         found, checked, items = await _probed(kind, items, probed, input.credential)
         return _sample_answer(found, checked, kind, items), items, config, {}, found
     from server.knowledge.app import slack_sources
@@ -748,12 +751,23 @@ def _mode_check(src: KnowledgeSource) -> KnowledgeSourceCheck:
 
 
 def _probe_options(
-    kind: str, config: dict[str, Any], attested: bool | Collection[int]
+    kind: str,
+    config: dict[str, Any],
+    attested: bool | Collection[int],
+    *,
+    board_rules: bool = False,
 ) -> dict[str, Any]:
     """`config` as a probe of the kind's items reads it: a github source's with the private
     repositories a person `attested` (GitHub's ids, or True for every one the call attests),
-    the only private ones its sample may read (`source_probes.GITHUB_ATTESTED`)."""
-    return {**config, source_probes.GITHUB_ATTESTED: attested} if kind == "github" else config
+    the only private ones its sample may read (`source_probes.GITHUB_ATTESTED`), and
+    whether it has board rules (`source_probes.GITHUB_BOARD_RULES`)."""
+    if kind != "github":
+        return config
+    return {
+        **config,
+        source_probes.GITHUB_ATTESTED: attested,
+        source_probes.GITHUB_BOARD_RULES: board_rules,
+    }
 
 
 def _private(probe: KnowledgeSourceProbe) -> list[KnowledgeSourceRepository]:
@@ -2623,7 +2637,33 @@ async def handle_knowledge_source_inspect(
         await _fill_governance([src], [output], views, viewer)
         output.archive_imports = await _archive_imports(src, viewer)
         await _fill_inspected_coverage(src, output, detail, details=details)
+        if details and src.kind == "github":
+            await _fill_boards(src, output)
         return output
+
+
+async def _fill_boards(src: KnowledgeSource, output: KnowledgeSourceInspectOutput) -> None:
+    """A github source's boards, as its last turns left them (`store.source_boards`): each
+    board its items select, `pending` before its first listing, and while it has board
+    rules, what they propose. No read for a source with neither."""
+    chosen = github_boards.selected(src.items)
+    rules = kinds.option(src, github.BOARD_RULES.key)
+    if not chosen and not rules:
+        return
+    state = await source_boards.read(src.org, src.namespace, src.name)
+    entries = state.get("boards") or {}
+    output.boards = [
+        BoardView.model_validate({**entries.get(b.text(), {}), "board": b.text()}) for b in chosen
+    ]
+    if rules:
+        # A board approved since the last turn is no longer proposed.
+        taken = {b.text() for b in chosen}
+        output.proposed_boards = [
+            ProposedBoard.model_validate(p)
+            for p in state.get("proposed", [])
+            if f"{p.get('owner')}/{p.get('number')}" not in taken
+        ]
+        output.proposals_capped = int(state.get("proposals_capped") or 0)
 
 
 async def _inspect_plan(input: KnowledgeSourceInspectInput) -> source_access.ReadPlan:
@@ -2934,6 +2974,7 @@ async def _add_admitted(
     backfill = slack_sources.require_add_fields(input, kind)
     sent = [f for f in ("items", "links") if getattr(input, f) is not None]
     config, items = _registration(input, kind, sent)
+    _require_boards_within(kind, items)
     if input.repo.strip() and input.credential_mode != "shared":
         raise BadConfigError(_MIRRORED_REPO)
     if input.credential_mode != "shared" and catalog_admin.card_fields_sent(input):
@@ -4115,6 +4156,10 @@ async def _update(
     options = _update_options(src, sent)
     if sent:
         await _require_kind_options_settable(src, sent, options)
+    if src.kind == "github" and sent.get(github.BOARD_RULES.key):
+        # Rules set in this call need the boards read their proposals list; an item's
+        # `boards` are checked by its probe.
+        await source_probes.require_boards_readable(_stored_credential(src))
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     if repo not in (None, src.repo):
         # The catalogue leg (a mirrored source's sync turn) retags the source's documents:
@@ -4168,6 +4213,7 @@ async def _update(
         await mode_advice.clear(updated, window)  # a rolling source's window is its mode
     if covered is None:
         covered = plan.probe if plan is not None else KnowledgeSourceProbe()
+    boards_added, boards_removed = _boards_change(src, updated)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         added=change.added,
@@ -4175,6 +4221,8 @@ async def _update(
         probe=config.probe if config is not None else covered,
         notice=config.notice if config is not None else "",
         **_registration_answer(updated, links.value),
+        boards_added=boards_added,
+        boards_removed=boards_removed,
     )
 
 
@@ -5317,12 +5365,43 @@ def _updated(
     if not items:
         raise BadConfigError("that removes every item; knowledge.source.remove ends a source")
     domain.check_item_counts(src.kind, items, "items")
+    _require_boards_within(src.kind, items, held=src.items)
     if src.kind == "linear":
         domain.check_tracker_items(items, credential_mode=src.credential_mode)
     elif src.kind == "notion":
         domain.notion_item_rules(items, credential_mode=src.credential_mode)
     config = _stored_options(src.kind, items, include or domain.include_in(src.config))
     return _Change(dataclasses.replace(src, items=items, config=config), added_now, dropped)
+
+
+def _require_boards_within(
+    kind: str, items: Sequence[Mapping[str, Any]], *, held: Sequence[Mapping[str, Any]] = ()
+) -> None:
+    """BOARDS_MAX when a github source's repository items select more boards than
+    knowledge_boards_per_source_max, and more than its `held` items did, so a source over
+    a limit lowered since can still drop boards; a board two items of its owner name
+    counts once."""
+    if kind != "github":
+        return
+    n, cap = len(github_boards.selected(items)), int(settings.knowledge_boards_per_source_max)
+    if n > cap and n > len(github_boards.selected(held)):
+        raise ValidationError(
+            f"boards: {n} boards selected; knowledge_boards_per_source_max is {cap}",
+            code="BOARDS_MAX",
+            selected=n,
+            limit=cap,
+        )
+
+
+def _boards_change(was: KnowledgeSource, now: KnowledgeSource) -> tuple[list[str], list[str]]:
+    """The boards an update made a github source select, and those it no longer selects,
+    each `<owner>/<number>` in board order: the update's answer and audit row name them."""
+    if now.kind != "github":
+        return [], []
+    before, after = github_boards.selected(was.items), github_boards.selected(now.items)
+    return [b.text() for b in after if b not in before], [
+        b.text() for b in before if b not in after
+    ]
 
 
 async def handle_knowledge_source_parse_links(
@@ -5411,6 +5490,8 @@ async def handle_knowledge_source_remove(
             await retire(src)
             await _write_removed(retired, queued)
             await _mark_removed(src, stamp)
+            if src.kind == "github":
+                await source_boards.forget(src.org, src.namespace, src.name)
             await _drop_exclusions(src)
             await _drop_audits(src.org, src.namespace, [src])
             await catalog_admin.blank_card(src)
@@ -6740,6 +6821,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         **({} if input.recording_links is None else {"recording_links": input.recording_links}),
         **({"kind_options": options} if options else {}),
         **_attestation_audit(input.kind_options, response),
+        **{k: v for k in ("boards_added", "boards_removed") if (v := response.get(k))},
         **paused,
         **attested,
     }

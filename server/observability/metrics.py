@@ -141,6 +141,7 @@ _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
 _change_requests_written: Any = None
+_board_items: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
@@ -942,9 +943,15 @@ def record_facet_query(kind: str, ms: float) -> None:
 
 
 def _init_revalidation_instruments(meter: Any) -> None:
-    """The instruments of the revalidation pass at the end of a source's sync turn and of
-    the change requests a sync writes, which that pass reads again while they are open."""
-    global _revalidation, _change_requests_written
+    """The instruments of the revalidation pass at the end of a source's sync turn, of
+    the change requests a sync writes, which that pass reads again while they are open,
+    and of the board items a sync's board listing sees."""
+    global _revalidation, _change_requests_written, _board_items
+    _board_items = meter.create_counter(
+        name="loom.board.items",
+        description="Board items seen by a complete board listing, by state: member or withheld",
+        unit="1",
+    )
     _revalidation = meter.create_counter(
         name="loom.knowledge.revalidation",
         description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
@@ -3661,6 +3668,20 @@ def record_change_request_written() -> None:
     try:
         if _change_requests_written is not None:
             _change_requests_written.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+BOARD_ITEM_STATES = frozenset({"member", "withheld"})
+
+
+@public_only
+def record_board_items(state: str, n: int) -> None:
+    """Add `n` items a complete board listing saw in `state` (BOARD_ITEM_STATES), a
+    closed set: no board, source or org is a label. Never raises."""
+    try:
+        if _board_items is not None and n > 0 and state in BOARD_ITEM_STATES:
+            _board_items.add(n, attributes={"state": state})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

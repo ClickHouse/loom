@@ -1,0 +1,409 @@
+"""The board step of a `github` source's sync turn (`app.github_boards.step`), over the
+GitHub API of `tests.unit.github_issues_fake`, the link writer's in-memory store of
+`test_item_links_write` and a board state held in memory: each board item the source
+stores gets one strong `member_of` link to the board, as the board's own class, carrying
+its status and fields; a move rewrites that one row; an item gone from a complete listing
+is tombstoned, and a listing that fails, is cut or runs past its bound removes nothing; a
+board no item selects any more has its rows retracted, and no other board's; items the
+installation may not see are counted, never fetched; a rule proposes a board without
+reading its items; and without the projects permission nothing is read. The turn calls
+the step with the repositories the installation reads, unless a rate limit ended it.
+Every board and item is made up here.
+
+A defect these fail on: a link written for an item the source does not store or one the
+installation may not see; a rewrite of an unchanged row; a removal after an incomplete
+listing; a deselection that retracts another board's rows; a proposed board's items read;
+a read without the permission."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from server.knowledge.app import github_boards as step_module
+from server.knowledge.app import item_links_write, link_targets, source_sync
+from server.knowledge.domain.item_links import owns
+from server.knowledge.domain.kinds import github, github_boards
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.store import item_links as links_store
+from server.knowledge.store import source_boards
+from server.knowledge.store.documents import DocumentHead
+from server.settings import settings
+from tests.unit.github_issues_fake import APP_ID, INSTALLATION, TOKEN, FakeGitHub, pem
+from tests.unit.test_item_links_write import NS, ORG, Store
+from tests.unit.test_item_links_write import links as links  # the fixture
+
+REPO, OUTSIDE = "acme/widgets", "acme/secret"
+BOARD = "github://acme/projects/7"
+READS = {"issues": "read", "metadata": "read", "organization_projects": "read"}
+FIELDS = (("PVTSSF_status", "Status", "SINGLE_SELECT"), ("PVTF_points", "Points", "NUMBER"))
+
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
+
+@pytest.fixture(scope="module")
+def key() -> tuple[str, Any]:
+    return pem()
+
+
+@pytest.fixture
+def hub(key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
+    fake = FakeGitHub(key[1], permissions=dict(READS)).install(monkeypatch)
+    fake.repo(REPO)
+    fake.board("acme", 7, title="Roadmap", fields=FIELDS)
+    return fake
+
+
+@dataclasses.dataclass
+class World:
+    """The board state rows by source name, and the addresses the source stores."""
+
+    states: dict[str, str] = dataclasses.field(default_factory=dict)
+    stored: set[str] = dataclasses.field(default_factory=set)
+
+
+@pytest.fixture
+def world(links: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    held = World()
+
+    async def read(org: str, namespace: str, name: str, **_: Any) -> Any:
+        return source_boards._parsed(held.states.get(name, ""))
+
+    async def write(org: str, namespace: str, name: str, state: Any, **_: Any) -> None:
+        held.states[name] = json.dumps({**state, "v": source_boards.VERSION})
+
+    async def heads(org: str, targets: Any, **_: Any) -> dict[Any, DocumentHead]:
+        return {t: DocumentHead(1, "", "-", 2) for t in targets if t[1] in held.stored}
+
+    async def owned_end_rows(
+        org: str,
+        namespace: str,
+        ends: Any,
+        *,
+        relation: str,
+        direction: str,
+        prefixes: Any,
+        authority: str = "",
+        limit: int,
+        **_: Any,
+    ) -> list[dict[str, Any]]:
+        found = [
+            {
+                "end_address": r["to_address"],
+                "owner_uri": r["owner_uri"],
+                "asserter": r["asserter"],
+                "other_address": r["from_address"],
+                "authority": r["authority"],
+                "attributes": r["attributes"],
+                "asserted_revision": r["asserted_revision"],
+            }
+            for r in links.newest_links().values()
+            if (r["org"], r["namespace"], r["relation"]) == (org, namespace, relation)
+            and r["to_address"] in ends
+            and not r["removed"]
+            and owns(r["asserter"], tuple(prefixes))
+        ]
+        return found[:limit]
+
+    monkeypatch.setattr(source_boards, "read", read)
+    monkeypatch.setattr(source_boards, "write", write)
+    monkeypatch.setattr(link_targets, "document_heads", heads)
+    monkeypatch.setattr(links_store, "owned_end_rows", owned_end_rows)
+    yield held
+
+
+def _src(*items: dict[str, Any], rules: list[str] | None = None) -> KnowledgeSource:
+    return KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="widgets",
+        kind="github",
+        source_id="0b6f3a52-9c1e-4d7a-8e21-5f4c3b2a1d10",
+        items=list(items) or [_repo(boards=[7])],
+        kind_options={github.BOARD_RULES.key: rules} if rules else {},
+    )
+
+
+def _repo(name: str = "widgets", **kw: Any) -> dict[str, Any]:
+    return {"type": "repository", "id": f"acme/{name}", "owner": "acme", "name": name, **kw}
+
+
+def _inst(permissions: dict[str, str] = READS) -> Any:
+    from server.clients.github_issues import Installation
+
+    return Installation(TOKEN, INSTALLATION, APP_ID, permissions)
+
+
+async def _step(
+    world: World,
+    src: KnowledgeSource,
+    *,
+    inst: Any = None,
+    cut_after: int | None = None,
+    detail: dict[str, Any] | None = None,
+) -> source_sync.TurnResult:
+    """One step, every board due: the state's listing times are cleared first. The pass is
+    cut once it was asked `cut_after` times whether it is."""
+    if src.name in world.states:
+        state = json.loads(world.states[src.name])
+        for entry in state.get("boards", {}).values():
+            entry["listed_at"] = ""
+        state["proposals_listed_at"] = ""
+        world.states[src.name] = json.dumps(state)
+    result = source_sync.TurnResult()
+    asked = [0]
+
+    def cut_by() -> bool:
+        asked[0] += 1
+        return cut_after is not None and asked[0] > cut_after
+
+    run = SimpleNamespace(cut_by=cut_by)
+    held = {step_module.HELD: True} if detail is None else detail
+    await step_module.step(src, inst or _inst(), frozenset({REPO}), held, run, result)  # type: ignore[arg-type]
+    return result
+
+
+def _issue(n: int) -> str:
+    return github.address(REPO, n)
+
+
+def _state(world: World) -> dict[str, Any]:
+    return json.loads(world.states["widgets"])
+
+
+def _live(links: Store, uri: str) -> dict[tuple[str, str, str], dict[str, Any]]:
+    return links.live(uri)
+
+
+async def test_a_listing_links_each_stored_member_to_the_board(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    hub.board_item("acme", 7, repo=REPO, n=1, values={"PVTSSF_status": "Done", "PVTF_points": 3})
+    hub.board_item("acme", 7, repo=REPO, n=2, values={"PVTSSF_status": "Todo"})
+    world.stored = {_issue(1), _issue(2)}
+    await _step(world, _src())
+    row = _live(links, _issue(1))[("board:acme/7/", "member_of", BOARD)]
+    assert (row["authority"], row["basis"], row["authority_rule"]) == (
+        "strong",
+        "declared",
+        "default:board_membership",
+    )
+    assert row["attributes"] == {
+        "status": "Done",
+        "field.PVTSSF_status": "Done",
+        "field.PVTF_points": "3",
+    }
+    assert (row["actor"], row["source_class"]) == (SYNC_WORKER_ACTOR, "imported")
+    entry = _state(world)["boards"]["acme/7"]
+    assert (entry["status"], entry["title"], entry["counts"]["member"]) == ("ok", "Roadmap", 2)
+    assert entry["fields"] == {"PVTSSF_status": "Status", "PVTF_points": "Points"}
+    assert entry["listed_at"]
+
+
+async def test_a_move_rewrites_only_its_row(world: World, hub: FakeGitHub, links: Store) -> None:
+    hub.board_item("acme", 7, repo=REPO, n=1, values={"PVTSSF_status": "Todo"})
+    hub.board_item("acme", 7, repo=REPO, n=2, values={"PVTSSF_status": "Todo"})
+    world.stored = {_issue(1), _issue(2)}
+    await _step(world, _src())
+    before = links.mark()
+    hub.boards[("acme", 7)].items[0]["fieldValues"]["nodes"][0]["name"] = "Done"
+    await _step(world, _src())
+    [(table, rows)] = links.calls[before:]
+    assert table == "links" and {r["owner_uri"] for r in rows} == {_issue(1)}
+    assert _live(links, _issue(1))[("board:acme/7/", "member_of", BOARD)]["attributes"][
+        "status"
+    ] == ("Done")
+    # Unchanged: a further listing writes nothing.
+    before = links.mark()
+    await _step(world, _src())
+    assert links.since(before) == []
+
+
+async def test_an_item_gone_from_a_complete_listing_is_tombstoned(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    hub.board_item("acme", 7, repo=REPO, n=2)
+    world.stored = {_issue(1), _issue(2)}
+    await _step(world, _src())
+    hub.boards[("acme", 7)].items.pop()
+    await _step(world, _src())
+    assert _live(links, _issue(2)) == {}
+    assert ("board:acme/7/", "member_of", BOARD) in _live(links, _issue(1))
+
+
+@pytest.mark.parametrize("ending", ["failed", "cut", "too_large"])
+async def test_an_incomplete_listing_writes_and_removes_nothing(
+    world: World, hub: FakeGitHub, links: Store, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    hub.board_page_size = 1
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    hub.board_item("acme", 7, repo=REPO, n=2)
+    world.stored = {_issue(1), _issue(2)}
+    await _step(world, _src())
+    hub.boards[("acme", 7)].items.pop()
+    hub.board_item("acme", 7, repo=REPO, n=3, values={})
+    world.stored.add(_issue(3))
+    before = links.mark()
+    if ending == "failed":
+        hub.queue("/graphql", httpx.Response(502, json={"message": "Bad gateway"}))
+    if ending == "too_large":
+        monkeypatch.setattr(github_boards, "BOARD_ITEM_PAGES", 1)
+    await _step(world, _src(), cut_after=1 if ending == "cut" else None)
+    assert links.since(before) == []
+    assert ("board:acme/7/", "member_of", BOARD) in _live(links, _issue(2))
+    status = _state(world)["boards"]["acme/7"]["status"]
+    assert status == {"failed": "failed", "cut": "ok", "too_large": "too_large"}[ending]
+
+
+async def test_an_item_listed_before_it_is_stored_keeps_its_link(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    await _step(world, _src())
+    world.stored = set()
+    await _step(world, _src())
+    assert ("board:acme/7/", "member_of", BOARD) in _live(links, _issue(1))
+    assert _state(world)["boards"]["acme/7"]["counts"]["pending"] == 1
+
+
+async def test_items_it_may_not_see_are_counted_and_never_fetched(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    hub.board_item("acme", 7, repo=OUTSIDE, n=4)
+    hub.board_item("acme", 7, repo=OUTSIDE, n=5)
+    hub.board_item("acme", 7, kind="REDACTED")
+    hub.board_item("acme", 7, kind="DRAFT_ISSUE")
+    hub.board_item("acme", 7, kind="PULL_REQUEST", repo=REPO, n=6)
+    world.stored = {github.address(OUTSIDE, 4), github.pull_address(REPO, 6)}
+    await _step(world, _src())
+    entry = _state(world)["boards"]["acme/7"]
+    assert entry["counts"] == {
+        "member": 0,
+        "withheld": 3,
+        "not_indexed": 1,
+        "drafts": 1,
+        "pending": 0,
+    }
+    assert entry["withheld_by_repository"] == {OUTSIDE: 2}
+    assert links.calls == []
+    # Only the board's own query: no request names an item outside the installation.
+    assert {r.url.path for r in hub.requests} == {"/graphql"}
+
+
+async def test_deselecting_one_board_leaves_anothers_rows(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    hub.board("acme", 10, title="Backlog", fields=FIELDS)
+    for board in (7, 10):
+        hub.board_item("acme", board, repo=REPO, n=1, values={"PVTSSF_status": "Todo"})
+    world.stored = {_issue(1)}
+    await _step(world, _src(_repo(boards=[7, 10])))
+    ten = _live(links, _issue(1))[("board:acme/10/", "member_of", "github://acme/projects/10")]
+    hub.boards[("acme", 7)].items[0]["fieldValues"]["nodes"][0]["name"] = "Done"
+    await _step(world, _src(_repo(boards=[7, 10])))
+    after = _live(links, _issue(1))[("board:acme/10/", "member_of", "github://acme/projects/10")]
+    assert after["version"] == ten["version"]
+    await _step(world, _src(_repo(boards=[10])))
+    assert list(_live(links, _issue(1))) == [
+        ("board:acme/10/", "member_of", "github://acme/projects/10")
+    ]
+    assert list(_state(world)["boards"]) == ["acme/10"]
+
+
+async def test_a_rule_proposes_a_board_without_reading_its_items(
+    world: World, hub: FakeGitHub, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub.board("acme", 8, title="Roadmap 2028")
+    hub.board("acme", 9, title="Roadmap 2029", closed=True)
+    hub.board("acme", 11, title="Roadmap 2030")
+    hub.board_item("acme", 8, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    monkeypatch.setattr(settings, "knowledge_boards_per_source_max", 2)
+    src = _src(_repo(boards=[7]), rules=["roadmap 20*"])
+    await _step(world, src)
+    state = _state(world)
+    assert [(p["number"], p["title"], p["rule"]) for p in state["proposed"]] == [
+        (8, "Roadmap 2028", "roadmap 20*")
+    ]
+    assert state["proposals_capped"] == 1
+    assert {q.get("number") for q in hub.board_queries()} == {None, 7}
+    assert links.calls == []
+    first_seen = state["proposed"][0]["first_seen"]
+    # Approved: the next turn lists it and links its items; it is no longer proposed.
+    await _step(world, _src(_repo(boards=[7, 8]), rules=["roadmap 20*"]))
+    assert ("board:acme/8/", "member_of", "github://acme/projects/8") in _live(links, _issue(1))
+    # Selection took the room: the other match is counted, not listed.
+    assert (_state(world)["proposed"], _state(world)["proposals_capped"]) == ([], 1)
+    assert first_seen
+
+
+async def test_an_approved_board_leaves_the_proposals_before_their_next_listing(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    hub.board("acme", 8, title="Roadmap 2028")
+    rules = ["roadmap 20*"]
+    await _step(world, _src(_repo(), rules=rules))
+    assert [p["number"] for p in _state(world)["proposed"]] == [8]
+    asked = len(hub.board_queries())
+    # The proposals' listing is not due: only the approved board's own listing is asked.
+    run = SimpleNamespace(cut_by=lambda: False)
+    held = {step_module.HELD: True}
+    approved = _src(_repo(boards=[8]), rules=rules)
+    await step_module.step(
+        approved, _inst(), frozenset({REPO}), held, run, source_sync.TurnResult()
+    )  # type: ignore[arg-type]
+    assert [q.get("number") for q in hub.board_queries()[asked:]] == [8]
+    assert _state(world)["proposed"] == []
+
+
+async def test_without_the_projects_permission_nothing_is_read(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    result = await _step(world, _src(), inst=_inst({"issues": "read", "metadata": "read"}))
+    assert _state(world)["boards"]["acme/7"]["status"] == "no_permission"
+    assert step_module.NO_PERMISSION_NOTE in result.note
+    assert hub.requests == [] and links.calls == []
+
+
+async def test_a_rate_limit_ends_the_step(world: World, hub: FakeGitHub, links: Store) -> None:
+    limited = {"data": None, "errors": [{"type": "RATE_LIMITED", "message": "slow down"}]}
+    hub.queue("/graphql", httpx.Response(200, json=limited))
+    result = await _step(world, _src())
+    assert result.status == "rate_limited" and links.calls == []
+
+
+async def test_a_closed_write_gate_leaves_the_board_pending(
+    world: World, hub: FakeGitHub, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def closed() -> bool:
+        return False
+
+    monkeypatch.setattr(item_links_write, "links_open", closed)
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    await _step(world, _src())
+    assert _state(world)["boards"]["acme/7"]["status"] == "pending"
+    assert links.calls == []
+
+
+async def test_a_source_with_no_board_reads_no_state(world: World, hub: FakeGitHub) -> None:
+    result = await _step(world, _src(_repo()), detail={})
+    assert world.states == {} and hub.requests == [] and result.kind_state == {}
+
+
+def test_the_kind_takes_only_the_apps_credential() -> None:
+    from server.knowledge.api.models_sources import KnowledgeSourceKindOptions
+
+    assert not any("token" in f for f in KnowledgeSourceKindOptions.model_fields)
+    with pytest.raises(ValueError):
+        github.parse_credential(json.dumps({"token": "ghp_x"}))

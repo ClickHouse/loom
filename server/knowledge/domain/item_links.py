@@ -412,6 +412,7 @@ INVALIDS: Final = frozenset(
         "attribute_missing",
         "attribute_type",
         "attribute_unknown",
+        "attributes_max",
         "validity",
     }
 )

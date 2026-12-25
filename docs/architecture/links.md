@@ -378,7 +378,7 @@ with `origin: namespace`; its `origin` input lists one of the two.
 | `backport_of`  | `backported_as` | item       | item           | alias `backports`                     |
 | `caused_by`    | `causes`        | any        | any            |                                       |
 | `mentions`     | `mentioned_by`  | item       | item or entity | authority `lead`: a mention is a lead |
-| `member_of`    | `has_member`    | any        | any            |                                       |
+| `member_of`    | `has_member`    | any        | any            | attributes `status`, family `field.*` |
 | `moved_to`     | `moved_from`    | item       | item           |                                       |
 | `decided_in`   | `decided_from`  | item       | decision       | reserved; direction item to decision  |
 | `supersedes`   | `superseded_by` | decision   | decision       | reserved                              |
@@ -387,7 +387,13 @@ with `origin: namespace`; its `origin` input lists one of the two.
 
 A decision end is `item:decision`, a decision address
 ([decision addresses](#decision-addresses-and-lineage-links)). Only `decided_in` states a
-direction, and no seed relation states an attribute or a cardinality.
+direction, and no seed relation states a cardinality. `member_of` alone states
+attributes: `status` and the family `field.*`, whose members `field.<id>` a link carries
+any number of, each a `keyword`, up to `knowledge_relation_attributes_max` attributes in
+all (`attributes_max`). A board listing writes them (`github` sources' boards, in
+[knowledge](../features/knowledge.md#boards)). A family is the seed's alone: a namespace
+copy of `member_of` keeps it, and any other registration of a name ending `.*` is refused
+`relation_attribute`.
 
 The last four are the decision relations, of authority class `strong`. Only decision
 lineage writes links under them, and a namespace cannot take their names over:
