@@ -106,8 +106,19 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
   switch (event_type) {
     case "namespace.register": {
       const ns = s("namespace");
-      const vis = s("visibility") || "private";
-      return `Created namespace ${ns} (${vis})`;
+      // A call that wrote nothing, whether or not the namespace was registered: a dry run, or
+      // a previewed change sent without the dry run's value, which answers `registered: false`.
+      if (subject["dry_run"] === true || subject["registered"] === false) {
+        return `Previewed a change to the settings of namespace ${ns}`;
+      }
+      // `created` says whether the call created the namespace or wrote a registered one's
+      // settings. A row a server stored without it says neither, so it reads as either.
+      const sent = s("visibility");
+      if (subject["created"] === false) {
+        // The row holds a visibility only when the call sent one; the stored one stays otherwise.
+        return sent ? `Changed the settings of namespace ${ns} (${sent})` : `Changed the settings of namespace ${ns}`;
+      }
+      return `${subject["created"] === true ? "Created" : "Created or changed"} namespace ${ns} (${sent || "private"})`;
     }
     case "namespace.join": {
       const ns = s("namespace");

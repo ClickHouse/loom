@@ -1356,6 +1356,7 @@ async def handle_namespace_register(
 
     return NamespaceRegisterOutput(
         registered=True,
+        created=existing is None,
         namespace=input.namespace,
         updated_at=now,
         visibility=row["visibility"],
@@ -1375,6 +1376,22 @@ async def handle_namespace_register(
         ),
         label_person_writes=input.label_person_writes,
     )
+
+
+def registration_audit_subject(
+    input: NamespaceRegisterInput, response: dict[str, Any]
+) -> dict[str, Any]:
+    """What a registration's audit row records: the input as rows are shaped, each
+    opt-out list as a count (`attribution_settings.audit_subject`), and two values of the
+    answer. `registered` is false for a call that wrote nothing: a dry run, or a previewed
+    change sent without `preview_sha256`, whose input holds `dry_run` false. `created` is
+    whether the call created the namespace: false for such a call and for one that wrote
+    a registered namespace's settings."""
+    return {
+        **attribution_settings.audit_subject(input, response),
+        "registered": response["registered"],
+        "created": response["created"],
+    }
 
 
 async def _after_registered(

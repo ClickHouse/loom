@@ -2,19 +2,22 @@
 source's removal record: the configuration the call changed, in clear; the call's outcome;
 never a secret; an alias's person and address only as keyed hashes; a name the call sent
 that matched nothing stored as null, with no hash and no length. `loom.audit_log` outlives
-an erasure."""
+an erasure. A `namespace.register` row records whether the call wrote anything and whether
+it created the namespace."""
 
 from __future__ import annotations
 
 import dataclasses
 import hashlib
 import json
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
 
+from server.identity.api.models import NamespaceRegisterInput, NamespaceRegisterOutput
 from server.identity.api.models_aliases import (
     AliasAddOutput,
     AliasRemoveInput,
@@ -47,7 +50,8 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
     OrgSsoSetOutput,
 )
-from server.identity.app import org_sso, person_aliases
+from server.identity.app import attribution_settings, namespace, org_sso, person_aliases
+from server.knowledge.app.attribution_optout import Planned
 from server.live.api.models_sources import LiveSourceRemoveOutput
 from server.observability import audit
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -852,3 +856,114 @@ def test_an_address_or_a_person_is_held_as_a_hash_keyed_by_the_root_secret_and_b
     monkeypatch.setattr(settings, "jwt_secret", _PINNED_SECRET + "-rotated")
     assert person_aliases.address_hmac("acme", ADDRESS) != _PINNED_ALIAS
     assert person_aliases.person_hmac("acme", PERSON) != _PINNED_PERSON
+
+
+# The org and the name the registration cases register: no other case's, since a
+# registration leaves the name's settings in this process's caches.
+REGISTRY_ORG, REGISTERED = "registry-acme", "launch"
+
+
+class _Registry:
+    """The registry row of `REGISTERED` under ClickHouse alone: none until a call
+    registers it."""
+
+    def __init__(self) -> None:
+        self.stored: dict[str, Any] | None = None
+        self.written: list[dict[str, Any]] = []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        if self.stored is None or "FROM loom.namespaces" not in sql:
+            return None
+        return dict(self.stored)
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        return []
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+        if table == "loom.namespaces":
+            self.written += rows
+            self.stored = dict(rows[-1])
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
+    """An org where nobody registered `REGISTERED`, called by `ACCOUNT`, who administers
+    the namespaces it registers."""
+    ch = _Registry()
+
+    async def is_admin(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(namespace, "get_client", lambda: ch)
+    monkeypatch.setattr(namespace, "resolve_subject", lambda *_a, **_k: ACCOUNT)
+    monkeypatch.setattr(namespace, "_is_admin", is_admin)
+    return ch
+
+
+def _registering(**fields: Any) -> NamespaceRegisterInput:
+    return NamespaceRegisterInput(
+        org=REGISTRY_ORG, namespace=REGISTERED, owner_email=ACCOUNT, **fields
+    )
+
+
+async def _registration(**fields: Any) -> dict[str, Any]:
+    """The subject of the row of a `namespace.register` call, built from the answer its
+    handler gave."""
+    sent = _registering(**fields)
+    return _subject("namespace.register", sent, await namespace.handle_namespace_register(sent))
+
+
+async def test_a_registration_row_says_whether_the_call_created_the_namespace(
+    registry: _Registry,
+) -> None:
+    """Fails when the row of a first registration and the row of a change of a registered
+    namespace's settings hold the same subject keys, so a reader of the audit log cannot
+    tell who created the namespace."""
+    first = await _registration(visibility="public")
+    assert (first["created"], first["namespace"]) == (True, REGISTERED)
+    assert first["visibility"] == "public" and len(registry.written) == 1
+    change = await _registration(description="the launch plans")
+    assert (change["created"], change["namespace"]) == (False, REGISTERED)
+    assert len(registry.written) == 2
+    # Both calls wrote the row.
+    assert (first["registered"], change["registered"]) == (True, True)
+
+
+async def test_a_dry_run_of_a_new_name_records_no_creation(registry: _Registry) -> None:
+    """A dry run writes nothing, so its row names no creation, and the call that then
+    registers the name records it."""
+    dry = await _registration(dry_run=True)
+    assert (dry["registered"], dry["created"]) == (False, False) and registry.written == []
+    assert (await _registration())["created"] is True
+
+
+async def test_a_previewed_change_sent_without_its_value_records_that_it_wrote_nothing(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the row of a call that changes the opt-out list and sends no
+    `preview_sha256` reads as a write: the call answers its preview and writes nothing,
+    and its input holds `dry_run` false, so only `registered` says so."""
+
+    async def one_person_joins(*_a: Any, **_k: Any) -> attribution_settings.Change:
+        # The change as planned over a namespace with no meeting map.
+        return attribution_settings.Change(
+            Planned((), (), (), (), 0, False, "0" * 64, joining=1, leaving=0)
+        )
+
+    monkeypatch.setattr(attribution_settings, "plan", one_person_joins)
+    row = await _registration(attribution_opt_out_add=[ADDRESS])
+    assert (row["dry_run"], row["registered"], row["created"]) == (False, False, False)
+    assert row["attribution_opt_out_add"] == 1 and registry.written == []
+
+
+def test_a_registration_row_counts_the_opt_out_people_and_names_none() -> None:
+    """The row keeps each opt-out list as how many people it names, beside the answer's
+    two values."""
+    listed = ["Ana Ruiz <ana@other.example>", ADDRESS]
+    sent = _registering(attribution_opt_out_add=listed, dry_run=True)
+    answer = NamespaceRegisterOutput(
+        registered=False, namespace=REGISTERED, updated_at=datetime.fromisoformat(VERIFIED_AT)
+    )
+    row = _subject("namespace.register", sent, answer)
+    assert (row["attribution_opt_out_add"], row["registered"], row["created"]) == (2, False, False)
+    assert "other.example" not in json.dumps(row)

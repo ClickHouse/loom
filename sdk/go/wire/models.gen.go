@@ -21825,6 +21825,7 @@ type NamespaceRegisterOutput struct {
 	Mirrored           *bool                        `json:"mirrored,omitempty"`
 	Degraded           *[]string                    `json:"degraded,omitempty"`
 	Registered         bool                         `json:"registered"`
+	Created            *bool                        `json:"created,omitempty"`
 	Namespace          string                       `json:"namespace"`
 	UpdatedAt          string                       `json:"updated_at"`
 	Visibility         *string                      `json:"visibility,omitempty"`
