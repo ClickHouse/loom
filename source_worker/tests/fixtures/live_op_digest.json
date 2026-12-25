@@ -28,9 +28,7 @@
           "type": "boolean"
         }
       },
-      "required": [
-        "id"
-      ],
+      "required": ["id"],
       "additionalProperties": false
     },
     "golden": {

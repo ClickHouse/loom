@@ -45,8 +45,8 @@ KEYS_MATCHED_N = f"length({KEYS_MATCHED})"
 # The rows the compact-code read rescores to order the leg's tie group, for each row
 # of the leg's page. Measured on 5,000 chunks that hold one key, with distinct vectors
 # of 3,072 dimensions around five centres, against the exact order: of the nearest 20,
-# the deployment's default multiplier of 3 kept 0.84, 6 kept 0.95 and 10 kept every
-# one, as it did for pages of 30 to 300 (`tests/integration/test_keys_leg_ch.py`).
+# a multiplier of 3 kept 0.84, 6 kept 0.95 and 10 kept every one, as it did for pages
+# of 30 to 300 (`tests/integration/test_keys_leg_ch.py`).
 KEYS_GROUP_SHORTLIST = 10.0  # not a setting: the value that holds the leg's recall bar
 # A statement that names a text-index function reads the index as a skip index only:
 # its direct read can drop rows under ORDER BY ... LIMIT.

@@ -15791,7 +15791,7 @@ export interface KnowledgeSourceWorkerTableContract {
   kind?: "table" | "push";
   /** Who reads the copies: every reader of the namespace, or each copy's own access list. */
   access: "namespace" | "per_document";
-  /** How a document goes: a row marked deleted, a row no longer in the table, or a document a complete listing no longer names. */
+  /** How a document goes: a row marked deleted, or private under a profile without allow_private; a row no longer in the table; or a document a complete listing no l */
   deletion_mode: "column" | "snapshot" | "listing";
   /** With per_document access: the seconds after a row's access list was read upstream that it is sent with it. */
   permission_lag_s?: number | null;

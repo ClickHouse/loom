@@ -44,6 +44,7 @@ from server.core.read_envelope import (
     LegState,
     NextCall,
     RerankLeg,
+    VectorLeg,
     WithheldReason,
     audience_marked,
     coverage_add_leg,
@@ -367,9 +368,9 @@ class _Knowledge(NamedTuple):
     serves, with those that held no creation date under `date: "created"`, why the
     reranker did not run, the passages `collapse_documents` folded into each of its
     hits, by ref, the namespaces the search ended before (`_unreached`) and whether the
-    repository's documents were dropped from it (`_repo_dropped`), and the first search's
-    facet counts leg and whether they lost the mirrored copies; the section carries none
-    of them."""
+    repository's documents were dropped from it (`_repo_dropped`), the first search's
+    facet counts leg and whether they lost the mirrored copies, and how the served
+    search's vector leg ranked each namespace; the section carries none of them."""
 
     section: dict[str, Any]
     lexical: str | None
@@ -385,6 +386,7 @@ class _Knowledge(NamedTuple):
     repo_dropped: bool = False
     facet_leg: LegCoverage | None = None
     facet_mirrors_unread: bool = False
+    vector: tuple[VectorLeg, ...] = ()
 
 
 async def _filtered_knowledge(
@@ -451,6 +453,7 @@ async def _filtered_knowledge(
         served._repo_dropped,
         first._facet_leg,
         first._facet_mirrors_unread,
+        tuple(served._vector),
     )
 
 
@@ -893,6 +896,7 @@ async def _knowledge_result(
         repo_dropped,
         facet_leg,
         mirrors_unread,
+        vector,
     ) = knowledge
     leg = knowledge_leg(
         lexical,
@@ -902,6 +906,7 @@ async def _knowledge_result(
         tier=tier,
     )
     leg.rerank = rerank
+    leg.vector = list(vector) or None
     result = SectionResult(
         "knowledge",
         section,

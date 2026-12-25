@@ -6196,7 +6196,7 @@ an exact-key leg, and fuses them by weighted reciprocal rank
 | `include_turns`      | `false`     | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last ([who said a passage](#who-said-a-passage-of-a-meeting-or-chat)).                                                                                        |
 | `top_k`              | `5`         | 1 to `search_top_k_max` (100 by default); a larger value is refused naming the setting.                                                                                                                                                          |
 | `rerank`             | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
-| `brute_force`        | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
+| `brute_force`        | `false`     | Rank this request by the exact scan of every namespace, whatever its method: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                           |
 | `lifecycle`          | `include`   | How hits of archived sources and namespaces rank: `include` keeps their rank, `down_rank` lowers it by a factor, `exclude_archived` leaves them out ([archived sources](#archived-sources)).                                                     |
 | `literal`            | `off`       | `auto` looks the query's identifiers up as whole identifiers and ranks a chunk holding one first ([identifiers in the query](#identifiers-in-the-query)).                                                                                        |
 | `prefer`             | `[]`        | Bounded ranking preferences: `recent` ranks a newer passage higher, `current` a passage of a document neither replaced nor archived, `authoritative` one of a graded source ([preferences](#fusion-preferences-and-rewriting)).                  |
@@ -6324,43 +6324,66 @@ under each hit, with the recording's link beside the row.
 
 ### How the vector leg was ranked
 
-The vector leg ranks a namespace's chunks by brute force: an exact scan of the
-namespace. A namespace whose document vector search method is `hnsw` or `ivf` has a
-vector index, and a search reads it when the index is verified and the request is one it
-can answer in full. An administrator of the namespace chooses the method with
-`knowledge.vector_search_set`, after a dry run says what it costs
-([document vector search method](document-vector-search.md)). The index proposes the nearest chunks and Loom reads those chunks from
-the namespace's documents before it returns them, so a retired, deleted or moved
-document is never served from the index. The answer says what ranked the leg:
+The vector leg ranks each namespace by its document vector search method
+([document vector search method](document-vector-search.md)): a scan of the namespace's
+chunks, exact or of their compressed codes first and rescored at full precision, read
+from the namespace's coded copy once that is complete, the namespace's `hnsw` vector
+index, or its `ivf` clusters. A namespace with no method of its own takes the documents
+default, and one whose `hnsw` or `ivf` comes from that default alone is ranked by its
+scan: an index or clusters are built only for a namespace an administrator set to
+`hnsw` or `ivf` with `knowledge.vector_search_set`, after a dry run says what it costs.
+A search reads an index when it is verified and the request is one it can answer in
+full. The index proposes the nearest chunks and Loom reads those chunks from the
+namespace's documents before it returns them, so a retired, deleted or moved document is
+never served from the index. The answer says what ranked the leg:
 
-| Field                  | Holds                                                                                                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vector_methods`       | The methods that ranked the vector leg: `brute_force`, `hnsw` or both, when the search read several namespaces. Empty when no vector leg ran (`lexical` mode, `order: recent`). |
-| `vector_index_skipped` | Each searched namespace whose method is `hnsw` or `ivf`, or whose complete coded copy could not be read, that this search ranked by brute force, as `{namespace, reason}`.      |
+| Field                  | Holds                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector_methods`       | The methods that ranked the vector leg: `brute_force` (either scan, of the chunks or of a coded copy), `hnsw`, `ivf`, or more than one when the search read several namespaces. Empty when no vector leg ran (`lexical` mode, `order: recent`). `coverage.legs[].vector` names each namespace's `exact`, `codes_first`, `hnsw` or `ivf`. |
+| `vector_index_skipped` | Each searched namespace this search ranked otherwise than by its method, or by brute force in place of its complete coded copy, as `{namespace, reason}`: one whose method is `hnsw` or `ivf` by its scan, or any by the exact scan under `brute_force`.                                                                                 |
 
 `hnsw` in `vector_methods` says the vector ranking is approximate: a graph search can
-miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking;
-a request can only ask for the more exact method.
+miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking:
+every namespace is then ranked by the exact scan, whatever its method. A request can
+only ask for the more exact method. `coverage.legs[].vector` names a scan as it read:
+`codes_first` reads full precision, and is named `exact`, while the codes are switched
+off (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`) or the chunks table holds patch parts.
 
-| `reason`     | The search was ranked by brute force because                                                                    | In `degraded` |
-| ------------ | --------------------------------------------------------------------------------------------------------------- | ------------- |
-| `building`   | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model   | no            |
-| `merging`    | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both  | no            |
-| `filtered`   | the request carries a filter, a source of the namespace is withheld, or the caller's reads leave rows of it out | no            |
-| `page_size`  | the request asks for more rows than an index read returns (a vector leg over 125 rows)                          | no            |
-| `requested`  | the request sent `brute_force`                                                                                  | no            |
-| `unverified` | nothing vouched for the index in the last ten minutes, or its state could not be read                           | yes           |
-| `failed`     | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s  | yes           |
+| `reason`           | The namespace was ranked by its scan because                                                                                                                                                                                                                           | In `degraded` |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `building`         | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model                                                                                                                                                          | no            |
+| `merging`          | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                         | no            |
+| `filtered`         | the request's filters keep too few of the namespace's rows, or their count failed; the request reads hidden chunks; a source of the namespace is withheld; the caller's reads leave rows of a clustered namespace out; or a filtered read of the index came back short | no            |
+| `permission`       | the label removals the caller does not hold leave too few of the namespace's rows, or their count failed                                                                                                                                                               | no            |
+| `page_size`        | the request asks for more rows than an index read returns (a vector leg over 125 rows)                                                                                                                                                                                 | no            |
+| `version_resolved` | the request reads a past record time (`known_as_of`), which no index holds                                                                                                                                                                                             | no            |
+| `requested`        | the request sent `brute_force`, and the exact scan ranked the namespace                                                                                                                                                                                                | no            |
+| `unverified`       | nothing vouched for the index in the last ten minutes, or its state could not be read                                                                                                                                                                                  | yes           |
+| `failed`           | a read of the index, the clusters or the coded copy failed, passed its one-second limit or could not fill the page; that read is left for 30 s                                                                                                                         | yes           |
 
-A filtered search is always ranked by the scan, which filters before it ranks and is
-exact. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
-`uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"`
-and `contains`: an index would apply
-them to the rows its graph returned and give short pages. The vector leg reads more
-rows than `top_k`: three times as many with `collapse_sections`, `dedupe`,
-`collapse_documents` or `exclude`, three times that again in hybrid mode, and at least a
-reranker's head, plus one row per ref `exclude` names. A hybrid search with the default
-`collapse_sections` therefore passes 125 rows from a `top_k` of 14.
+A filtered search reads the index when its filters keep at least
+`LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3) of the namespace's rows, by a count that
+stops at a quarter second and is kept a minute; label removals the caller does not hold
+are weighed the same way, by a count of the chunk rows they leave. The index read then
+asks for `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most
+`LOOM_VECTOR_INDEX_CANDIDATE_CEILING` (1,000), and the filters apply to the chunks read
+for them; label removals the server could not read add no candidates. A page they leave
+short is read once more at the ceiling, where that stays within the rows an index read may
+rescore, then ranked by the scan, named `filtered`, or `permission` when only label
+removals filtered it. A filtered read the ceiling cuts, and whose page the index serves,
+is named in `applied` (`field` `candidates`, the candidates it wanted and the ceiling,
+`setting` `vector_index_candidate_ceiling`); one that label removals alone widen is not,
+since the entry would say that a row of the namespace is hidden from the caller. Under the
+share the namespace is ranked by its scan, codes first or exact as its class reads, which
+filters before it ranks. A namespace whose method is `ivf` is scanned under any filter,
+and one read through its coded copy under any filter but `shared_only`, which the copy
+applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
+`sources`, `kinds`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
+`block_types`, `match: "all"`, `contains`, `facets`, `linked_to` and `not_linked`. The
+vector leg reads more rows than `top_k`: three times as many with `collapse_sections`,
+`dedupe`, `collapse_documents` or `exclude`, three times that again in hybrid mode, and at
+least a reranker's head, plus one row per ref `exclude` names. A hybrid search with the
+default `collapse_sections` therefore passes 125 rows from a `top_k` of 14.
 
 `unverified` and `failed` also add `knowledge: vector_index_fallback (<reason>)` to
 the answer's `degraded` list: the answer is whole and exact, and slower than the index
@@ -8280,6 +8303,10 @@ false` and no retry hint; nothing is written. Until every replica screens, the o
 503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
 every replica runs the build whose purge of older versions keeps a decision: an older
 build's purge deletes it.
+Where a [field class](../architecture/sharing.md#field-classes) of the namespace is
+hidden from the request, the list and a release or a purge without its `confirm` are
+refused 403 `field_class_not_granted`, as they mask no title and no preview; one sent
+with its `confirm` is not refused this way.
 
 Each confirmed release and purge writes one `knowledge.source.held` audit row with the
 source, the action, the item id, the state and the revision once its decision is stored,
@@ -9610,6 +9637,8 @@ already lives under another URI. The caller decides whether to keep both.
 supersedes one side (`keep_canonical` supersedes the duplicate, `swap` the canonical);
 it requires `confirm_duplicate_uri` equal to `duplicate_uri` so a mis-picked dropdown
 cannot supersede the wrong document.
+The list masks no title: it is refused 403 `field_class_not_granted` to a request a
+[field class](../architecture/sharing.md#field-classes) of the namespace is hidden from.
 
 Where a [required regression suite](regression-suites.md#a-document) covers a
 document's address, a write of a new title or text is held until the suite has passing
