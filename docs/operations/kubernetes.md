@@ -1065,7 +1065,7 @@ unsupported or have a citation or name that failed its check must exceed
 `answerTrailMinAnswers` answers in those 24 hours. Those 24 hours hold the hours before
 the change, so at 1.5 a doubling fires about 12.5 hours after it
 ([runbook](./alerts.md#loomanswerqualityshift)). `traceOrphansThreshold` (0) is the trace
-roots one replica may export in an hour, outside any request, worker pass or registered
+roots one process may export in an hour, outside any request, worker pass or registered
 origin, before `LoomTraceOrphans` warns ([runbook](./alerts.md#loomtraceorphans)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 `make check-alerts` renders the rules and runs their promtool tests, and

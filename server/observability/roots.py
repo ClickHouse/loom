@@ -8,7 +8,9 @@ registered too. Any other exported root is an orphan: `OrphanRootCounter` marks 
 `loom.trace.orphan = true` and counts it, and Health shows the last hour's count.
 
 Work that can touch private sources runs under `untraced()`: the sampler drops every span
-opened inside it, so not even the timing of that work is exported.
+opened inside it, so not even the timing of that work is exported. A request with no
+envelope runs under `declared_only()`: a span that would start a trace there without
+declaring its origin is dropped, while a call root and the spans under it still record.
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ KNOWN_SCOPES: Final = frozenset(
 _WINDOW_MINUTES: Final = 60
 
 _untraced: ContextVar[bool] = ContextVar("loom_untraced", default=False)
+_declared_only: ContextVar[bool] = ContextVar("loom_declared_only", default=False)
 _counter: Any = None  # loom.trace.orphan_roots, made by register()
 _lock = threading.Lock()
 # Orphan roots by minute (monotonic seconds // 60), for the last hour's count.
@@ -137,7 +140,7 @@ def env_sampler() -> Sampler:
 
 class LoomSampler(Sampler):
     """`inner` (the deployment's sampler), except that nothing is sampled under
-    `untraced()`."""
+    `untraced()`, nor under `declared_only()` a root that declares no origin."""
 
     def __init__(self, inner: Sampler) -> None:
         self._inner = inner
@@ -152,24 +155,47 @@ class LoomSampler(Sampler):
         links: Any = None,
         trace_state: Any = None,
     ) -> SamplingResult:
-        if _untraced.get():
+        if _untraced.get() or (
+            _declared_only.get()
+            and (attributes or {}).get(ROOT_ATTR) not in REGISTERED_ROOTS
+            and _starts_trace(parent_context)
+        ):
             return SamplingResult(Decision.DROP)
         return self._inner.should_sample(
             parent_context, trace_id, name, kind, attributes, links, trace_state
         )
 
     def get_description(self) -> str:
-        return f"LoomSampler({self._inner.get_description()}, untraced drops)"
+        return f"LoomSampler({self._inner.get_description()}, untraced and undeclared drops)"
+
+
+def _starts_trace(parent_context: Any) -> bool:
+    """`is_root` before the span exists: its parent is no span, or a remote one."""
+    parent = trace.get_current_span(parent_context).get_span_context()
+    return not parent.is_valid or parent.is_remote
 
 
 @contextlib.contextmanager
 def untraced() -> Iterator[None]:
-    """Export no span opened inside: work whose spans could reveal private work's timing."""
+    """Export no span opened inside: work whose spans could reveal private work's timing,
+    and plumbing no trace needs."""
     token = _untraced.set(True)
     try:
         yield
     finally:
         _untraced.reset(token)
+
+
+@contextlib.contextmanager
+def declared_only() -> Iterator[None]:
+    """Drop a span opened inside that would start a trace without declaring a registered
+    origin: a request the instrumentor opens no envelope for has nothing to hold it, so it
+    would be an orphan root. A call root and the spans under it still record."""
+    token = _declared_only.set(True)
+    try:
+        yield
+    finally:
+        _declared_only.reset(token)
 
 
 @contextlib.contextmanager

@@ -418,9 +418,9 @@ from server.transport.body_limit import BodyLimitMiddleware as _BodyLimit  # noq
 app.add_middleware(
     _BodyLimit, max_bytes=settings.max_request_bytes, own_limit=("/v1/knowledge.upload",)
 )
-# Sign-in routes never reach a trace: neither their server span, which the instrumentor
-# skips, nor any span opened while they run.
-app.add_middleware(_otel.UntracedSignIn)
+# A request the instrumentor opens no server span for (the health poll, the sign-in
+# routes) exports no span that would start a trace without declaring its origin.
+app.add_middleware(_otel.UnenvelopedRequests)
 
 # Added before the maintenance middleware, so it runs inside it: a gated cell answers
 # 503 before any tenancy lookup.

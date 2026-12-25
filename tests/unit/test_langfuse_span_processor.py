@@ -116,6 +116,22 @@ def test_background_roots_are_dropped_but_their_children_are_kept(
     assert proc.dropped == 1
 
 
+def test_a_live_leg_stays_out_of_langfuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A leg is a trace of its own with no model call in it: neither its root nor its
+    upstream span is forwarded, so the call that ran it stays one trace."""
+    proc, inner = _proc(monkeypatch)
+    leg = _FakeSpan("live.leg", parent=None)
+    leg.attributes = {"loom.root": "live_leg", "loom.live.kind": "search"}  # type: ignore[attr-defined]
+    upstream = _FakeSpan("live search docs", parent="leg")
+    upstream.attributes = {"loom.live.engine": "mcp"}  # type: ignore[attr-defined]
+    call = _FakeSpan("loom.http", parent=None)
+    call.attributes = {"loom.root": "http"}  # type: ignore[attr-defined]
+    for span in (upstream, leg, call):
+        proc.on_end(span)
+    assert inner.ended == ["loom.http"]
+    assert proc.dropped == 2
+
+
 def test_sampling_is_all_or_nothing_per_trace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -25,7 +25,7 @@ tests:
               instance: web-1
             exp_annotations:
               summary: web-1 exported 1 orphan trace roots in the last hour
-              description: Spans that no request, worker pass or registered origin opened, counted per replica. /v1/health on that replica shows trace_orphans with the same count; in the backend the configured trace exporter sends to, each one carries loom.trace.orphan = true.
+              description: Spans that no request, worker pass or registered origin opened, counted per process. A server process shows the same count as trace_orphans on its /v1/health; a workers child process answers none, so its count shows in its loom.health.problems series. In the backend the configured trace exporter sends to, each one carries loom.trace.orphan = true.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomtraceorphans
   - name: no orphan root, and one that ages out of the hour
     interval: 1m

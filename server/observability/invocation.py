@@ -19,7 +19,7 @@ from starlette.requests import ClientDisconnect
 
 from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
-from server.core.naming import DECLARED_ID, declared_id, org_or_sentinel
+from server.core.naming import declared_id, org_or_sentinel
 from server.core.recall_labels import cause_text, trigger_word
 from server.observability.roots import ROOT_ATTR, Origin
 from server.operations.toolsets import named_toolset
@@ -224,8 +224,8 @@ def mcp_call(
     # The convention types the id as a string; a bool is no id.
     if isinstance(request_id, int) and not isinstance(request_id, bool):
         attributes["jsonrpc.request.id"] = str(request_id)
-    elif isinstance(request_id, str) and DECLARED_ID.fullmatch(request_id):
-        attributes["jsonrpc.request.id"] = request_id
+    elif rid := declared_id(request_id):
+        attributes["jsonrpc.request.id"] = rid
     with bind({**parse(values), "transport": "mcp", "toolset": toolset}):
         carrier = _trace_context(headers, meta)
         with _call_span("mcp.tool", carrier, operation, attributes) as span:

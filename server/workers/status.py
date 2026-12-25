@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from server.observability import roots
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -331,7 +332,7 @@ def record_pass(name: str, *, trace_pass: bool = True) -> Iterator[_PassRecord]:
     wall_started = datetime.now(UTC)
     set_worker_identity(name, fresh=True)
     with pass_context.ensure_pass(name):
-        with _pass_span(name) if trace_pass else _untraced_pass() as span:
+        with _pass_span(name) if trace_pass else roots.untraced() as span:
             try:
                 yield rec
             except Exception as e:
@@ -372,16 +373,6 @@ def _pass_span(name: str) -> Any:
         from server.observability import otel as _otel
 
         return _otel.worker_pass_span(name)
-    except Exception:  # noqa: BLE001 — telemetry must never fail a pass
-        return nullcontext()
-
-
-def _untraced_pass() -> Any:
-    """A pass whose spans are all dropped; it yields no span."""
-    try:
-        from server.observability import roots
-
-        return roots.untraced()
     except Exception:  # noqa: BLE001 — telemetry must never fail a pass
         return nullcontext()
 

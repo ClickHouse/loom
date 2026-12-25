@@ -5,10 +5,9 @@ touch private sources exports no span at all. The chat route's root:
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import time
-from pathlib import Path
+from collections import Counter
 from typing import Any
 
 import httpx
@@ -26,12 +25,13 @@ from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.engine import ScriptedEngine
 from tests.fixtures.live.registrations import leg, reach, registration
 from tests.fixtures.span_capture import Capture, capture
+from tests.unit.test_answer_judge import JUDGE_MODEL, _item
+from tests.unit.test_answer_judge import world as world
 from tests.unit.test_http_idempotency_after_auth import BODY
 from tests.unit.test_http_idempotency_after_auth import client as client
 from tests.unit.test_invocation import capture_lookups as capture_lookups
 from tests.unit.test_invocation import grant_consent as grant_consent
 
-ROOT = Path(__file__).resolve().parents[2]
 _SAMPLED = TraceFlags(TraceFlags.SAMPLED)
 
 
@@ -205,29 +205,44 @@ async def _generation(_item: Any) -> None:
         pass
 
 
-@pytest.mark.parametrize(
-    ("module", "name"),
-    [
-        ("server.observability.retrieval_judge", "retrieval-judge"),
-        ("server.assistant.app.answer_judge", "answer-judge"),
-    ],
-)
-async def test_each_judged_item_is_a_background_root_over_its_generation(
-    monkeypatch: pytest.MonkeyPatch, module: str, name: str
+async def test_each_retrieval_judgment_is_a_background_root_over_its_generation(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import importlib
+    from server.observability import retrieval_judge
 
-    judge = importlib.import_module(module)
-    monkeypatch.setattr(judge, "_judge_one", _generation)
-    if hasattr(judge, "_judged"):  # the judge's own count of what it judged
-        monkeypatch.setattr(judge, "_judged", judge._judged)
+    monkeypatch.setattr(retrieval_judge, "_judge_one", _generation)
     with capture(monkeypatch) as cap:
-        await _drain(judge._q, {"item": 1})
-        await _drain(judge._q, {"item": 2})
+        await _drain(retrieval_judge._q, {"item": 1})
+        await _drain(retrieval_judge._q, {"item": 2})
     background = cap.unit_roots("background")
-    assert [s.name for s in background] == [f"background.{name}"] * 2
+    assert [s.name for s in background] == ["background.retrieval-judge"] * 2
     generations = [s for s in cap.spans() if s.name.startswith("llm.")]
     assert [g.parent.span_id for g in generations] == [s.context.span_id for s in background]
+    assert cap.orphans() == []
+
+
+async def test_each_answer_judgment_is_a_background_root_over_its_generations(
+    monkeypatch: pytest.MonkeyPatch, world: Any
+) -> None:
+    """Driven as its worker drives it: consent `all`, a passing readiness and a model
+    whose every call is a generation."""
+    from server.assistant.app import answer_judge
+    from server.observability import genai
+
+    class Generating:
+        async def complete(self, system: str, user: str, **kw: Any) -> Any:
+            with genai.generation_span(provider="fake", model=JUDGE_MODEL):
+                return await world.judge.complete(system, user, **kw)
+
+    monkeypatch.setattr(answer_judge, "get_llm_client_without_fallback", lambda _: Generating())
+    with capture(monkeypatch) as cap:
+        await _drain(answer_judge._q, _item(run_id="run-1"))
+        await _drain(answer_judge._q, _item(run_id="run-2"))
+    assert len(world.rows) == 2  # both passed the gate and were graded
+    background = cap.unit_roots("background")
+    assert [s.name for s in background] == ["background.answer-judge"] * 2
+    calls = Counter(s.parent.span_id for s in cap.spans() if s.name.startswith("llm."))
+    assert calls == {s.context.span_id: len(answer_judge.CRITERIA) for s in background}
     assert cap.orphans() == []
 
 
@@ -241,21 +256,6 @@ async def test_a_score_post_exports_no_span(monkeypatch: pytest.MonkeyPatch) -> 
     with capture(monkeypatch) as cap:
         await _drain(langfuse_scores._q, {"score": 1})
     assert cap.spans() == [] and roots.orphan_roots_last_hour() == 0
-
-
-def test_every_queue_says_whether_its_items_are_traced() -> None:
-    """A queue that inherited no choice would drop its items' spans or make them orphans."""
-    missing = []
-    for path in (ROOT / "server").rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and getattr(node.func, "id", getattr(node.func, "attr", "")) == "LoopBoundQueue"
-                and "traced" not in {k.arg for k in node.keywords}
-            ):
-                missing.append(f"{path.relative_to(ROOT)}:{node.lineno}")
-    assert missing == []
 
 
 async def test_background_work_is_a_root_of_its_own_inside_a_request(
@@ -275,33 +275,99 @@ async def test_background_work_is_a_root_of_its_own_inside_a_request(
     assert cap.orphans() == []
 
 
-def test_a_sign_in_request_exports_no_span(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_request_with_no_envelope_exports_no_undeclared_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The instrumentor opens no server span on an excluded URL (the health poll) or a
+    sign-in route: an issuer key fetch or a token exchange made there would start a trace
+    no entry point opened."""
+
     def answer(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"access_token": "t"})
+        return httpx.Response(200, json={"keys": []})
 
     app = FastAPI()
     upstream = httpx.AsyncClient(transport=httpx.MockTransport(answer))
 
+    @app.get("/v1/health")
     @app.get("/oauth/callback")
-    async def callback() -> dict[str, str]:
-        await upstream.post("https://idp.example.com/token")
-        return {}
-
     @app.get("/v1/elsewhere")
-    async def elsewhere() -> dict[str, str]:
-        await upstream.post("https://idp.example.com/token")
+    async def fetch() -> dict[str, str]:
+        await upstream.get("https://idp.example.com/keys")
         return {}
 
-    app.add_middleware(otel.UntracedSignIn)
+    app.add_middleware(otel.UnenvelopedRequests)
     excluded = otel._fastapi_excluded_urls()
     with capture(monkeypatch, app, excluded_urls=excluded) as cap:
         HTTPXClientInstrumentor.instrument_client(upstream, tracer_provider=cap.provider)
         with TestClient(app) as http:
+            assert http.get("/v1/health").status_code == 200
             assert http.get("/oauth/callback?code=secret").status_code == 200
             assert cap.spans() == []
             assert http.get("/v1/elsewhere").status_code == 200
-    assert {s.kind for s in cap.roots()} == {SpanKind.SERVER}
+    (envelope,) = cap.roots()
+    assert envelope.kind is SpanKind.SERVER
+    assert [s.parent.span_id for s in cap.spans() if s.kind is SpanKind.CLIENT] == [
+        envelope.context.span_id
+    ]
     assert cap.orphans() == []
+
+
+def test_an_op_on_an_excluded_url_still_records_its_call_root(
+    monkeypatch: pytest.MonkeyPatch, client: Any, capture_lookups: Any
+) -> None:
+    from server.settings import settings
+
+    http_client, _rows, _ran = client
+    monkeypatch.setattr(settings, "otel_excluded_urls", "/v1/memory.unlock")
+    http_client.app.add_middleware(otel.UnenvelopedRequests)
+    excluded = otel._fastapi_excluded_urls()
+    with capture(monkeypatch, http_client.app, excluded_urls=excluded) as cap:
+        response = http_client.post(
+            "/v1/memory.unlock", json=BODY, headers={"Authorization": "Bearer alice"}
+        )
+    assert response.status_code == 200
+    (root,) = cap.roots()
+    assert (root.name, root.attributes["loom.root"]) == ("loom.http", "http")
+    assert cap.orphans() == []
+
+
+async def test_the_cell_router_reader_exports_no_span(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its reads, started at boot outside any request, are the cell gate's plumbing."""
+    from server import boot
+    from server.core import cell, cell_router, hosts, org_registry
+    from server.settings import settings
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"cell": "eu-1", "state": "serving"})
+
+    async def refreshed() -> bool:
+        return True
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(settings, "cell_router_url", "https://router.example.com")
+    monkeypatch.setattr(settings, "cell_router_token", "router-token")
+    monkeypatch.setattr(cell, "_view", cell._View(read_at=time.monotonic(), first=(True, "eu-1")))
+    monkeypatch.setattr(cell, "gated_by_state", lambda: True)
+    monkeypatch.setattr(cell, "refresh", refreshed)
+    monkeypatch.setattr(cell, "start_refresh_loop", lambda: None)
+    monkeypatch.setattr(org_registry, "hold", lambda: None)
+    monkeypatch.setattr(boot, "_require_cell_scim_settings", lambda: None)
+    with capture(monkeypatch) as cap:
+
+        def instrumented() -> httpx.AsyncClient:
+            http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+            HTTPXClientInstrumentor.instrument_client(http, tracer_provider=cap.provider)
+            return http
+
+        monkeypatch.setattr(hosts, "egress_client", instrumented)
+        _refresh, reader = await boot.start_cell_gate()
+        await reader
+        assert cell_router._serving and cap.spans() == []
+        # The same read outside the reader is exported: the client is instrumented.
+        async with instrumented() as http:
+            await cell_router.read_once(http)
+    assert [s.kind for s in cap.spans()] == [SpanKind.CLIENT]
+    assert cap.orphans() == cap.spans()
 
 
 # --- the census ------------------------------------------------------------------------

@@ -506,14 +506,16 @@ that stopped running it.
 
 ## LoomTraceOrphans
 
-A replica exported trace roots in the last hour that no request, worker pass or registered
+A process exported trace roots in the last hour that no request, worker pass or registered
 origin opened, for 15 minutes. Each entry point opens one root span and names its origin in
 `loom.root` (an HTTP op, an MCP tool call, a chat answer, a worker pass, a live leg, a CLI
 command or one unit of background work); any other root is an orphan, whose spans show
-apart from the work that caused them. The count is per replica: each process counts the
-roots it exported, the rule fires per `instance`, and `/v1/health` on that replica shows
-the same count as `trace_orphans`. Work that can touch private sources runs untraced and is
-never counted.
+apart from the work that caused them. The count is per process: each process counts the
+roots it exported and the rule fires per `instance`. A server process shows the same count
+as `trace_orphans` on its `/v1/health`. Workers in a child process
+(`LOOM_WORKERS_PROCESS=child`, the default) answer no `/v1/health`: their count shows only
+as that process's `loom.health.problems` and `loom.trace.orphan_roots` series. Work that
+can touch private sources runs untraced and is never counted.
 
 First step: in the backend the configured trace exporter sends to, filter the last hour's
 spans on `loom.trace.orphan = true` and group them by span name and instrumentation scope.

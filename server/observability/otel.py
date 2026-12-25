@@ -23,9 +23,8 @@ ClickHouse exporters live in `otel_exporters`, the Langfuse span processor in
 from __future__ import annotations
 
 import logging
-import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from server.clients._http import SPAN_URL
@@ -81,21 +80,29 @@ SERVICE_NAMESPACE = "loom"
 # setting says, they never go into a trace. `/worker-connect/` covers the two routes and
 # the dashboard address a worker profile's authorization server redirects to.
 _SIGN_IN_URLS = "/oauth/,/v1/connect/,/worker-connect/"
-# The same rule as a path pattern: the instrumentor reads each entry as a regex.
-_SIGN_IN_PATH = re.compile("|".join(_SIGN_IN_URLS.split(",")))
 
 
-class UntracedSignIn:
-    """ASGI middleware: a sign-in or provider-consent request runs untraced, so no span it
-    opens (a token exchange with an identity provider) reaches a trace either. The
-    instrumentor opens no server span for it, so each would be an orphan root."""
+class UnenvelopedRequests:
+    """ASGI middleware: a request on a URL the instrumentor opens no server span for (the
+    excluded URLs and the sign-in routes) runs under `roots.declared_only()`. Nothing holds
+    a span opened there, so one that would start a trace without declaring its origin (an
+    issuer key fetch, a token exchange) is dropped instead of exported as an orphan root; a
+    call root and the spans under it still record."""
 
     def __init__(self, app: Any) -> None:
+        from opentelemetry.instrumentation.asgi import get_host_port_url_tuple
+        from opentelemetry.util.http import parse_excluded_urls
+
         self.app = app
+        # The instrumentor's own rule, read from the same setting, on the URL it builds.
+        self._excluded = parse_excluded_urls(_fastapi_excluded_urls())
+        self._host_port_url: Callable[[Any], tuple[str, int, str]] = get_host_port_url_tuple
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and _SIGN_IN_PATH.search(scope["path"]):
-            with roots.untraced():
+        if scope["type"] in ("http", "websocket") and self._excluded.url_disabled(
+            self._host_port_url(scope)[2]
+        ):
+            with roots.declared_only():
                 await self.app(scope, receive, send)
         else:
             await self.app(scope, receive, send)

@@ -106,8 +106,14 @@ class _LangfuseSpanFilter:
         # generation in it. They belong in the ClickStack waterfall and the
         # `loom.worker.*` metrics, not as Langfuse traces. The generations a
         # pass or unit DOES make still arrive.
-        origin = (getattr(span, "attributes", None) or {}).get("loom.root")
+        attributes = getattr(span, "attributes", None) or {}
+        origin = attributes.get("loom.root")
         if origin in ("worker", "background") and span.parent is None:
+            return False
+        # A live leg is a trace of its own, linked to its call, with no model call in
+        # it: its root and its upstream span (`loom.live.engine`) would add one trace per
+        # leg to each call. Both stay in ClickStack.
+        if (origin == "live_leg" and span.parent is None) or "loom.live.engine" in attributes:
             return False
         if self.rate >= 1.0:
             return True

@@ -1653,9 +1653,13 @@ async def start_cell_gate() -> list[asyncio.Task[None]]:
     loops = [cell.start_refresh_loop()]
     if settings.cell:
         from server.core import cell_router
+        from server.observability import roots
 
         # What the heartbeat's `router` key reports, and what a new org's recording reads.
-        loops.append(cell_router.start_reader())
+        # Its task copies this context, so its router reads, the gate's plumbing, export
+        # no span: each would start a trace that no entry point opened.
+        with roots.untraced():
+            loops.append(cell_router.start_reader())
     return loops
 
 

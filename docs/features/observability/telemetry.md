@@ -648,8 +648,11 @@ went](../../guides/debugging.md#where-a-writes-time-went)).
 - **Traces.** Spans go to `default.otel_traces` (or the OTLP endpoint), tagged
   `loom.org`, `loom.namespace`, `loom.agent`, `loom.operation`, `loom.request_id` and
   `enduser.id`. Health polls open no span (`LOOM_OTEL_EXCLUDED_URLS`, default
-  `/v1/health`). Every HTTP response carries `X-Request-Id` (the client's, when it sends
-  one of 1 to 64 letters, digits, `.`, `_` or `-`) and `X-Trace-Id`. Spans never carry query text.
+  `/v1/health`), and neither do the sign-in routes. On those URLs a span that would start
+  a trace without naming its origin, such as an outbound call, is dropped; an op's call
+  root and its spans still record. Every HTTP response carries `X-Request-Id` (the
+  client's, when it sends one of 1 to 64 letters, digits, `.`, `_` or `-`) and
+  `X-Trace-Id`. Spans never carry query text.
 - **Roots.** Each entry point opens one root span and names its origin in `loom.root`
   when the span starts: an HTTP op (`loom.http`, `http`), an MCP tool call, each entry of
   a batch included (`mcp.tool`, `mcp`), a chat answer (`assistant.chat`, `chat`), a worker

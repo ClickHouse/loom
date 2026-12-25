@@ -6898,7 +6898,8 @@ class ObservabilitySettings(BaseModel):
     # (/oauth/, /v1/connect/ and /worker-connect/), which are always left out: their
     # URLs carry codes.
     # Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an
-    # excluded path.
+    # excluded path; any other span that would start a trace there, such as an
+    # outbound call, is dropped.
     otel_excluded_urls: str = "/v1/health"
 
     # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py,

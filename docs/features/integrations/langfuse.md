@@ -81,7 +81,10 @@ export failure does **not** open it. The `loom.langfuse.breaker` gauge (0 closed
 traces are named `worker.<name>` with the worker's org and namespace. Embedding spans that
 are trace roots (the embedding backfill), worker pass roots and background roots
 (`background.<name>`) are never forwarded, though the generations inside them are; a
-request-path embed nests under its handler span and is kept.
+request-path embed nests under its handler span and is kept. A live leg runs in a trace of
+its own, a `live.leg` root linked to the call that ran it, and makes no model call: neither
+its root nor its upstream span (`live <operation>`, `live search <source>`) is forwarded,
+so a call that reads live sources stays one Langfuse trace, and its legs show in ClickStack.
 
 > **Tip:** span volume is dominated by worker embeddings. Turn
 > `LOOM_LANGFUSE_SAMPLE_RATE` down in production before configuring Langfuse.
