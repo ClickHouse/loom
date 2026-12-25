@@ -87,23 +87,22 @@ def protocol_version_supported(version: Any, *, modern: bool) -> bool:
     return (version in MODERN_PROTOCOL_VERSIONS) == modern
 
 
-# The values `warn_if_narrowed_past_clients` warned about since the served set last kept
-# `WIDELY_SPOKEN_VERSION`, so a live refresh warns once per value.
-_WARNED: set[str] = set()
+# The value `warn_if_narrowed_past_clients` read last when it left out
+# `WIDELY_SPOKEN_VERSION`, else None: a live refresh warns once per changed value.
+_LAST_NARROWED: dict[str, str | None] = {"value": None}
 
 
 def warn_if_narrowed_past_clients() -> None:
     """Log one warning when the served revisions leave out `WIDELY_SPOKEN_VERSION`: at
-    start, and once per value as the live settings refresh."""
+    start, and once per changed value as the live settings refresh."""
     from server.settings import settings
 
     value = settings.mcp_protocol_versions
-    if WIDELY_SPOKEN_VERSION in served_versions():
-        _WARNED.clear()
+    narrowed = WIDELY_SPOKEN_VERSION not in served_versions()
+    last = _LAST_NARROWED["value"]
+    _LAST_NARROWED["value"] = value if narrowed else None
+    if not narrowed or value == last:
         return
-    if value in _WARNED:
-        return
-    _WARNED.add(value)
     log.warning(
         "mcp_protocol_versions=%r leaves out %s: the coding-agent plugins and the SDK "
         "toolset helper speak only that revision, so the MCP endpoint refuses them",

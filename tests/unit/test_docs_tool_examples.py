@@ -40,7 +40,9 @@ _EXAMPLE = re.compile(
 )
 
 
-def _examples(page: str) -> list[tuple[str, str, frozenset[str], dict[str, Any]]]:
+def documented_examples(page: str) -> list[tuple[str, str, frozenset[str], dict[str, Any]]]:
+    """Each example call `page` marks: its tool, its toolset, the hidden options its marker
+    names and its arguments."""
     text = (REPO_ROOT / page).read_text(encoding="utf-8")
     found = [
         (
@@ -63,7 +65,7 @@ def _schema(tool: str, toolset: str) -> dict[str, Any]:
 
 @pytest.mark.parametrize("page", PAGES)
 def test_each_documented_example_takes_listed_or_hidden_options(page: str) -> None:
-    examples = _examples(page)
+    examples = documented_examples(page)
     assert examples, f"{page} documents no example call"
     for tool, toolset, hidden, arguments in examples:
         where = (page, tool, toolset)

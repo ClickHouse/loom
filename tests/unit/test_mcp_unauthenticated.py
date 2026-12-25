@@ -200,7 +200,7 @@ def test_discovery_only_gates_a_listen_stream_before_it_takes_a_held_slot(monkey
     from server.transport import mcp_listen
 
     held: list[object] = []
-    monkeypatch.setattr(mcp_listen, "_hold_slots", held.append)
+    monkeypatch.setattr(mcp_listen, "_hold_slots", lambda *args: held.append(args))
     c = _client(monkeypatch, mode="discovery_only")
     meta = {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",

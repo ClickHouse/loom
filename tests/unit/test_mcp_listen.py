@@ -3,7 +3,8 @@
 The stream acknowledges the notices it agreed to, sends one notice per change of an
 agreed list, a keep-alive comment when nothing was sent for a while, and ends with its
 final result after its bound or once its token would be refused. It holds a held slot,
-so a full pool refuses it 429. A session request does not have the method.
+so a full pool refuses it 429, and of the body pool only its body's bytes, which a body
+over the bound refuses 413. A session request does not have the method.
 
 Hermetic: a fake clock and sleep drive the stream, the listings are the real ones.
 """
@@ -27,6 +28,7 @@ from server.settings import settings
 from server.transport import mcp_listen
 from server.transport.mcp_config import (
     INVALID_PARAMS,
+    INVALID_REQUEST,
     LIST_TTL_MS,
     META_SERVER_INFO,
     META_SUBSCRIPTION_ID,
@@ -36,6 +38,7 @@ from server.transport.mcp_config import (
 )
 from server.transport.mcp_listen import (
     KEEPALIVE_S,
+    LISTEN_BODY_MAX,
     LISTEN_MAX_S,
     list_digest,
     listen_frames,
@@ -59,6 +62,31 @@ _KEEPALIVE = ": keepalive\n\n"
 def _listen(notifications: Any, rid: Any = "sub-1") -> dict[str, Any]:
     params = {"notifications": notifications, "_meta": META}
     return {"jsonrpc": "2.0", "id": rid, "method": "subscriptions/listen", "params": params}
+
+
+class _Request:
+    """The request `open_stream` reads: its body, already read, and a client that stays."""
+
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.sent = json.dumps(body).encode()
+
+    async def body(self) -> bytes:
+        return self.sent
+
+    async def is_disconnected(self) -> bool:
+        return False
+
+
+def _opened(request: _Request) -> Any:
+    """`open_stream`'s answer to ``request`` with no token, on a connection that names no
+    toolset."""
+    return open_stream(
+        json.loads(request.sent),
+        auth=None,
+        listing={"toolset": None, "schema_profile": None},
+        request=request,  # type: ignore[arg-type]
+        lists=mcp._list_result,
+    )
 
 
 def _decoded(frames: list[str]) -> list[Any]:
@@ -200,15 +228,7 @@ def test_a_full_held_pool_refuses_the_stream_429(settings_override: Any) -> None
     holder.take(admission.HELD)
     try:
         with admission.admitted(admission.Admission()):
-            answer = asyncio.run(
-                open_stream(
-                    _listen({"toolsListChanged": True}),
-                    auth=None,
-                    listing={"toolset": None, "schema_profile": None},
-                    request=None,  # type: ignore[arg-type]
-                    lists=mcp._list_result,
-                )
-            )
+            answer = asyncio.run(_opened(_Request(_listen({"toolsListChanged": True}))))
     finally:
         holder.release()
     assert answer.status_code == 429
@@ -217,6 +237,37 @@ def test_a_full_held_pool_refuses_the_stream_429(settings_override: Any) -> None
     assert body["id"] == "sub-1"
     assert body["error"]["code"] == SERVER_ERROR
     assert body["error"]["data"]["retry_after_s"] == int(answer.headers["Retry-After"])
+
+
+def test_an_open_stream_holds_its_body_bytes_not_their_parsed_size() -> None:
+    request = _Request(_listen({"toolsListChanged": True}))
+    pool = admission.reading()["in_use"]
+
+    async def held() -> tuple[int, int]:
+        with admission.admitted(admission.Admission()) as running:
+            admission.reserve_json(request.sent)  # as the endpoint reserves before it parses
+            assert running.reserved == admission.json_reservation(request.sent)
+            answer = await _opened(request)
+            assert answer.status_code == 200
+            now = admission.reading()["in_use"]
+            return now["body_bytes"] - pool["body_bytes"], now["held"] - pool["held"]
+
+    assert asyncio.run(held()) == (len(request.sent), 1)
+    assert admission.reading()["in_use"] == pool  # all given back with the answer
+
+
+def test_a_listen_body_over_its_bound_is_refused_413_before_it_takes_a_slot(
+    client: Any,
+) -> None:
+    padded = _listen({"toolsListChanged": True})
+    padded["params"]["pad"] = "x" * LISTEN_BODY_MAX
+    held = admission.reading()["in_use"]["held"]
+    answer = client.post("/mcp", json=padded, headers=HEADERS)
+    assert answer.status_code == 413
+    error = answer.json()["error"]
+    assert error["code"] == INVALID_REQUEST
+    assert error["data"] == {"limit_bytes": LISTEN_BODY_MAX}
+    assert admission.reading()["in_use"]["held"] == held
 
 
 # ---------------------------------------------------------------- the frames

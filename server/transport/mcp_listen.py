@@ -7,8 +7,9 @@ connection's `tools/list`, `prompts/list` or `resources/list` answer, which a ch
 or anything of the caller's: the client lists again with its own token.
 
 The stream holds one of the process's held slots and one of its org's until its last
-frame, ends after `LISTEN_MAX_S` or when its token expires or is revoked, and writes no
-ledger row. Leaf: it never imports `server.transport.mcp`.
+frame, and of the process's body pool only its request's bytes, at most
+`LISTEN_BODY_MAX`. It ends after `LISTEN_MAX_S` or when its token expires or is revoked,
+and writes no ledger row. Leaf: it never imports `server.transport.mcp`.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from server.operations.toolsets import resolve_toolset
 from server.tasks.app.watch_routes import SSE_HEADERS
 from server.transport.mcp_config import (
     INVALID_PARAMS,
+    INVALID_REQUEST,
     META_SUBSCRIPTION_ID,
     SERVER_ERROR,
     _err,
@@ -51,6 +53,9 @@ _WATCHED = {
 SUPPORTED = tuple(_WATCHED)
 LISTEN_MAX_S = 600  # not a setting: under the proxy's read timeout, as task.watch's bound
 KEEPALIVE_S = 15  # not a setting: the keep-alive comment's interval
+# Not a setting: a listen request names its notices and its `_meta`, a few hundred bytes,
+# and the request keeps its body, counted in the process's body pool, while it streams.
+LISTEN_BODY_MAX = 16 * 1024
 
 Lists = Callable[[str, str | None, str | None], Coroutine[Any, Any, dict[str, Any]]]
 
@@ -63,19 +68,25 @@ async def open_stream(
     request: Request,
     lists: Lists,
 ) -> Response:
-    """The stream answering a `subscriptions/listen` request, or its refusal: 400 for
-    `params.notifications` that is not an object, 429 when the process's or the org's held
-    slots are all in use. ``lists`` answers a list method under the connection's
-    ``listing`` selectors; its digests are taken in the context the request opened with,
-    so a connection whose listing follows a request header keeps that header's."""
+    """The stream answering a `subscriptions/listen` request, or its refusal: 413 for a
+    body over `LISTEN_BODY_MAX`, 400 for `params.notifications` that is not an object, 429
+    when the process's or the org's held slots are all in use. ``lists`` answers a list
+    method under the connection's ``listing`` selectors; its digests are taken in the
+    context the request opened with, so a connection whose listing follows a request
+    header keeps that header's."""
     req_id = req["id"]
+    size = len(await request.body())  # read once already: the request keeps it
+    if size > LISTEN_BODY_MAX:
+        message = f"A subscriptions/listen body holds at most {LISTEN_BODY_MAX} bytes"
+        refused = _err(req_id, INVALID_REQUEST, message, {"limit_bytes": LISTEN_BODY_MAX})
+        return JSONResponse(refused, status_code=413)
     params = req.get("params")
     asked = params.get("notifications") if isinstance(params, dict) else None
     if not isinstance(asked, dict):
         message = "subscriptions/listen 'params.notifications' must be an object"
         return JSONResponse(_err(req_id, INVALID_PARAMS, message), status_code=400)
     try:
-        _hold_slots(auth)
+        _hold_slots(auth, size)
     except LoomServerError as e:
         wait = int(e.extra.get("retry_after_s") or 1)
         refused = _err(
@@ -95,15 +106,20 @@ async def open_stream(
     return StreamingResponse(frames, media_type="text/event-stream", headers=dict(SSE_HEADERS))
 
 
-def _hold_slots(auth: Any) -> None:
+def _hold_slots(auth: Any, size: int) -> None:
     """One of the process's held slots and one of the org's, both given back once the
     answer has been sent (the admission's release in `body_limit`), however the stream
-    ends. Raises the pool's refusal when either is full."""
+    ends. Raises the pool's refusal when either is full. Of the body's reservation it keeps
+    the body's ``size`` bytes, which the request holds until the answer has been sent, and
+    gives back the parsed size, which the stream never needs: less would not stay given
+    back, since the guard reserves a declared length again each time the stream reads
+    whether the client left."""
     running = admission.current()
     if running is None or running.nested:
         return
     running.take(admission.HELD)
     tenant_slots.hold_until_answered(caller_org(auth))
+    running.settle(size)
 
 
 def list_digest(items: Any) -> str:

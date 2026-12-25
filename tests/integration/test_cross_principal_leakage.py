@@ -95,6 +95,7 @@ from tests.integration._proven import held_sources as held_sources  # the fixtur
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
     grant_rows,
+    in_postgres,
     minted_identity,
     past_rate_limit,
     past_rate_limit_sync,
@@ -26406,12 +26407,19 @@ async def test_a_content_move_target_holding_another_orgs_ids_is_refused(
 
 
 def _run_rows(ch_client: Any, orgs: Sequence[str]) -> list[tuple[str, str, str]]:
-    """Each run read row of `orgs`: its org, run key and kind."""
-    rows = ch_client.query(
-        "SELECT org, run_key, kind FROM loom.run_reads WHERE org IN {orgs:Array(String)}"
-        " SETTINGS select_sequential_consistency = 1",
-        parameters={"orgs": list(orgs)},
-    ).result_rows
+    """Each run read row of `orgs`: its org, run key and kind, read where the server's
+    storage authority keeps the record."""
+    from server.core import pg
+
+    if pg.enabled():
+        sql = "SELECT org, run_key, kind FROM loom.run_reads WHERE org = ANY($1::text[])"
+        rows = in_postgres(lambda conn: conn.fetch(sql, list(orgs)))
+    else:
+        rows = ch_client.query(
+            "SELECT org, run_key, kind FROM loom.run_reads WHERE org IN {orgs:Array(String)}"
+            " SETTINGS select_sequential_consistency = 1",
+            parameters={"orgs": list(orgs)},
+        ).result_rows
     return sorted((str(o), str(k), str(kind)) for o, k, kind in rows)
 
 
@@ -26452,11 +26460,8 @@ async def test_a_stateless_call_naming_another_orgs_run_reads_under_no_run(
         return rows if any(key.startswith("tok:") for _, key, _ in rows) else None
 
     # The token's own run records every read of a bot that can write, whatever run it
-    # names: none means the server under test records no run reads at all.
-    try:
-        rows = wait_until(recorded, max_wait=30, description="the token run's reads")
-    except AssertionError:
-        pytest.skip("the server under test records no run reads")
+    # names, so the record is there to check.
+    rows = wait_until(recorded, max_wait=30, description="the token run's reads")
     assert (org_b, f"run:{mine}", "read") in rows, rows
     assert [row for row in rows if row[1] == f"run:{theirs}"] == [], rows
     assert {org for org, _, _ in rows} == {org_b}, rows
