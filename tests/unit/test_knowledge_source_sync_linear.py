@@ -17,6 +17,7 @@ import pytest
 from server.clients import linear
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import source_sync
+from server.knowledge.domain.source_passes import LISTED_ITEMS, KindProgress, kind_progress
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
     SYNC_WORKER_ACTOR,
@@ -280,16 +281,21 @@ def test_a_document_missing_from_a_complete_list_is_retired_only_once_the_lookup
 
 
 def test_a_project_the_key_cannot_see_retires_nothing(world: _World, tracker: _Tracker) -> None:
+    """Fails when a project whose list was refused retires a document or counts as one
+    the turn listed whole (`listed_items`, the listing's progress)."""
     tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
     tracker.projects[OTHER] = [_node(2, "2026-01-02T00:00:00.000Z")]
     _sync()
     stamp = world.states["decks"]["state_value"]
+    assert _detail(world)[LISTED_ITEMS] == [f"project:{PROJECT}", f"project:{OTHER}"]
     del tracker.projects[OTHER]  # the key lost the project: its list is refused
     tracker.projects[PROJECT].append(_node(3, "2026-01-03T00:00:00.000Z"))
     result = _sync()
     assert result.removed == 0 and result.changed == 1 and len(world.docs) == 3
     detail = _detail(world)
     assert detail["status"] == "failed" and detail["error"] == f"project {OTHER}: not_found"
+    assert detail[LISTED_ITEMS] == [f"project:{PROJECT}"]
+    assert kind_progress(world.sources[0], detail) == KindProgress(1, 2)
     assert world.states["decks"]["state_value"] == stamp
     assert not [r for r in tracker.requests if r["op"] == "DocumentState"]
 

@@ -24,7 +24,7 @@ import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 import { ADVICE_UNREAD } from "./sourceDetail/Contract";
-import { PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
+import { FIRST_COMPLETE, LAST_COMPLETE, PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
 import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
 import { POLL_MS } from "./sourceDetail/ArchiveImportJob";
 import type { KnowledgeSourceArchiveImport } from "../lib/archiveImport";
@@ -2401,20 +2401,50 @@ describe("the details' sections by role", () => {
     expect(sectionHeadings()).toEqual(["Overview", "Coverage"]);
     for (const name of ["Overview", "Coverage"]) expect(screen.getByRole("region", { name })).toBeInTheDocument();
     const coverage = screen.getByRole("region", { name: "Coverage" });
-    // A server without the field sends no progress.
+    // A server without the fields sends no progress and no complete listing.
     expect(within(coverage).getByText("Progress", { selector: "dt" }).nextElementSibling).toHaveTextContent("—");
+    expect(within(coverage).queryByText(FIRST_COMPLETE)).toBeNull();
+    expect(within(coverage).queryByText(LAST_COMPLETE)).toBeNull();
     expect(within(coverage).queryByRole("button")).toBeNull();
     // The documents stay in Overview.
     expect(within(screen.getByRole("region", { name: "Overview" })).getByText("Runbook")).toBeInTheDocument();
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
+  // Fails when a source still backfilling shows a complete listing, or a reader is not
+  // shown how far its listing has come and at what rate.
+  it("a backfilling source shows its progress and no complete listing yet", async () => {
+    open(READER, {
+      progress: {
+        engine: "table",
+        documents_done: 40,
+        documents_total_estimate: 120000,
+        rate_per_hour: 1210,
+        listing_ended_at: "",
+      },
+      sync: { ...DETAIL.sync, first_full_at: "", last_full_at: "" },
+    });
+    await screen.findByRole("heading", { name: "Overview" });
+    const coverage = screen.getByRole("region", { name: "Coverage" });
+    expect(within(coverage).getByText("Progress", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+      "40 of ~120,000 documents so far · 1,210/h",
+    );
+    expect(within(coverage).queryByText(FIRST_COMPLETE)).toBeNull();
+    expect(within(coverage).queryByText(LAST_COMPLETE)).toBeNull();
+  });
+
   // Fails when a section leaves its place in the order, or an empty section says nothing.
   it("an admin sees every section in order, each saying when it has nothing yet", async () => {
-    const { baseElement } = open(ADMIN, { progress: { summary: "1,200 of 3,000 files read" } });
+    const { baseElement } = open(ADMIN, {
+      progress: { engine: "native", documents_done: 1200, documents_total_estimate: 3000, listing_ended_at: "" },
+      sync: { ...DETAIL.sync, first_full_at: "2026-02-01T08:00:00+00:00", last_full_at: "2026-03-01T12:30:00+00:00" },
+    });
     await screen.findByRole("heading", { name: "Overview" });
     expect(sectionHeadings()).toEqual(["Overview", "Coverage", "Contract", "Access", "Content", "Jobs"]);
-    expect(screen.getByRole("region", { name: "Coverage" })).toHaveTextContent("1,200 of 3,000 files read");
+    const coverage = screen.getByRole("region", { name: "Coverage" });
+    expect(coverage).toHaveTextContent("1,200 of ~3,000 documents so far");
+    expect(coverage).toHaveTextContent("First complete listing");
+    expect(coverage).toHaveTextContent("Last complete listing");
     expect(screen.getByRole("region", { name: "Contract" })).toHaveTextContent(
       "No contract details for this source yet.",
     );

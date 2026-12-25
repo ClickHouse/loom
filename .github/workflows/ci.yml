@@ -3152,7 +3152,8 @@ jobs:
           node-version: "22.13.0"
           package-manager-cache: false
       # Build tools run above on the development runtime. The packed SDK, with the locked
-      # Anthropic 1.8 baseline, runs at its floor, as do the peer bands below.
+      # Anthropic 1.8 baseline, runs at its floor, as do the Anthropic and OpenAI Agents
+      # bands below.
       - name: Distribution and packed consumers on minimum Node
         working-directory: sdk/typescript
         run: npm run test:dist
@@ -3187,6 +3188,20 @@ jobs:
           npm run type-check
           npx vitest run src/integrations/openai-agents.test.ts
           npx vitest run --config vitest.dist.config.ts test/package/exports.test.ts
+      # ADK's dependencies need Node 22.17, above the floor the steps above end on, so the
+      # 2.7 band runs last, on the development runtime, against the same source.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Google ADK memory service with @google/adk 2.7
+        working-directory: sdk/typescript
+        run: |
+          npm ci --prefix ../../.github/google-adk-2.7 --ignore-scripts --no-audit --no-fund
+          rm -r node_modules/@google/adk
+          ln -s "$GITHUB_WORKSPACE/.github/google-adk-2.7/node_modules/@google/adk" node_modules/@google/adk
+          npm run type-check
+          npx vitest run src/integrations/google-adk.test.ts
 
   sdk-python-adapters:
     needs: validate-ref

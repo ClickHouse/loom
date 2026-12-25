@@ -764,9 +764,9 @@ def note_reply(chars: int | None, cut: str = "") -> None:
 def note_reply_carried(op_name: str, carried: Mapping[str, tuple[int, int, int]]) -> None:
     """Note the lists of `op_name`'s answer that the call's reply carries less of, each as
     (first, end, held): those the transport shortened before the fit (MCP's `code.search`
-    places, an assistant connection's `namespace.worklist` rows). The ledger row reads
-    both, once the fit has narrowed them (`reply_carried`). The read receipts take the
-    note as it stands before the fit and follow what the fit keeps
+    places and lessons, an assistant connection's `namespace.worklist` rows). The ledger row
+    reads the note once the fit has narrowed it (`reply_carried`). The read receipts take
+    the note as it stands before the fit and follow what the fit keeps
     (`mcp_outcome._answer_kept`)."""
     bag = _current.get()
     if bag is not None:

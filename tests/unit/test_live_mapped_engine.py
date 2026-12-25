@@ -29,6 +29,7 @@ from server.knowledge.app.mcp_worker_read import (
     WorkerLiveOpReply,
     WorkerReadRefused,
 )
+from server.knowledge.domain.entity_catalog import classify
 from server.knowledge.domain.mcp_worker_source import ReaderConnection
 from server.live.api.models import LiveCallIn
 from server.live.app import broker, query, registrations
@@ -46,6 +47,7 @@ from server.live.domain.model import (
     Registration,
     Spec,
 )
+from server.memory.domain.entity_kinds import PUT_ROWS_MAX
 from tests.fixtures.live.clickhouse import source_row
 from tests.fixtures.live.registrations import reach
 from tests.unit.upstream_budget_fake import FakeBudgets
@@ -610,3 +612,24 @@ async def test_rows_outside_the_placement_values_are_withheld(world: World) -> N
     assert [(i.id, i.title, i.locator) for i in out.items] == [
         ("T-1", "Login fails", "live:team/status/service_status/T-1")
     ]
+
+
+async def test_a_catalogue_run_reads_no_further_than_the_operations_own_row_bound(
+    world: World,
+) -> None:
+    """Fails when an entity catalogue's run that the source worker cut at the operation's
+    own `max_rows` reads as a whole catalogue, or as one cut at the run's row bound of
+    `PUT_ROWS_MAX` rows, which it never reached: its card would name the wrong bound."""
+    world.channel.reply = _reply(
+        columns=COLUMNS, rows=[["operational", "2026-12-17T12:00:00Z", 0]], truncated=True
+    )
+    leg = _leg(params={}, max_rows=PUT_ROWS_MAX, fields=("state",))
+    out = await engine.run(leg, _ctx())
+    assert out.state == "searched" and out.table is not None
+    assert out.table.rows == (("operational",),) and out.table.total_exact is False
+    result = broker._ended(leg, time.monotonic(), out.state, out.reason, answer=out, calls=1)
+    assert classify(result) == "operation_cap"
+    # The whole answer within the operation's bound is a whole catalogue.
+    world.channel.reply = OK
+    whole = await engine.run(leg, _ctx())
+    assert classify(broker._ended(leg, time.monotonic(), whole.state, None, answer=whole)) == ""

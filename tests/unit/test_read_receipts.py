@@ -827,7 +827,8 @@ def test_a_continued_call_with_no_budget_records_only_the_items_its_page_serves(
     """A call that sends `reply_offset` and no `reply_chars` is served whole from its
     position: its answer is held as one under a budget is, so the items earlier pages
     served get no second receipt."""
-    from server.transport.reply_budget import DEFAULT_SHAPE, HTTP_MEASURE, ResumeAt, fit_reply
+    from server.operations.reply_shape import DEFAULT_SHAPE
+    from server.transport.reply_budget import HTTP_MEASURE, ResumeAt, fit_reply
 
     keys = [f"k{i}" for i in range(6)]
 

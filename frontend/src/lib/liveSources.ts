@@ -4,7 +4,10 @@
 // the server's and are shown as they are; a leg's outcome is worded by Health → Sources'
 // `outcomeSummary`, the one wording of coverage, so this module declares no outcome words.
 import type {
+  CatalogueColumns,
   CredentialMode,
+  LiveCatalogueChange,
+  LiveCatalogueState,
   LiveCheckItem,
   LiveLimits,
   LiveMatcher,
@@ -16,6 +19,7 @@ import type {
   LiveSpecDiff,
   PromqlOptions,
 } from "../api/live";
+import { INHERIT, sentTier, tierLine, tierMismatch, tierValue } from "./environmentTiers";
 import { ApiError, isLostConnection } from "./errors";
 import { breakerCell } from "./sourceHealthWords";
 import { listTimeTitle } from "./format";
@@ -113,10 +117,16 @@ export function reapproving(row: Pick<LiveSourceRow, "pending_spec" | "active_sp
   return row.pending_spec !== "" && row.pending_spec === row.active_spec;
 }
 
-/** Whether the source serves live calls now, from `serving`, the rule the broker applies
- *  to every call. A namespace admin reads how to fix it; anyone else, who sees no checks,
- *  reads who can. */
+/** Whether the source serves live calls now, from its tier check and `serving`, the rules
+ *  the broker applies to every call. A namespace admin reads how to fix it; anyone else,
+ *  who sees no checks, reads who can. */
 export function stateLine(row: LiveSourceRow, admin: boolean): string {
+  // A source held for its tier serves nothing whatever its checks say.
+  const tier = row.tier_check;
+  if (tier?.state === "mismatch")
+    return admin
+      ? tierLine(tier, "registration")
+      : `${tierMismatch(tier, "registration")}; a namespace admin sets its tier`;
   switch (row.serving) {
     case "ready":
       return "Ready";
@@ -267,6 +277,112 @@ export function diffRows(diff: Pick<LiveSpecDiff, "changes">): DiffBlock[] {
         after: worded(field, c.after?.[field]),
         statement: STATEMENTS.has(field),
       })),
+    };
+  });
+}
+
+// ---- entity catalogues
+
+const CATALOGUE_CHIPS: Readonly<Record<string, string>> = {
+  awaiting_approval: "Awaiting approval",
+  first_run: "First run pending",
+  fresh: "Fresh",
+  stale: "Stale",
+  removed: "Removed",
+};
+
+/** A catalogue's state as its chip reads it; a state a later server adds, as it is. */
+export function catalogueChip(state: string): string {
+  return CATALOGUE_CHIPS[state] ?? state;
+}
+
+// What a run left out, by the server's reason: counts only, never a value.
+const CATALOGUE_DROPS: Readonly<Record<string, string>> = {
+  duplicate_key: "repeated keys",
+  key_invalid: "invalid keys",
+  contact_in_clear: "contacts in a key, attribute or partition",
+  limit: "rows past a record bound",
+  match_key_undeclared: "undeclared match keys",
+  attribute_undeclared: "undeclared attributes",
+  alias_invalid: "invalid aliases",
+  address_invalid: "match values no address holds",
+  contact: "contacts in names, aliases or match values",
+  spec_mismatch: "records the kind's spec refuses",
+  person_excluded: "erased people",
+  foreign_origin: "keys another source owns",
+};
+
+/** What a catalogue's last run left out, each reason in words with its count; a reason a
+ *  later server adds, as it is. '' when it left nothing out. */
+export function catalogueDropWords(dropped: Readonly<Record<string, number>> | undefined): string {
+  return Object.entries(dropped ?? {})
+    .map(([reason, n]) => `${CATALOGUE_DROPS[reason] ?? reason} ${n.toLocaleString()}`)
+    .join(", ");
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+/** What a catalogue reads, after its key: its names, its attribute columns and its
+ *  partition column. */
+function readsWords(columns: Partial<CatalogueColumns>, partition: unknown): string {
+  const names = (columns.names ?? []).map(String);
+  const attributes = Object.entries(asRecord(columns.attributes)).map(([a, c]) => `${a}=${String(c)}`);
+  return [
+    `key ${String(columns.key ?? "")}`,
+    names.length ? `names ${names.join(", ")}` : "no names",
+    attributes.length ? `attributes ${attributes.join(", ")}` : "no attributes",
+    typeof partition === "string" && partition ? `partition column ${partition}` : "one partition",
+  ].join(" · ");
+}
+
+/** A namespace admin's line of what a catalogue reads; null where the row carries no
+ *  declaration. */
+export function catalogueDetailLine(c: Pick<LiveCatalogueState, "columns" | "partition_column">): string | null {
+  if (!c.columns) return null;
+  const words = readsWords(c.columns, c.partition_column);
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function catalogueValue(value: unknown): string {
+  if (value === undefined || value === null) return "-";
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return text.length > VALUE_CHARS ? `${text.slice(0, VALUE_CHARS - 1)}…` : text;
+}
+
+/** One catalogue a spec's approval adds, changes or removes: its line, and for a changed
+ *  one each field before and after. */
+export interface CatalogueChangeBlock {
+  operation: string;
+  line: string;
+  fields: string[];
+}
+
+/** The catalogue changes of a spec's diff, in the words `loom live source` prints. */
+export function catalogueChangeLines(changes: readonly LiveCatalogueChange[] | undefined): CatalogueChangeBlock[] {
+  return (changes ?? []).map((c) => {
+    const before = asRecord(c.before);
+    const after = asRecord(c.after);
+    if (c.change === "added") {
+      const reads = readsWords(asRecord(after.columns), after.partition_column);
+      return {
+        operation: c.operation,
+        line: `New catalogue: ${c.operation} -> ${String(after.entity_kind ?? "")} · ${reads}`,
+        fields: [],
+      };
+    }
+    if (c.change === "removed") {
+      return {
+        operation: c.operation,
+        line: `Removed catalogue: ${c.operation} -> ${String(before.entity_kind ?? "")}`,
+        fields: [],
+      };
+    }
+    return {
+      operation: c.operation,
+      line: `Changed catalogue: ${c.operation}`,
+      fields: c.fields.map((f) => `${f}: ${catalogueValue(before[f])} -> ${catalogueValue(after[f])}`),
     };
   });
 }
@@ -521,6 +637,10 @@ export interface LiveSourceForm {
   profileDigest: string;
   accountProfileDigest: string;
   placementValues: string;
+  /** `INHERIT` or a tier of its own. */
+  tier: string;
+  /** The override reason, sent only while the tier field asks for one. */
+  tierReason: string;
 }
 
 export function emptyForm(engine = "clickhouse"): LiveSourceForm {
@@ -545,6 +665,8 @@ export function emptyForm(engine = "clickhouse"): LiveSourceForm {
     profileDigest: "",
     accountProfileDigest: "",
     placementValues: "",
+    tier: INHERIT,
+    tierReason: "",
   };
 }
 
@@ -598,6 +720,8 @@ export function formOf(row: LiveSourceRow): LiveSourceForm {
     profileDigest: row.profile_digest ?? "",
     accountProfileDigest: row.account_profile_digest ?? "",
     placementValues: (row.placement_values ?? []).join("\n"),
+    tier: tierValue(row.tier),
+    tierReason: "",
   };
 }
 
@@ -718,6 +842,7 @@ export function changedFields(row: LiveSourceRow, form: LiveSourceForm): Partial
     if (!applies(key)) continue;
     if (!same(sent[key], stored[key])) Object.assign(out, { [key]: sent[key] });
   }
+  if (form.tier !== tierValue(row.tier)) out.tier = sentTier(form.tier);
   if (row.engine === "mapped") return out;
   if (!row.ad_hoc_sql_off && form.adHocSql !== (row.ad_hoc_sql_stored ?? false)) out.ad_hoc_sql = form.adHocSql;
   if (form.credential) out.credential = form.credential;
@@ -739,6 +864,7 @@ export function addBody(form: LiveSourceForm): Omit<LiveSourceAddBody, "org" | "
     if (f.account_profile_digest) body.account_profile_digest = f.account_profile_digest;
     if (f.placement_values?.length) body.placement_values = f.placement_values;
     if (!same(f.limits, LIMIT_DEFAULTS)) body.limits = f.limits;
+    if (form.tier !== INHERIT) body.tier = form.tier;
     return body;
   }
   if (form.engine === "promql") {
@@ -755,6 +881,7 @@ export function addBody(form: LiveSourceForm): Omit<LiveSourceAddBody, "org" | "
     if (p.auth !== "none" && form.credential) body.credential = form.credential;
     if (!same(f.limits, LIMIT_DEFAULTS)) body.limits = f.limits;
     if (f.ad_hoc_sql) body.ad_hoc_sql = true;
+    if (form.tier !== INHERIT) body.tier = form.tier;
     return body;
   }
   const body: Omit<LiveSourceAddBody, "org" | "namespace"> = {
@@ -775,8 +902,28 @@ export function addBody(form: LiveSourceForm): Omit<LiveSourceAddBody, "org" | "
   if (f.value_columns?.length) body.value_columns = f.value_columns;
   if (!same(f.limits, LIMIT_DEFAULTS)) body.limits = f.limits;
   if (f.ad_hoc_sql) body.ad_hoc_sql = true;
+  if (form.tier !== INHERIT) body.tier = form.tier;
   return body;
 }
+
+/** The override reason a save sends: the typed one, trimmed, while the tier field asks for
+ *  one (`tierNeedsReason`); nothing otherwise, so a reason left from another tier is not
+ *  sent. */
+export function tierReasonField(form: LiveSourceForm, asked: boolean): Pick<LiveSourceAddBody, "tier_override_reason"> {
+  const reason = form.tierReason.trim();
+  return asked && reason ? { tier_override_reason: reason } : {};
+}
+
+/** The words a not-applied line shows for each tier field a save sends: a server a
+ *  release behind stores the source without them, so it takes the deployment's tier. */
+export const TIER_FIELD_LABELS: Readonly<Record<string, string>> = {
+  tier: "the environment tier",
+  tier_override_reason: "the tier override reason",
+};
+export const TIER_NOT_STORED_THEN = "Set the tier with Edit after the upgrade.";
+
+/** The tier fields `body` sends, which its answer must not name in `ignored_args`. */
+export const sentTierFields = (body: object): string[] => Object.keys(TIER_FIELD_LABELS).filter((f) => f in body);
 
 /** What is wrong with a typed Port, or null: an empty one takes the engine's default, and
  *  any other must be a port number, which the browser would otherwise send as null. */

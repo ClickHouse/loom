@@ -22,11 +22,13 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
+from server.core.environment_tier import REASON_CHARS, TierCheckView
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput
 
 # A wire model alone, so the live plane still loads no knowledge app module at import time.
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.live.api.models_catalogues import LiveCatalogueChange, LiveCatalogueState
 from server.live.domain import promql
 from server.live.domain.model import (
     COLUMN_PATTERN,
@@ -327,8 +329,26 @@ class LiveSourceAddInput(PerItemInput, AudienceInput):
         "source returns; with none declared, an operation with a placement column returns "
         "no rows.",
     )
+    tier: Literal["", "production", "staging", "development"] | None = Field(
+        default=None,
+        description="The source's environment tier: production, staging or development, or "
+        "'' to take the deployment's. Left out, a first add takes the deployment's and a "
+        "re-add keeps the stored one. A tier other than the deployment's is refused (422 "
+        "tier_mismatch) without tier_override_reason.",
+    )
+    tier_override_reason: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=REASON_CHARS,
+        description="Why a source of another tier than this deployment's belongs here, "
+        f"1-{REASON_CHARS} characters, recorded with who gave it and when and shown to "
+        "namespace admins; used only when the tiers differ.",
+    )
     # Not on the wire: the ad hoc switch the add stored (0, 30 or 40), for its audit row.
     _ad_hoc_stored: int | None = PrivateAttr(default=None)
+    # Not on the wire: the tier the add stored, its check and the override it granted
+    # (`registration_tiers.audit`), for its audit row.
+    _tier_audit: dict[str, Any] = PrivateAttr(default_factory=dict)
 
     @field_validator("required_filters")
     @classmethod
@@ -462,6 +482,8 @@ class LiveSpecDiff(BaseModel):
     # The same, field by field.
     changes: list[LiveOpChange] = Field(default_factory=list)
     header: LiveHeaderChange | None = None
+    # The entity catalogues approving adds, changes or removes.
+    catalogue_changes: list[LiveCatalogueChange] = Field(default_factory=list)
 
 
 class LivePendingSpec(BaseModel):
@@ -488,8 +510,9 @@ class LiveSourceRow(ProjectedRow, AudienceEcho):
     # Raised by every re-add, rotate and spec approval.
     generation: int
     check_state: CheckState
-    # Whether the source answers live calls now: its check state, or stale once its last
-    # passing check is older than live_registration_check_max_age_s.
+    # Whether the source's checks let it answer live calls now: its check state, or stale
+    # once its last passing check is older than live_registration_check_max_age_s. A
+    # source whose tier_check state is mismatch answers no call, whatever this says.
     serving: ServingState
     checked_at: datetime | None = None
     # When every check last passed; null when none has.
@@ -508,6 +531,15 @@ class LiveSourceRow(ProjectedRow, AudienceEcho):
     # Whether a reader may send the source ad hoc SQL now: the deployment's switch and the
     # source's are both on.
     ad_hoc_sql: bool = False
+    # The source's environment tier as stored (production, staging or development); left
+    # out when it takes the deployment's.
+    tier: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The source's tier against this deployment's: unchecked (the deployment sets no
+    # tier), inherited, match, override (a namespace admin recorded an override for this
+    # pair of tiers, its reason shown to namespace admins only) or mismatch (the source
+    # serves no call: each reads unavailable with reason tier_mismatch). Left out of a list
+    # row with no tier on a deployment with none.
+    tier_check: TierCheckView | None = Field(default=None, exclude_if=lambda value: value is None)
     # The rest is shown to namespace admins only, and null for every other reader.
     checks: list[LiveCheckItem] | None = None
     host: str | None = None
@@ -563,6 +595,11 @@ class LiveSourceRow(ProjectedRow, AudienceEcho):
     # The upstream budget the source's legs draw on, filled only in `live.source.list` for
     # a namespace admin; null elsewhere and when the budget store did not answer.
     rate: KnowledgeSourceRate | None = None
+    # The entity catalogues the source's spec declares, with each one's state, filled only
+    # in `live.source.list`: the approved spec's for a reader, the spec waiting for
+    # approval, else the approved one, for a namespace admin, who also sees each one's
+    # detail; empty elsewhere and when unread.
+    catalogues: list[LiveCatalogueState] = Field(default_factory=list)
 
 
 class LiveSourceListInput(ReplyResume, PerItemInput, AudienceInput):
@@ -612,7 +649,8 @@ class LiveSourceSetSpecInput(BaseModel):
         "parameters, declared columns and golden parameters, and the card texts "
         "`description` and `cards`, at most 256 KiB of JSON; for a mapped source, "
         "`live_ops`, the live profile's operations, at most 64 KiB of JSON as the source "
-        "worker spells it (sorted keys, no spaces)."
+        "worker spells it (sorted keys, no spaces). Either may add `catalogues`, the entity "
+        "catalogues it refreshes from its operations."
     )
     attest_read_posts: list[Annotated[str, Field(pattern=OPERATION_PATTERN)]] = Field(
         default_factory=list,
@@ -641,6 +679,8 @@ class LiveSourceSetSpecOutput(BaseModel):
     # What approving the digest would change, field by field.
     changes: list[LiveOpChange] = Field(default_factory=list)
     header: LiveHeaderChange | None = None
+    # The entity catalogues approving the digest would add, change or remove.
+    catalogue_changes: list[LiveCatalogueChange] = Field(default_factory=list)
     # The source's hosts that approving the digest adds to those listed for the org's live
     # calls, sorted (none under `enforce` or while `outbound_hosts_implicit` is false, when
     # an approval lists none): read for each answer, never stored. A host approved while

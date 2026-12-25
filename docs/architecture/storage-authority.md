@@ -1393,10 +1393,19 @@ landed, since the embedding worker fills a stub by the head ClickHouse holds.
 Read-your-writes: `memory.get` and the other point reads answer from Postgres, current
 at the commit. A `memory.search` scores the revisions the lanes have not sent yet from
 Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no lane.
-`memory.list`, `memory.history`, `memory.definitions.disputes`, a `memory.get` or
+`memory.list`, `memory.history`, `memory.proposals` (including counts),
+`memory.definitions.disputes`, a `memory.get` or
 `memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at the barrier
-for the lanes, at most a lane pass and an insert after the write. The graph's fences
-project a write's edges and facts only while the row holds its value (`graph_holders`):
+for the lanes, at most a lane pass and an insert after the write.
+A proposal list or count must also see a rejection or deletion that the lanes stopped
+trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery in the
+namespace still owes a memory row. For proposals from copy rules, the barrier covers
+the destination and each shadow the caller can read. It checks parked and due deliveries
+in one snapshot. After waiting it checks both again through the same generation before
+confirming replica markers. Releasing a delivery makes it due for publication. A
+delivery published during the wait can leave a marker that the queue must confirm.
+The graph's fences project a write's edges and facts only while the row holds its
+value (`graph_holders`):
 
 - A fence on named values (`versions_held`, `edge_holders`) reads the heads in
   `memory_current`, current at the last commit, so it waits for no publication and sends
@@ -3129,15 +3138,19 @@ list, answers the same and deletes and records nothing, until
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A 409
 that repeats after a fresh read of the source is a head not yet published: the caller
 does not retry it. A privacy removal (`document_removals.privacy_remove`) whose call
-holds such a source (one it was given, or the live summary a recording's transcript takes
-with it) is refused with the same 409 before it writes a removal record, a tombstone or
-an audit row for any address of the call; `knowledge.source.set_rules`
+holds such a source (one it was given, or the summary's address of a recording's
+transcript it was given) is refused with the same 409 before it writes a removal record,
+a tombstone or an audit row for any address of the call; `knowledge.source.set_rules`
 answers it for a `document` rule's copy with the rule stored, and a pass, a turn or an
-erasure step that removes for privacy fails where it called. A user or namespace erasure
-deletes such a head; a speaker erasure
-fails its `speaker.rewrite` step while a document it lists has one, and completes once
-the head is published or, for a document whose privacy removal is purged, deleted by the
-reconcile of a Postgres restore. The step fails before it records such a document as
+erasure step that removes for privacy fails where it called. The hold release leg fails
+with the same 409 before it cancels a record, or marks one removed whose document is not
+live, at such a source, and the governance pass's store leg before it cancels a candidate
+it judged on the row it read, or its stale-copy step before it drops a `rule_stale` entry
+without a removal, at one: those records and entries stay as they were. A user or
+namespace erasure deletes such a head; a speaker erasure fails its `speaker.rewrite` step
+while a document it lists has one, and completes once the head is published or, for a
+document whose privacy removal is purged, deleted by the reconcile of a Postgres restore.
+The step fails before it records such a document as
 gone or for
 removal, whether the read answers no row of it, an older deleted row or an older live
 row without the person's turns; a rewrite of an older live row that holds them is
@@ -3526,11 +3539,12 @@ deleted from Postgres, and both answer not found.
   no job whose lease is ahead. Each read of the job the run acts on, and each save, names
   that token: one that finds another token stops the run (`LeaseLost`), and one that finds
   no row stops it as deleted (`JobGone`): an erasure of its scope or a privacy purge of
-  every version of its address deleted the job. A run whose lease lapsed while it ran
-  therefore saves nothing more and retires no chunk version of a later taker; between
-  those reads, its chunk and document inserts are guarded by the lease (`lease.held`), as
-  under ClickHouse. A job Postgres does not hold is not run, whatever ClickHouse holds of
-  it.
+  every version of its address deleted the job. A renewal names the token too: one that
+  finds another token or no row ends the run as a lost lease (`LeaseLost`). A run whose
+  lease lapsed while it ran therefore saves nothing more and retires no chunk version of a
+  later taker; between those reads, its chunk and document inserts are guarded by the
+  lease (`lease.held`), as under ClickHouse. A job Postgres does not hold is not run,
+  whatever ClickHouse holds of it.
 - **Cancel.** A cancel sets `cancel_requested_at` on the job, which a run and
   `knowledge.ingest_status` read. No request path or worker reads or writes
   `loom.knowledge_ingest_cancels`: only the erasure steps count and delete its rows until

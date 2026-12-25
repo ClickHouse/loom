@@ -42,6 +42,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Container,
     Iterable,
     Iterator,
     Mapping,
@@ -182,6 +183,7 @@ from server.knowledge.app import (
     source_gates,
     source_items_view,
     source_notices,
+    source_passes,
     source_probes,
     source_profile,
     source_publication,
@@ -248,6 +250,7 @@ from server.knowledge.domain.source_links import (
     is_slack_message_link,
     parse_links,
 )
+from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
 from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
@@ -1881,6 +1884,20 @@ async def _config_shown(
     return config
 
 
+def _mirror_figures_shown() -> bool:
+    """Whether the caller is shown the figures of a source's copies that only some readers
+    of its namespace may read, as a mirrored source's: a platform admin, unless the
+    request is narrowed to an audience, which reads as that audience."""
+    return not reach.narrowed() and authz.is_platform_admin(current_auth())
+
+
+def _sync_block_shown(src: KnowledgeSource, details: bool) -> bool:
+    """Whether the caller is shown `src`'s sync block (`_shown_sync`), and with it the
+    source's last good passes: a source whose details it is shown, or one assigned to a
+    worker subject, whose block every reader of its namespace is shown."""
+    return details or domain.is_assigned(src)
+
+
 def _rate_shown(src: KnowledgeSource, details: bool) -> bool:
     """Whether a namespace administrator may be shown `src`'s upstream budget (`rate`) and
     declared rate (`rate_budget`). A connected source's budget is its account
@@ -1947,6 +1964,7 @@ async def handle_knowledge_source_list(
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
     counted: set[str] = set()  # the sources whose sync counts the caller is shown
+    synced: set[str] = set()  # the sources whose sync block the caller is shown
     for s in found:
         owned, details = await _source_access(s, caller)
         shown_details.append(details)
@@ -1954,6 +1972,8 @@ async def handle_knowledge_source_list(
             rated.append(s)
         if details and domain.served(s):
             counted.add(s.name)
+        if _sync_block_shown(s, details):
+            synced.add(s.name)
         detail = sync_details[s.name]
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
@@ -2021,6 +2041,16 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     await _fill_governance(found, entries, views, viewer)
     await _fill_cascades(input.org, input.namespace, found, entries)
+    await _fill_coverage(
+        input.org,
+        input.namespace,
+        found,
+        entries,
+        sync_details,
+        op="knowledge.source.list",
+        mirror_figures_shown=_mirror_figures_shown(),
+        sync_block_shown=synced,
+    )
     applied = await _fill_unresolved(input, found, entries)
     await _fill_profiles(
         input.org,
@@ -2218,6 +2248,35 @@ async def _fill_derivations(
             entry.derivation = item_derive.shown(held[1], counts=s.name in counted)
 
 
+async def _fill_coverage(
+    org: str,
+    namespace: str,
+    found: list[KnowledgeSource],
+    entries: Sequence[Any],
+    details: Mapping[str, dict[str, Any]],
+    *,
+    op: str,
+    mirror_figures_shown: bool,
+    sync_block_shown: Container[str],
+) -> None:
+    """Each entry's `progress` and `last_good_pass` (`source_passes.coverage`), from the
+    sources' sync states `details` by name, for a caller shown a mirrored source's
+    figures (`_mirror_figures_shown`) or not; the last good passes only of the sources
+    `sync_block_shown` names (`_sync_block_shown`)."""
+    covered = await source_passes.coverage(
+        org,
+        namespace,
+        found,
+        details,
+        mirror_figures_shown=mirror_figures_shown,
+        op=op,
+        sync_block_shown=sync_block_shown,
+    )
+    for src, entry in zip(found, entries, strict=True):
+        shown = covered[src.name]
+        entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
+
+
 async def _governance(
     org: str,
     namespace: str,
@@ -2387,20 +2446,15 @@ async def handle_knowledge_source_inspect(
         caller = _Caller()
         viewer = _WorkerViewer(caller)
         owned, details = await _source_access(src, caller)
-        # A worker source's state is read for its `sync` or its `worker` block, and an
-        # assigned source's for its reader's options.
-        states = (
-            await store.read_states(src.org, src.namespace, {src.name: src.source_id})
-            if details or domain.is_worker_source(src)
-            else {}
-        )
+        states = await _inspected_states(src, details)
         detail = _state_detail(states.get(src.name))
         assigned, assignment = _assignment(src, detail)
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
         lists = await exclusion_store.read(src.org, src.namespace, [src.name])
         excluded = _exclusions(src, lists.get(src.name))
-        read = details or domain.is_worker_source(src)  # whether `states` was read above
-        views = await _governance(src.org, src.namespace, [src], states if read else None)
+        views = await _governance(
+            src.org, src.namespace, [src], states if _inspect_reads_state(src, details) else None
+        )
         seen = await source_items_view.read(
             src.org,
             src.namespace,
@@ -2556,6 +2610,7 @@ async def handle_knowledge_source_inspect(
         await _fill_profile(src, output, counts=details and domain.served(src))
         await _fill_governance([src], [output], views, viewer)
         output.archive_imports = await _archive_imports(src, viewer)
+        await _fill_inspected_coverage(src, output, detail, details=details)
         return output
 
 
@@ -2594,6 +2649,52 @@ async def _fill_profile(
         output.derivation = await item_derive.shown_derivation(src, stored, counts=counts)
     except Exception as e:  # noqa: BLE001 — the re-derivation must not fail the source's inspect
         degradations.partial("knowledge.source.inspect", "derivation_unread", e)
+
+
+def _inspect_reads_state(src: KnowledgeSource, details: bool) -> bool:
+    """Whether inspect reads `src`'s sync state: of a source whose details the caller is
+    shown, and of a worker source, for its `sync` or its `worker` block, and an assigned
+    source's for its reader's options."""
+    return details or domain.is_worker_source(src)
+
+
+async def _inspected_states(src: KnowledgeSource, details: bool) -> dict[str, dict[str, str]]:
+    """`src`'s sync state as inspect reads it ({name: state}; {} when it reads none,
+    `_inspect_reads_state`), sequentially, as the pass records are read
+    (`_fill_inspected_coverage`): one source's state is one row."""
+    if not _inspect_reads_state(src, details):
+        return {}
+    with sequential_reads():
+        return await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+
+
+async def _fill_inspected_coverage(
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    detail: dict[str, Any],
+    *,
+    details: bool,
+) -> None:
+    """Inspect's `progress` and `last_good_pass` of `src`, from the sync-state `detail`
+    the handler read (`_inspected_states`), with sequential consistency as that read:
+    inspect right after a turn shows the pass it recorded and the listing it wrote. A
+    state the handler did not read is read here, only for a caller shown the source's
+    counts."""
+    figures_shown = _mirror_figures_shown()
+    with sequential_reads():
+        if not _inspect_reads_state(src, details) and (figures_shown or counts_shown(src)):
+            unread = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+            detail = _state_detail(unread.get(src.name))
+        await _fill_coverage(
+            src.org,
+            src.namespace,
+            [src],
+            [output],
+            {src.name: detail},
+            op="knowledge.source.inspect",
+            mirror_figures_shown=figures_shown,
+            sync_block_shown={src.name} if _sync_block_shown(src, details) else (),
+        )
 
 
 async def _list_rates(
@@ -2709,7 +2810,7 @@ async def _fill_retirements(
     from server.knowledge.app import mirrors  # it imports this module
 
     if src.access == domain.MIRRORED_ACCESS:
-        if reach.narrowed() or not authz.is_platform_admin(current_auth()):
+        if not _mirror_figures_shown():
             return
     elif not await viewer.admin(src):
         return
