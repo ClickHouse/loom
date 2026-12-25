@@ -23,6 +23,7 @@ from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.store import conflict_candidates as conflict_candidates
 from server.memory.store.reads import CURRENT_ROWS
 from server.settings import Settings, settings
+from tests.unit import clickhouse_local
 
 _BASE = {
     "org": "o",
@@ -417,6 +418,40 @@ def test_a_check_after_its_own_insert_weighs_only_rows_stored_before_it() -> Non
         if filtered:
             assert (sent["before_s"], sent["before_version"]) == (1_800_000_000, 42)
             assert "pinned OR (toUnixTimestamp(created_at), version)" in clause
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_stage_b_after_its_own_insert_keeps_pinned_rows_and_rows_stored_before_it() -> None:
+    """Fails when the comparison or its pinned arm is wrong: in the check's own second only
+    a lower version was stored before it, an earlier second was whatever its version, and a
+    later row is a peer only when pinned. Run on clickhouse-local, as the server sends it."""
+    before_s, before_version = 1_800_000_000, 42
+    rows = {
+        "same_second_lower": (0, 41, 0),
+        "same_second_higher": (0, 43, 0),
+        "earlier_second_higher": (-1, 99, 0),
+        "later_second": (1, 1, 0),
+        "later_second_pinned": (1, 1, 1),
+    }
+    ch = _TwoStageCH([(k, 0.01) for k in rows], set(rows))
+    params = {**_BASE, "before_s": before_s, "before_version": before_version}
+    asyncio.run(cf.nearest_peer_rows(ch, params, write_scope=EVERYWHERE_KEY))
+    [(stage_b, sent)] = [(sql, p) for sql, p in ch.calls if "ids" in p]
+    values = ", ".join(
+        f"('o', 'n', 'a', '-', '-', '{k}', 'semantic', 'v {k}', {pinned}, 'active', "
+        f"toDateTime({before_s + ds}, 'UTC'), {version})"
+        for k, (ds, version, pinned) in rows.items()
+    )
+    insert = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, pinned, status, created_at, version) VALUES {values}"
+    )
+    got = clickhouse_local.run([clickhouse_local.ddl("memory"), insert], stage_b, sent)
+    assert sorted(r["memory_key"] for r in got) == [
+        "earlier_second_higher",
+        "later_second_pinned",
+        "same_second_lower",
+    ]
 
 
 def test_a_check_given_its_insert_binds_it_for_its_peer_read(monkeypatch) -> None:

@@ -5206,6 +5206,11 @@ settings:
   # [live]
   # memory_conflict_candidates_max: 50
 
+  # New keys a process judges at once after their answer under ClickHouse alone; a write
+  # past it waits for its verdict, so a writer faster than the steps is slowed. 0: every
+  # write waits. [live]
+  # memory_set_verdict_steps_max: 64
+
   # The conflict resolver: a leader-only worker that judges each write marked for it (a
   # live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
   # flagged `conflicted`) against its nearest peers in one LLM call, then retires, flags

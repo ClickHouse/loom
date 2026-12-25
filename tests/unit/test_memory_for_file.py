@@ -1229,7 +1229,7 @@ def test_two_linked_definitions_are_two_terms() -> None:
 
 def test_a_pinned_rule_is_not_placed_under_a_newer_row_nobody_pinned() -> None:
     """A new key close to a pinned rule is stored and flagged conflicted with it after its
-    answer; the pin keeps the rule standing, so the new row does not read as replacing it."""
+    answer; the pin keeps the rule standing, so the new row is not placed above it."""
     rule = _row("rules/team", json.dumps("Keep 32."), namespace="me", memory_id="id-1", pinned=1)
     new = _row("rules/bot", json.dumps("Keep 64."), namespace="me", memory_id="id-2")
     new["updated_at"] = datetime(2026, 9, 21, 12, 0)

@@ -261,6 +261,9 @@ Who waits:
   run, `memory.bulk_set` and every write under the Postgres authority always answer the
   verdict. A coalesced SDK set travels as `memory.bulk_set`. Loom's own writes that act on
   the verdict, such as `memory.move` and `loom okf import`, ask for it.
+- A write that arrives while its process already runs `LOOM_MEMORY_SET_VERDICT_STEPS_MAX`
+  (64) of these checks waits too, which slows a writer faster than the checks. At 0 every
+  write waits.
 
 After the answer the write embeds the row and stores its search document, then judges it and
 lands the verdict on the row while the row still holds the value judged; the search document
@@ -289,7 +292,7 @@ ends after the later's check, neither flags the other, as with two writes sent a
 `memory.consolidate` finds the pair as it finds other near-duplicates
 ([duplicates](#duplicates)). A write that waits for its verdict is judged against the search
 documents stored when its check runs, those of later writes that answered first included. A
-row another write retired since its check retires nothing in turn, so two writes that each
+write never retires the row that retired its own since its check, so two writes that each
 refine the other leave one of them served.
 
 ### Namespace conflict policy

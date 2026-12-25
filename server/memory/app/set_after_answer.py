@@ -18,7 +18,8 @@ two close writes that both answer before their verdict, the later is judged agai
 earlier once the earlier step's document is in, and the earlier never against the later.
 When the earlier step's embed ends last, neither is judged against the other, as with two
 writes sent at once. A write that waits checks before its own insert and reads every stored
-row; a row retired since its check retires nothing (`conflicts.apply_refines`).
+row; a write never retires the row that retired its own since its check
+(`conflicts.apply_refines`).
 
 A step that fails or is cancelled before its document is in queues the row for the embedding
 worker (`embed_queue.queue_written`), and a process that stops first leaves it to the
@@ -63,6 +64,7 @@ from server.memory.store.lifecycle import finish_followups
 from server.memory.store.rows import build_memory_version_row
 from server.observability import degradations
 from server.observability.otel import traced
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -74,8 +76,8 @@ def answers_before_verdict(w: _SetWrite) -> bool:
     """Whether an embedded write answers once its row is in: under ClickHouse alone, a new
     key (no live row under it), stored in the namespace it names (not a labelled write's
     shadow), no `relations`, not pinned, not a proposal, no precondition, a value its
-    excerpt holds whole (no chunks), and no ask for the verdict (`wait_for_verdict`, a dry
-    run)."""
+    excerpt holds whole (no chunks), no ask for the verdict (`wait_for_verdict`, a dry run),
+    and fewer than `memory_set_verdict_steps_max` steps running on this process."""
     input = w.input
     return not (
         pg.enabled()
@@ -88,6 +90,7 @@ def answers_before_verdict(w: _SetWrite) -> bool:
         or input.if_match_sha256
         or input.wait_for_verdict
         or set_chunks.cuts_into_chunks(input.value, input.memory_type, input.memory_key)
+        or after_write.running(VERDICT_STEP) >= settings.memory_set_verdict_steps_max
     )
 
 

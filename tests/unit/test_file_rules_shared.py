@@ -221,7 +221,8 @@ async def test_memory_set_detects_files_from_the_value(monkeypatch: pytest.Monke
     ch = _wire(monkeypatch, None)
     await write_mod.handle_memory_set(
         _set(
-            "Don't change the default bucket count in GraceHashJoin.cpp without the join benchmark.",
+            "Don't change the default bucket count in GraceHashJoin.cpp "
+            "without the join benchmark.",
             wait_for_verdict=True,
         )
     )

@@ -20,6 +20,7 @@ from server.memory.domain.conflicts import ConflictResult, WriteConfig
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.labels import LabelSet
 from server.memory.store import MemoryRow, review_gate
+from server.settings import settings
 from tests.unit.test_memory_set_verdict import _NOW, _PEER_ID, _existing_row, _input, _peer, _wire
 
 _CHECK = cf.check_on_commit  # `_wire` replaces it with a fixed verdict
@@ -310,15 +311,20 @@ async def test_a_write_the_review_rule_makes_a_proposal_answers_its_verdict(monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("late", [True, False], ids=["late", "inline"])
-async def test_a_row_retired_since_its_check_retires_nothing(monkeypatch, late: bool) -> None:
+async def test_a_row_does_not_retire_the_peer_that_retired_it(monkeypatch, late: bool) -> None:
     """Of two close writes that each refine the other, the one applied second finds its own
-    row retired by the first and retires nothing, so one of the two stays served. The row is
+    row retired by the first and leaves that row, so one of the two stays served. The row is
     read once, sequentially: a replica behind the write would answer an earlier version."""
     from server.core.ch import sequential_reads_active
     from server.memory.app import standing
 
     row = _existing_row().model_copy(
-        update={"memory_id": "m-later", "status": "superseded", "content_sha256": "sha"}
+        update={
+            "memory_id": "m-later",
+            "status": "superseded",
+            "superseded_by": _PEER_ID,
+            "content_sha256": "sha",
+        }
     )
     weighed: list[Any] = []
     reads: list[bool] = []
@@ -685,6 +691,29 @@ def _write(**input: Any) -> Any:
 def test_only_an_ordinary_new_key_answers_before_its_verdict(write: Any) -> None:
     assert set_after_answer.answers_before_verdict(_write())
     assert not set_after_answer.answers_before_verdict(write)
+
+
+@pytest.mark.asyncio
+async def test_a_new_key_waits_for_its_verdict_while_the_steps_cap_is_reached(
+    monkeypatch,
+) -> None:
+    """Fails when a writer faster than the steps after the answer starts more of them than
+    `memory_set_verdict_steps_max`: past it a write waits, so the writer is slowed."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _heads(monkeypatch, ch)
+    _queued(monkeypatch)
+    _drops(monkeypatch)
+
+    async def hangs(*_: Any, **__: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(set_after_answer, "_set_embed", hangs)
+    monkeypatch.setattr(settings, "memory_set_verdict_steps_max", 1)
+    await write_mod.handle_memory_set(_new())
+    assert after_write.running(set_after_answer.VERDICT_STEP) == 1
+    assert not set_after_answer.answers_before_verdict(_write())
+    assert await after_write.drain(timeout_s=0.05) == 1
+    assert set_after_answer.answers_before_verdict(_write())
 
 
 def test_under_postgres_every_write_waits_for_the_verdict(monkeypatch) -> None:

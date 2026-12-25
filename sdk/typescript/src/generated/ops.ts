@@ -20804,7 +20804,7 @@ export interface MemorySetInput {
   char_limit?: number | null;
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
-  /** Wait for the conflict verdict and peers; default false: a new key may answer `pending`. A call over MCP waits unless it sends false. */
+  /** Wait for the conflict verdict and peers; default false: an unpinned new key may answer `pending`. A call over MCP waits unless it sends false. */
   wait_for_verdict?: boolean;
   /** Store as a proposal, searchable once an admin of the namespace accepts it; default false. */
   proposed?: boolean;

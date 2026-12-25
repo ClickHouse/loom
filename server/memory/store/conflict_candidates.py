@@ -138,9 +138,9 @@ _PEER_ROWS_SQL = (
 )
 
 
-# The pinned peers anywhere in the namespace: a pinned row outside the writer's
-# read scope still blocks a close write (pinned is a namespace-wide invariant). A pinned
-# row is never undecided, so these rows carry no `undecided` column.
+# The pinned peers anywhere in the namespace: a pinned row outside the writer's read scope
+# still refuses or flags a close write (pinned is a namespace-wide invariant). A pinned row
+# is never undecided, so these rows carry no `undecided` column.
 # The pinned rows' keys come from `loom.memory` first, so the memory row decides type
 # and liveness (a vector row's own type is never read) and only those keys' vectors
 # are read. Every pinned row is weighed by distance, not only the nearest few vectors. A pin

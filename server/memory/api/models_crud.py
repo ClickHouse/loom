@@ -741,8 +741,8 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # call over MCP waits by default (`mcp_defaults`). Not in the MCP listing.
     wait_for_verdict: bool = Field(
         default=False,
-        description="Wait for the conflict verdict and peers; default false: a new key may "
-        "answer `pending`. A call over MCP waits unless it sends false.",
+        description="Wait for the conflict verdict and peers; default false: an unpinned new "
+        "key may answer `pending`. A call over MCP waits unless it sends false.",
         json_schema_extra=MCP_HIDDEN,
     )
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
