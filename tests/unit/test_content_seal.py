@@ -18,6 +18,7 @@ from server.knowledge.domain.content_seal import (
     SealBroken,
     SealingKey,
     SourceKey,
+    SpeakerKey,
     WrapKey,
 )
 
@@ -95,6 +96,17 @@ def test_the_wrap_and_the_original_sealer_never_take_the_same_key_bytes() -> Non
         cs.open_original(sealed, sealing_key, cs.original_place(7, 12, "uploads/a.pdf"))
 
 
+def test_an_original_cut_short_does_not_open() -> None:
+    """A truncated or empty stored object is `SealBroken`, whatever its length, as a sealed
+    column is."""
+    _, sealing_key = cs.subkeys(_source())
+    at = cs.original_place(7, 11, "uploads/a.pdf")
+    sealed = cs.seal_original(b"%PDF-1.7", sealing_key, at)
+    for n in range(len(sealed)):
+        with pytest.raises(SealBroken):
+            cs.open_original(sealed[:n], sealing_key, at)
+
+
 def test_a_wrapped_document_key_is_40_bytes_and_unwraps_only_under_its_source_key() -> None:
     wrap_key, _ = cs.subkeys(_source())
     document = cs.new_document_key()
@@ -126,7 +138,7 @@ def test_the_key_modules_keep_no_key_bytes_at_module_level() -> None:
     mutable = (ast.Dict, ast.List, ast.Set, ast.DictComp, ast.ListComp, ast.SetComp)
     for path in (
         "server/knowledge/domain/content_seal.py",
-        "server/knowledge/store/content_keys.py",
+        "server/knowledge/store/source_keys.py",
     ):
         tree = ast.parse((ROOT / path).read_text())
         for node in tree.body:
@@ -142,9 +154,16 @@ def test_the_key_modules_keep_no_key_bytes_at_module_level() -> None:
 
 
 def test_a_speaker_key_matches_only_under_its_own_orgs_key() -> None:
-    mine, theirs = os.urandom(32), os.urandom(32)
+    mine, theirs = SpeakerKey(os.urandom(32)), SpeakerKey(os.urandom(32))
     asked = cs.speaker_hmacs(mine, ["name:alice"])
     stored = cs.speaker_hmacs(mine, ["name:alice", "email:bob@example.com"])
     assert asked[0] in stored and "name:alice" not in stored
     assert all(len(h) == 64 for h in stored)
     assert not set(cs.speaker_hmacs(theirs, ["name:alice"])) & set(stored)
+
+
+def test_the_speaker_hmacs_take_only_a_speaker_key() -> None:
+    source = _source()
+    for wrong in (source, *cs.subkeys(source), DocumentKey(source.secret), source.secret):
+        with pytest.raises(TypeError):
+            cs.speaker_hmacs(wrong, ["name:alice"])  # type: ignore[arg-type]

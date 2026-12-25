@@ -27,10 +27,11 @@ cannot be unwrapped.
    since its claim (`VACUUM FULL`, `CLUSTER`, a logical restore), which can move a row
    behind the walk's cursor: pages of `KEY_PAGE_ROWS` keys in key order, each re-wrapped
    and its held rows waited for as a heap page's.
-4. The table pass: the org's rows under `g` in every other table of keys Postgres wraps
-   under the org's wrap key (`content_keys.RETIRED_KEY_TABLES`), `KEY_PAGE_ROWS` a page that
-   no other transaction holds, then the rows held, waited for. It keeps no cursor: a
-   re-wrapped row leaves the rows under `g`, and none joins them after the claim.
+4. The table pass, after the walk or the key pass: the org's rows under `g` in every other
+   table of keys Postgres wraps under the org's wrap key (`content_keys.RETIRED_KEY_TABLES`),
+   `KEY_PAGE_ROWS` a page that no other transaction holds, then, once a page re-wraps none,
+   the rows held, waited for. It keeps no cursor: a re-wrapped row leaves the rows under
+   `g`, and none joins them after the claim.
 At the end wrap `g` is deleted, and the wraps table owes a rewrite.
 
 Every statement on a table of keys runs under `EXPLAIN (ANALYZE, WAL, BUFFERS)`, which
@@ -92,7 +93,7 @@ async def _waiting(lock_timeout: str) -> AsyncIterator[Any]:
 
 @dataclass
 class Cost:
-    """What the worker's statements on `loom.content_keys` cost: bytes of WAL written, and
+    """What the worker's statements on the tables of keys cost: bytes of WAL written, and
     bytes read from outside shared buffers."""
 
     wal: int = 0
@@ -311,7 +312,7 @@ def _table_rewrap(t: RetiredKeyTable) -> str:
 
 def _table_page(t: RetiredKeyTable) -> str:
     """Re-wrap up to a page of org $1's rows of `t` under generation $2 that no other
-    transaction holds, handing back how many as `loom.retire_count`."""
+    transaction holds, handing back how many as `loom.retire_count` (`_DONE`)."""
     ids = ", ".join(("org", *t.ids))
     same = " AND ".join(f"k.{c} = page.{c}" for c in ("org", *t.ids))
     return (
@@ -325,7 +326,7 @@ def _table_page(t: RetiredKeyTable) -> str:
 
 def _table_left(t: RetiredKeyTable) -> str:
     """How many of org $1's rows of `t` are still under generation $2, handed back as
-    `loom.retire_left`."""
+    `loom.retire_left` (`_LEFT`)."""
     return (
         "SELECT set_config('loom.retire_left', count(*)::text, true) "
         f"FROM {t.table} WHERE org = $1 AND {t.generation} = $2"
@@ -341,25 +342,27 @@ def _table_held(t: RetiredKeyTable) -> str:
     )
 
 
-_TABLE_SETTINGS = (
-    "SELECT current_setting('loom.retire_count', true) AS done, "
-    "current_setting('loom.retire_left', true) AS left"
-)
+_DONE = "SELECT current_setting('loom.retire_count')"
+_LEFT = "SELECT current_setting('loom.retire_left')"
 
 
 async def table_page(r: Retirement) -> tuple[Cost, RetiredKeyTable | None, bool]:
     """Re-wrap a page of `r`'s org's rows under the retired generation in the first table of
     `content_keys.RETIRED_KEY_TABLES` that still holds one: what it cost, that table (None
     once no table holds one, so the wrap can go) and whether every row it still holds there
-    is held by another transaction, which `rewrap_held_rows` then waits for."""
+    is held by another transaction, which `rewrap_held_rows` then waits for. The rows left
+    are counted only after a page that re-wrapped none: a page that re-wrapped some is
+    followed by another."""
     cost = Cost()
     args = (r.org, r.retiring)
     for t in content_keys.RETIRED_KEY_TABLES:
         async with election_fence.transaction() as conn:
             cost.add(await measured(conn, _table_page(t), *args))
-            cost.add(await measured(conn, _table_left(t), *args))
-            read = await conn.fetchrow(_TABLE_SETTINGS)
-            done, left = int(read["done"]), int(read["left"])
+            done = int(await conn.fetchval(_DONE))
+            left = 0
+            if not done:
+                cost.add(await measured(conn, _table_left(t), *args))
+                left = int(await conn.fetchval(_LEFT))
             if done or left:
                 await conn.execute(_STEPPED, *args)
         if done or left:
