@@ -243,6 +243,15 @@ var reasonClassCodes = map[string]string{
 	ClassLabelRefused:       "VALIDATION_FAILED",
 }
 
+// reasonClass returns the class a refusal reason has of its own when code is the code
+// that class extends, else "": a reason under another code is another refusal.
+func reasonClass(reason, code string) string {
+	if class := reasonClasses[reason]; class != "" && reasonClassCodes[class] == code {
+		return class
+	}
+	return ""
+}
+
 // Namespaces returns, for ClassLabelRefused, the namespaces the refused write read, as the
 // detail lists them; nil for any other error and when it names none.
 func (e *Error) Namespaces() []string {
@@ -288,9 +297,7 @@ func errorFromResponse(op string, status int, body []byte, requestID, retryAfter
 	if bytes.HasPrefix(envelope.Detail, []byte("{")) {
 		e.detail = &envelope.Detail
 	}
-	if class := reasonClasses[e.Reason]; class != "" && reasonClassCodes[class] == e.Code {
-		e.Class = class
-	}
+	e.Class = reasonClass(e.Reason, e.Code)
 	if e.Class == ClassDelegationRequired {
 		// A consent only the person gives: no fresh token or resend passes it.
 		e.ConsentLink, e.authTerminal = detail.ConsentLink, true

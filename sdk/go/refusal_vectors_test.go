@@ -61,8 +61,8 @@ func refusalVectors(t *testing.T, kind string) []refusalVector {
 	return out
 }
 
-// TestRefusalVectorsEachAnswerTakesItsClass holds the mapping to the vectors every Loom
-// SDK reads: the reason's class under its code, the reason, and the carried values.
+// TestRefusalVectorsEachAnswerTakesItsClass holds the mapping to the shared vectors: the
+// reason's class under its code, the reason, and the carried values.
 func TestRefusalVectorsEachAnswerTakesItsClass(t *testing.T) {
 	for _, vector := range refusalVectors(t, "http") {
 		e := errorFromResponse("memory.set", vector.Status, vector.Body, "rid", "")
@@ -82,10 +82,13 @@ func TestRefusalVectorsEachAnswerTakesItsClass(t *testing.T) {
 			t.Errorf("%s: the message holds the consent link", vector.Name)
 		}
 	}
-	other := errorFromResponse("memory.set", 403,
-		[]byte(`{"detail":{"code":"AUTH_INSUFFICIENT","reason":"delegation_required"}}`), "rid", "")
+	body := []byte(`{"detail":{"code":"AUTH_INSUFFICIENT","reason":"delegation_required"}}`)
+	other := errorFromResponse("memory.set", 403, body, "rid", "")
 	if other.Class != "" || other.Reason != "delegation_required" || other.authTerminal {
 		t.Errorf("a reason under another code took its class: %+v", other)
+	}
+	if delegationRequired(body) {
+		t.Error("a reason under another code ends a 401 that a fresh token can pass")
 	}
 }
 

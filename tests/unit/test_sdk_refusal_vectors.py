@@ -1,7 +1,7 @@
-"""Every Loom SDK maps an error answer to its class by one rule, held to
-`sdk/testdata/refusal_vectors.json`: the reason first, then the code, then the HTTP
-status. This runs the Python side of it, vector by vector, and holds the file to the
-refusal table it is generated from. The TypeScript, Ruby, Rust and Go suites read the
+"""The Python, TypeScript, Ruby, Go and Rust SDKs map an error answer to its class by one
+rule, held to `sdk/testdata/refusal_vectors.json`: the reason first, then the code, then
+the HTTP status. This runs the Python side of it, vector by vector, and holds the file to
+the refusal table it is generated from. The TypeScript, Ruby, Rust and Go suites read the
 same file."""
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from loom.errors import (
     DelegationRequired,
     LabelRefused,
     LoomError,
+    delegation_required,
     from_response,
 )
 
@@ -83,12 +84,23 @@ def test_each_answer_raises_its_class(vector: dict[str, Any]) -> None:
 
 
 def test_a_reason_under_another_code_is_another_refusal() -> None:
+    """Fails when a reason under a code its class does not extend picks that class, or
+    ends a 401 that a fresh token can pass."""
     body = {"detail": {"code": "AUTH_INSUFFICIENT", "reason": "delegation_required"}}
     err = from_response(body, 403)
     assert not isinstance(err, DelegationRequired)
     assert err.reason == "delegation_required"
+    assert not delegation_required(json.dumps(body).encode())
+    assert delegation_required(json.dumps(_terminal()["body"]).encode())
     err = from_response({"detail": {"code": "BAD_CONFIG", "reason": "label_too_wide"}}, 422)
     assert not isinstance(err, LabelRefused)
+
+
+def test_namespaces_that_are_not_a_list_read_as_none() -> None:
+    detail = {"code": "VALIDATION_FAILED", "reason": "label_too_wide", "namespaces": "ns-a"}
+    err = from_response({"detail": detail}, 422)
+    assert isinstance(err, LabelRefused)
+    assert err.namespaces == ()
 
 
 @pytest.mark.parametrize("vector", _vectors("oauth"), ids=lambda v: str(v["name"]))

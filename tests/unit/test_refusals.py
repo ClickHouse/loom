@@ -228,8 +228,8 @@ def row_mismatches(rows: tuple[Refusal, ...], sites: dict[str, set[Site]]) -> li
 
 def unmapped(rows: tuple[Refusal, ...]) -> list[str]:
     """The rows whose code no SDK maps to a class: a code neither `CLASS_BY_CODE` nor the
-    errors reference names, or one Ruby's generated class table lacks (every SDK generates
-    its table from the same list of codes)."""
+    errors reference names, or one Ruby's generated class table lacks (the SDKs generate
+    their tables from the same list of codes)."""
     doc = ERRORS_DOC.read_text(encoding="utf-8")
     ruby = GENERATED["ruby"].read_text(encoding="utf-8")
     out = []

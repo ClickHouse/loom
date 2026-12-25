@@ -11,6 +11,7 @@ A refusal reason's text names the reason and its next step.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -188,14 +189,14 @@ def test_each_4xx_refusal_is_a_tool_result_with_its_reason_and_step(
         assert "Next:" not in text and "next_step" not in res["structuredContent"]
 
 
-def test_a_401_refusal_stays_a_transport_error_and_no_text_holds_the_link(
+def test_a_401_refusal_stays_a_transport_error_and_no_part_holds_the_link(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     row = REFUSALS_BY_REASON["delegation_required"]
     out = _mcp_answer(monkeypatch, _refusal(row))
     assert "result" not in out
     assert f"({row.reason})" in out["error"]["message"]
-    assert CONSENT_LINK not in out["error"]["message"]
+    assert CONSENT_LINK not in json.dumps(out["error"])
     assert out["error"]["data"]["next_step"] == row.next_step
 
 

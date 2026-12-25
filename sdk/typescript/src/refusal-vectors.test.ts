@@ -1,6 +1,6 @@
-/** The shared refusal vectors: every Loom SDK picks an error's class by its reason first, then
- * its code, then its HTTP status. This runs the TypeScript side of it; the other SDKs read the
- * same file. */
+/** The shared refusal vectors: the SDKs that map refusal reasons pick an error's class by its
+ * reason first, then its code, then its HTTP status. This runs the TypeScript side of it; the
+ * Python, Ruby, Go and Rust SDKs read the same file. */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
@@ -30,7 +30,7 @@ interface Vector {
   };
 }
 
-// A missing file fails the suite: every SDK's mapping is held to this one file.
+// A missing file fails the suite: the mapping is held to this one file.
 const FILE: { description: string; vectors: Vector[] } = JSON.parse(
   readFileSync(new URL("../../testdata/refusal_vectors.json", import.meta.url), "utf8"),
 );

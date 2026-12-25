@@ -161,15 +161,19 @@ impl ErrorKind {
 }
 
 /// Whether an error answer's body refuses for a consent only the person can give
-/// (`reason` `delegation_required`): a renewed token or a resend cannot pass it, so a
-/// 401 of this reason ends the call and keeps the token.
+/// ([`ErrorKind::DelegationRequired`], picked by reason and code as for an error): a
+/// renewed token or a resend cannot pass it, so a 401 of this reason ends the call and
+/// keeps the token.
 pub(crate) fn delegation_required(body: &[u8]) -> bool {
     serde_json::from_slice::<Value>(body).is_ok_and(|payload| {
-        payload
-            .get("detail")
-            .and_then(|detail| detail.get("reason"))
-            .and_then(Value::as_str)
-            == Some("delegation_required")
+        let field = |name: &str| {
+            payload
+                .get("detail")
+                .and_then(|detail| detail.get(name))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        ErrorKind::of_reason(field("reason"), field("code")) == Some(ErrorKind::DelegationRequired)
     })
 }
 
@@ -927,6 +931,8 @@ mod tests {
             b"not json",
             br#"{"detail":"delegation_required"}"#,
             br#"{"detail":{"reason":"token_expired"}}"#,
+            br#"{"detail":{"reason":"delegation_required"}}"#,
+            br#"{"detail":{"code":"AUTH_INSUFFICIENT","reason":"delegation_required"}}"#,
         ] {
             assert!(!delegation_required(body));
         }

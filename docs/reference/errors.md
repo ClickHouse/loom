@@ -289,13 +289,15 @@ branches on. Each reason below holds one code and status: the same word under an
 is another refusal. Its body carries `next_step` unless the refusal set its own (a reply
 budget's step depends on what bounded the budget), and a retry step reads the body's
 `retry_after_s`. Over MCP the refusal's text starts `CODE (reason)` and ends `Next:` and
-the step. The SDK class column names the class every SDK raises for the reason, a
-subclass of its code's class; `-` raises the code's class. A `delegation_required` answer
-carries `consent_link`, the page to show the person the call acts for and no one else: no
-SDK puts it in an error's message, and no SDK renews its token or resends the call for
-it. Only the token exchange answers `delegation_required`, in its OAuth error body (400
-`invalid_grant`, [token exchange](./http-api.md#mcp-sign-in-and-oauth)); the SDKs read the
-reason the same from a coded body. A `LabelRefused` answer carries `namespaces`, the
+the step. The SDK class column names the class the Python, TypeScript, Ruby, Go and Rust
+SDKs raise for the reason, a subclass of its code's class; `-` raises the code's class.
+The Java and .NET SDKs raise their one exception class, whose detail holds the reason. A
+`delegation_required` answer carries `consent_link`, the page to show the person the call
+acts for and no one else: no SDK puts it in an error's message, and no SDK renews its
+token or resends the call for it. Only the token exchange answers `delegation_required`,
+in its OAuth error body (400 `invalid_grant`,
+[token exchange](./http-api.md#mcp-sign-in-and-oauth)); the five SDKs that map reasons read
+it the same from a coded body. A `LabelRefused` answer carries `namespaces`, the
 namespaces the refused write read. The token exchange's other refusals, such as
 `audience_not_permitted`, come only in its OAuth error body and name no step.
 
@@ -356,16 +358,18 @@ namespaces the refused write read. The token exchange's other refusals, such as
 
 ## Errors in the SDKs
 
-Every SDK picks an error's class by `detail.reason` first, where the reason has a class of
-its own under its code (`DelegationRequired`, `LabelRefused`), then by `detail.code`, and,
-when a body carries no code, by HTTP status; a 429 is always the rate-limit class and a
-5xx the backend class. Every exception keeps the server's `code`, `reason`, the HTTP
-`status`, the `request_id` and the whole `detail`. A code the SDK has no class for raises
-the class its HTTP status maps to (a 409 `PINNED_CONFLICT` is a precondition failure),
-else the base class with that code (a 423 `LOCKED`). The class tables are in
-[Python SDK](./python-sdk.md#errors) and [TypeScript SDK](./typescript-sdk.md#errors).
-`sdk/testdata/refusal_vectors.json` holds one answer per refusal reason, and each SDK's
-tests read it.
+The Python, TypeScript, Ruby, Go and Rust SDKs pick an error's class by `detail.reason`
+first, where the reason has a class of its own under its code (`DelegationRequired`,
+`LabelRefused`), then by `detail.code`, and, when a body carries no code, by HTTP status;
+a 429 is always the rate-limit class and a 5xx the backend class. Each of their exceptions
+keeps the server's `code`, `reason`, the HTTP `status`, the `request_id` and the whole
+`detail`. A code the SDK has no class for raises the class its HTTP status maps to (a 409
+`PINNED_CONFLICT` is a precondition failure), else the base class with that code (a 423
+`LOCKED`). The class tables are in [Python SDK](./python-sdk.md#errors) and
+[TypeScript SDK](./typescript-sdk.md#errors). `sdk/testdata/refusal_vectors.json` holds
+one answer per refusal reason, and the tests of those five SDKs read it. The Java and .NET
+SDKs raise one exception class for every answer, with the server's `code`, the HTTP
+`status`, the `request_id` and the whole `detail`, `detail.reason` included.
 
 ## Retrying
 

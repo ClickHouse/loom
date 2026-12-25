@@ -1,8 +1,8 @@
-//! Every Loom SDK picks an error's class by its reason first, then its code, then its HTTP
-//! status, held to `sdk/testdata/refusal_vectors.json`: each vector's answer is served to a
-//! call and the error's kind, reason and carried value are read. A `delegation_required`
-//! 401 is sent once and asks the provider for no fresh token. The other SDKs read the
-//! same file.
+//! The SDKs that map refusal reasons pick an error's class by its reason first, then its
+//! code, then its HTTP status, held to `sdk/testdata/refusal_vectors.json`: each vector's
+//! answer is served to a call and the error's kind, reason and carried value are read. A
+//! `delegation_required` 401 is sent once and asks the provider for no fresh token. The
+//! Python, TypeScript, Ruby and Go SDKs read the same file.
 
 use std::{
     io::{BufRead, BufReader, Read, Write},

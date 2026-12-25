@@ -1538,8 +1538,9 @@ arguments."` followed by each field error, every unknown key with the field
   names the operation and request ID in its message. Its `error.data` carries
   `op`, `tool`, and `request_id`. A fault Loom names (`OVERLOADED`,
   `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) also carries the HTTP
-  `detail`, `status` and, when specified, `retry_after_s`. For a retryable fault
-  without a specific next step, the message tells the caller when to retry. An unexpected fault
+  `detail`, `status` and, when specified, `retry_after_s`, as does a handler's coded
+  401, less any `consent_link`: that link goes only to the person the call acts for. For
+  a retryable fault without a specific next step, the message tells the caller when to retry. An unexpected fault
   carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
   Loom administrator. For an operation that can change state, it also sets
   `outcome_unknown: true` and asks the caller to verify what was saved before retrying.

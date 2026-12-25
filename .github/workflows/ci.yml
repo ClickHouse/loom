@@ -126,7 +126,7 @@ jobs:
           python scripts/codegen/sdk_py_gen.py --check
           python scripts/codegen/sdk_py_client_gen.py --check
           python scripts/codegen/sdk_py_admin_gen.py --check
-      # Every SDK's tests read the refusal vectors, generated from the refusal table.
+      # The SDKs that map refusal reasons read these vectors in their tests.
       - name: generated sdk/testdata/refusal_vectors.json is current
         run: python scripts/codegen/refusal_vectors.py --check
       # The SDK's copy of the section split, by which `loom docs stale` hashes a

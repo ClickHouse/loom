@@ -106,14 +106,18 @@ class DelegationRequired(AuthInvalid):
 
 def delegation_required(body: bytes) -> bool:
     """Whether an error answer's body refuses for a consent only the person can give
-    (`reason` `delegation_required`): a renewed token or a resend cannot pass it, so a 401
-    of this reason ends the call."""
+    (`reason` `delegation_required` under `AUTH_INVALID`, as `from_response` classes it): a
+    renewed token or a resend cannot pass it, so a 401 of this reason ends the call."""
     try:
         payload = json.loads(body)
     except ValueError:
         return False
     detail = payload.get("detail") if isinstance(payload, dict) else None
-    return isinstance(detail, dict) and detail.get("reason") == DELEGATION_REQUIRED
+    return (
+        isinstance(detail, dict)
+        and _reason_class(str(detail.get("reason") or ""), str(detail.get("code") or ""))
+        is DelegationRequired
+    )
 
 
 class AuthInsufficient(LoomError):
@@ -553,7 +557,8 @@ def from_response(
     if isinstance(err, DelegationRequired):
         err.consent_link = str(err.detail.get("consent_link") or "")
     if isinstance(err, LabelRefused):
-        err.namespaces = tuple(str(n) for n in err.detail.get("namespaces") or ())
+        listed = err.detail.get("namespaces")
+        err.namespaces = tuple(str(n) for n in listed) if isinstance(listed, list) else ()
     if isinstance(err, Locked):
         for name in _LOCKED_FIELDS:
             setattr(err, name, str(err.detail.get(name) or ""))

@@ -2,9 +2,9 @@
 
 require_relative "test_helper"
 
-# Every Loom SDK picks an error's class by its reason first, then its code, then its HTTP
-# status: each vector gives an error answer and the class, reason and carried value read
-# from it. The vectors are the file the other SDKs read.
+# The SDKs that map refusal reasons pick an error's class by its reason first, then its
+# code, then its HTTP status: each vector gives an error answer and the class, reason and
+# carried value read from it. The Python, TypeScript, Go and Rust SDKs read the same file.
 class RefusalVectorsTest < LoomTest
   VECTORS = File.expand_path("../../testdata/refusal_vectors.json", __dir__)
   OWN = { "DelegationRequired" => Loom::DelegationRequired, "LabelRefused" => Loom::LabelRefused }.freeze

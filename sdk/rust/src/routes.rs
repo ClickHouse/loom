@@ -354,8 +354,10 @@ impl Client {
                     metadata,
                 });
             }
-            // While the refusal's body is read, a dropped request marks the store.
+            // While the refusal's body is read, a dropped request marks the store and, for
+            // a 401, sets the token aside.
             let mut unchecked = Unchecked::armed(self.protection.as_ref());
+            let mut rejection = self.auth.rejection(&token, status.as_u16() == 401);
             let body = async {
                 Ok::<_, CallFailure>(if let Some(limit) = stream_limit {
                     // Headers and the entire error body share one response budget.
@@ -401,9 +403,10 @@ impl Client {
             .await;
             unchecked.disarm();
             // A consent only the person can give: a renewed token cannot pass it.
-            if status.as_u16() == 401 && !body.as_deref().is_ok_and(delegation_required) {
-                self.auth.reject(&token);
+            if body.as_deref().is_ok_and(delegation_required) {
+                rejection.keep();
             }
+            drop(rejection);
             // Checked before the body is read as an error or the request is resent.
             let withheld = match &body {
                 Ok(bytes) => self.observed(status.as_u16(), bytes).await.err(),

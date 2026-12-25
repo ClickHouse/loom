@@ -173,12 +173,14 @@ func (c *clientTransport) sendAuthenticated(
 }
 
 // delegationRequired reports whether a 401's body refuses for a consent only the person
-// can give, which a renewed token cannot pass.
+// can give (ClassDelegationRequired, as errorFromResponse classes it), which a renewed
+// token cannot pass.
 func delegationRequired(raw []byte) bool {
 	var refusal struct {
 		Detail errorDetail `json:"detail"`
 	}
-	return json.Unmarshal(raw, &refusal) == nil && refusal.Detail.Reason == "delegation_required"
+	return json.Unmarshal(raw, &refusal) == nil &&
+		reasonClass(refusal.Detail.Reason, refusal.Detail.Code) == ClassDelegationRequired
 }
 
 // Only the server's coded refusal proves that it did not open the answer.

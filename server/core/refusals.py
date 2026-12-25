@@ -2,8 +2,8 @@
 class that raises it answers, whether resending can pass, the one sentence that says what
 to do next, and the SDK class it raises where it has one of its own. A reason the token
 route answers in its OAuth error body names that OAuth `error` too (`Refusal.oauth`):
-only the token route answers `delegation_required`, and its coded row is how every SDK
-reads the reason from any error body.
+only the token route answers `delegation_required`, and its coded row is how the SDKs
+that map reasons read it from any error body.
 
 A reason is matched with its code (`next_step_for`): a reason raised under another code is
 another refusal. Every coded error body passes through `errors.classified`, which fills

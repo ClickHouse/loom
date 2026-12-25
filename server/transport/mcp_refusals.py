@@ -58,8 +58,10 @@ def _with_retry_after(body: dict[str, Any], headers: dict[str, str]) -> dict[str
 def server_failure(e: BaseException) -> dict[str, Any] | None:
     """A 401 or a 5xx the server raised with a code (a LoomServerError such as OVERLOADED
     or BACKEND_TIMEOUT, or an HTTPException whose detail names one): its wire detail plus
-    `status`, the body HTTP answers with. None for anything else. It stays a JSON-RPC
-    error, but one that names its code and hint instead of reading as an internal error."""
+    `status`, the body HTTP answers with, less a `consent_link`: that link goes to the
+    person the call acts for, never into a model's context. None for anything else. It
+    stays a JSON-RPC error, but one that names its code and hint instead of reading as an
+    internal error."""
     from server.core.errors import NOT_REFUSALS, status_and_detail
 
     got = status_and_detail(e)
@@ -70,7 +72,8 @@ def server_failure(e: BaseException) -> dict[str, Any] | None:
         return None
     if not isinstance(detail, dict) or not detail.get("code"):
         return None
-    return _with_retry_after({**detail, "status": status}, headers)
+    body = {k: v for k, v in detail.items() if k != "consent_link"}
+    return _with_retry_after({**body, "status": status}, headers)
 
 
 def step_of(body: dict[str, Any]) -> str | dict[str, Any] | None:
