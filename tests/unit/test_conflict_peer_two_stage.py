@@ -500,3 +500,30 @@ def test_dropped_heads_leave_fewer_peers(monkeypatch: pytest.MonkeyPatch) -> Non
     out, asked = _from_heads(monkeypatch, ch, heads)
     assert [r["memory_key"] for r in out] == [f"live{i:02d}" for i in range(4)]
     assert [p["k"] for _, p in ch.calls] == [16] and len(asked) == 16
+
+
+def _peer_columns(sql: str) -> str:
+    """The columns a peer statement reads of its rows: its outer SELECT up to the first
+    FROM of `loom.memory`."""
+    return sql.split("FROM loom.memory", 1)[0]
+
+
+@pytest.mark.parametrize("stored", ["external", "asserted", ""])
+def test_a_peer_carries_the_class_its_row_was_stored_with(stored: str) -> None:
+    """The peer reads, a Postgres head and the conflict peer keep the row's class, which a
+    write's `peers` names when it is copied, so a copied peer's excerpt is fenced. Fails
+    when either statement stops reading the column, or a step on the way drops it."""
+    for sql in (conflict_candidates._PEER_ROWS_SQL, conflict_candidates.pinned_peers_sql()):
+        assert re.search(r"\bsource_class\b", _peer_columns(sql)), sql
+    head = {
+        "memory_id": "11111111-1111-1111-1111-111111111111",
+        "memory_key": "k",
+        "value": '"Deploys happen on Tuesday"',
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "source_class": stored,
+    }
+    peer = cf._peer_of({**cf.peer_row(head), "dist": 0.1})
+    assert peer.source_class == stored

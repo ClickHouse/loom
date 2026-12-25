@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Iterable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Literal
 
@@ -177,6 +178,9 @@ class IdentityDirectory:
 
     def code_entry(self, org: str, namespace: str) -> RepoConfig | None:
         return repos.config_entry(org, namespace)
+
+    def code_entries_once(self) -> AbstractContextManager[None]:
+        return repos.derived_once()
 
     async def is_repository(
         self, org: str, namespace: str, *, self_service_off_too: bool = False

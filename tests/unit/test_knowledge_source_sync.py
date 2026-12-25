@@ -4628,37 +4628,77 @@ _WRITES = ("write_document", "write_item", "write_native")
 def test_every_sync_kind_holds_a_checks_refusal() -> None:
     """Fails when a sync kind writes a document where a `CHECKS_REQUIRED` refusal would
     leave its `try` unhandled: the turn would fail on a file an administrator must
-    record results for, and fetch it again every pass."""
+    record results for, and fetch it again every pass. A module-level function that
+    writes outside any `try` of its own hands its refusals to its caller: a call of it, by
+    name or attribute in any census file, is a write, which a `try` of the caller holds,
+    and it is never passed as a value."""
     import ast
 
+    def guarded(scope: ast.AST) -> set[int]:
+        """The nodes inside the body of a `try` in `scope`."""
+        return {
+            id(n)
+            for t in ast.walk(scope)
+            if isinstance(t, ast.Try)
+            for statement in t.body
+            for n in ast.walk(statement)
+        }
+
+    def writes(scope: ast.AST, names: tuple[str, ...]) -> list[ast.Call]:
+        """The calls in `scope` of one of `names`, by name or attribute."""
+        return [
+            c
+            for c in ast.walk(scope)
+            if isinstance(c, ast.Call)
+            and (
+                (isinstance(c.func, ast.Attribute) and c.func.attr in names)
+                or (isinstance(c.func, ast.Name) and c.func.id in names)
+            )
+        ]
+
     app = Path(source_sync.__file__).parent
+    trees = {path.name: ast.parse(path.read_text()) for path in sorted(app.glob("source_sync*.py"))}
+    wrapped: dict[str, tuple[str, ...]] = {}  # each file's wrappers
+    delegated: dict[str, int] = {}  # the calls in a wrapper outside any `try` of its own
+    for name, tree in trees.items():
+        for fn in tree.body:
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                inside = guarded(fn)
+                if loose := [c for c in writes(fn, _WRITES) if id(c) not in inside]:
+                    wrapped[name] = (*wrapped.get(name, ()), fn.name)
+                    delegated[name] = delegated.get(name, 0) + len(loose)
+    every = {w for ws in wrapped.values() for w in ws}
+    names = (*_WRITES, *sorted(every))
     writers: dict[str, int] = {}
     covered: dict[str, int] = {}  # the calls inside those `try` blocks
-    for path in sorted(app.glob("source_sync*.py")):
-        tree = ast.parse(path.read_text())
+    for name, tree in trees.items():
+        # A wrapper passed as a value would be called where the census cannot see it.
+        funcs = {id(c.func) for c in ast.walk(tree) if isinstance(c, ast.Call)}
+        passed = [
+            n
+            for n in ast.walk(tree)
+            if (
+                (isinstance(n, ast.Name) and n.id in every)
+                or (isinstance(n, ast.Attribute) and n.attr in every)
+            )
+            and id(n) not in funcs
+        ]
+        assert not passed, f"{name}:{passed[0].lineno}"
         for attempt in (n for n in ast.walk(tree) if isinstance(n, ast.Try)):
-            calls = [
-                c
-                for statement in attempt.body
-                for c in ast.walk(statement)
-                if isinstance(c, ast.Call)
-                and (
-                    (isinstance(c.func, ast.Attribute) and c.func.attr in _WRITES)
-                    or (isinstance(c.func, ast.Name) and c.func.id in _WRITES)
-                )
-            ]
+            calls = [c for statement in attempt.body for c in writes(statement, names)]
             if not calls:
                 continue
             caught = {
-                name.id
+                n.id
                 for handler in attempt.handlers
                 if handler.type is not None
-                for name in ast.walk(handler.type)
-                if isinstance(name, ast.Name)
+                for n in ast.walk(handler.type)
+                if isinstance(n, ast.Name)
             }
-            assert "ChecksRequiredError" in caught, f"{path.name}:{attempt.lineno}"
-            writers[path.name] = writers.get(path.name, 0) + 1
-            covered[path.name] = covered.get(path.name, 0) + len(calls)
+            assert "ChecksRequiredError" in caught, f"{name}:{attempt.lineno}"
+            writers[name] = writers.get(name, 0) + 1
+            covered[name] = covered.get(name, 0) + len(calls)
+    assert wrapped == {"source_sync_slack.py": ("_write_item",)}
     assert writers == {
         "source_sync.py": 1,
         "source_sync_github.py": 1,
@@ -4666,21 +4706,13 @@ def test_every_sync_kind_holds_a_checks_refusal() -> None:
         "source_sync_linear_teams.py": 1,
         "source_sync_notion.py": 1,
         "source_sync_recording.py": 1,
-        "source_sync_slack.py": 1,
+        "source_sync_slack.py": 2,
         "source_sync_worker.py": 1,
     }
-    # Every call of `write_document` or `write_item` sits in one of those `try` blocks.
-    for path in sorted(app.glob("source_sync*.py")):
-        named = sum(
-            1
-            for n in ast.walk(ast.parse(path.read_text()))
-            if isinstance(n, ast.Call)
-            and (
-                (isinstance(n.func, ast.Attribute) and n.func.attr in _WRITES)
-                or (isinstance(n.func, ast.Name) and n.func.id in _WRITES)
-            )
-        )
-        assert named == covered.get(path.name, 0), path.name
+    # Every call of a `_WRITES` name or a wrapper sits in one of those `try` blocks, or is
+    # a wrapper's own write.
+    for name, tree in trees.items():
+        assert len(writes(tree, names)) == covered.get(name, 0) + delegated.get(name, 0), name
 
 
 def test_a_released_file_the_turn_cannot_write_makes_one_full_listing(

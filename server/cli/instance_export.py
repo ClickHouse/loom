@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.auth import (
     namespace_labels,
@@ -29,9 +29,10 @@ from server.auth import (
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core import label_scope, pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
-from server.core.ch import sequential_reads
+from server.core.ch import decision_settings, sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
+from server.core.naming import shadow_of
 from server.core.shielded import in_thread
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain.instance_map import org_refusal, quoted
@@ -186,28 +187,46 @@ def select_namespaces(
     email is the contact of the account it links). A stored owner or subject is folded as
     the gate folds it (`gate_fold`), and matched to each spelling the gate holds for an
     account (`gate_keys`)."""
-    from server.cli.instance_plan import exported_namespace, gate_fold, gate_keys, is_account
+    from server.cli.instance_plan import exported_namespace
 
     out: dict[str, set[str]] = {}
     for r in rows:
         if exported_namespace(r) and (wanted is None or r["namespace"] in wanted):
             out.setdefault(str(r["org"]), set()).add(str(r["namespace"]))
     if wanted is not None:
-        named: dict[str, set[str]] = {}
-        for r in rows:
-            if r["namespace"] in out.get(str(r["org"]), set()):
-                named.setdefault(str(r["org"]), set()).add(
-                    gate_fold(str(r.get("owner_email") or ""))
-                )
-        for g in grants:
-            if g["namespace"] in out.get(str(g["org"]), set()):
-                named.setdefault(str(g["org"]), set()).add(gate_fold(str(g["subject"])))
-        for r in rows:
-            org, name = str(r["org"]), str(r["namespace"])
-            spelled = gate_keys(name) | gate_keys(str(r.get("contact_email") or ""))
-            if is_account(r) and exported_namespace(r) and (spelled - {""}) & named.get(org, set()):
-                out.setdefault(org, set()).add(name)
+        for org, accounts in _accounts_named(rows, grants, out).items():
+            out.setdefault(org, set()).update(accounts)
     return {org: sorted(names) for org, names in out.items()}
+
+
+def _accounts_named(
+    rows: list[dict[str, Any]],
+    grants: list[dict[str, Any]],
+    chosen: Mapping[str, Collection[str]],
+) -> dict[str, dict[str, list[str]]]:
+    """Per org, each account that owns a namespace of `chosen` or holds a grant on one, by
+    handle or by contact email, with those namespaces, sorted (`select_namespaces`)."""
+    from server.cli.instance_plan import exported_namespace, gate_fold, gate_keys, is_account
+
+    named: dict[str, dict[str, set[str]]] = {}  # org → folded subject → namespaces
+    for r in rows:
+        if r["namespace"] in chosen.get(str(r["org"]), ()):
+            subject = gate_fold(str(r.get("owner_email") or ""))
+            named.setdefault(str(r["org"]), {}).setdefault(subject, set()).add(r["namespace"])
+    for g in grants:
+        if g["namespace"] in chosen.get(str(g["org"]), ()):
+            subject = gate_fold(str(g["subject"]))
+            named.setdefault(str(g["org"]), {}).setdefault(subject, set()).add(g["namespace"])
+    out: dict[str, dict[str, list[str]]] = {}
+    for r in rows:
+        org, name = str(r["org"]), str(r["namespace"])
+        if not (is_account(r) and exported_namespace(r)):
+            continue
+        spelled = gate_keys(name) | gate_keys(str(r.get("contact_email") or ""))
+        by = {n for key in spelled - {""} for n in named.get(org, {}).get(key, ())}
+        if by:
+            out.setdefault(org, {})[name] = sorted(by)
+    return out
 
 
 def _write(w: BundleWriter, section: str, rows: Iterable[dict[str, Any]]) -> None:
@@ -548,27 +567,149 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
     per[section] = per.get(section, 0) + 1
 
 
+# How each refusal for what a bundle of this release does not carry ends: the operator
+# exports the other namespaces and leaves the refused ones on the source.
+_BY_NAME = "(--namespace, or namespaces in instance.export)"
+_LEAVE_IT = f"Export any others by name {_BY_NAME} and leave this namespace on the source."
+
+
 def refuse_labelled(row: Mapping[str, Any], org: str, ns: str, kind: str) -> None:
-    """A memory or document that carries a label or a removal refuses the export: the bundle
-    carries neither, so the target would serve the row to readers the source refuses it."""
+    """A memory or document that carries a label, a removal or a cited run refuses the
+    export: the bundle carries none of them, so the target would serve the row to readers
+    the source refuses it, or without the run it was derived in. A write whose label is
+    empty is stored in its target, with its removals and the run it cites; one whose label
+    holds an entry, a namespace or a person, is stored in the target's derived shadow,
+    which `refuse_labelled_shadows` checks (`labels.store_namespace`)."""
     if label_scope.is_labelled(row):
         raise TransferRefused(
-            f"{org}/{ns} holds a {kind} with a label or a removal, which a bundle of this "
-            "release does not carry: export on a later release."
+            f"{org}/{ns} holds a {kind} with a label, a removal or a cited run, which a "
+            f"bundle of this release does not carry. {_LEAVE_IT}"
         )
 
 
-async def refuse_label_settings(selected: Mapping[str, Sequence[str]]) -> None:
+async def refuse_label_settings(
+    selected: Mapping[str, Sequence[str]],
+    content: Mapping[str, Sequence[str]],
+    rows: list[dict[str, Any]],
+    grants: list[dict[str, Any]],
+) -> None:
     """A selected namespace with label settings refuses the export: the bundle carries no
     setting, so the target would serve to every reader a namespace with a default label,
-    which the source's gate refuses to every caller."""
+    which the source's gate refuses to every caller. An account selected only because it
+    owns or holds a grant on a namespace of `content` lands too: its refusal names those
+    namespaces, since an export that names one refuses while the account keeps its settings."""
     for org, names in selected.items():
         configured = set(await namespace_labels.configured_names(org))
-        if held := [ns for ns in names if ns in configured]:
-            raise TransferRefused(
-                f"{org}/{held[0]} holds label settings, which a bundle of this release does "
-                "not carry: export on a later release."
-            )
+        if not (held := [ns for ns in names if ns in configured]):
+            continue
+        ns = held[0]
+        said = f"{org}/{ns} holds label settings, which a bundle of this release does not carry"
+        if ns in content.get(org, ()):
+            raise TransferRefused(f"{said}. {_LEAVE_IT}")
+        by = _accounts_named(rows, grants, content)[org][ns]
+        raise TransferRefused(
+            f"{said}, and the export brings that account because it owns or holds a grant on "
+            f"a namespace to export. Export any others by name {_BY_NAME} and leave these on "
+            f"the source: {', '.join(f'{org}/{n}' for n in by)}."
+        )
+
+
+# The scopes a write into a namespace checks besides its users' org-wide ones
+# (`memory.store.refusals._CH_SCOPE`).
+_NAMESPACE_SCOPES = ("identity", "erased_identity", "namespace")
+
+
+class _ShadowProbe(NamedTuple):
+    """A read of a derived shadow's rows of one kind: those of `table` whose `column` names
+    the shadow and that `where` keeps, and under the Postgres authority those of `pg_table`
+    that `pg_where` keeps. Every such row refuses, an end user's document and a synced copy
+    included. The bundle leaves those behind when the namespace itself holds them, and the
+    manifest counts them for it (`_LEFT_BEHIND`); no count names them for the namespace
+    whose shadow holds them."""
+
+    kind: str
+    column: str
+    table: str
+    where: str
+    pg_table: str
+    pg_where: str
+
+
+_IN_NAMESPACE_SCOPES = "scope_kind IN ({})".format(", ".join(f"'{s}'" for s in _NAMESPACE_SCOPES))
+_SHADOW_PROBES = (
+    _ShadowProbe(
+        kind="memory",
+        column="namespace",
+        table="loom.memory FINAL",
+        where="tombstoned_at IS NULL",
+        pg_table="loom.memory_current",
+        pg_where="row->>'tombstoned_at' IS NULL",
+    ),
+    _ShadowProbe(
+        kind="document",
+        column="namespace",
+        table="loom.documents FINAL",
+        where="superseded_at IS NULL",
+        pg_table="loom.knowledge_heads",
+        pg_where="NOT deleted",
+    ),
+    # A deletion that refuses a labelled memory's value again, as `memory.delete` does,
+    # records its refusal under the shadow, and so does a namespace or user erasure of the
+    # shadow's memories: each keeps a deleted value from being written there again. The
+    # scopes are those `_deletion_refusals` reads for the namespace itself.
+    _ShadowProbe(
+        kind="deletion refusal",
+        column="scope_value",
+        table="loom.memory_refusals",
+        where=_IN_NAMESPACE_SCOPES,
+        pg_table="loom.memory_refusals",
+        pg_where=_IN_NAMESPACE_SCOPES,
+    ),
+)
+
+
+async def refuse_labelled_shadows(ch: Any, content: Mapping[str, Sequence[str]]) -> None:
+    """Refuse when the derived shadow of a namespace in `content` holds a live memory or
+    document, or a deletion refusal, naming each such namespace and what its shadow holds.
+    A write whose label holds an entry is stored there (`labels.store_namespace`), which no
+    registry row names and no bundle carries. One row per table and namespace is read from
+    the memory authority: under Postgres its own tables, since ClickHouse may lag a commit."""
+    held = []
+    for org, names in content.items():
+        for ns in names:
+            shadow = shadow_of(ns)
+            kinds = [p.kind for p in _SHADOW_PROBES if await _holds(ch, org, shadow, p)]
+            if kinds:
+                held.append(f"{org}/{ns} ({', '.join(kinds)})")
+    if held:
+        total = sum(len(names) for names in content.values())
+        # The count and the instruction come first: a job keeps the first 2000 characters.
+        raise TransferRefused(
+            "derived shadows, where writes whose label names a namespace or a person are "
+            "stored, hold rows a bundle of this release does not carry for "
+            f"{len(held)} of the {total} namespaces to export. Export any others by name "
+            f"{_BY_NAME} and leave these on the source: {', '.join(held)}."
+        )
+
+
+async def _holds(ch: Any, org: str, namespace: str, probe: _ShadowProbe) -> bool:
+    """Whether `namespace` holds a row that `probe` keeps. The answer decides whether rows
+    exist, so the condition cache is off."""
+    if pg.enabled():
+        found = await pg.fetch_rows(
+            f"SELECT 1 FROM {probe.pg_table} WHERE org = $1 AND {probe.column} = $2 "
+            f"AND {probe.pg_where} LIMIT 1",
+            org,
+            namespace,
+        )
+        return bool(found)
+    rows = await ch.query_all(
+        f"SELECT 1 FROM {probe.table} WHERE org = {{org:String}} "
+        f"AND {probe.column} = {{ns:String}} AND {probe.where} LIMIT 1",
+        params={"org": org, "ns": namespace},
+        settings=decision_settings(),
+    )
+    return bool(rows)
 
 
 async def _memories(
@@ -684,9 +825,6 @@ REFUSAL_COLUMNS = (
     "digest",
     "created_at",
 )
-# The scopes a write into a namespace checks besides its users' org-wide ones
-# (`memory.store.refusals._CH_SCOPE`).
-_NAMESPACE_SCOPES = ("identity", "erased_identity", "namespace")
 
 
 async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[str]]) -> None:
@@ -940,7 +1078,8 @@ async def _export(
     missing = sorted(set(orgs) - set(content)) + sorted(set(namespaces or ()) - found)
     if missing:
         raise TransferRefused(f"no memory namespace to export: {', '.join(missing)}")
-    await refuse_label_settings(selected)
+    await refuse_label_settings(selected, content, rows, grants)
+    await refuse_labelled_shadows(ch, content)
     await refuse_unpublished_documents(content)
     async with BundleWriter(out) as w:
         rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
