@@ -570,20 +570,43 @@ async def _require_settings_fleet(columns: Mapping[str, Any]) -> None:
     await machines.require_fleet(get_client(), code_repos.CODE_REPO_SETTINGS_MIGRATION)
 
 
-async def _require_second_remote_fleet(org: str, repo: str, git_remote: str) -> None:
-    """A remote joins a `repo` name another remote has here only once every live process
-    runs this build's migration: an older one keeps the name's documents at the namespace
-    that sorts first, whatever its remote, and would retire the first remote's. 503
-    `rollout_incomplete` until then, and nothing is written."""
+async def _require_name_fleet(org: str, repo: str, git_remote: str) -> None:
+    """A `repo` name that is not the remote's own, and an entry whose name another remote
+    has here or whose remote has another name here, whichever came first, are stored only
+    once every live process runs this build's migration: an older one keeps a name's
+    documents at the namespace that sorts first, whatever its remote, and takes a
+    collection for any name. 503 `rollout_incomplete` until then, and nothing is
+    written."""
     want = repo_key(repo, git_remote)
-    if all(
-        c.org != org or c.repo != repo or repo_key(c.repo, c.git_remote) == want
+    if not docs.another_name(repo, git_remote) and all(
+        c.org != org or (c.repo == repo) == (repo_key(c.repo, c.git_remote) == want)
         for c in code_repos.configured_repos()
     ):
         return
     from server.core.ch import get_client
 
     await machines.require_fleet(get_client(), code_repos.CODE_REPO_SETTINGS_MIGRATION)
+
+
+def _require_one_spelling(org: str, repo: str, git_remote: str) -> None:
+    """BAD_REPO for a remote's own name spelled as no entry here spells it, while one
+    spells it another way (`Acme/Widgets` and `acme/widgets`): the two would be two
+    repositories with one document address."""
+    rid = docs.repo_id(git_remote, repo)
+    if not rid or docs.another_name(repo, git_remote):
+        return
+    held = {
+        c.repo
+        for c in code_repos.configured_repos()
+        if c.org == org
+        and docs.repo_id(c.git_remote, c.repo) == rid
+        and not docs.another_name(c.repo, c.git_remote)
+    }
+    if held and repo not in held:
+        raise ValidationError(
+            f"this repository is written {quoted_name(min(held))} here: send that as `repo_name`",
+            code="BAD_REPO",
+        )
 
 
 def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
@@ -659,6 +682,7 @@ async def _branch_claimed(
                 "join it instead",
                 code="REPO_EXISTS",
             )
+        _require_one_spelling(org, repo, git_remote)
         if confirm is not None:
             _require_name_confirmed(org, repo, git_remote, confirm)
         yield
@@ -683,6 +707,7 @@ def _require_name_confirmed(org: str, repo: str, git_remote: str, confirm: str) 
             "repository, add it from an index of that one; to go on, send "
             f"{quoted_name(repo)} in `confirm`",
             code="CONFIRM_REQUIRED",
+            repo_name=repo,
         )
     raise ValidationError(
         f"this remote is already indexed here under another name. {quoted_name(repo)} would "
@@ -690,10 +715,11 @@ def _require_name_confirmed(org: str, repo: str, git_remote: str, confirm: str) 
         "namespace, for that namespace's readers. What goes by the remote stays common to "
         "both: a memory tagged with the repository's id (repo:<id>) counts as about either, "
         "and a lookup by that id or by either name answers only one of them, which may be "
-        "the new one. A collection takes the documents of one of them only. To add a branch "
-        "to the repository already here, use code.repo.add_branch; to go on, send the new "
-        "name in `confirm`",
+        "the new one. Only the name the remote itself gives can have its documents in a "
+        "collection. To add a branch to the repository already here, use "
+        "code.repo.add_branch; to go on, send the new name in `confirm`",
         code="CONFIRM_REQUIRED",
+        repo_name=repo,
     )
 
 
@@ -731,7 +757,7 @@ async def _register(
         _branch_claimed(org, repo, git_remote, branch, by_path, confirm),
         _directories_held(repo, git_remote, directories or {}),
     ):
-        await _require_second_remote_fleet(org, repo, git_remote)
+        await _require_name_fleet(org, repo, git_remote)
         # A branch added from an entry holds that entry's account claim too, as each change
         # of the entry's access and its removal do. The two are taken by name
         # (`accounts_change`), as each holder of several account claims takes them, so no
@@ -1623,6 +1649,19 @@ def _require_row_updatable(input: CodeRepoUpdateInput, cfg: Any, row: dict[str, 
     return entry
 
 
+async def _live_entry(input: CodeRepoUpdateInput, cfg: Any, ch: Any) -> tuple[dict[str, Any], Any]:
+    """The registry row of `cfg` as it stands now, and the entry it reads as, or what
+    refuses the update."""
+    row = await reg.live_row(cfg, ch)
+    if row is None:
+        raise ValidationError(
+            f"{quoted_name(cfg.namespace)} is an entry of the deployment's configuration: "
+            "it changes there",
+            code="REPO_FROM_CONFIG",
+        )
+    return row, _require_row_updatable(input, cfg, row)
+
+
 async def _branch_head(
     repo: str, branch: str, token: str, *, git_remote: str, proxy_identity: str, by_path: bool
 ) -> str:
@@ -1661,10 +1700,11 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
     what its registry entry says about itself without changing what is indexed
     (`CodeRepoUpdateInput`). The entry's row is read under the account claim every writer
     of the whole row holds (busy once the usual wait ends), with the caller's admin right on the
-    namespace; what the entry refuses (`_require_row_updatable`) and a rotated token's
-    check against the remote are decided on that row, and the write is refused when the row
-    is not the one read: nothing is written on a refusal. Each process re-reads the entry
-    within `code_repos_refresh_seconds`; this one at once."""
+    namespace; what the entry refuses (`_require_row_updatable`) is decided on that row, and
+    the write is refused when the row is not the one read: nothing is written on a refusal.
+    A rotated token is checked before the claim, which a slow remote outlasts, against the
+    row as it then reads; the row under the claim names the same remote, or is refused. Each
+    process re-reads the entry within `code_repos_refresh_seconds`; this one at once."""
     require_code_intel()
     _require_self_service()
     _require_same_org(input.org)
@@ -1674,22 +1714,22 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
     from server.operations.base import Role
 
     ch = get_client()
+    asked = None
+    if input.access_token is not None:
+        _, asked = await _live_entry(input, cfg, ch)
+        await _check_token(asked, input.access_token)
     async with account_change(cfg.org, cfg.namespace):
-        # Under the claim: the caller's right, the row as it stands now, every check of the
-        # entry on that row, and the token against the remote that row names.
+        # Under the claim: the caller's right, the row as it stands now, and every check of
+        # the entry on that row.
         await authz.check_authorized(
             current_auth(), Role.ADMIN, org=cfg.org, namespace=cfg.namespace, allow_trunk_read=False
         )
-        row = await reg.live_row(cfg, ch)
-        if row is None:
-            raise ValidationError(
-                f"{quoted_name(cfg.namespace)} is an entry of the deployment's configuration: "
-                "it changes there",
-                code="REPO_FROM_CONFIG",
+        row, entry = await _live_entry(input, cfg, ch)
+        # The repository, branch and remote are the call's in both reads.
+        if asked is not None and entry.git_proxy_identity != asked.git_proxy_identity:
+            raise GrantBusyError(
+                f"{quoted_name(cfg.namespace)} changed while its remote was asked; retry"
             )
-        entry = _require_row_updatable(input, cfg, row)
-        if input.access_token is not None:
-            await _check_token(entry, input.access_token)
         changes = _update_columns(input)
         await _require_settings_fleet(changes)
         if not await CodeRepo(ch).change_code_repo_fields(row, changes):
@@ -1991,10 +2031,11 @@ async def _require_no_placed_documents(cfg: Any) -> None:
 
 async def _card_to_take_back(cfg: Any) -> docs.Options | None:
     """The entry's option when the collection it names holds the set's card, which a
-    retirement of the entry takes back; None when it names none, or when the trunk's
-    option, another entry's, names the same one: the card there is the trunk's set's."""
+    retirement of the entry takes back; None when it names none, when the entry's name
+    places nothing in one (`docs.kept_apart`), or when the trunk's option, another
+    entry's, names the same one: the card there is the trunk's set's."""
     options, _ = await _documents_state(cfg.org, cfg.namespace)
-    if not options.collection:
+    if not options.collection or docs.kept_apart(cfg):
         return None
     trunk = trunk_namespace_of(cfg.org, cfg.namespace)
     if trunk and cfg.namespace != trunk:
@@ -3916,6 +3957,8 @@ async def handle_code_repo_set_documents(
     with own_write_reads():  # the option set a moment ago on another replica is the previous one
         state = await repo.all_state(input.org, input.namespace)
     previous = docs.option_and_head(state)[0] or docs.Options()
+    if apart := docs.kept_apart(cfg):  # one a build before this stored places nothing
+        previous = replace(previous, collection="")
     wanted = _anchor_switches(
         replace(previous, enabled=input.enabled, paths=tuple(paths), link_template=template),
         auto_anchors=input.auto_anchors,
@@ -3927,14 +3970,19 @@ async def handle_code_repo_set_documents(
         raise ValidationError(problem, code="INVALID_LINK_RULES")
     if wanted.collection and (problem := docs.collection_problem(wanted.collection)):
         raise ValidationError(problem, code="INVALID_COLLECTION")
+    if wanted.collection and apart:
+        raise ValidationError(
+            f"{quoted_name(cfg.repo)} is not the name its remote gives, and a document's "
+            "address holds the remote's id, so in a collection its documents would be those "
+            "of the repository under the remote's own name. Leave collection empty to keep "
+            "them in the repository's own namespace, or add the remote under its own name "
+            "and place that one's",
+            code="INVALID_COLLECTION",
+        )
     if wanted.collection and wanted.collection != previous.collection:
         # A collection the option already names stays without asking again, so a
         # maintainer who no longer administers it still saves the rest of the option.
         await _require_collection(input.org, wanted.collection)
-    if wanted.collection and (
-        wanted.collection != previous.collection or (wanted.enabled and not previous.enabled)
-    ):
-        await _require_sole_name_in(wanted.collection, cfg, repo_id)
     if wanted.gated():
         # An older build would drop the fields and leave `{doc_path}` in the links.
         from server.core.ch import get_client
@@ -4029,38 +4077,6 @@ async def _require_collection(org: str, collection: str) -> None:
     raise NotFoundError(
         f"namespace {quoted_name(collection)} does not exist in org {quoted_name(org)}"
     )
-
-
-async def _require_sole_name_in(collection: str, cfg: Any, repo_id: str) -> None:
-    """INVALID_COLLECTION where an index of the same remote under another `repo` name writes
-    its documents into `collection`, or still leaves it: a document's address holds the
-    remote's id, so each name's pass would retire the other's documents there. An option
-    counts on its repository's trunk alone, a head row on every entry
-    (`_require_no_placed_documents`). The other index is named only to its readers."""
-    for other in code_repos.configured_repos():
-        if (
-            other.org != cfg.org
-            or other.repo == cfg.repo
-            or docs.repo_id(other.git_remote, other.repo) != repo_id
-        ):
-            continue
-        options, was = await _documents_state(other.org, other.namespace)
-        placing = (
-            options.enabled
-            and options.collection == collection
-            and trunk_namespace_of(other.org, other.namespace) == other.namespace
-        )
-        if not placing and collection not in (was.namespace, *(ns for ns, _ in was.leaving)):
-            continue
-        shown = await authz.row_in_scope(other.org, other.namespace, hides_answer=False)
-        holder = quoted_name(other.namespace) if shown else "an index of it under another name"
-        raise ValidationError(
-            f"{quoted_name(collection)} holds documents of this remote already, from {holder}: "
-            "both would write the same addresses there, and each would retire documents of the "
-            "other. Name another collection, or turn those documents off first and wait until "
-            "none is left there",
-            code="INVALID_COLLECTION",
-        )
 
 
 async def handle_code_repo_set_pr_decisions(

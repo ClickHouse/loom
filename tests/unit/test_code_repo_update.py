@@ -338,6 +338,139 @@ async def test_a_second_remote_joins_a_name_only_once_the_whole_fleet_has_its_ow
     assert (await fork()).namespace == "code-a-fork"
 
 
+@pytest.mark.parametrize("own_first", [True, False], ids=["the name last", "the remote's own last"])
+async def test_a_second_name_of_a_remote_waits_for_the_whole_fleet_in_both_orders(
+    plane: Any,  # noqa: F811
+    behind: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    own_first: bool,
+) -> None:
+    """The reviewer's repro: an older process puts both names' documents in one collection.
+    Fails where acme/handbook-lite is stored beside such a process, or acme/handbook beside
+    an operator's entry of that name."""
+    import json
+
+    from server.settings import settings
+
+    if own_first:
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/handbook", branch="main")
+        )
+        assert behind == []
+    else:
+        entry = {"org": ORG, "namespace": "code-lite", "repo": "acme/handbook-lite"}
+        remote = {"git_remote": "https://github.com/acme/handbook.git", "git_dir": "/srv/h.git"}
+        monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry | remote]))
+    name = "acme/handbook-lite" if own_first else "acme/handbook"
+    held = len(_registered(plane))
+    with pytest.raises(OverloadedError) as refused:
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(
+                org=ORG, repo="acme/handbook", branch="dev", repo_name=name, confirm=name
+            )
+        )
+    assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+    assert len(_registered(plane)) == held
+
+
+async def test_a_fork_under_the_originals_name_waits_for_the_whole_fleet_when_it_is_first(
+    plane: Any,  # noqa: F811
+    behind: list[int],
+) -> None:
+    """The reviewer's reverse order: fork/handbook@release first as acme/handbook, after
+    which an older process would add acme/handbook@main and pick a trunk by its own order."""
+    with pytest.raises(OverloadedError) as refused:
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(
+                org=ORG, repo="fork/handbook", repo_name="acme/handbook", branch="release"
+            )
+        )
+    assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+    assert _registered(plane) == []
+
+
+async def test_another_spelling_of_a_name_is_no_second_name(plane: Any) -> None:  # noqa: F811
+    """`Acme/Handbook` and `acme/handbook` are each the name their remote gives, with one
+    document address. Fails where both are registered as repositories of their own; the
+    spelling the refusal names is taken."""
+    call = {"org": ORG, "repo": "Acme/Handbook", "branch": "dev"}
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/handbook", branch="main"))
+    with pytest.raises(ValidationError, match="'acme/handbook'") as refused:
+        await admin.handle_code_repo_add(CodeRepoAddInput(**call, confirm="Acme/Handbook"))
+    assert refused.value.to_detail()["code"] == "BAD_REPO"
+    out = await admin.handle_code_repo_add(CodeRepoAddInput(**call, repo_name="acme/handbook"))
+    assert out.repo == "acme/handbook" and len(_registered(plane)) == 2
+
+
+async def test_the_refusal_carries_the_name_to_confirm_with_its_host(
+    plane: Any,  # noqa: F811
+) -> None:
+    """The dashboard shows `detail.repo_name`. Fails where it is not the name `confirm`
+    is compared with, for a remote whose name holds its host."""
+    call = {"org": ORG, "repo": "https://git.example.com/acme/widgets.git"}
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(**call, branch="main", repo_name="acme/widgets-lite")
+    )
+    with pytest.raises(ValidationError) as refused:
+        await admin.handle_code_repo_add(CodeRepoAddInput(**call, branch="dev"))
+    name = refused.value.to_detail()["repo_name"]
+    assert name == "git.example.com/acme/widgets"
+    out = await admin.handle_code_repo_add(CodeRepoAddInput(**call, branch="dev", confirm=name))
+    assert out.repo == name
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["the same entry", "another identity"])
+async def test_a_rotated_token_is_checked_before_the_claim_and_its_entry_compared_under_it(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    changed: bool,
+) -> None:
+    """The remote may take longer than the claim lasts. Fails where it is asked while the
+    claim is held, or where a token checked under one git proxy identity is stored on an
+    entry that holds another by then."""
+    from contextlib import asynccontextmanager
+
+    from server.code.store.index import CodeRepo
+    from server.core.errors import GrantBusyError
+    from tests.unit.principals import acting_as
+
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    stored = dict(_registered(plane)[0])
+    held: list[bool] = []
+    asked: list[bool] = []
+    written: list[Any] = []
+
+    @asynccontextmanager
+    async def _claim(_org: str, _ns: str) -> Any:
+        held.append(True)
+        yield
+        held.pop()
+
+    async def _live(_cfg: Any, _ch: Any) -> dict[str, Any]:
+        return stored | ({"git_proxy_identity": "other"} if changed and held else {})
+
+    async def _probe(*_a: Any, **_k: Any) -> str:
+        asked.append(bool(held))
+        return "a" * 40
+
+    async def _write(_self: Any, row: Any, changes: Any) -> bool:
+        written.append(changes)
+        return True
+
+    monkeypatch.setattr(admin, "account_change", _claim)
+    monkeypatch.setattr(reg, "live_row", _live)
+    monkeypatch.setattr(reg, "remote_has_branch", _probe)
+    monkeypatch.setattr(CodeRepo, "change_code_repo_fields", _write)
+    call = CodeRepoUpdateInput(org=ORG, namespace="code-widgets", access_token="second")
+    with acting_as(_platform_admin()):
+        if changed:
+            with pytest.raises(GrantBusyError):
+                await admin.handle_code_repo_update(call)
+        else:
+            await admin.handle_code_repo_update(call)
+    assert asked == [False] and len(written) == (0 if changed else 1)
+
+
 async def test_an_update_names_something_to_change(plane: Any) -> None:  # noqa: F811
     with pytest.raises(ValidationError, match="send at least one"):
         await admin.handle_code_repo_update(CodeRepoUpdateInput(org=ORG, namespace="code-widgets"))

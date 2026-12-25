@@ -2608,3 +2608,16 @@ async def test_a_repository_document_in_a_collection_is_placed() -> None:
     assert not docs.placed(col, uri, [f"repo:{RID}"], REPO_DOCUMENTS_ACTOR)  # not the kind
     assert not docs.placed(col, uri, tags, "writer@example.com")  # a writer's document
     assert not docs.placed(col, "https://example.com/a.md", [docs.KIND_TAG], REPO_DOCUMENTS_ACTOR)
+
+
+@pytest.mark.asyncio
+async def test_a_stored_collection_of_another_name_is_not_written_to(world: World) -> None:
+    """An option an earlier build stored for a page entry under another name than its
+    remote gives. Fails where the pass writes in the collection and not in the entry's own
+    namespace."""
+    world.cfg = dataclasses.replace(world.cfg, repo="acme/handbook-lite", source="registry")
+    world.members = [world.cfg]
+    world.commit({"README.md": "# Home\n"})
+    world.option(collection="col-handbook")
+    await world.run()
+    assert world.written and {ns for _, ns, _ in world.where} == {NS}

@@ -19392,9 +19392,14 @@ in ClickHouse as before.
      `rollout_incomplete`, and nothing is written. An add that names none of them asks
      nothing of the fleet; a branch add asks where the index it is added from holds
      `git_extra_branches`, `git_fetch_pr_heads` off or a named mirror. The same gate holds
-     an add or a branch add that gives a `repo` name a second remote: N-1 keeps the name's
-     documents at the namespace that sorts first, whatever its remote, and would retire the
-     first remote's documents there. After a rollback the
+     an add or a branch add under a name that is not its remote's own, and one that gives a
+     `repo` name a second remote or a remote a second name, in either order: N-1 keeps a
+     name's documents at the namespace that sorts first, whatever its remote, and takes a
+     collection for any name, so it could retire another repository's documents. An option
+     that names a collection for an entry added from the page under such a name, which N-1
+     stored for a branch of an operator's entry, writes to that collection on N-1 and to the
+     entry's own namespace on N, so while both serve its documents move with the build whose
+     pass ran last. After a rollback the
      columns and their values stay, so there an add on N-1 over a repository that was
      removed with such values keeps them. The mixed-version gate does not check this rule.
 

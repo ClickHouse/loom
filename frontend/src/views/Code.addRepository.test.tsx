@@ -1650,6 +1650,18 @@ describe("Add repository — a second name for a remote is confirmed", () => {
     await waitFor(() => expect(onAdded).toHaveBeenCalled());
   });
 
+  it("shows the exact name the server asks for, host included", async () => {
+    const name = "git.example.com/acme/widgets";
+    vi.mocked(addCodeRepo).mockRejectedValueOnce(
+      new ApiError({ status: 422, code: "CONFIRM_REQUIRED", message: WORDS, detail: { repo_name: name } }),
+    );
+    mount();
+    await fillRepo("https://git.example.com/acme/widgets.git");
+    await press();
+    await screen.findByRole("alert");
+    expect(field()).toHaveAccessibleDescription(expect.stringContaining(`type the name it gets: ${name}.`));
+  });
+
   it("a name that is not the new one is refused again, and the step stays", async () => {
     vi.mocked(addCodeRepo).mockRejectedValue(refusal());
     mount();

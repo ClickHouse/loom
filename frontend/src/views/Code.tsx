@@ -1438,6 +1438,8 @@ export function AddRepositoryDialog({
   // the focus as the token field does: the refusal disables the Add button that was pressed.
   const [unconfirmedRepo, setUnconfirmedRepo] = useState<string | null>(null);
   const [confirmName, setConfirmName] = useState("");
+  // The name the refusal asks for, as the server gives it (`detail.repo_name`).
+  const [newName, setNewName] = useState("");
   const confirmField = useRef<HTMLInputElement>(null);
   const [confirmFocus, setConfirmFocus] = useState(0);
   useLayoutEffect(() => {
@@ -1670,6 +1672,7 @@ export function AddRepositoryDialog({
         if (err instanceof ApiError && err.code === "CONFIRM_REQUIRED") {
           if (!unconfirmed) setConfirmName("");
           setUnconfirmedRepo(asked);
+          setNewName(typeof err.detail.repo_name === "string" ? err.detail.repo_name : "");
           setConfirmFocus((n) => n + 1);
         }
         setError(humanizeError(err));
@@ -2074,7 +2077,7 @@ export function AddRepositoryDialog({
               />
               <div id="add-confirm-hint" className="text-xs text-text-muted mt-1">
                 This remote is indexed here under another name. To add it as a repository of its own, type the name it
-                gets: owner/name, without the host.
+                gets{newName ? <>: <code>{newName}</code></> : ""}.
               </div>
             </div>
           )}

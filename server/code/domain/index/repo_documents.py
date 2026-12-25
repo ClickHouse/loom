@@ -428,6 +428,21 @@ def repo_id(git_remote: str, repo: str) -> str:
     return entry_tag(git_remote, repo).removeprefix("repo:")
 
 
+def another_name(repo: str, git_remote: str) -> bool:
+    """Whether `repo` is not the name `git_remote` gives a repository: the id of the name,
+    which a remote with no host leaves to decide, is not the remote's."""
+    rid = repo_id(git_remote, repo)
+    return bool(rid) and repo_id("/", repo) != rid
+
+
+def kept_apart(cfg: Any) -> bool:
+    """Whether an entry's documents stay in its own namespace, whatever collection its
+    option names: one added here, not by the configuration, under another name than its
+    remote gives. Their addresses hold the remote's id, so in a collection they would be
+    the documents of the repository under the remote's own name."""
+    return cfg.source == "registry" and another_name(cfg.repo, cfg.git_remote)
+
+
 def is_markdown(path: str) -> bool:
     """Whether a repository file is Markdown by its name: only those become documents."""
     return path.lower().endswith(_MARKDOWN)
