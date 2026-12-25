@@ -867,10 +867,12 @@ go on. Such a session says so when it starts:
   to let up to eight recently read or edited source paths break search ties in the
   checkout's own index. The hook keeps relative paths and read metadata in a
   private temporary file. A verified inline read can save an automatic lookup
-  for an edit at that exact line. Set `LOOM_PROMPT_CONNECTIVITY=support`,
+  for an edit at that exact line. Set `LOOM_PROMPT_OVERLAP=on` to prefer a
+  less familiar range when two search results score close together. It works
+  independently of active files. Set `LOOM_PROMPT_CONNECTIVITY=support`,
   `pagerank` or `weighted` for graph ranking on structural questions.
   [What a prompt gets](https://loom.clickhouse.com/docs/features/integrations/claude-code/#what-a-prompt-gets)
-  covers the scope and expiry checks. Both options are off by default.
+  covers the scope and expiry checks. All three options are off by default.
 - **`/clickhouse-loom:loom-status` says why pointers do or do not arrive.** Its
   `pointers` line gives the mode, the option as set, whether this Loom holds
   the checkout's own repository, whether the token reads that index, the

@@ -1097,6 +1097,15 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` previews at the same LLM cost.                                                                                                   |
 | `memory.consolidate_apply`         | writer | Write the clusters chosen from a `memory.consolidate` `dry_run`, each as previewed and named by its `cluster_hash`; no LLM call.                                                                          |
 
+A canonical can itself be a duplicate: after two moves of one fact, the first key names the
+second and the second names the third. No row of such a chain is an orphan while its last
+row is served, and `memory.get` with `follow=true` follows up to three of its links. When
+the last row is deleted or superseded, `memory.resolve_orphan_duplicates` re-activates the
+row that names it, and the rows before that one stay duplicates. It also re-activates rows
+that name one another in a ring, as updates that exchange texts at the same moment leave
+them, and takes a ring whole even past its `limit`. `namespace.validate` reports the same
+rows as `orphan_duplicates`.
+
 On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
 loaded groups. Keep the canonical memory or choose the newest by first write time
 (`canonical_created_at` and each copy's `created_at`). The latter leaves ties and missing

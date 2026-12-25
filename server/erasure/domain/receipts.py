@@ -321,6 +321,9 @@ def codes_only(receipt: dict[str, Any]) -> dict[str, Any]:
     for name in ("failure_reason", "error", "last_error"):
         if result.get(name):
             result[name] = "ERASURE_FAILED"
+    # A source's count of copies would count the mirror's.
+    if result.get("owner_notices"):
+        result["owner_notices"] = [{**n, "documents": None} for n in result["owner_notices"]]
     return result
 
 

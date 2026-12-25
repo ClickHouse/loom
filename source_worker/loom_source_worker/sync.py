@@ -153,6 +153,17 @@ revision is compared and put with the profile folded in (`field_profile.revision
 changed profile sends each document again at the next pass that lists it. Each commit
 of such a turn carries what the profile dropped and redacted.
 
+A document's declared links and facets (`SyncDocument.entry_links`, `.entry_facets`)
+ride its upload, by put or in a batch, and the server keeps the well-formed ones with the
+copy. Those the reader could not read and those the server did not keep count
+`links_invalid` and `facets_invalid`, and what the copy's derive did not store, as each
+answer counts it, `links_invalid`, `links_refused` by reason, `links_capped` and
+`facets_dropped`, which the source's sync block shows. A reader that reads under a table contract
+(`sync_types.ReportsContract`) has every last commit of the turn carry it as
+`table_contract`, with what the turn's contract checks found, also when they ended the
+turn, unless the turn binds a revision of the spec. An older server ignores all three and
+names them ignored.
+
 A reader that converts a document's HTML counts the elements the conversion left out,
 by kind (`SyncDocument.dropped`). Each commit once the turn has counted one carries the
 turn's total so far as `dropped_elements`. It needs no feature word: a server that does
@@ -210,6 +221,7 @@ from .sync_types import (
     ReaderCode,
     ReaderError,
     RemovalNeedsProof,
+    ReportsContract,
     ReportsOptions,
     RevisionCarriesAccess,
     SourceReader,
@@ -317,6 +329,16 @@ _COUNTS = (
     "acl_stale",
     # Documents with an access list that were not sent to a server that stores none.
     "withheld_n1",
+    # The links and facet values of the turn's puts that were not kept with their copy:
+    # the reader could not read them, or the server found them malformed; and the links
+    # the copies' derives held back or found invalid.
+    "links_invalid",
+    "facets_invalid",
+    # The links past their copy's cap and the facet values the copies' derives did not
+    # store. The links the relation registry refused are counted apart, by reason
+    # (`_Turn._links_refused`).
+    "links_capped",
+    "facets_dropped",
 )
 # What a put may answer besides `stored`; each is a count of the same name.
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
@@ -432,7 +454,7 @@ class TurnReport:
     # With `done`: the last commit's `listing` and `error`.
     listing: str = ""
     error: str = ""
-    counts: dict[str, int] = field(default_factory=dict)
+    counts: dict[str, Any] = field(default_factory=dict)
     # Why the turn's failed documents failed, by reason.
     failed_reasons: dict[str, int] = field(default_factory=dict)
     # Whether the turn kept its cursor on a page with a document that may read at the
@@ -604,14 +626,16 @@ class _Upload(NamedTuple):
     """One upload of the turn: the put's arguments less the turn's own, the length of
     the put's JSON, the listed id of a document the upstream moved, whose copy is
     retired once the source holds the document at its new id ('' for none), whether
-    it sends a searchable copy at its revision again for its list, and whether the
-    source held a copy of the document."""
+    it sends a searchable copy at its revision again for its list, whether the source
+    held a copy of the document, and the declared links and facet values the reader
+    could not read, counted with its answer."""
 
     entry: dict[str, Any]
     size: int
     retires: str
     refresh: bool
     held: bool
+    unread: tuple[int, int] = (0, 0)
 
 
 class _Copy(NamedTuple):
@@ -915,6 +939,7 @@ class _Turn(_Paced):
         self._kept_out = 0
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
+        self._links_refused: Counter[str] = Counter()
         # Why the turn's failed documents failed, by reason.
         self._failed_reasons: Counter[str] = Counter()
         # The fetches in a row that failed with a code of TRANSIENT, and whether one of
@@ -973,6 +998,8 @@ class _Turn(_Paced):
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
         self._reports: ReportsOptions | None = None
+        # The bound reader, when it reads under a table contract.
+        self._table_contract: ReportsContract | None = None
         # The bound reader, when it counts its calls.
         self._counter: CallsPerStep | None = None
         # The bound reader, when it reads each record through a field profile, and the
@@ -1069,9 +1096,12 @@ class _Turn(_Paced):
         line names them: '-' for a reader that does not count them."""
         return "-" if self._counter is None else str(self._counter.calls)
 
-    def _counted(self) -> dict[str, int]:
-        """The turn's counts, with what a reader's field profile did."""
-        counts = dict(self._counts)
+    def _counted(self) -> dict[str, Any]:
+        """The turn's counts, with the links the relation registry refused, by reason,
+        once there are any, and what a reader's field profile did."""
+        counts: dict[str, Any] = dict(self._counts)
+        if self._links_refused:
+            counts["links_refused"] = dict(self._links_refused)
         if self._profiled is not None:
             done = self._profiled.field_counts
             counts.update(
@@ -1185,6 +1215,7 @@ class _Turn(_Paced):
             # An upstream that answers no rate limit is paced to a declared rate alone.
             self.pacer.off()
         self._reports = reader if isinstance(reader, ReportsOptions) else None
+        self._table_contract = reader if isinstance(reader, ReportsContract) else None
         if isinstance(reader, Profiled) and reader.fields_digest:
             self._profiled = reader
         self._fields_digest = self._profiled.fields_digest if self._profiled else ""
@@ -1309,15 +1340,16 @@ class _Turn(_Paced):
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
         never carries one that a failed commit asked for. The last commit carries the
-        reader's options and counts, from a reader that reports them, `absence_cut` when
-        the deadline cut the absence check, `absence_checked` when that check ran to its
-        end, `absence_retires` false when the turn retires no copy by absence
-        (`_absence_retires`), and `held` when the turn kept its cursor on a page with a
-        document that may read at the next pass. Each commit once the reader is bound
-        names the digest of its field profile, '' for none (`fields_digest`), each once a
-        document failed says why the turn's failed so far (`failed_reasons`), and each
-        once a conversion left an element out carries the turn's `dropped_elements` so
-        far. A server that does not read these names them ignored and records the rest.
+        reader's options and counts, from a reader that reports them, its table contract
+        and what the contract checks found, from a reader that reads under one,
+        `absence_cut` when the deadline cut the absence check, `absence_checked` when that
+        check ran to its end, `absence_retires` false when the turn retires no copy by
+        absence (`_absence_retires`), and `held` when the turn kept its cursor on a page
+        with a document that may read at the next pass. Each commit once the reader is
+        bound names the digest of its field profile, '' for none (`fields_digest`), each
+        once a document failed says why the turn's failed so far (`failed_reasons`), and
+        each once a conversion left an element out carries the turn's `dropped_elements`
+        so far. A server that does not read these names them ignored and records the rest.
         `disabled_action`, sent only when set, says what an upstream admin does to turn
         the API on again after `upstream_disabled`; `observed_api_version`, sent unless
         None, the version the upstream reported with `api_version_changed`."""
@@ -1341,6 +1373,8 @@ class _Turn(_Paced):
         if done and self._reports is not None and not self._revision_turn:
             arguments["reader_options"] = self._reports.options()
             arguments["reader_stats"] = self._reports.counters()
+        if done and self._table_contract is not None and not self._revision_turn:
+            arguments["table_contract"] = self._table_contract.contract_summary()
         if done and self._absence_cut:
             arguments["absence_cut"] = True
         if done and self._absence_checked:
@@ -1896,7 +1930,8 @@ class _Turn(_Paced):
             raise ReaderError("reconnect_required")
         self._puts += 1
         refresh = bool(held and held.searchable and held.revision == document.revision)
-        one = _Upload(entry, size, retires, refresh, held is not None)
+        unread = (document.links_invalid, document.facets_invalid)
+        one = _Upload(entry, size, retires, refresh, held is not None, unread)
         if not self._batching:
             await self._put_one(one)
             return
@@ -1924,7 +1959,7 @@ class _Turn(_Paced):
             else:
                 raise
             return
-        self._settle(answer.get("status"), one)
+        self._settle(answer.get("status"), one, answer)
 
     async def _queue(self, one: _Upload) -> None:
         """Hold `one` for the next batch. The batch is sent first when `one` would pass
@@ -2023,13 +2058,15 @@ class _Turn(_Paced):
             status = result.get("status") if isinstance(result, dict) else None
             if status in ("failed", "not_attempted"):
                 break
-            self._settle(status, one)
+            self._settle(status, one, result)
             done += 1
         return done
 
-    def _settle(self, status: Any, one: _Upload) -> None:
+    def _settle(self, status: Any, one: _Upload, answer: dict[str, Any]) -> None:
         """Count `status`, what the server answered for `one`, put alone or in a batch,
-        and settle the copy it retires (`_moved`)."""
+        with the declared links and facet values the reader could not read and those
+        `answer` says the server did not keep or the copy's derive did not store, and
+        settle the copy it retires (`_moved`)."""
         counts = self._counts
         if status == "stored":
             counts["uploaded"] += 1
@@ -2039,6 +2076,16 @@ class _Turn(_Paced):
             self._over_budget = self._over_budget or status == "over_budget"
         else:
             raise LoomError("UNREADABLE")
+        for name, unread in zip(("links_invalid", "facets_invalid"), one.unread, strict=True):
+            counts[name] += unread + _answered(answer.get(name))
+        for name in ("links_capped", "facets_dropped"):
+            counts[name] += _answered(answer.get(name))
+        refused = answer.get("links_refused")
+        if isinstance(refused, dict):
+            # The server's own reasons, which its commit takes back as they are.
+            for reason, n in refused.items():
+                if isinstance(reason, str) and (n := _answered(n)):
+                    self._links_refused[reason] += n
         if self._mirrored and (status == "unchanged" or (one.refresh and status == "stored")):
             # A mirrored turn sends each document whose list is due: the turn's deadline
             # bounds those, and its uploads count only what changed. A put writes such a
@@ -2064,10 +2111,16 @@ class _Turn(_Paced):
             self._counts["over_cap_moved"] += 1
 
 
+def _answered(count: object) -> int:
+    """A count a put's answer holds: a whole number above 0, else 0."""
+    return count if type(count) is int and count > 0 else 0
+
+
 def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
     """The put op's arguments for `document`, less the turn's own; with `with_access`,
     its access list when it has one, with `with_dates` its creation time and author when
-    it has them, and what it declares it was produced from when it declares it."""
+    it has them, and what it declares it was produced from when it declares it. Its
+    links and facets ride it when it has any."""
     text = document.text.encode()
     payload, encoding = document.text, "identity"
     if len(text) > GZIP_ABOVE_BYTES:
@@ -2090,6 +2143,10 @@ def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> di
         arguments["created_at"] = document.created_at
     if with_dates and document.author:
         arguments["source_author"] = document.author[:_AUTHOR_CHARS]
+    if document.entry_links:
+        arguments["links"] = [dict(link) for link in document.entry_links]
+    if document.entry_facets:
+        arguments["facets"] = {name: list(values) for name, values in document.entry_facets.items()}
     if document.labels is not None:
         arguments["labels"] = list(document.labels)
     if document.derived_from_run:

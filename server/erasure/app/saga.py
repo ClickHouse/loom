@@ -51,7 +51,7 @@ from server.erasure.api.erasure import (
     _ErasureStepResult,
 )
 from server.erasure.app import backends as erasure_backends
-from server.erasure.app import label_reach, speaker_saga
+from server.erasure.app import label_reach, owner_notices, speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
     DOCUMENT_PEOPLE_STEP,
@@ -1366,6 +1366,12 @@ async def _saga_namespace(
 
         return run
 
+    # Before the sources retire: what each table and push source's owner is told.
+    await _step(
+        owner_notices.CAPTURE_STEP,
+        _marked,
+        lambda o, scope: owner_notices.capture_namespace(o, scope, row),
+    )
     with label_reach.request_scope(row):
         for name, fn in authority_steps(NAMESPACE_STEPS):
             if name == MEDIA_JOBS_CUT and name not in completed and completed & JOB_DELETE_STEPS:
@@ -1374,6 +1380,16 @@ async def _saga_namespace(
                 await _step(name, _marked, _held(fn))
             else:
                 await _step(name, _marked, fn)
+    # Once Loom's own deletes are done, the outbox's among them: each owner told, and what
+    # was sent checkpointed even when the call's deadline stops the step. The external
+    # backends below hold no source copies.
+    await _step(
+        owner_notices.NOTIFY_STEP,
+        owner_notices.notify_namespace,
+        org,
+        row,
+        lambda: _checkpoint_running(row, completed),
+    )
 
     # External backends fail closed — see _saga_user_id. A namespace_list erasure may
     # run loom-only (`external=false`): the backends erase per namespace — Langfuse
@@ -1445,6 +1461,9 @@ async def _saga_speaker(
         steps: list[tuple[str, Callable[[], Awaitable[int]]]] = [
             (name, functools.partial(fn, run)) for name, fn in speaker_saga.SPEAKER_STEPS
         ]
+        # Once its documents are rewritten and removed: each owner told.
+        steps.append((owner_notices.CAPTURE_STEP, lambda: owner_notices.capture_speaker(run)))
+        steps.append((owner_notices.NOTIFY_STEP, lambda: owner_notices.notify_speaker(run)))
         steps.append(("verify.residue", lambda: speaker_saga.step_verify(run, verify)))
         async with speaker_saga.beating(save):
             for name, fn in steps:

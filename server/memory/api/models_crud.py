@@ -450,10 +450,10 @@ class MemoryGetOutput(
     # clear | conflict | duplicate | superseded, as described above.
     conflict_verdict: str = ""
     # For a `status='duplicate'` row, the memory_key of the
-    # canonical that answers for it ("" when that row is no longer active —
-    # the orphan case `memory.resolve_orphan_duplicates` repairs). Absent
-    # from the payload for every other status. On a `follow: true` read that
-    # served the canonical it is the key served.
+    # canonical that answers for it ("" when that row is conflicted, itself a
+    # duplicate, or gone, the orphan case `memory.resolve_orphan_duplicates`
+    # repairs). Absent from the payload for every other status. On a
+    # `follow: true` read that served the canonical it is the key served.
     canonical_key: str | None = None
     # On an answer given by another row, the memory_key the caller asked for: a
     # `follow: true` read that served a duplicate's canonical, or a memory.bulk_get

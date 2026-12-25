@@ -2226,6 +2226,8 @@ id from it.
 A webhook may also name `source.erasure_notice`, which is no memory event: a table or push
 source's owner webhook takes it, and a registration without `events` leaves it out
 ([owner webhook and derived documents](../../guides/document-worker-as-a-service.md#owner-webhook-and-derived-documents)).
+An erasure that reaches the source's copies sends it once, like `memory.erased`, with
+`actor` `-` and no user; webhook.deliveries lists it.
 
 | Operation            | Role  | What it does                                                                                                                                                                                                                                                                                                                               |
 | -------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

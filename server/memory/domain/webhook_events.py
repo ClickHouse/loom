@@ -32,6 +32,10 @@ EVENT_TYPES: tuple[EventType, ...] = get_args(EventType)
 ERASURE_NOTICE: Final = "source.erasure_notice"
 # What a webhook registered without `events` takes: a receiver asks for the notice by name.
 MEMORY_EVENT_TYPES: tuple[EventType, ...] = tuple(e for e in EVENT_TYPES if e != ERASURE_NOTICE)
+# The `last_error` of an event given up because its webhook was removed.
+REMOVED_REASON: Final = "the webhook was removed"
+# How a notice's delivery ended: taken, its webhook removed, or given up.
+NoticeOutcome = Literal["delivered", "removed", "dead"]
 
 
 def backoff_seconds(attempts: int, steps: tuple[float, ...], ceiling: float) -> float:
