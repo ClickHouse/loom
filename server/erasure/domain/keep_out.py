@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from server.core.keyed_hash import CONTACT_RE
+from server.core.listed_names import quoted_names
 from server.erasure.domain.person_hash import (
     MAX_NGRAM,
     normalize_form,
@@ -42,6 +43,11 @@ FormKind = Literal["identifier", "display_name", "name"]
 # the same words on every surface; each removes nothing.
 LINK_AMBIGUOUS = (
     "This link resolves to more than one address: {addresses}. Give one of them as the address."
+)
+# LINK_AMBIGUOUS for addresses that cannot be listed together (`quoted_names`).
+LINK_AMBIGUOUS_COUNTED = (
+    "This link resolves to {count} addresses, too long to list here. Give one of them as the "
+    "address."
 )
 NOT_KEPT_OUT = "Entry {entry_id} does not keep this address out."
 ADDRESS_KEEPS_UNITS = (
@@ -77,6 +83,17 @@ class Identifiers:
     upstream_ids: Sequence[str] = ()
     # A chat member id -> the display names its mentions render as.
     member_ids: Mapping[str, Sequence[str]] = field(default_factory=dict)
+
+
+def link_ambiguous(addresses: Sequence[str]) -> str:
+    """The `link_ambiguous` refusal naming `addresses`, each quoted (`quoted_names`): a
+    failed request's ledger row keeps the message with quoted text removed, so a document's
+    address, which can carry the erased person's name, never lands there. Their count when
+    they cannot be listed together."""
+    listed = quoted_names(addresses)
+    if listed is None:
+        return LINK_AMBIGUOUS_COUNTED.format(count=len(addresses))
+    return LINK_AMBIGUOUS.format(addresses=listed)
 
 
 def _split(identifiers: Identifiers, names: Sequence[str]) -> tuple[list[str], list[str]]:
@@ -220,6 +237,7 @@ __all__ = [
     "KEEP_OUT_UIDS_MIGRATION",
     "LIMITED_LINE",
     "LINK_AMBIGUOUS",
+    "LINK_AMBIGUOUS_COUNTED",
     "NOT_KEPT_OUT",
     "FormKind",
     "Identifiers",
@@ -228,5 +246,6 @@ __all__ = [
     "form_sha256",
     "forms_of",
     "holders",
+    "link_ambiguous",
     "version_held",
 ]

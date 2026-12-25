@@ -23,6 +23,7 @@ from server.knowledge.app.source_locate import Resolved
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.source_locate import UNRECOGNISED_WORDS
 from server.knowledge.domain.sources import mirror_uri
+from server.observability.event_args import bounded_error
 
 ORG = "acme"
 NS = "eng"
@@ -192,18 +193,34 @@ async def test_a_link_with_two_copies_is_refused_naming_both_even_when_one_is_no
         addresses=(("wiki", WIKI), ("sitemap", SITEMAP)), unrecognised="", listing_only=()
     )
     world.holders = {SITEMAP: (Holder(ENTRY, DEC_3, whole=True),)}
-    detail = await _refused()
+    with pytest.raises(ValidationError) as refused:
+        await _let_back(LINK)
+    detail = refused.value.to_detail()
     assert detail["reason"] == "link_ambiguous"
     assert detail["addresses"] == sorted([WIKI, SITEMAP])
-    assert detail["message"] == keep_out.LINK_AMBIGUOUS.format(
-        addresses=", ".join(sorted([WIKI, SITEMAP]))
-    )
+    assert detail["message"] == keep_out.LINK_AMBIGUOUS.format(addresses=f"'{SITEMAP}', '{WIKI}'")
+    # A failed call's ledger row keeps the message with quoted text removed: no address.
+    _, kept = bounded_error(refused.value)
+    assert SITEMAP not in kept and WIKI not in kept
     assert not _wrote(world) and not any(name == "holding" for name, _ in world.calls)
     # The sitemap copy's own address lets it back.
     world.resolved = Resolved(addresses=(("sitemap", SITEMAP),), unrecognised="", listing_only=())
     out = await _let_back(SITEMAP, SITEMAP)
     assert out.address == SITEMAP
     assert world.calls[-1] == ("remove_address", address_sha256(SITEMAP))
+
+
+async def test_addresses_too_long_to_list_together_are_counted(world: World) -> None:
+    long = [f"https://example.com/{c * 1500}" for c in "ab"]
+    world.resolved = Resolved(
+        addresses=tuple(("sitemap", a) for a in long), unrecognised="", listing_only=()
+    )
+    with pytest.raises(ValidationError) as refused:
+        await _let_back(LINK)
+    detail = refused.value.to_detail()
+    assert detail["message"] == keep_out.LINK_AMBIGUOUS_COUNTED.format(count=2)
+    assert detail["addresses"] == long
+    assert not any(a in bounded_error(refused.value)[1] for a in long)
 
 
 async def test_a_mirrored_copy_is_let_back_at_the_address_the_entries_hold(

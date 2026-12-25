@@ -693,9 +693,13 @@ class ErasureClient:
                 "/v1/erasure.suppressions_remove", {**body, "address": address}
             )
         except LoomError as e:
-            if e.code == "CONFIRM_REQUIRED":
-                raise NotAppliedError(N1_REMOVE_WORDS, ("address",)) from e
-            raise
+            if e.code != "CONFIRM_REQUIRED":
+                raise
+            # The request id finds the refusal in the server's ledger. The older server's
+            # detail stays behind: its message asks for the entry id as the confirmation.
+            err = NotAppliedError(N1_REMOVE_WORDS, ("address",))
+            err.request_id, err.status = e.request_id, e.status
+            raise err from e
 
     # Last in the class: below it `list` names this method in annotations.
     async def list(

@@ -542,10 +542,11 @@ async def test_the_list_counts_the_documents_an_entry_keeps_out_whole(kept: Kept
 
 
 async def test_a_held_out_count_that_cannot_be_read_leaves_the_entries_listed(
-    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The count runs under its own short bound; one that fails or runs past it answers the
-    page without the count, noted in `degraded`, so the entries and their Remove stay."""
+    page without the count, noted in `degraded` and logged, so the entries and their Remove
+    stay."""
     bounds: list[float] = []
 
     async def stored_at(org: str, namespace: str, hashes: Any) -> frozenset[str]:
@@ -562,6 +563,8 @@ async def test_a_held_out_count_that_cannot_be_read_leaves_the_entries_listed(
     assert bounds == [suppressions._HELD_OUT_READ_S]
     [note] = degradations.current()
     assert note.startswith("erasure.suppressions_list: held_out_unread")
+    [logged] = [r for r in caplog.records if r.name == suppressions.__name__]
+    assert logged.levelname == "WARNING" and logged.exc_info is not None
 
 
 async def test_letting_one_document_back_drops_its_hash_and_keeps_the_entry(

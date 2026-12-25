@@ -614,18 +614,22 @@ export function speakerCountsText(r: {
 
 /** What a words-kept-out entry kept out: "31 turns kept out of 4 documents since Dec 3,
  *  2026, last Dec 9, 2026", with "and 2 comments out of change history" after the
- *  documents when it kept change-history comments out. */
+ *  documents when it kept change-history comments out, then the documents it keeps out
+ *  whole when it keeps any or the server could not count them. */
 export function keptOutText(e: SuppressionEntry): string {
   const comments = e.comments_dropped
     ? ` and ${count(e.comments_dropped, "comment", "comments")} out of change history`
     : "";
   const kept = `${count(e.turns_dropped, "turn", "turns")} kept out of ${count(e.documents_dropped, "document", "documents")}${comments} since ${utcDay(e.created_at)}`;
   const last = e.last_dropped_at ? `${kept}, last ${utcDay(e.last_dropped_at)}` : kept;
-  return e.documents_held_out ? `${last}; ${heldOutText(e.documents_held_out)}` : last;
+  const held = e.documents_held_out;
+  return held === null || held ? `${last}; ${heldOutText(held)}` : last;
 }
 
-/** "K documents kept out whole": the documents an entry keeps out that Loom does not store. */
-export function heldOutText(n: number): string {
+/** "K documents kept out whole": the documents an entry keeps out that Loom does not store,
+ *  or that they were not counted when the server could not read the count (null). */
+export function heldOutText(n: number | null): string {
+  if (n === null) return "documents kept out whole not counted (the count could not be read)";
   return `${count(n, "document", "documents")} kept out whole`;
 }
 

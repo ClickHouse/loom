@@ -1820,7 +1820,9 @@ handler refuses, each with 422 and in this order:
    from its link forms and stored links, never from a stored head, since a document kept
    out whole has none; a match answered by its listing state alone carries no address;
 3. a link that resolves to more than one address, held or not (`link_ambiguous`, naming
-   each in `addresses`): a page with two copies is let back by the address of one;
+   each in `addresses`): a page with two copies is let back by the address of one. The
+   message quotes the addresses, or counts them when they cannot be listed together, so
+   the failed call's ledger row, which drops quoted text, holds none of them;
 4. an address the entry does not hold (`address_not_kept_out`), from
    `speaker_entries.holding`, which answers 503 past `erasure_keep_out_max_entries`
    holders. The holders are read, and the hash taken, at the address a write tests

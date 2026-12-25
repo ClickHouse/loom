@@ -85,13 +85,19 @@ async def test_the_entry_id_as_the_confirmation_is_refused_before_any_request(
 
 
 async def test_a_server_a_release_behind_raises_not_applied_with_no_retry() -> None:
-    client, transport = _client(_refused("CONFIRM_REQUIRED"))
+    older = _refused("CONFIRM_REQUIRED")
+    older.request_id, older.status = "req-7f3a", 422
+    older.detail = {"code": "CONFIRM_REQUIRED", "message": "Type the entry id in confirm."}
+    client, transport = _client(older)
     with pytest.raises(NotAppliedError) as refused:
         await client.suppressions_remove(
             namespace="eng", entry_id=ENTRY, confirm=LINK, address=LINK
         )
     assert (str(refused.value), refused.value.fields) == (N1_REMOVE_WORDS, ("address",))
     assert refused.value.stored is False
+    # The request id still finds the refusal; the older server's words are not carried.
+    assert (refused.value.request_id, refused.value.status) == ("req-7f3a", 422)
+    assert refused.value.detail == {}
     assert len(transport.calls) == 1
 
 

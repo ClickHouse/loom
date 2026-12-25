@@ -9,6 +9,7 @@ and its erasure's requester only for a caller who may read that erasure.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
@@ -35,6 +36,8 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.source_locate import UNRECOGNISED_WORDS
 from server.memory.app.provenance import writer_actor
 from server.observability import degradations
+
+log = logging.getLogger(__name__)
 
 RETURNS = (
     "Documents already rewritten stay as they are. Later syncs of meetings and threads "
@@ -99,7 +102,8 @@ async def _held_out(
             stored = await document_state.stored_at(
                 org, namespace, {h for hs in added.values() for h in hs}
             )
-    except Exception as e:  # noqa: BLE001 — the count must not fail the entries' list
+    except Exception as e:  # the count must not fail the entries' list
+        log.warning("erasure.suppressions_list: the held-out count was not read", exc_info=True)
         degradations.partial("erasure.suppressions_list", "held_out_unread", e)
         return dict.fromkeys(added)
     return {e: sum(h not in stored for h in hs) for e, hs in added.items()}
@@ -240,9 +244,7 @@ async def _held_whole(org: str, namespace: str, entry_id: str, given: str) -> tu
         raise ValidationError(UNRECOGNISED_WORDS, reason="link_not_recognised")
     if len(addresses) > 1:
         raise ValidationError(
-            keep_out.LINK_AMBIGUOUS.format(addresses=", ".join(addresses)),
-            reason="link_ambiguous",
-            addresses=addresses,
+            keep_out.link_ambiguous(addresses), reason="link_ambiguous", addresses=addresses
         )
     [address] = addresses
     tested = source_locate.tested_at(address)
