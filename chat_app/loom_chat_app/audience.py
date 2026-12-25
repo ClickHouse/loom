@@ -41,6 +41,7 @@ from loom_chat_app.adapters.base import (
 from loom_chat_app.admission import ConversationFacts
 from loom_chat_app.config import ASKER, AudienceConfig, LoomConfig, is_group
 from loom_chat_app.loom_client import AnswerResult, LoomClient, LoomFailure, bounded
+from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Delivery, Store
 from loom_chat_app.ttl_cache import TtlCache
 
@@ -87,6 +88,12 @@ class Resolution:
     # because it is public or its membership check failed; a guest's rule is not counted.
     fallback: bool
     rule: Rule
+
+
+def answer_place(delivery: Delivery) -> ir.Place | None:
+    """Where a post that goes where the answer goes is placed: the asker's direct
+    conversation with the app under `asker` delivery, else where its entry says."""
+    return "dm" if delivery == "asker" else None
 
 
 @dataclass(frozen=True)

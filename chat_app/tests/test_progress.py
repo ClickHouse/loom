@@ -264,6 +264,27 @@ async def test_a_question_behind_a_full_slot_shows_queued_on_the_message_it_keep
     assert shown(platform) == []
 
 
+async def test_the_answering_pass_leaves_the_line_the_admission_pass_posted_alone(
+    store: Store, platform: MemoryPlatform, make_runner: Callable[..., Runner]
+) -> None:
+    runner = make_runner()
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    assert shown(platform) == [WORKING]
+    assert (await opened(store, tid))["progress"]["phase"] == ""
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    await runner.progress.begin(answering, CONTEXT)
+    # Read once: the answer's steps change the line.
+    assert "phase" not in (await opened(store, tid))["progress"]
+    runner.progress.show(answering, Label("searching", "Searching 1"))
+    await eventually(lambda: shown(platform) == ["Searching 1"])
+    # The first step is the first update.
+    assert [u.text for u in platform.updates] == ["Searching 1"]
+
+
 def step(phase: str, label: str) -> AssistantStep:
     return AssistantStep("knowledge.search", True, "model_tool", 0, phase, label)
 
@@ -417,10 +438,11 @@ async def _always(*args: Any, **kwargs: Any) -> bool:
 
 
 async def age(backend: Backend, seconds: float) -> None:
-    """Every turn's last change happened `seconds` earlier."""
+    """Every turn's last change and next attempt happened `seconds` earlier."""
     if backend.kind == "postgres":
         await backend.pg(
-            "UPDATE chat_turns SET updated_at = updated_at - make_interval(secs => $1)",
+            "UPDATE chat_turns SET updated_at = updated_at - make_interval(secs => $1), "
+            "next_attempt_at = next_attempt_at - make_interval(secs => $1)",
             float(seconds),
         )
     else:
@@ -474,6 +496,30 @@ async def test_the_sweep_retries_a_refused_clear_with_a_growing_backoff_then_for
         await runner.progress.settle_leftovers()
     assert await opened(store, stuck) == {}
     assert counted["abandoned"] == 1 and len(shown(platform)) == 1
+
+
+async def test_a_dead_turn_keeps_the_time_it_died_while_the_sweep_retries_its_clear(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    runner = make_runner(max_attempts=1)
+    fake_loom.events = fake_loom.events[:8]  # the stream stops after its text: each dies
+    refused = PlatformError("internal_error", retryable=False)
+    platform.fail["delete"] = [refused]
+    first = await put(store, platform)
+    await both_passes(store, runner)
+    second = await put(store, platform, "m2", conversation="dm-2")
+    await both_passes(store, runner)
+    assert list(await opened(store, first)) == ["progress"]
+    platform.fail["delete"] = [refused]
+    await age(backend, 6)
+    await runner.progress.settle_leftovers()
+    assert (await turn(store, first)).marks["settle_attempts"] == 1
+    # Listed by when each died, not by the sweep's last try.
+    assert [t.turn_id for t in await store.dead(10)] == [second, first]
 
 
 async def test_a_conversation_whose_status_was_refused_is_not_asked_again(
@@ -647,18 +693,22 @@ async def test_a_turn_loom_has_no_room_for_says_queued_before_it_is_given_back(
         return await requeue(*args, **kwargs)
 
     monkeypatch.setattr(store, "requeue_kept", requeue_kept)
-    runner = make_runner()
+    runner = make_runner(limits={"inflight_per_replica": 1})
     tid = await put(store, platform)
+    if paused:  # admitted while every slot was busy, so its message says queued
+        runner.slots.take()
     admitting = await store.pick_stored(runner.holder, TTL)
     assert admitting is not None
     await runner.run_turn(admitting)
     if paused:  # the answering pass's first update meets a long rate limit
+        runner.slots.release()
         platform.fail["update"] = [PlatformRateLimited(60.0)]
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None
     await asyncio.wait_for(runner.run_turn(answering), 5)
     # Shown while the pass still leased the turn; a held update is dropped, not waited for.
-    assert seen == [[WORKING if paused else QUEUED]]
+    assert seen == [[QUEUED]]
+    assert platform.calls.count("update") == 1
     assert (await turn(store, tid)).state == "admitted"
 
 

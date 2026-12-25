@@ -133,20 +133,24 @@ UPDATE chat_turns
 """
 
 # Sets open[key] only when it is absent. `jsonb_set` never creates a missing parent, so
-# the open object is merged instead.
+# the open object is merged instead. Recording, replacing or dropping a signal leaves
+# updated_at alone: a dead turn keeps the time it died, which `dead` lists by.
 _CLAIM_MARK = """
 UPDATE chat_turns
    SET marks = marks || jsonb_build_object('open',
-                 COALESCE(marks->'open', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb)),
-       updated_at = now()
+                 COALESCE(marks->'open', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb))
  WHERE turn_id = $1 AND NOT (COALESCE(marks->'open', '{}'::jsonb) ? $2)
 RETURNING turn_id
 """
 
+_REPLACE_MARK = """
+UPDATE chat_turns SET marks = jsonb_set(marks, ARRAY['open', $2::text], $3::jsonb)
+ WHERE turn_id = $1 AND marks->'open' ? $2
+"""
+
 _DROP_MARK = """
 UPDATE chat_turns
-   SET marks = marks || jsonb_build_object('open', COALESCE(marks->'open', '{}'::jsonb) - $2::text),
-       updated_at = now()
+   SET marks = marks || jsonb_build_object('open', COALESCE(marks->'open', '{}'::jsonb) - $2::text)
  WHERE turn_id = $1
 """
 
@@ -176,27 +180,29 @@ WHERE platform = $1 AND workspace = $2 AND conversation = $3 AND state = 'runnin
 LIMIT 1
 """
 
-# The predicate is the partial index's. The claim moves updated_at and the attempt
-# count, then commits: no platform call runs under the row lock.
+# The predicate is the partial index's. An ended turn waits 5 seconds after it ended, for
+# its own replica's settle, then next_attempt_at, which no pick reads once a turn ended,
+# holds the sweep's backoff. The claim moves it and the attempt count, then commits: no
+# platform call runs under the row lock.
 _CLAIM_UNSETTLED = """
 UPDATE chat_turns t
    SET marks = jsonb_set(t.marks, '{settle_attempts}',
                          to_jsonb(COALESCE((t.marks->>'settle_attempts')::int, 0) + 1)),
-       updated_at = now()
+       next_attempt_at = now() + make_interval(secs => LEAST(600,
+           5 * power(2, COALESCE((t.marks->>'settle_attempts')::int, 0) + 1)))
  WHERE t.turn_id IN (
        SELECT turn_id FROM chat_turns
         WHERE state IN ('posted', 'failed', 'dead') AND marks->'open' <> '{}'::jsonb
           AND COALESCE((marks->>'settle_attempts')::int, 0) < $2
-          AND updated_at < now() - make_interval(secs => LEAST(600,
-                  5 * power(2, COALESCE((marks->>'settle_attempts')::int, 0))))
-        ORDER BY updated_at
+          AND next_attempt_at <= now() AND updated_at < now() - interval '5 seconds'
+        ORDER BY next_attempt_at
         LIMIT $1
         FOR UPDATE SKIP LOCKED)
 RETURNING t.*
 """
 
 _ABANDON_UNSETTLED = """
-UPDATE chat_turns SET marks = jsonb_set(marks, '{open}', '{}'::jsonb), updated_at = now()
+UPDATE chat_turns SET marks = jsonb_set(marks, '{open}', '{}'::jsonb)
 WHERE state IN ('posted', 'failed', 'dead') AND marks->'open' <> '{}'::jsonb
   AND COALESCE((marks->>'settle_attempts')::int, 0) >= $1
 RETURNING turn_id
@@ -229,6 +235,14 @@ UPDATE chat_turns SET state = 'running', lease_holder = $2,
     lease_until = now() + make_interval(secs => $3), updated_at = now()
 WHERE turn_id = $1 AND state IN ('stored', 'admitted', 'running')
   AND (lease_holder = $2 OR lease_holder = '' OR lease_until IS NULL OR lease_until < now())
+RETURNING turn_id
+"""
+
+# A turn that waits holds no lease, and the first caller's update makes it `running`.
+_TAKE_WAITING = """
+UPDATE chat_turns SET state = 'running', lease_holder = $2,
+    lease_until = now() + make_interval(secs => $3), updated_at = now()
+WHERE turn_id = $1 AND state IN ('stored', 'admitted')
 RETURNING turn_id
 """
 
@@ -568,6 +582,10 @@ class PostgresStore:
         async with self._conn() as conn:
             return await conn.fetchval(_CLAIM_MARK, turn_id, key, dict(value)) is not None
 
+    async def replace_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_REPLACE_MARK, turn_id, key, dict(value))
+
     async def drop_mark(self, turn_id: str, key: MarkKey) -> None:
         async with self._conn() as conn:
             await conn.execute(_DROP_MARK, turn_id, key)
@@ -646,6 +664,10 @@ class PostgresStore:
     async def fence(self, turn_id: str, holder: str, ttl_s: int) -> bool:
         async with self._conn() as conn:
             return await conn.fetchval(_FENCE, turn_id, holder, float(ttl_s)) is not None
+
+    async def take_waiting(self, turn_id: str, holder: str, ttl_s: int) -> bool:
+        async with self._conn() as conn:
+            return await conn.fetchval(_TAKE_WAITING, turn_id, holder, float(ttl_s)) is not None
 
     async def settle(
         self,

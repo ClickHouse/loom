@@ -11,8 +11,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from conftest import eventually
-from core.turns import TTL, put, turn
+from conftest import Backend, eventually
+from core.test_limits import waited
+from core.turns import QUESTION, TTL, put, turn
 from fake_loom import FakeLoom
 from loom_chat_app import intake, metrics
 from loom_chat_app.adapters.base import MessageRef, PlatformEvent, Posted
@@ -228,6 +229,103 @@ async def test_a_stop_while_the_turn_waits_ends_it_with_no_loom_call(
     await assert_stopped(store, platform, fake_loom, tid, "button")
     assert fake_loom.requests == [] and await store.pick(runner.holder, TTL) is None
     assert stops == {("button", "stopped"): 1}
+
+
+# Where a pass is when the asker's Stop reaches it, with no answer running: the admission
+# pass before it admits the turn, one whose grant check asks for a retry, the answering
+# pass before it asks Loom, and one Loom had no room for.
+PASSES = ("admitting", "retrying", "answering", "no_room")
+
+
+@pytest.mark.parametrize("where", PASSES)
+async def test_a_stop_that_reaches_a_pass_before_it_hands_the_turn_back_ends_it_there(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+    stops: Counter[tuple[str, str]],
+    where: str,
+) -> None:
+    runner = make_runner()
+    tid = await put(store, platform)
+
+    def stop_after(owner: Any, name: str) -> None:
+        call = getattr(owner, name)
+
+        async def then_stop(*args: Any, **kwargs: Any) -> Any:
+            done = await call(*args, **kwargs)
+            await runner.progress.stop(action("dm-1", "", tid, "member-1"))
+            return done
+
+        monkeypatch.setattr(owner, name, then_stop)
+
+    if where == "admitting":
+        stop_after(runner.progress, "begin")
+    elif where == "retrying":  # Loom could not read the person's grants
+        fake_loom.who = {"holds_own_grant": None}
+        stop_after(platform, "message")
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    if where in ("answering", "no_room"):
+        if where == "answering":
+            stop_after(runner.progress, "begin")
+        else:
+            detail = {"code": "OVERLOADED", "reason": "answer_slots", "retry_after_s": 7}
+            fake_loom.errors[QUESTION] = (503, detail)
+            stop_after(runner.progress, "show_now")
+        answering = await store.pick(runner.holder, TTL)
+        assert answering is not None
+        await runner.run_turn(answering)
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason) == ("posted", "stopped", "button")
+    assert texts(platform) == ["Stopped."] and not done.marks.get("open")
+    assert fake_loom.requests == ([tid] if where == "no_room" else [])
+    assert stops == {("button", "stopped"): 1}
+
+
+async def test_a_stopped_turn_whose_wait_ran_out_ends_stopped_not_busy(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    runner = make_runner(limits={"queue_wait_s": 30})
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    # Asked while a pass held the turn, which handed it back to wait.
+    assert await store.request_stop(tid) == "admitted"
+    await waited(backend, 31)
+    expired = await store.expire_queued(runner.holder, queue_wait_s=30, ttl_s=TTL)
+    assert expired is not None
+    await runner.expire(expired)
+    await assert_stopped(store, platform, fake_loom, tid, "remote")
+
+
+async def test_two_stops_at_once_end_a_waiting_turn_once(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    stops: Counter[tuple[str, str]],
+) -> None:
+    runner = make_runner()
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    # The asker's click and the platform's stop of the session, handled together.
+    both = (click(platform, tid), session_stopped("m1"))
+    await asyncio.gather(*(runner.progress.stop(e) for e in both))
+    done = await turn(store, tid)
+    assert (done.state, done.outcome) == ("posted", "stopped")
+    assert texts(platform) == ["Stopped."]
+    assert platform.marks == [(MessageRef("dm-1", "m1"), "white_check_mark")]
+    assert stops == {("button", "stopped"): 1, ("platform", "stopped"): 1}
 
 
 async def test_a_stop_on_another_replica_reaches_the_answer_at_its_next_poll(

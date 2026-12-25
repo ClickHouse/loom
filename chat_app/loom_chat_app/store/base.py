@@ -156,7 +156,13 @@ class Store(Protocol):
 
     async def claim_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> bool:
         """Record the signal `key` in `marks.open` unless it is there; True when this call
-        recorded it, so two callers never place two of one signal."""
+        recorded it, so two callers never place two of one signal. Recording, replacing
+        or dropping a signal leaves `updated_at` alone, so a dead turn keeps the time it
+        died."""
+
+    async def replace_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> None:
+        """Record `value` for the signal `key` in place of the one recorded; nothing when
+        none is, so a signal already cleared is never recorded again."""
 
     async def drop_mark(self, turn_id: str, key: MarkKey) -> None:
         """Forget the signal `key`: it is cleared, or nothing is left to clear."""
@@ -178,8 +184,9 @@ class Store(Protocol):
 
     async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[Turn]:
         """Ended turns with signals still open, at most `limit`, each counted as one more
-        settle attempt; a turn waits 5 seconds after its last change, doubling with each
-        attempt up to 10 minutes, and one at `max_attempts` is not taken."""
+        settle attempt; a turn is taken 5 seconds after it ended, then after a wait that
+        starts at 10 seconds and doubles with each attempt up to 10 minutes, kept in
+        `next_attempt_at`, and one at `max_attempts` is not taken."""
 
     async def abandon_unsettled(self, *, max_attempts: int) -> list[str]:
         """Forget the open signals of ended turns at `max_attempts`; their ids."""
@@ -206,6 +213,11 @@ class Store(Protocol):
     async def fence(self, turn_id: str, holder: str, ttl_s: int) -> bool:
         """Before a post: keep the lease, or take back a lapsed one; False when another
         replica holds a live lease."""
+
+    async def take_waiting(self, turn_id: str, holder: str, ttl_s: int) -> bool:
+        """Lease a turn that waits, `stored` or `admitted`, to `holder`; False when it
+        does not wait, as when a pick or an earlier call took it, so one caller alone
+        takes it."""
 
     async def settle(
         self,
@@ -266,7 +278,8 @@ class Store(Protocol):
         dead."""
 
     async def dead(self, limit: int) -> list[Turn]:
-        """Dead turns, newest first."""
+        """Dead turns, newest first: by `updated_at`, the time each died, which the
+        settle sweep's work on its signals leaves alone."""
 
     async def forget(
         self, platform: str, person: str, workspace: str | None

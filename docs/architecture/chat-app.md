@@ -629,7 +629,10 @@ every progress update of the replica until the platform's wait ends, and an upda
 platform refuses is dropped and counted; the answer and the clear are never held or
 dropped. The progress message's post never waits out a rate limit either: a refused
 post is dropped, and when the admission pass dropped it the answering pass posts it.
-While the answer runs, the session status is set again every minute.
+The admission pass records the phase it posted the message with, queued or at work, and
+the next pass reads it once: the answering pass sends no line the message already
+shows, so its first step is the update that goes out at once. While the answer runs,
+the session status is set again every minute.
 
 Each signal is claimed in the turn's `marks.open` before it is placed: `start` and
 `status` before the call, `progress` right after its post. Two callers never place two
@@ -652,10 +655,12 @@ failure, or one that persists, is left in `marks.open`. A sweep on every replica
 of its own beside the reaper's, retries the ended turns that still hold an open signal
 (`settle_leftovers`), each after 5 × 2^n seconds, at most 600, and after 20 tries
 forgets it, counted as `abandoned`. The sweep tries each clear once a pass, its backoff
-being the retry, and claims no more turns once a pass ran 10 seconds. A turn the reaper
-moves to `dead` is cleared by the sweep alone, so a platform slow to clear never holds
-the reaper. A drain or a lost lease clears nothing: the turn's next holder owns its
-signals.
+being the retry, and claims no more turns once a pass ran 10 seconds. It keeps the
+backoff in `next_attempt_at`, which no pick reads once a turn ended, and recording or
+clearing a signal leaves `updated_at` alone, so a dead turn keeps the time it died,
+which `chat-app replay --list` orders by. A turn the reaper moves to `dead` is cleared
+by the sweep alone, so a platform slow to clear never holds the reaper. A drain or a
+lost lease clears nothing: the turn's next holder owns its signals.
 
 `chat-app replay` sends a dead turn back with no Stop and no settle attempts. Its
 `marks.open` drops an end mark still to place, since the replay ends with its own, and
@@ -671,14 +676,18 @@ platform's own stop of the session, whose thread names the turn. Only the asker 
 turn: anyone else's click gets `stop_refused` privately, and the answer goes on. The
 replica that received the Stop records it in the turn's `stop_requested_at`:
 
-- A turn no replica leases ends there: the post of `Stopped.` takes its lease through
-  the fence, and the turn settles `posted` with the outcome `stopped`, with no Loom call.
-  A turn picked after its Stop ends the same way, before its checks.
-- The replica running the answer stops it at once when the Stop reached it, and
-  otherwise at its next poll, every 0.5 seconds while it runs answers. It cancels the
-  stream, which closes the response within 2 seconds, so Loom stops the answer and
-  records it as cancelled; it posts `Stopped.` where the answer would have gone and
-  settles the turn `stopped`, with the reason `button`, `platform` or `remote`.
+- A turn that waits ends there, with no Loom call: the replica leases it out of its
+  wait, so of two Stops, or a Stop and a pick, one alone ends it. It posts `Stopped.`,
+  and the turn settles `posted` with the outcome `stopped`. A turn picked after its
+  Stop ends the same way, before its checks, and so does one whose wait for a slot ran
+  out after it.
+- The replica running a pass of the turn sees the Stop at once when it reached it, and
+  otherwise at its next poll, every 0.5 seconds while it runs turns. A pass with no
+  answer running ends the turn rather than hand it back to wait, and asks Loom nothing
+  once stopped. One running the answer cancels the stream, which closes the response
+  within 2 seconds, so Loom stops the answer and records it as cancelled. Either posts
+  `Stopped.` where the answer would have gone and settles the turn `stopped`, with the
+  reason `button`, `platform` or `remote`.
 - An answer whose stream ended first is posted whole, and a Stop that reaches the
   replica posting it is counted `ended`.
 

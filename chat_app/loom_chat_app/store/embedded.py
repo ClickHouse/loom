@@ -165,29 +165,26 @@ WHERE platform = :platform AND workspace = :workspace AND conversation = :conver
 LIMIT 1
 """
 
-# As the Postgres store picks: the predicate is the partial index's, and a turn waits 5
-# seconds after its last change, doubling with each attempt up to 10 minutes.
+# As the Postgres store picks: the predicate is the partial index's, and an ended turn
+# waits 5 seconds after it ended (`:ended`), then until next_attempt_at, its backoff.
 _UNSETTLED_DUE = """
-SELECT turn_id FROM chat_turns
+SELECT turn_id, coalesce(json_extract(marks, '$.settle_attempts'), 0) FROM chat_turns
 WHERE state IN ('posted', 'failed', 'dead') AND json_extract(marks, '$.open') <> '{}'
   AND coalesce(json_extract(marks, '$.settle_attempts'), 0) < :max_attempts
-  AND (julianday(:now) - julianday(updated_at)) * 86400
-      > min(600, 5 * (1 << coalesce(json_extract(marks, '$.settle_attempts'), 0)))
-ORDER BY updated_at
+  AND next_attempt_at <= :now AND updated_at < :ended
+ORDER BY next_attempt_at
 LIMIT :limit
 """
 
 _CLAIM_UNSETTLED = """
 UPDATE chat_turns
-   SET marks = json_set(marks, '$.settle_attempts',
-                        coalesce(json_extract(marks, '$.settle_attempts'), 0) + 1),
-       updated_at = :now
+   SET marks = json_set(marks, '$.settle_attempts', :attempts), next_attempt_at = :next
  WHERE turn_id = :turn_id
 RETURNING *
 """
 
 _ABANDON_UNSETTLED = """
-UPDATE chat_turns SET marks = json_set(marks, '$.open', json('{}')), updated_at = :now
+UPDATE chat_turns SET marks = json_set(marks, '$.open', json('{}'))
 WHERE state IN ('posted', 'failed', 'dead') AND json_extract(marks, '$.open') <> '{}'
   AND coalesce(json_extract(marks, '$.settle_attempts'), 0) >= :max_attempts
 RETURNING turn_id
@@ -219,6 +216,13 @@ UPDATE chat_turns SET state = 'running', lease_holder = :holder, lease_until = :
     updated_at = :now
 WHERE turn_id = :turn_id AND state IN ('stored', 'admitted', 'running')
   AND (lease_holder = :holder OR lease_holder = '' OR lease_until IS NULL OR lease_until < :now)
+RETURNING turn_id
+"""
+
+_TAKE_WAITING = """
+UPDATE chat_turns SET state = 'running', lease_holder = :holder, lease_until = :until,
+    updated_at = :now
+WHERE turn_id = :turn_id AND state IN ('stored', 'admitted')
 RETURNING turn_id
 """
 
@@ -658,9 +662,9 @@ class EmbeddedStore:
 
     async def _change_open(self, turn_id: str, change: Callable[[dict[str, Any]], bool]) -> bool:
         """Apply `change` to the turn's open signals in one transaction, written back when
-        it answers True; whether it did."""
+        it answers True; whether it did. As in the Postgres store, `updated_at` stays."""
 
-        def apply(db: sqlite3.Connection, now: datetime) -> bool:
+        def apply(db: sqlite3.Connection, _now: datetime) -> bool:
             row = db.execute("SELECT marks FROM chat_turns WHERE turn_id = ?", (turn_id,))
             found = row.fetchone()
             if found is None:
@@ -670,8 +674,8 @@ class EmbeddedStore:
             if not change(opened):
                 return False
             db.execute(
-                "UPDATE chat_turns SET marks = ?, updated_at = ? WHERE turn_id = ?",
-                (json.dumps({**marks, "open": opened}), iso(now), turn_id),
+                "UPDATE chat_turns SET marks = ? WHERE turn_id = ?",
+                (json.dumps({**marks, "open": opened}), turn_id),
             )
             return True
 
@@ -685,6 +689,15 @@ class EmbeddedStore:
             return True
 
         return await self._change_open(turn_id, claim)
+
+    async def replace_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> None:
+        def replace(opened: dict[str, Any]) -> bool:
+            if key not in opened:
+                return False
+            opened[key] = dict(value)
+            return True
+
+        await self._change_open(turn_id, replace)
 
     async def drop_mark(self, turn_id: str, key: MarkKey) -> None:
         await self._change_open(turn_id, lambda opened: opened.pop(key, None) is not None)
@@ -721,12 +734,14 @@ class EmbeddedStore:
 
     async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[Turn]:
         def claim(db: sqlite3.Connection, now: datetime) -> list[Turn]:
-            args = {"limit": limit, "max_attempts": max_attempts, "now": iso(now)}
-            due = [row[0] for row in db.execute(_UNSETTLED_DUE, args).fetchall()]
-            return [
-                _turn(db.execute(_CLAIM_UNSETTLED, {"turn_id": t, "now": iso(now)}).fetchone())
-                for t in due
-            ]
+            ended = iso(now - timedelta(seconds=5))
+            args = {"limit": limit, "max_attempts": max_attempts, "now": iso(now), "ended": ended}
+            claimed = []
+            for turn_id, attempts in db.execute(_UNSETTLED_DUE, args).fetchall():
+                wait = timedelta(seconds=min(600, 5 * 2 ** (attempts + 1)))
+                args = {"turn_id": turn_id, "attempts": attempts + 1, "next": iso(now + wait)}
+                claimed.append(_turn(db.execute(_CLAIM_UNSETTLED, args).fetchone()))
+            return claimed
 
         return await self._run(claim)
 
@@ -774,6 +789,10 @@ class EmbeddedStore:
     async def fence(self, turn_id: str, holder: str, ttl_s: int) -> bool:
         args = {"turn_id": turn_id, "holder": holder}
         return bool(await self._rows(_FENCE, args, ttl_s=ttl_s))
+
+    async def take_waiting(self, turn_id: str, holder: str, ttl_s: int) -> bool:
+        args = {"turn_id": turn_id, "holder": holder}
+        return bool(await self._rows(_TAKE_WAITING, args, ttl_s=ttl_s))
 
     async def settle(
         self,
