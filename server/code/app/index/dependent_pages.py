@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass, field
 from itertools import batched
@@ -10,6 +11,9 @@ from typing import Any
 from server.code.domain.extract.py_member_reads import READ_DEPENDENCY
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.core.ch import statement_ceilings
+from server.core.ch_errors import TOO_MANY_BYTES_CODE, TOO_MANY_ROWS_CODE, error_code
+
+logger = logging.getLogger("loom.code_index.dependents")
 
 PYTHON_EXTS = (".py", ".pyi")
 
@@ -24,6 +28,8 @@ _EDGE_KINDS = {
     "imports": ("includes",),
     "ambiguous": ("calls",),
 }
+# A read past its row or byte ceiling, which a read of fewer targets can stay under.
+_OVER_CEILING = (TOO_MANY_ROWS_CODE, TOO_MANY_BYTES_CODE)
 
 
 @dataclass(frozen=True)
@@ -36,6 +42,39 @@ class Scan:
         """Look ahead one path. A full last page needs no empty follow-up read."""
         if self.kind == "retry":
             return Page(self, list(self.keys[:limit]), len(self.keys) > limit)
+        paths = await self._paths(repo, org, ns, self.keys, limit + 1)
+        return Page(self, paths[:limit], len(paths) > limit)
+
+    async def _paths(
+        self, repo: Any, org: str, ns: str, keys: tuple[str, ...], limit: int
+    ) -> list[str]:
+        """The first `limit` paths after the cursor that reach `keys`, in path order. A read
+        past its row or byte ceiling reads each half of `keys` instead: the first `limit` of
+        the halves' paths together are the whole read's. One key whose read alone is past it
+        is left out, and logged, so a target whose edges outgrow the ceiling holds no
+        commit's dependents step."""
+        try:
+            return await self._read(repo, org, ns, keys, limit)
+        except Exception as e:  # raised again unless a size ceiling refused it
+            if error_code(e) not in _OVER_CEILING:
+                raise
+            if len(keys) == 1:
+                logger.warning(
+                    "code_ingest: dependents leave out %s target %s in %s: "
+                    "its read alone is past the row or byte ceiling",
+                    self.kind,
+                    keys[0],
+                    ns,
+                )
+                return []
+        half = len(keys) // 2
+        first = await self._paths(repo, org, ns, keys[:half], limit)
+        second = await self._paths(repo, org, ns, keys[half:], limit)
+        return sorted({*first, *second})[:limit]
+
+    async def _read(
+        self, repo: Any, org: str, ns: str, keys: tuple[str, ...], limit: int
+    ) -> list[str]:
         # The sort key starts with the target. A path cursor alone cannot
         # bound the aggregation. A partial page must never advance the cursor.
         with statement_ceilings(
@@ -46,21 +85,21 @@ class Scan:
             max_result_bytes=16 * 1024 * 1024,
         ):
             if self.kind == "misses":
-                paths = await repo.live_miss_paths_for_names(
-                    org, ns, list(self.keys), after=self.after, limit=limit + 1
+                return list(
+                    await repo.live_miss_paths_for_names(
+                        org, ns, list(keys), after=self.after, limit=limit
+                    )
                 )
-            else:
-                rows = await repo.live_edges_to_symbols(
-                    org,
-                    ns,
-                    list(self.keys),
-                    edge_kinds=list(_EDGE_KINDS[self.kind]),
-                    max_confidence=0.65 if self.kind == "ambiguous" else None,
-                    after=self.after,
-                    limit=limit + 1,
-                )
-                paths = [str(row["path"]) for row in rows]
-        return Page(self, paths[:limit], len(paths) > limit)
+            rows = await repo.live_edges_to_symbols(
+                org,
+                ns,
+                list(keys),
+                edge_kinds=list(_EDGE_KINDS[self.kind]),
+                max_confidence=0.65 if self.kind == "ambiguous" else None,
+                after=self.after,
+                limit=limit,
+            )
+            return [str(row["path"]) for row in rows]
 
 
 @dataclass

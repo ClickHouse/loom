@@ -17,10 +17,12 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.code.app.index import dependents as d
 from server.code.app.index import ingest, ingest_parse
 from server.code.app.index.denylist import Denylist
+from server.code.app.index.dependent_pages import Scan
 from server.code.store.index import CodeRepo
 from server.core.ch import sequential_reads_active
 from server.settings import settings
@@ -534,6 +536,86 @@ def test_full_closure_read_revisits_every_declined_path() -> None:
     assert _drain(repo, 1) == ["1.cpp"]
     assert _drain(repo, 2) == ["2.cpp", "3.cpp"]
     assert not _drain(repo, 2)
+
+
+class _CeilingRepo(_Repo):
+    """A store that refuses a reverse read, as ClickHouse's row or byte ceiling does, when
+    its targets hold more than `ceiling` rows between them, whatever its filters keep."""
+
+    def __init__(self, ceiling: int, code: int = 158, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.ceiling, self.code, self.reads = ceiling, code, []
+
+    def _check(self, keys: list[str], rows: int) -> None:
+        self.reads.append(len(keys))
+        if rows > self.ceiling:
+            raise DatabaseError(
+                f"Code: {self.code}. DB::Exception: Limit for rows or bytes exceeded, "
+                f"max: {self.ceiling}, current: {rows}"
+            )
+
+    async def live_edges_to_symbols(self, org, ns, ids, **kw):
+        self._check(ids, sum(len(self.edges_to.get(i, [])) for i in ids))
+        return await super().live_edges_to_symbols(org, ns, ids, **kw)
+
+    async def live_miss_paths_for_names(self, org, ns, names, *, after, limit):
+        self._check(names, sum(m["callee_name"] in names for m in self.misses))
+        return await super().live_miss_paths_for_names(org, ns, names, after=after, limit=limit)
+
+
+@pytest.mark.parametrize("code", [158, 307])
+@pytest.mark.parametrize("kind", ["retired", "misses"])
+def test_a_read_past_the_ceiling_reads_its_targets_in_halves_to_the_same_page(
+    kind: str, code: int
+) -> None:
+    """Eight targets of three rows each are past a ceiling of five rows: the read splits
+    them down to reads of one target, and each page, at every limit and cursor, holds the
+    paths and the `more` of the read the ceiling did not refuse."""
+    keys = [f"s{i}" for i in range(8)]
+    paths = {key: [f"p{(i * 3 + n) % 10}.cpp" for n in range(3)] for i, key in enumerate(keys)}
+    edges = {key: [_edge(path, key) for path in paths[key]] for key in keys}
+    misses = [_miss(key, path) for key in keys for path in paths[key]]
+    whole = _Repo(edges_to=edges, misses=misses)
+    capped = _CeilingRepo(5, code, edges_to=edges, misses=misses)
+    for after in ("", "p3.cpp"):
+        for limit in range(1, 12):
+            scan = Scan(kind, tuple(keys), after)
+            want = asyncio.run(scan.read(whole, "o", "n", limit))
+            got = asyncio.run(scan.read(capped, "o", "n", limit))
+            assert (got.paths, got.more) == (want.paths, want.more), (after, limit)
+    assert capped.reads[:7] == [8, 4, 2, 1, 1, 2, 1]
+
+
+def test_a_target_whose_edges_alone_pass_the_ceiling_is_left_out_and_the_step_completes(
+    caplog,
+) -> None:
+    """A retired target whose own edges are past the ceiling cannot be read in fewer
+    targets: it is left out and logged, and the commit's other dependents are repaired."""
+    import logging
+
+    repo = _CeilingRepo(
+        4,
+        edges_to={
+            "cold": [_edge("a.cpp", "cold")],
+            "hot": [_edge(f"hot{i}.cpp", "hot") for i in range(5)],
+        },
+    )
+    delta = d.CommitDelta(symbols_tombstoned={"cold", "hot"})
+    with caplog.at_level(logging.WARNING, logger="loom.code_index.dependents"):
+        (_, deps), seen = _run(repo, delta)
+    assert [p for p, _ in seen] == ["a.cpp"]
+    assert (deps.reingested, deps.scans, deps.pending_total) == (1, 0, 0)
+    assert repo.reads == [2, 1, 1]
+    assert any("retired target hot" in r.getMessage() for r in caplog.records)
+
+
+def test_a_reverse_read_that_fails_for_another_reason_fails_the_step() -> None:
+    """A timeout is no property of how many targets a read holds: it is raised, and the step
+    stays owed, as before."""
+    repo = _CeilingRepo(0, 159, edges_to={"gone": [_edge("a.cpp", "gone")]})
+    with pytest.raises(DatabaseError, match="Code: 159"):
+        _run(repo, d.CommitDelta(symbols_tombstoned={"gone"}))
+    assert repo.reads == [1]
 
 
 def test_reextract_skips_missing_paths_and_counts_failures() -> None:

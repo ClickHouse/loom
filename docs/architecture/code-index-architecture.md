@@ -644,14 +644,15 @@ without changing any symbol. Loom follows live `includes` edges back to importer
 each changed module. This can revisit an importer after a body-only edit. It cannot
 find an import that never resolved to a file.
 
-`server/code/app/index/dependent_pages.py` looks up the paths of live edges for up
-to 1,000 targets at a time. A file that calls a target thousands of times takes
-one place on the page. When the closure pass fills its site limit, the same walk
-checks the remaining declined sites for the names it considered. The commit
-spends up to eight reverse reads on 5,000 paths, with one path of lookahead per
-read. Each read has limits of 10 seconds, 2 million rows, 256 MiB each for
-input and memory, and 16 MiB for the result. A read that exceeds a limit fails
-the step and leaves the work owed.
+`server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
+targets at a time. A file that calls a target thousands of times takes one place on the
+page. When the closure pass fills its site limit, the same walk checks the remaining
+declined sites for the names it considered. The commit spends up to eight reverse reads on
+5,000 paths, with one path of lookahead per read. Each read has limits of 10 seconds, 2
+million rows, 256 MiB each for input and memory, and 16 MiB for the result. A read past its
+row or input limit reads each half of its targets instead, down to reads of one target. A
+target whose edges alone pass the limit is left out and logged, so it cannot hold the
+commit's step. A read that exceeds another limit fails the step and leaves the work owed.
 
 `server/code/app/index/dependents.py` re-extracts the affected files' edges at the
 same commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
