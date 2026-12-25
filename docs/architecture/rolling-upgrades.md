@@ -20171,8 +20171,8 @@ in ClickHouse as before.
 
 834. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
      (no migration; no stored form: the registry stores no key and no id). The rule is
-     about an operator's entry whose remote names no host (a path, a `file://` URL or
-     none) and whose name starts with an IPv6 address in brackets that holds a `.`, one
+     about an operator's entry whose remote names no host (a path or a `file://` URL)
+     and whose name starts with an IPv6 address in brackets that holds a `.`, one
      written with a dotted quad such as `[2001:db8::0.0.0.1]/owner/name`, and about a
      branch `code.repo.add_branch` copies from such an entry. N keys such a name as
      written, lower-cased, with the port that follows the brackets (`repo_key`), as both
@@ -20192,10 +20192,11 @@ in ClickHouse as before.
      mirror of a branch row, which each host of N clones again under N's name before its
      sweep removes the directory under N-1's (rule 583); and the `repo_key` `code.repos`
      answers, which the clients compare with the host and path of a checkout's origin,
-     with the key a shown reference states. The Markdown documents of such an entry, and
-     the documents of a synced source on its trunk, follow its id on the build whose
-     worker leads (rules 403 and 416), and the rest stays under the id it was written
-     with, as
+     with the key a shown reference states. The Markdown documents of such an entry
+     follow its id on the build whose worker leads (rules 403 and 416), the documents of
+     a synced source on its trunk take the `repo:<id>` tag of the build that writes or
+     rewrites them (the rule "Card tags reach every copy"), and the rest stays under the
+     id it was written with, as
      [operator-configured repositories](../features/code-index/repositories.md#operator-configured-repositories)
      says for an edit of such an entry's `repo`. The provider, the PR source and the
      coverage host of such an entry are the same on both builds. No fleet gate. After a
