@@ -49,6 +49,11 @@ class CodeReadInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput, Aud
     ) = Field(default_factory=list)
     # Repository-relative file for a single range or a batch of line pairs.
     path: _FilePath | None = None
+    # Every requested range must have this indexed file revision.
+    expected_commit: str = Field(
+        default="",
+        pattern=r"^([0-9a-f]{40})?$",
+    )
     # First line of a single range, one-based.
     start_line: _SourceLine | None = None
     # Inclusive last line, defaulting to start_line.
@@ -56,24 +61,20 @@ class CodeReadInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput, Aud
     prefix: str | None = Field(
         None,
         max_length=1024,
-        description=(
-            "Path prefix to read as one bundle ('' = whole repository); not with path or ranges."
-        ),
+        description=("Read one bundle ('' = repository)."),
     )
     token_budget: int | None = Field(
         None,
         ge=MIN_BUDGET,
         le=HTTP_MAX,
         description=(
-            f"Bundle cap in estimated tokens: default {DEFAULT_BUDGET}; over MCP at most "
+            f"Bundle default {DEFAULT_BUDGET}; over MCP at most "
             f"{MCP_MAX} and the reply budget, filled to {MCP_FILL:.0%}."
         ),
     )
     count_only: bool = Field(
         False,
-        description=(
-            "With prefix: token counts per child directory and whether the bundle fits, no source."
-        ),
+        description=("Bundle fit and tokens per child directory."),
     )
 
 

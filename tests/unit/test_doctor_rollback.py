@@ -372,6 +372,7 @@ def test_a_writer_in_the_ledger_and_the_audit_rows_is_one_writer() -> None:
         "knowledge.upsert",
         "knowledge.bulk_add",
         "knowledge.source.worker.put",
+        "knowledge.source.worker.put_batch",
     ],
 )
 def test_the_audit_read_takes_every_op_whose_rows_name_the_writer_rule(op: str) -> None:

@@ -261,6 +261,44 @@ expression can recover source from its qualified argument. It reports
 `resolved_by: file_argument` for a named file or `repository_argument` for a
 repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
+
+For one `name` or `clues` lookup, a positive `token_budget` counts the entire
+operation result as compact JSON, estimated at four characters per token.
+For example, request `{"name":"src/cart.py:80","token_budget":600}`.
+The default of zero keeps the ordinary answer. The estimate covers the result
+before transport metadata. An explicit lower `reply_chars` also limits the
+estimate. The transport can still cut a reply under its own ceiling.
+
+For a single complete definition with an indexed revision, a
+`granularity: window` body contains whole source lines around the resolved
+line, verified clue or declaration. Its `start_line` and `end_line` identify
+the delivered lines. `edit_budget.omitted_lines` lists the remaining inclusive
+line pairs. To continue, call `code.read` with the definition's `path`, those
+pairs as `ranges` and `edit_budget.indexed_commit` as `expected_commit`.
+The read refuses a mismatched or unavailable file revision. Resolve the edit
+again if the file changed. The check applies to each requested range and
+cannot be used with a prefix bundle.
+
+The window keeps up to three lines on each side before spending the rest on
+test examples, tests, callers, callees, related source, lessons and descriptions.
+Loom tries up to eight rows per list in retrieval order when space is tight.
+If the closest test does not fit, Loom first removes the optional caller
+excerpt at `via.context`, then the test excerpt. The test and caller locations
+and evidence remain. `edit_budget.omitted.example_contexts` counts the withheld
+excerpts. If the site alone cannot fit, Loom tries the next site.
+`edit_budget.omitted` counts withheld rows or blocks. Remaining room expands
+the window. An ambiguous result, several definitions or a body without a
+verified extent cannot be cut to a single window. If required evidence exceeds
+the allowance, the error gives the estimate for a sufficient budget. Narrow
+the request or raise both limits as needed.
+
+A retained chunk can predate the file's latest edit. Loom checks the retained
+definition against the current indexed file before offering a continuation.
+If the file cannot be verified, `edit_budget.source_unverified` is true and
+Loom cannot offer a window. A mismatch refuses the request. During a rolling
+upgrade, check the revision on the read result too. An older replica may
+ignore `expected_commit`.
+
 When direct examples are absent, edit context can show tests that reach the
 definition through one indexed caller. Such examples carry `evidence:
 indirect_call` and a `via` source location. Loom ranks at most 50 candidate call
@@ -362,7 +400,7 @@ the 256 names a response lists.
   reads past it are listed in `names_not_read` with the others. Caller lessons and read
   sources are not counted (`include_related_source: false` leaves the read sources out),
   and every read up to the bound still runs. A `names` batch takes `token_budget` the
-  same way; with `name` or `clues` it is refused. A name past the cut that shares a kept
+  same way. A name past the cut that shares a kept
   name's read and has no candidates is answered with that read's definitions; the other
   names past the cut are listed in `names_not_read`.
 
@@ -619,6 +657,13 @@ no site.
 (rg `-g`), `langs` (rg `-t`), `pattern` (constrains both legs to chunks containing it),
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
+
+A `code.search` query that is only a file path or a file name (`src/quota/limiter.py`,
+`limiter.py`) answers with that file's first `top_k` definitions, or its text when it
+defines nothing, and one that is a `path:line` with the innermost definition around the
+line, or the text around a line in no definition. It abstains with `no_match` when the
+index holds no text for the file or `exclude_unit_ids` names all of it. `code.outline`
+lists every definition of a file.
 
 For `code.search` and `code.grep` in matches mode, pass the returned `next_cursor` as
 `cursor` with the original search arguments to get the next page. Omit `cursor`

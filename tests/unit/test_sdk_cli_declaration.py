@@ -496,6 +496,7 @@ _NO_JSON = {
     "erasure speaker erase": "prints the erasure it started, then the notes of the answer",
     "erasure suppressions remove": "prints what comes back, then the notes of the answer",
     "compliance verify": "checks a pack file offline and reads no answer",
+    "scip-upload": "prints the batch and how its apply ended",
 }
 
 

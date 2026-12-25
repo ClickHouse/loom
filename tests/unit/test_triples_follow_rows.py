@@ -334,7 +334,7 @@ def test_two_attributes_after_a_bare_name_never_pair(old, new) -> None:
 )
 def test_two_predicates_before_a_shared_ending_never_pair(old, new) -> None:
     assert tfr.object_substitution(old, new) is None
-    assert intra_batch_supersessions([old, new]) == []
+    assert intra_batch_supersessions([old, new], ["k1", "k2"]) == []
 
 
 def test_a_span_the_detail_cut_empties_is_no_substitution() -> None:
@@ -343,7 +343,7 @@ def test_a_span_the_detail_cut_empties_is_no_substitution() -> None:
         "Wang Xiaoming is currently in Beijing",
     )
     assert tfr.object_substitution(old, new) is None
-    assert intra_batch_supersessions([old, new]) == []
+    assert intra_batch_supersessions([old, new], ["k1", "k2"]) == []
 
 
 def test_each_closed_triple_takes_its_own_successors_date() -> None:
