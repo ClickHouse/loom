@@ -461,9 +461,11 @@ async def delete(uid: str, *, org: str = "") -> bool:
                 return False
             previous_subjects = list(row["subjects"])
             deleted = bool(row["deleted"])
-            # A retry finishes a failed try. The addresses beside the email keep no one out.
+            # A retry finishes a failed try. The row keeps its entries, as it keeps its
+            # email: they keep no one out, as every read of them but a mail source's guard
+            # reads live users, and the deletion drops none, so it waits on no history.
             cleanup_row = row
-            row, _ = await _set_active(row, False, deleted=1, emails="[]")
+            row, _ = await _set_active(row, False, deleted=1)
     except BaseException:  # A failed or cancelled deactivation still fences its connections.
         if cleanup_row is not None:
             await _repair_failed_connections(cleanup_row, erase_owner=True)

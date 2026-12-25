@@ -1265,15 +1265,19 @@ _LIMIT_TEXT = (
     "agent that can run commands as you (a shell holding your loom login session) acts as "
     "you, and review does not stop it. Give agents their own tokens."
 )
+_SINGLE_USER_TEXT = (
+    "On this single-user server, protection and Agent drafts hold against MCP calls only."
+)
 _PROMPT = "{cmd}: {reason}. Send it as you? [y/N] "
 _DECLINED = "nothing was changed"
 
 
-def _person_refusal(cmd: str, body: Mapping[str, Any]) -> int | None:
+def _person_refusal(args: argparse.Namespace, cmd: str, body: Mapping[str, Any]) -> int | None:
     """None when `body` may be sent: it takes no person admin's act, or the person at the
     terminal agreed. A shell an agent runs can hold the person's `loom login` session, so
     `cmd` asks first, as `loom call` does, and otherwise exits 2 without a terminal and 1
-    on a no, with nothing sent."""
+    on a no, with nothing sent. A run with no token, as on a single-user server, says what
+    holds there."""
     sent = [f for f in _PERSON_ACTS if f in body]
     if not sent:
         return None
@@ -1282,6 +1286,8 @@ def _person_refusal(cmd: str, body: Mapping[str, Any]) -> int | None:
         print(_NO_TERMINAL.format(cmd=f"{cmd} ({reason})"), file=sys.stderr)
         return 2
     print(_LIMIT_TEXT, file=sys.stderr)
+    if not jwt_claims(connect(args)[0]):
+        print(_SINGLE_USER_TEXT, file=sys.stderr)
     try:
         agreed = input(_PROMPT.format(cmd=cmd, reason=reason)).strip().lower() in {"y", "yes"}
     except EOFError:
@@ -1305,11 +1311,17 @@ def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
 
 
 def _mailbox_refusal(line: str, detail: Mapping[str, Any]) -> list[str]:
-    """A refused mailbox: the text of each the guard refused, else `line`."""
+    """A refused mailbox: the text of each the guard refused, after its address when the
+    text does not name it (a credential's refusal), else `line`."""
     refused = detail.get("mailboxes")
     if isinstance(refused, list) and refused:
-        return [str(m.get("text")) for m in refused if isinstance(m, dict)]
+        return [_named(m) for m in refused if isinstance(m, dict)]
     return [line]
+
+
+def _named(refused: Mapping[str, Any]) -> str:
+    address, text = str(refused.get("address") or ""), str(refused.get("text") or "")
+    return text if address in text else f"{address}: {text}"
 
 
 def _carding(p: argparse.ArgumentParser) -> None:
@@ -3224,7 +3236,7 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     check = _AppliedCheck(body, after, stored=not args.dry_run)
     if not args.dry_run:
         # The preview writes nothing, so any admin sends it the person's fields.
-        if (refused := _person_refusal("loom knowledge source assign", body)) is not None:
+        if (refused := _person_refusal(args, "loom knowledge source assign", body)) is not None:
             return refused
         reasons: list[str] = []
         code = _call(
@@ -3518,7 +3530,7 @@ def _card_update(args: argparse.Namespace) -> int:
     if texts is None or tagged is None or examples is None:
         return 2
     body = _card_body(args, texts, tagged, examples)
-    if (refused := _person_refusal("loom knowledge source update", body)) is not None:
+    if (refused := _person_refusal(args, "loom knowledge source update", body)) is not None:
         return refused
     if args.add_tag or args.remove_tag:
         stored = _stored_card(args)

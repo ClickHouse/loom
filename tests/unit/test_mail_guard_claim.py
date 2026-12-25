@@ -112,7 +112,7 @@ async def test_the_claim_withholds_each_mailbox_not_admitted_and_counts_each_ref
     assert mail_pass.refused == ["person_address"]
 
 
-async def test_a_card_this_build_cannot_read_names_no_mailbox(mail_pass: _Pass) -> None:
+async def test_a_card_this_build_cannot_read_raises_mail_unreadable(mail_pass: _Pass) -> None:
     mail_pass.mail = '{"shape": "later_shape"}'
     with pytest.raises(rules.MailUnreadable):
         await mail_guard.claim_mailboxes(SRC, {})

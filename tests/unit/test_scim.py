@@ -1219,6 +1219,28 @@ async def test_a_deleted_user_is_gone_but_stays_deactivated(world) -> None:
     assert again["id"] == uid and again["active"] and world.ours["lee"] is not None
 
 
+async def test_a_deleted_user_keeps_its_entries_and_records_no_address(world, monkeypatch) -> None:
+    """Fails when a SCIM DELETE clears the user's entries: their record in the address
+    history would then stand before the deprovisioning, which a ClickHouse outage under
+    the Postgres authority would stop."""
+
+    async def unrecorded(org: str, addresses: Any) -> None:
+        raise AssertionError(f"a deletion recorded {addresses}")
+
+    entries = [
+        {"value": "lee@example.com", "type": "work", "primary": True},
+        {"value": "lee.desk@example.com", "type": "work"},
+    ]
+    made = await scim.create("lee@example.com", "lee@example.com", active=True, emails=entries)
+    uid = str(made["id"])
+    monkeypatch.setattr(scim, "_recorder", unrecorded)
+    assert await scim.delete(uid)
+    row = world.table.newest(uid)
+    assert row is not None and row["deleted"] and not row["active"]
+    assert row["addresses"] == ["lee@example.com", "lee.desk@example.com"]
+    assert scim.emails_of(row) == entries
+
+
 async def test_a_retried_delete_finishes_the_token_list_and_still_answers_404(world) -> None:
     world.person("lee@example.com", "lee")
     world.table.tokens.append(_saved_token("laptop", "lee"))
@@ -2212,13 +2234,6 @@ def test_a_null_emails_is_unassigned(client: TestClient, world) -> None:
     uid = client.post("/scim/v2/Users", json={"userName": "lee@example.com"}).json()["id"]
     r = _patch(client, uid, {"op": "replace", "path": "emails", "value": None})
     assert r.status_code == 200 and r.json()["emails"] == []
-
-
-async def test_a_delete_clears_the_other_addresses(world) -> None:
-    home = {"value": "lee@home.example", "type": "home", "primary": False}
-    row = await scim.create("lee@example.com", "lee@example.com", active=True, emails=[home])
-    await scim.delete(row["id"])
-    assert scim.emails_of(world.table.newest(row["id"]) or {}) == []
 
 
 _OFF = {"op": "replace", "path": "active", "value": False}

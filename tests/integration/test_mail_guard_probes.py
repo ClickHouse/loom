@@ -1,13 +1,14 @@
-"""A mail source's personal-mailbox guard over HTTP, against ClickHouse and a running
-server: each rule refuses at `knowledge.source.worker_assign`, its preview,
+"""A mail source's personal-mailbox guard over HTTP, against ClickHouse and a running server:
+each rule refuses at `knowledge.source.worker_assign`, its preview,
 `knowledge.source.update` and a turn's claim, naming the rule and never whose address
 matched. An address that only an account's verified email, the address history (a
-hard-deleted owner) or an erased person's keep-out entry holds is refused at assignment, a
-mailbox converted from a user mailbox at the update and the pass after its evidence, and a
-person found after registration at the next pass. An attestation or an acknowledgement from
-a service token over HTTP, or from a person's token over MCP, is refused 403 `person_only`
-and writes nothing. Under the Postgres authority, the guard reads each person store that
-authority holds (the SCIM users, the accounts and the alias rows) from its head."""
+hard-deleted owner) or an erased person's keep-out entry holds is refused at assignment, as
+are an erased user's verified email and alias, a mailbox converted from a user mailbox at
+the update and the pass after its evidence, and a person found after registration at the
+next pass. An attestation or an acknowledgement from a service token over HTTP, or from a
+person's token over MCP, is refused 403 `person_only` and writes nothing. Under the Postgres
+authority, the guard reads each person store that authority holds (the SCIM users, the
+accounts and the alias rows) from its head."""
 
 from __future__ import annotations
 
@@ -204,6 +205,58 @@ def test_a_persons_address_in_any_store_is_refused_at_assignment(
     assert handle not in preview.text
     listed = _post(base, host, "knowledge.source.list", {"org": org, "namespace": HOME})
     assert listed.json()["sources"] == [], listed.text[:400]
+
+
+def test_an_erased_persons_email_and_alias_stay_refused(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a user erasure leaves an address of the person's that the guard admits:
+    the verified email of their account, or an alias of theirs, whose row the erasure
+    deletes after it records the address in the history."""
+    base = control_plane_url
+    org, host, _worker, _writer = _home(base, mint_test_token, ch_client, worker_source_org, "mge")
+    shared, email, alias = _box("help"), _box("kim"), _box("kim-home")
+    handle = _person(ch_client, org, email)
+    ch_client.insert(
+        "loom.person_aliases",
+        [[org, handle, alias, "admin", "pending", "ops", None, 1]],
+        column_names=[
+            "org",
+            "person",
+            "address",
+            "origin",
+            "state",
+            "entered_by",
+            "proved_at",
+            "version",
+        ],
+    )
+    admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject="olga"
+    )
+    erased = httpx.post(
+        f"{base}/v1/erasure.request",
+        json={
+            "org": org,
+            "scope_type": "user_id",
+            "scope_value": handle,
+            "requester": "ops@example.com",
+        },
+        headers={"Authorization": f"Bearer {admin}"},
+        timeout=180,
+    )
+    assert erased.status_code == 200, erased.text[:400]
+    assert erased.json()["status"] == "completed", erased.text[:400]
+    kept = ch_client.query(
+        "SELECT count() FROM loom.person_address_history FINAL"
+        " WHERE org = {org:String} AND address_sha256 = {h:String} AND source = 'alias'",
+        parameters={"org": org, "h": person_hash(org, "email", alias)},
+    ).result_rows[0][0]
+    assert kept == 1
+    for box in (email, alias):
+        answer = _post(base, host, "knowledge.source.worker_assign", _assignment(org, shared, box))
+        assert _refused(answer, "personal_mailbox") == {box: "person_address"}, box
+        assert handle not in answer.text
 
 
 def test_each_evidence_rule_refuses_at_the_update_and_withholds_at_the_pass(

@@ -33,6 +33,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import catalog_admin, document_rules, mail_guard, org_identity
+from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.mail_guard import (
     UNREADABLE,
@@ -334,6 +335,23 @@ def test_the_list_is_lower_cased_once_each_and_the_acknowledgement_kept() -> Non
     for later in (json.dumps({"shape": "later_shape"}), "not json"):
         with pytest.raises(rules.MailUnreadable):
             rules.mail_config(later)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"attestations": [{"address": A, "purpose": "p", "owner": "o"}]},
+        {"attestations": {A: "support queue"}},
+        {"mailboxes": A},
+        {"mailboxes": [{"address": A}]},
+    ],
+)
+def test_mail_fields_of_another_form_are_unreadable(fields: dict[str, Any]) -> None:
+    """Fails when a mail column of the email-thread shape whose fields a later build wrote
+    in another form raises anything but MailUnreadable, which the claim and the source
+    list catch to block that source alone."""
+    with pytest.raises(rules.MailUnreadable):
+        rules.mail_config(json.dumps({"shape": rules.SHAPE, "mailboxes": [A], **fields}))
 
 
 def test_a_mail_column_a_later_build_wrote_answers_a_retry() -> None:
@@ -717,8 +735,8 @@ def mail_world(world: CardWorld, monkeypatch: pytest.MonkeyPatch) -> CardWorld:
     async def fleet_at(_ch: Any, migration: int) -> bool:
         return world.fleet_ready and migration not in behind
 
-    async def entries(src: Any) -> dict[str, Any]:
-        return w.entries
+    async def sync_detail(src: Any) -> dict[str, Any]:
+        return {mail_guard.STATE_KEY: w.entries}
 
     async def facts_for(org: str, boxes: Any) -> Facts:
         return w.facts
@@ -738,7 +756,7 @@ def mail_world(world: CardWorld, monkeypatch: pytest.MonkeyPatch) -> CardWorld:
     from server.auth import machines
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(mail_guard, "stored_entries_of", entries)
+    monkeypatch.setattr(source_ops, "sync_detail", sync_detail)
     monkeypatch.setattr(mail_guard, "facts_for", facts_for)
     monkeypatch.setattr(governance_journal, "record", record)
     monkeypatch.setattr(world.ch, "insert", insert)

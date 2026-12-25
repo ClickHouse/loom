@@ -136,16 +136,6 @@ async def test_a_write_that_drops_no_address_records_nothing(
     assert recorded == [] and len(clickhouse_only.inserted("scim_users")) == 2
 
 
-async def test_a_delete_records_every_address_it_clears(
-    clickhouse_only: RecordingCH, recorded: list[tuple[str, list[str], str, int]]
-) -> None:
-    await scim._write(
-        _user("kim@example.com", addresses=["kim@example.com", "k@example.com"], deleted=1)
-    )
-    ((_, addresses, _, _),) = recorded
-    assert addresses == ["k@example.com", "kim@example.com"]
-
-
 async def test_a_process_with_no_recorder_writes_no_user_that_drops_an_address(
     clickhouse_only: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

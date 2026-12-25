@@ -107,7 +107,7 @@ class CardContext:
     # needs them (`CardUpdate.needs_names`); empty otherwise.
     names: frozenset[str] = frozenset()
     # The source's sync state, read under the lease when a sent field needs it
-    # (`CardUpdate.needs_detail`); empty otherwise.
+    # (`CardUpdate.needs_detail` or `needs_mail`); empty otherwise.
     detail: Mapping[str, Any] = dataclasses.field(default_factory=lambda: MappingProxyType({}))
     # A mail source's entries and facts, read under the lease when a sent field needs them
     # (`CardUpdate.needs_mail`); None otherwise.
@@ -333,7 +333,7 @@ CARD_UPDATES: tuple[CardUpdate, ...] = (
         after_on=contract_choice.CONTRACT_COLUMNS,
         needs_detail=True,
     ),
-    CardUpdate(mail_guard.CARD_FIELDS, _mail_changes, needs_mail=mail_guard.CARD_FIELDS),
+    CardUpdate(mail_guard.MAIL_CARD_FIELDS, _mail_changes, needs_mail=mail_guard.MAIL_CARD_FIELDS),
 )
 CARD_FIELDS = tuple(f for u in CARD_UPDATES for f in u.fields)
 REPO_CARD_FIELDS = ("description", "tags", "item_descriptions")  # a repository set takes no grade
@@ -807,15 +807,16 @@ def _needs_mail(sent: Mapping[str, Any]) -> bool:
 
 
 async def _mail_context(
-    src: KnowledgeSource, stored: CardRow | None, sent: Mapping[str, Any]
+    src: KnowledgeSource, stored: CardRow | None, sent: Mapping[str, Any], detail: Mapping[str, Any]
 ) -> MailContext:
     """The mail fields of `src` after a call that sends `sent`, merged and checked first,
-    so BAD_CONFIG `mail_shape` or a 422 of the sent list reads no store; then the sync
-    state's mailbox entries and the facts about the mailboxes kept, read past every
-    committed write (503 when a person store cannot be read), and each one's verdict."""
+    so BAD_CONFIG `mail_shape` or a 422 of the sent list reads no person store; then the
+    mailbox entries of its sync state `detail` and the facts about the mailboxes kept, read
+    past every committed write (503 when a person store cannot be read), and each one's
+    verdict."""
     before = mail_guard.stored_config(stored["mail"] if stored else "")
     after = mail_guard.config_after(before, sent, at=utc_now())
-    entries = await mail_guard.stored_entries_of(src)
+    entries = mail_guard.stored_entries(detail)
     facts = await mail_guard.require_facts(src.org, after.mailboxes)
     return MailContext(before, after, entries, mail_guard.decide_all(after, entries, facts))
 
@@ -829,8 +830,9 @@ async def _context(
     from server.knowledge.app.sources import sync_detail  # it imports this module
 
     names = await _source_names(src.org, src.namespace) if _needs_names(sent) else frozenset()
-    detail = await sync_detail(src) if _needs_detail(sent) else MappingProxyType({})
-    mail = await _mail_context(src, stored, sent) if _needs_mail(sent) else None
+    mailed = _needs_mail(sent)
+    detail = await sync_detail(src) if mailed or _needs_detail(sent) else MappingProxyType({})
+    mail = await _mail_context(src, stored, sent, detail) if mailed else None
     return CardContext(src, stored, names, detail, mail)
 
 
@@ -856,7 +858,7 @@ async def update_card(
 
     require_card_alone(input)
     sent = card_fields_sent(input)
-    mail = card_fields_sent(input, mail_guard.CARD_FIELDS)
+    mail = card_fields_sent(input, mail_guard.MAIL_CARD_FIELDS)
     if mail_guard.person_acts(mail):
         # Before any read: an agent, or any call not over HTTP, attests nothing.
         document_rules.require_person("mailbox_attestation")
@@ -876,15 +878,15 @@ async def update_card(
         stored = await _stored_card(live.org, live.namespace, live.name, live.source_id)
         ctx = await _context(live, stored, sent)
         changes = await _changes(ctx, sent)
-        journal = (
+        restrictive, widening = (
             mail_guard.journal_changes(live, ctx.mail.before, ctx.mail.after)
             if ctx.mail is not None
             else ([], [])
         )
         # A withdrawal is recorded before the card stops naming it, an attestation after.
-        await governance_journal.record(journal[0])
+        await governance_journal.record(restrictive)
         row = await write_changes(live, stored, changes)
-        await governance_journal.record(journal[1])
+        await governance_journal.record(widening)
     if row is not None:
         _after(live, stored or CARD_DEFAULTS, row)
     if modes := sent.get("modes"):

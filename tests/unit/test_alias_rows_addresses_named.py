@@ -1,8 +1,9 @@
 """`alias_rows.addresses_named`: the forms an alias row of the org holds, in any state and
-whoever entered it; `alias_rows.held_by_accounts`: the forms any account of the org holds
-as its login handle or verified email; and `alias_rows.released_by_accounts`: the forms a
-released account keeps from the login its release cleared. Each read in one statement on
-the head of the memory authority, and a read that fails raises; under each authority."""
+whoever entered it; `alias_rows.stored_addresses`: the addresses of the rows a user erasure
+deletes; `alias_rows.held_by_accounts`: the forms any account of the org holds as its login
+handle or verified email; and `alias_rows.released_by_accounts`: the forms a released
+account keeps from the login its release cleared. Each read in one statement on the head of
+the memory authority, and a read that fails raises; under each authority."""
 
 from __future__ import annotations
 
@@ -81,6 +82,22 @@ def _accounts_of(rows: list[dict[str, Any]], org: str, names: set[str]) -> list[
     ]
 
 
+def _bound(params: dict[str, Any], name: str) -> set[str]:
+    """The values a ClickHouse statement binds under parameters named `name...`."""
+    bound = [v for k, v in params.items() if k.startswith(name)]
+    return {a for v in bound for a in (v if isinstance(v, list) else [v])}
+
+
+def _rows_of(
+    rows: list[dict[str, Any]], org: str, addresses: set[str], persons: set[str]
+) -> list[dict[str, Any]]:
+    """The alias rows a read answers: those of `org` at one of `addresses` or of one of
+    `persons`."""
+    return [
+        r for r in rows if r["org"] == org and (r["address"] in addresses or r["person"] in persons)
+    ]
+
+
 class _Stores:
     """Each store's statements, and which one this authority must not send."""
 
@@ -92,6 +109,7 @@ class _Stores:
         self.rows = [_row(*r) for r in ROWS]
         self.accounts = [_account(*a) for a in ACCOUNTS]
         self.fail = False
+        self.client: Any = None  # the ClickHouse client a caller passes in
 
 
 @pytest.fixture(params=["clickhouse", "postgres"])
@@ -104,9 +122,7 @@ def stores(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> _
         s.sequential.append(ch_module.sequential_reads_active())
         if s.fail:
             raise ConnectionError("down")
-        wanted = [v for k, v in params.items() if k.startswith("address")]
-        flat = {a for v in wanted for a in (v if isinstance(v, list) else [v])}
-        return [r for r in s.rows if r["org"] == params["org"] and r["address"] in flat]
+        return _rows_of(s.rows, params["org"], _bound(params, "address"), _bound(params, "person"))
 
     def accounts(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         s.ch.append(sql)
@@ -130,6 +146,7 @@ def stores(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> _
         .on("FROM loom.namespaces", accounts)
     )
     ch.install(monkeypatch, "server.auth.alias_rows")
+    s.client = ch
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         s.pg.append((sql, args))
@@ -139,8 +156,7 @@ def stores(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> _
             return [{"a": a} for a in _released_of(args[0], set(args[1]))]
         if "FROM loom.namespaces" in sql:
             return _accounts_of(s.accounts, args[0], set(args[1]))
-        org, addresses = args[0], set(args[1])
-        return [r for r in s.rows if r["org"] == org and r["address"] in addresses]
+        return _rows_of(s.rows, args[0], set(args[1]), set(args[2]))
 
     async def ready(step: str) -> None:
         return None
@@ -161,6 +177,25 @@ async def test_a_form_held_in_any_state_by_any_writer_is_named(stores: _Stores) 
         assert "FROM loom.person_aliases" in sql and "address = ANY($2::text[])" in sql
     else:
         assert len(stores.ch) == 1 and stores.pg == [] and stores.sequential == [True]
+
+
+async def test_the_addresses_of_a_persons_rows_and_of_the_rows_at_their_addresses_are_read(
+    stores: _Stores,
+) -> None:
+    """Fails when a row a user erasure deletes is left out of what it keeps (a removed
+    alias, or another person's row at the user's address), or another org's row is in."""
+    stores.rows += [
+        _row("kim", "kim.old@example.com", REMOVED, "directory"),
+        _row("kim", "kim.home@example.com", VERIFIED, "admin", org="other"),
+    ]
+    found = await alias_rows.stored_addresses("acme", ["kim"], ["ann@example.com"], stores.client)
+    assert found == {"kim@example.com", "kim.old@example.com", "ann@example.com"}
+    if pg.enabled():
+        assert len(stores.pg) == 1 and stores.ch == []
+    else:
+        assert len(stores.ch) == 1 and stores.pg == [] and stores.sequential == [True]
+    assert await alias_rows.stored_addresses("acme", [], [], stores.client) == set()
+    assert len(stores.ch) + len(stores.pg) == 1
 
 
 async def test_another_orgs_alias_is_not_named(stores: _Stores) -> None:
@@ -212,7 +247,12 @@ async def test_a_form_any_account_holds_as_its_handle_or_verified_email_is_held(
 ) -> None:
     """Fails when a verified email counts only for an account whose handle is among the
     forms: the guard must find a person's address whatever the person's handle is."""
-    forms = ["Kim.Lee@example.com", "ann@example.com", "lee.unproved@example.com", "kim2@x.io"]
+    forms = [
+        "Kim.Lee@example.com",
+        "ann@example.com",
+        "lee.unproved@example.com",
+        "kim.other@example.com",
+    ]
     found = await alias_rows.held_by_accounts("acme", forms)
     # A verified email beside another handle, and a handle of an inactive account; never an
     # email no provider vouched for.

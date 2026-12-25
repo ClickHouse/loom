@@ -328,17 +328,25 @@ def mail_config(raw: str) -> MailConfig | None:
         body = None
     if not isinstance(body, dict) or body.get("shape") != SHAPE:
         raise MailUnreadable("the card's mail column is not a mail source this build reads")
+    mailboxes, attested = body.get("mailboxes") or [], body.get("attestations") or {}
+    if not (
+        isinstance(mailboxes, list)
+        and all(isinstance(m, str) for m in mailboxes)
+        and isinstance(attested, dict)
+        and all(isinstance(t, dict) for t in attested.values())
+    ):
+        raise MailUnreadable("the card's mail fields are not in a form this build reads")
     attestations = {
         str(a): Attestation(
             purpose=str(t.get("purpose") or ""),
             owner=str(t.get("owner") or ""),
             at=str(t.get("at") or ""),
         )
-        for a, t in (body.get("attestations") or {}).items()
+        for a, t in attested.items()
     }
     return MailConfig(
         shape=SHAPE,
-        mailboxes=tuple(str(m) for m in body.get("mailboxes") or ()),
+        mailboxes=tuple(mailboxes),
         attestations=attestations,
         credential_ack=bool(body.get("credential_ack")),
     )

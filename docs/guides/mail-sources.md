@@ -130,11 +130,13 @@ them all.
 ## Attestations and the acknowledgement
 
 Only a person holding admin on the namespace attests a mailbox or acknowledges a wide
-credential, over HTTP: with the command line, or, for a source the dashboard's **Add a
-source** registers, in that dialog. `loom knowledge source assign` and `update` ask at the
-terminal before they send an attestation, a withdrawal or the acknowledgement, as `loom
-call` does, since a shell an agent runs can hold the person's `loom login` session;
-without a terminal they send nothing and exit 2.
+credential, over HTTP: with the command line, `loom knowledge source assign` for a new
+source and `loom knowledge source update` for a registered one, which take the same flags,
+or, for a source the dashboard's **Add a source** registers, in that dialog.
+`loom knowledge source assign` and `update` ask at the terminal before they send an
+attestation, a withdrawal or the acknowledgement, as `loom call` does, since a shell an
+agent runs can hold the person's `loom login` session; without a terminal they send
+nothing and exit 2.
 
 ```bash
 loom knowledge source update --namespace support --name help-desk \
@@ -152,17 +154,21 @@ all, and one sent again with the same purpose and owner changes nothing. Each at
 added and the acknowledgement given are recorded in the governance journal as
 `mailbox_attestations` records (`widening`) after the card is written; each withdrawal is
 recorded (`restrictive`) before it. A record holds the address's org-salted hash, never
-the address, and names the admin who acted only as its actor, which the journal seals. The
-card keeps each attestation's purpose, owner and time, never who gave it.
+the address, with the attestation's purpose and owner in clear, and names the admin who
+acted only as its actor, which the journal seals. The card keeps each attestation's
+purpose, owner and time, never who gave it.
 
 ## What is kept
 
-`loom.person_address_history` keeps the org-salted hash (`person_hash(org, "email",
-address)`) of each address a provisioning write dropped from a user row (a changed entry,
-or every entry a deletion clears), with when it was first and last seen, so a mailbox stays
-refused after its address left the row. The user row keeps its email and the addresses it
-still holds in any state, deleted users included, and the guard reads them there. It
-holds no address, but anyone who can read the table can confirm a guessed address. A user
+`loom.person_address_history` keeps the org-salted hash
+(`person_hash(org, "email", address)`) of each address a provisioning write dropped from a
+user row (a changed or removed entry), with when it was first and last seen, so a mailbox
+stays refused after its address left the row. The user row keeps its email and the
+addresses it still holds in any state, a deleted user's entries included, and the guard
+reads them there. A user erasure records the address of each alias row of the person's it
+deletes, in any state, before the delete, and writes the person's sign-in spellings
+`erased` in the org identity source, so an erased person's addresses stay refused. The
+table holds no address, but anyone who can read it can confirm a guessed address. A user
 erasure leaves it, as it leaves the keep-out entries; the org's deletion removes it. The
 metric `loom.knowledge.mail_mailboxes_refused` counts, at each claim, each mailbox the
 claim withholds as refused, by `rule`: a mailbox refused for several passes counts once a

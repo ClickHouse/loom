@@ -279,6 +279,19 @@ async def addresses_named(org: str, forms: Collection[str]) -> set[str]:
     return {row.address for row in await _stored(org, wanted, ())} & wanted
 
 
+async def stored_addresses(
+    org: str, persons: Collection[str], addresses: Collection[str], ch: Any
+) -> set[str]:
+    """The addresses of the alias rows of `org`, in any state, whose person is one of
+    `persons` or whose address is one of `addresses` (both lower-cased): the rows a user
+    erasure deletes, whose addresses it keeps in the address history first. One statement
+    on the head of the memory authority, on `ch` under ClickHouse-only, read past every
+    committed write (`_stored`); raises when it cannot be read."""
+    if not persons and not addresses:
+        return set()
+    return {row.address for row in await _stored(org, addresses, persons, ch)}
+
+
 async def _held_in_clickhouse(
     ch: Any, org: str, addresses: list[str], persons: list[str]
 ) -> list[dict[str, Any]]:
@@ -353,15 +366,18 @@ async def _read_for_check(
     return [AliasRow.of(r) for r in stored], accounts
 
 
-async def _stored(org: str, addresses: Collection[str], persons: Collection[str]) -> list[AliasRow]:
+async def _stored(
+    org: str, addresses: Collection[str], persons: Collection[str], ch: Any = None
+) -> list[AliasRow]:
     """The claim check's first statement alone: the alias rows of the addresses and of the
-    persons, in every state, read past every write another replica committed."""
+    persons, in every state, read past every write another replica committed, on `ch`
+    (else the server's client) under ClickHouse-only."""
     addrs, names = sorted(addresses), sorted({p.lower() for p in persons})
     if pg.enabled():
         rows = await pg_alias_rows.held(None, org, addrs, names)
     else:
         with sequential_reads(), decision_reads():
-            rows = await _held_in_clickhouse(get_client(), org, addrs, names)
+            rows = await _held_in_clickhouse(ch or get_client(), org, addrs, names)
     return [AliasRow.of(r) for r in rows]
 
 

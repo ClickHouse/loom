@@ -4,6 +4,7 @@ refusals it answers on its own, before any request."""
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import shlex
 from datetime import UTC, datetime, timedelta
@@ -2789,16 +2790,22 @@ def test_a_person_who_says_no_sends_nothing(
     ]
 
 
+# A token as a sign-in or `loom login` gives one: a JWT whose payload names its org.
+SIGNED_IN = "e30." + base64.urlsafe_b64encode(b'{"org":"acme"}').decode().rstrip("=") + ".sig"
+
+
+@pytest.mark.parametrize("tokenless", [False, True])
 @pytest.mark.parametrize(("terminal", "answer"), [(False, ""), (True, "n"), (True, "y")])
 def test_a_persons_mail_act_is_asked_about_in_the_words_of_loom_call(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     terminal: bool,
     answer: str,
+    tokenless: bool,
 ) -> None:
     """Fails when `assign` or `update` refuses or asks about a person's act in other words
-    than `loom call` (the SDK's `require_terminal`), whose texts they copy, or ends with
-    another exit code."""
+    than `loom call` (the SDK's `require_terminal`), whose texts they copy, with a token or
+    with none as on a single-user server, or ends with another exit code."""
     asked: list[str] = []
 
     def ask(prompt: str) -> str:
@@ -2808,16 +2815,38 @@ def test_a_persons_mail_act_is_asked_about_in_the_words_of_loom_call(
     monkeypatch.setattr("sys.stdin.isatty", lambda: terminal)
     monkeypatch.setattr("sys.stdout.isatty", lambda: terminal)
     monkeypatch.setattr("builtins.input", ask)
+    token = "" if tokenless else SIGNED_IN
+    monkeypatch.setattr(cli, "connect", lambda args: (token, "flag" if token else "none"))
     cmd = "loom knowledge source update"
-    code = cli._person_refusal(cmd, {"mailbox_credential_ack": True})
+    code = cli._person_refusal(_args(), cmd, {"mailbox_credential_ack": True})
     ours = (code, capsys.readouterr().err, list(asked))
     asked.clear()
     try:
-        _person_only.require_terminal(cmd, "it sets mailbox_credential_ack", tokenless=False)
+        _person_only.require_terminal(cmd, "it sets mailbox_credential_ack", tokenless=tokenless)
         sdk_code: Any = None
     except SystemExit as e:
         sdk_code = e.code
     assert ours == (sdk_code, capsys.readouterr().err, asked)
+    assert (_person_only.SINGLE_USER_TEXT in ours[1]) == (terminal and tokenless)
+
+
+def test_a_refusal_that_names_no_mailbox_is_printed_after_its_address(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the credential's refusal, whose text names no mailbox, is printed for each
+    refused mailbox without the address it is for: the lines would read as one sentence
+    said twice."""
+    text = "The credential reaches more than the named mailboxes; scope it to them."
+    boxes = ["help@example.com", "news@example.com"]
+    refusal = {
+        "code": "VALIDATION_FAILED",
+        "message": text,
+        "reason": "credential_too_wide",
+        "mailboxes": [{"address": b, "rule": "credential_too_wide", "text": text} for b in boxes],
+    }
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([*UPDATE, "--mailbox", boxes[0], "--mailbox", boxes[1]]) == 1
+    assert capsys.readouterr().err.splitlines()[-2:] == [f"{b}: {text}" for b in boxes]
 
 
 def test_the_attestation_flag_names_its_three_values(capsys: pytest.CaptureFixture[str]) -> None:

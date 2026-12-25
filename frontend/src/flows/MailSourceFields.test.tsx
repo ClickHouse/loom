@@ -17,7 +17,14 @@ import { axeViolations } from "../test/axe";
 import { repositoryText } from "../test/opNames";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
-import { mailboxesOf, mailFields, mailUnapplied, MAIL_WORDS, type MailDraft } from "./MailSourceFields";
+import {
+  mailboxesOf,
+  mailboxRefusals,
+  mailFields,
+  mailUnapplied,
+  MAIL_WORDS,
+  type MailDraft,
+} from "./MailSourceFields";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -205,6 +212,29 @@ describe("a mail source from Add a source", () => {
     fireEvent.click(saveButton());
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(texts.join(" "));
+  });
+
+  // Fails when a refusal whose text names no mailbox, the credential's, is shown without
+  // the address it is for: two such mailboxes would read as one sentence said twice.
+  it("a refusal that names no mailbox follows its address", () => {
+    // The server's text names no address; a frontend-only checkout's stand-in neither.
+    const wide = TEXTS?.refusal_text.credential_too_wide ?? "refusal credential_too_wide";
+    const person = refusalText("person_address", PERSON);
+    const news = "news@example.com";
+    const refused = new ApiError({
+      status: 422,
+      code: "VALIDATION_FAILED",
+      message: wide,
+      detail: {
+        reason: "credential_too_wide",
+        mailboxes: [
+          { address: SHARED, rule: "credential_too_wide", text: wide },
+          { address: news, rule: "credential_too_wide", text: wide },
+          { address: PERSON, rule: "person_address", text: person },
+        ],
+      },
+    });
+    expect(mailboxRefusals(refused)).toEqual([`${SHARED}: ${wide}`, `${news}: ${wide}`, person]);
   });
 
   // A plan as a server a release behind answers it: no verdicts, the mail fields named as

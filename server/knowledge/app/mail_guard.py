@@ -7,11 +7,12 @@ admin's attestations and acknowledgement (docs/guides/mail-sources.md).
 The facts are read fresh at every decision, from every store that holds or held a person's
 address: the provisioning store's users in any state, the account registry's login handles
 and verified emails with those a released account keeps, the org identity source's people
-in any state (the read `org_identity.known_address` makes), the alias rows in any state,
-the address history and the erasure keep-out entries. A store that cannot be read refuses
-a call that sends mail fields with a retryable 503, and at a claim refuses every mailbox
-`person_stores_unread`, which the claim names withheld: nothing is admitted on a partial
-read.
+in any state (the read `org_identity.known_address` makes), which hold the spellings a
+user erasure writes `erased`, the alias rows in any state, the address history, which
+keeps the address of each alias row a user erasure deletes, and the erasure keep-out
+entries. A store that cannot be read refuses a call that sends mail fields with a
+retryable 503, and at a claim refuses every mailbox `person_stores_unread`, which the
+claim names withheld: nothing is admitted on a partial read.
 
 The sync state keeps, per mailbox, the evidence the worker last reported, the verdict of
 the last commit and whether that commit read every person store (`mail_mailboxes`), never
@@ -28,7 +29,6 @@ from typing import Any, Final
 
 from server.auth import alias_rows, machines, scim
 from server.core import governance_journal
-from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError, ValidationError
 from server.core.governance_fields import Effect
@@ -51,10 +51,9 @@ from server.knowledge.domain.mail_guard import (
     Verdict,
 )
 from server.knowledge.domain.org_identity import address_hash
-from server.knowledge.domain.sources import KnowledgeSource, json_object
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import person_addresses
-from server.knowledge.store import sources as source_store
 from server.memory.app.provenance import writer_actor
 from server.observability.metrics import record_mail_mailbox_refused
 from server.settings import settings
@@ -71,8 +70,8 @@ FACTS_RETRY_S: Final = 5  # a call's retry when a person store could not be read
 ROLLOUT_RETRY_S: Final = 30  # a call's retry on a mail column a later build wrote
 # The mail fields of `knowledge.source.update`'s card, and with `shape` those of
 # `knowledge.source.worker_assign` and its preview.
-CARD_FIELDS: Final = ("mailboxes", "mailbox_attestations", "mailbox_credential_ack")
-FIELDS: Final = ("shape", *CARD_FIELDS)
+MAIL_CARD_FIELDS: Final = ("mailboxes", "mailbox_attestations", "mailbox_credential_ack")
+FIELDS: Final = ("shape", *MAIL_CARD_FIELDS)
 
 
 async def require_fleet() -> None:
@@ -133,6 +132,13 @@ async def require_facts(org: str, addresses: Collection[str]) -> Facts:
             reason="person_stores_unread",
         )
     return facts
+
+
+async def keep_alias_addresses(org: str, addresses: Collection[str]) -> int:
+    """Record `addresses`, those of the alias rows a user erasure is about to delete, in the
+    address history: a mailbox at any of them stays refused once the rows are gone. How
+    many rows."""
+    return await person_addresses.record(org, addresses, person_addresses.ALIAS)
 
 
 # -- the stored evidence ------------------------------------------------------------------------
@@ -270,14 +276,6 @@ def stored_config(raw: str) -> MailConfig | None:
             retry_after_s=ROLLOUT_RETRY_S,
             reason="rollout_incomplete",
         ) from e
-
-
-async def stored_entries_of(src: KnowledgeSource) -> dict[str, dict[str, Any]]:
-    """The sync state's mailbox entries of `src`, read past every committed write. The
-    guard writes no state back, so the read takes none of its maps."""
-    with sequential_reads():
-        states = await source_store.read_states(src.org, src.namespace, {src.name: src.source_id})
-    return stored_entries(json_object(states.get(src.name, {}).get("detail", "")))
 
 
 # -- the journal ------------------------------------------------------------------------------

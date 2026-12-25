@@ -7,10 +7,11 @@ A row holds `person_hash(org, "email", address)` and never the address. A provis
 write records each address it drops from a user row, before the row is written, the cell
 token's under org '' and an org token's under the org (`server.auth.scim`, through the
 recorder `server/wiring.py` hands it), so the guard reads both. The row keeps its email and
-every address it still holds, which the guard reads from the row itself. A write keeps the
-first time an address was seen and moves the last one; nothing deletes a row but the org's
-own deletion: the table is a refusal record that outlives the person on purpose, as the
-erasure keep-out entries do.
+every address it still holds, deleted or not, which the guard reads from the row itself. A
+user erasure records the address of each alias row it deletes, in any state, before the
+delete. A write keeps the first time an address was seen and moves the last one; nothing
+deletes a row but the org's own deletion: the table is a refusal record that outlives the
+person on purpose, as the erasure keep-out entries do.
 
 The table lives beside the org identity source's store (`org_identity`), the other person
 store only the knowledge plane reads: the guard is its one reader, and the provisioning
@@ -33,6 +34,7 @@ from server.erasure.domain.person_hash import person_hash
 TABLE = "loom.person_address_history"
 COLUMNS = ("org", "address_sha256", "source", "first_seen_at", "last_seen_at", "version")
 PROVISIONING = "provisioning"  # a user row of the provisioning (SCIM) store
+ALIAS = "alias"  # a person's alias row, which a user erasure deletes
 
 
 def hashes_of(org: str, addresses: Collection[str]) -> set[str]:

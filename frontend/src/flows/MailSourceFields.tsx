@@ -141,12 +141,20 @@ export function anyRefused(mailboxes: MailboxVerdict[] | undefined): boolean {
   return (mailboxes ?? []).some((m) => m.verdict === "refused");
 }
 
-/** The text of each mailbox a refusal names, or null for another refusal. */
+/** The text of each mailbox a refusal names, after its address when the text does not
+ * name it (a credential's refusal), or null for another refusal. */
 export function mailboxRefusals(e: unknown): string[] | null {
   if (!(e instanceof ApiError)) return null;
   const named = e.detail.mailboxes;
   if (!Array.isArray(named) || named.length === 0) return null;
-  return named.map((m) => String((m as { text?: unknown }).text ?? "")).filter(Boolean);
+  return named
+    .map((m) => {
+      const { address, text } = m as { address?: unknown; text?: unknown };
+      const said = String(text ?? "");
+      const at = String(address ?? "");
+      return said && !said.includes(at) ? `${at}: ${said}` : said;
+    })
+    .filter(Boolean);
 }
 
 /** The mail fields of the worker-subject form. */

@@ -685,7 +685,7 @@ async def _mail(
     row = plan.row
     before = mail_guard.stored_config(stored["mail"] if stored else "")
     after = mail_guard.config_after(before, sent, at=utc_now())
-    entries = {} if plan.created else await mail_guard.stored_entries_of(row)
+    entries = {} if plan.created else mail_guard.stored_entries(await source_ops.sync_detail(row))
     facts = await mail_guard.require_facts(row.org, after.mailboxes)
     verdicts = mail_guard.decide_all(after, entries, facts)
     shown = mail_guard.shown(after, entries, verdicts)
