@@ -20,7 +20,7 @@ except ImportError:
 
 from loom import Agent, SyncAgent
 from loom.errors import LoomError
-from loom.integrations._outside import write
+from loom.integrations._outside import write_from_outside
 from loom.integrations._session_protection import _CallbackProtection
 from loom.session_protection import automatic_roots
 
@@ -129,7 +129,7 @@ class LoomMemoryDb(BaseDb):
         data["updated_at"] = (
             data["updated_at"] if preserve_updated_at and data["updated_at"] is not None else now
         )
-        write(
+        write_from_outside(
             self._call,
             "memory.set",
             memory_key=self._key(memory.memory_id),

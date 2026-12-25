@@ -31,7 +31,7 @@ def _undeclared(error: ValidationError) -> bool:
     )
 
 
-def write(send: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+def write_from_outside(send: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     """`send(*args, **kwargs)`, sent once more with `labels=[]` when it is refused for
     declaring nothing after reading nothing."""
     try:
@@ -42,8 +42,8 @@ def write(send: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     return send(*args, labels=[], **kwargs)
 
 
-async def awrite(send: Callable[..., Awaitable[T]], /, *args: Any, **kwargs: Any) -> T:
-    """`write` for an async `send`."""
+async def awrite_from_outside(send: Callable[..., Awaitable[T]], /, *args: Any, **kwargs: Any) -> T:
+    """`write_from_outside` for an async `send`."""
     try:
         return await send(*args, **kwargs)
     except ValidationError as error:

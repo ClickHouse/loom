@@ -44,7 +44,7 @@ except ImportError as e:  # the framework is an optional extra
         "loom.integrations.autogen needs autogen-core: pip install 'clickhouse-loom[autogen]'"
     ) from e
 
-from loom.integrations._outside import awrite
+from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
@@ -61,11 +61,11 @@ class LoomMemory(Memory):
     is one memory; one refused because the agent's run read nothing in Loom and
     it declares nothing goes once more with ``labels=[]``. ``query`` and
     ``update_context`` run ``memory.search`` of the namespace it writes to; with
-    ``honour_abstain`` they leave out memories
-    below Loom's floor and return nothing when Loom abstains. ``clear`` raises:
-    Loom deletes a memory only when its key is named (``memory.delete``) or
-    through erasure. ``add`` keeps the text, not ``metadata`` or ``mime_type``.
-    AutoGen awaits its memory, so the adapter takes a ``loom.Agent``.
+    ``honour_abstain`` they leave out memories below Loom's floor and return
+    nothing when Loom abstains. ``clear`` raises: Loom deletes a memory only when
+    its key is named (``memory.delete``) or through erasure. ``add`` keeps the
+    text, not ``metadata`` or ``mime_type``. AutoGen awaits its memory, so the
+    adapter takes a ``loom.Agent``.
 
     Use one memory instance per conversation's application-owned session family.
     Constructor and callback contributors remain bound across client rebinding.
@@ -105,7 +105,7 @@ class LoomMemory(Memory):
             if not text:
                 return
             digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:20]
-            await awrite(
+            await awrite_from_outside(
                 self._agent.memory.set,
                 f"{self._key_prefix}/{digest}",
                 text,

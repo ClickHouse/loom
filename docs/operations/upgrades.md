@@ -1424,13 +1424,17 @@ predates the resend of an entry refused for its label
 refused this way as a write that changed nothing, with no error. Upgrade such a bot to
 this release's SDK before the server, or build its `Agent` with `coalesce_sets=False`, so
 each refused set raises. The Dify, n8n, Langflow and Hermes integrations send such a
-write once more with `labels: []`, the text they write coming from outside Loom, so a
-token of theirs whose first call is a write counts one refusal. So do the SDK framework
-adapters that write `memory.set`, from this release's SDKs: in Python, CrewAI's
-`remember`, AutoGen's `add`, Google ADK's `add_memory`, Agno's `LoomMemoryDb`, LangGraph's
-`put` and Strands' `add`; in TypeScript, LangGraph.js's `put`, Mastra's
-`LoomMemoryStorage` and Strands' `add`. An adapter of an earlier SDK has each such write
-refused, so upgrade the SDK of a bot that uses one before the server.
+write once more with `labels: []`, the text they write coming from outside Loom. So do
+the SDK framework adapters that write `memory.set`, from this release's SDKs: in Python,
+CrewAI's `remember`, AutoGen's `add`, Google ADK's `add_memory`, Agno's `LoomMemoryDb`,
+LangGraph's `put` and Strands' `add`; in TypeScript, LangGraph.js's `put`, Mastra's
+`LoomMemoryStorage` and Strands' `add`. Each write such a token sends before any of its
+writes is stored counts one refusal: one for writes sent one after another, one per write
+for writes sent at once. A set the Python SDK coalesces into `memory.bulk_set` counts
+under that op, and can count again under `memory.set` when the SDK sends it alone before
+another write is stored. Once one write is stored, the token's later writes count none.
+An adapter of an earlier SDK has each such write refused, so upgrade the SDK of a bot
+that uses one before the server.
 
 Three changes to bot writes reach every bot, each applied by the release named:
 

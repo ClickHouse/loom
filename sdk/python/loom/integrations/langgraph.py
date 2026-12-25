@@ -68,7 +68,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom.integrations._outside import awrite
+from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
 from loom.session_protection import automatic_roots
 
@@ -502,7 +502,7 @@ class LoomStore(BaseStore):
         }
         if op.ttl is not None:
             kwargs["ttl_seconds"] = max(1, int(float(op.ttl) * 60))
-        await awrite(self._agent.memory.set, mk, dict(op.value), **kwargs)
+        await awrite_from_outside(self._agent.memory.set, mk, dict(op.value), **kwargs)
         return None
 
     async def _search(self, op: Any) -> list[Any]:

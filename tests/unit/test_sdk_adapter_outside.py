@@ -12,7 +12,7 @@ import httpx
 import pytest
 from loom import Agent
 from loom.errors import LoomError, from_response
-from loom.integrations._outside import awrite, write
+from loom.integrations._outside import awrite_from_outside, write_from_outside
 
 UNDECLARED = {
     "code": "VALIDATION_FAILED",
@@ -38,7 +38,7 @@ def _refusing(error: LoomError) -> tuple[list[dict[str, Any]], Any]:
 
 def test_a_write_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> None:
     sent, send = _refusing(from_response({"detail": UNDECLARED}, 422))
-    assert write(send, "seat", tags=["travel"]) == {"version": 1}
+    assert write_from_outside(send, "seat", tags=["travel"]) == {"version": 1}
     assert sent == [
         {"key": "seat", "tags": ["travel"]},
         {"key": "seat", "tags": ["travel"], "labels": []},
@@ -62,7 +62,7 @@ def test_any_other_refusal_raises_and_sends_nothing_more(error: LoomError) -> No
     answered by declaring the text from outside Loom."""
     sent, send = _refusing(error)
     with pytest.raises(type(error)):
-        write(send, "seat")
+        write_from_outside(send, "seat")
     assert sent == [{"key": "seat"}]
 
 
@@ -92,7 +92,7 @@ def test_the_async_write_resends_through_a_real_agent_and_reads_the_labelled_ans
         )
         agent.transport._client._transport = httpx.MockTransport(respond)
         try:
-            return await awrite(agent.memory.set, "seat", "Prefers an aisle seat")
+            return await awrite_from_outside(agent.memory.set, "seat", "Prefers an aisle seat")
         finally:
             await agent.transport.close()
 
