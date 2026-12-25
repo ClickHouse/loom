@@ -279,10 +279,10 @@ Successful `code.*` answers also carry numeric content counts in `args`:
 | `out_source_windows`                                                                                        | Nonempty source windows in `code.read` replies                                                     |
 | `out_source_chars`                                                                                          | Characters in returned definition bodies and `code.read` source windows                            |
 | `out_elided_bodies`                                                                                         | Rows with `body_elided=true`, including an empty body                                              |
-| `out_lesson_rows`, `out_lesson_chars`                                                                       | Lesson rows in the answer before the reply budget fits it, and their excerpt characters            |
+| `out_lesson_rows`, `out_lesson_chars`                                                                       | Lesson rows and their excerpt characters in the answer, before the transport shapes its reply      |
 | `out_lesson_fresh`, `out_lesson_moved`, `out_lesson_changed`, `out_lesson_unresolved`, `out_lesson_missing` | Lesson counts by code-link state                                                                   |
 | `out_lesson_unclassified`                                                                                   | Lessons with an absent or unrecognized code-link state                                             |
-| `out_lesson_rows_omitted`                                                                                   | The answer's `lessons_left_out` before the reply budget fits it                                    |
+| `out_lesson_rows_omitted`                                                                                   | The answer's `lessons_left_out`, before the transport shapes its reply                             |
 | `out_grep_match_lines`                                                                                      | Lines in the primary `code.grep` match list, including zero for an empty list                      |
 | `out_grep_related_lines`                                                                                    | Lines in the separate `related.matches` list when a missing call expression returns related source |
 

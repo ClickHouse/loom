@@ -20833,14 +20833,16 @@ in ClickHouse as before.
      `lessons`. A `cut.next` names a position in the list its reply was cut in and the
      digest of that list (`reply_set`), so a continuation of a reply that one build cut in
      its lessons and the other in its rows is served from that position in the other list,
-     with `set_changed: true`: its pages can serve rows again or skip some. N serves a
-     `code.search` reply whose lessons alone overran the budget, which N-1 refuses with
-     `reply_budget_too_small`, and on N a `code.search` page or MCP places reply under a
-     `token_budget` carries only the lessons that budget leaves room for, where N-1 carries
-     every one. Nothing is stored, so a rollback needs no step.
-     `tests/unit/test_reply_budget.py`, `tests/unit/test_code_result_lessons.py` and
-     `tests/unit/test_code_search_places.py` check N's side; the mixed-version gate does not
-     check this rule.
+     with `set_changed: true`: its pages can serve rows again or skip some. N-1 cuts a
+     `code.read` reply, which names no continuation, in its largest list too, where N cuts
+     its rows and puts back the lessons that fit. N serves a reply of any of these ops, or
+     of `code.search`, whose lessons alone overran the budget, which N-1 refuses with
+     `reply_budget_too_small` unless it cut that reply in its lessons, and on N a
+     `code.search` page or MCP places reply under a `token_budget` carries only the lessons
+     that budget leaves room for, where N-1 carries every one. Nothing is stored, so a
+     rollback needs no step. `tests/unit/test_reply_budget.py`,
+     `tests/unit/test_code_result_lessons.py` and `tests/unit/test_code_search_places.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

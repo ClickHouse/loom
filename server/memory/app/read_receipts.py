@@ -333,7 +333,8 @@ def _kept_view(out: Any, kept: Mapping[str, tuple[int, int, int]]) -> Any:
     shortens one before the fit (code.search's places and lessons) the transport names the
     answer's length with the items of what is left that the reply kept. A list of another
     length, one the reply reshaped, is left whole. A cut of the live hits cuts the hits its
-    live legs name with them (`_cut_legs`). Copies are shallow, so private attributes stay."""
+    live legs name with them (`_cut_legs`). Copies are shallow, so private attributes
+    stay."""
     for path, (first, end, held) in kept.items():
         out = _cut_at(out, path.split("."), slice(first, end), held)
     if (live := kept.get(_LIVE_HITS)) is not None:
