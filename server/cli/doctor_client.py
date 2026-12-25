@@ -2053,16 +2053,9 @@ def _age(seconds: float) -> str:
     return f"{int(seconds // 60)} min" if seconds < 3600 else f"{seconds / 3600:.1f} h"
 
 
-def write_spool_check(tmp: Path, now: float) -> Check:
-    """Writes the hooks kept for a server that did not answer (`observe.record`,
-    `cost.record_turns`; `loom-write-spool-<h>.writes.jsonl` and its claims) and what the
-    spool dropped (`loom-write-spool-<h>.drops.json`), from the files themselves. A line older
-    than a day counts for nothing, and so does a reason's drop count last added to over a day
-    ago (each drop restarts the day of its own reason only), as in the hooks. A warning when
-    the oldest write waits over an hour or any was dropped; no body, header or key is shown."""
-    name = "client:write-spool"
-    now_ms = now * 1000
-    max_ms = WRITE_SPOOL_MAX_AGE_S * 1000
+def _spool_waiting(tmp: Path, now_ms: float, max_ms: float) -> tuple[int, float]:
+    """The writes waiting in the spool and its claims, none older than `max_ms`, and the ts_ms
+    of the oldest (`now_ms` for none)."""
     seen: set[str] = set()
     oldest = now_ms
     for path in _own_files(tmp, _SPOOL_RE):
@@ -2087,6 +2080,20 @@ def write_spool_check(tmp: Path, now: float) -> Check:
             # As text: a malformed line may hold an object there, which a set refuses.
             seen.add(str((line.get("srv"), line.get("tid"), line.get("key"))))
             oldest = min(oldest, ts)
+    return len(seen), oldest
+
+
+def write_spool_check(tmp: Path, now: float) -> Check:
+    """Writes the hooks kept for a server that did not answer (`observe.record`,
+    `cost.record_turns`; `loom-write-spool-<h>.writes.jsonl` and its claims) and what the
+    spool dropped (`loom-write-spool-<h>.drops.json`), from the files themselves. A line older
+    than a day counts for nothing, and so does a reason's drop count last added to over a day
+    ago (each drop restarts the day of its own reason only), as in the hooks. A warning when
+    the oldest write waits over an hour or any was dropped; no body, header or key is shown."""
+    name = "client:write-spool"
+    now_ms = now * 1000
+    max_ms = WRITE_SPOOL_MAX_AGE_S * 1000
+    waiting, oldest = _spool_waiting(tmp, now_ms, max_ms)
     dropped = dict.fromkeys(_DROP_REASONS, 0)
     for path in _own_files(tmp, _DROPS_RE):
         try:
@@ -2105,7 +2112,6 @@ def write_spool_check(tmp: Path, now: float) -> Check:
             if isinstance(n, int) and not isinstance(n, bool) and n > 0:
                 dropped[key] += n
     lost = sum(dropped.values())
-    waiting = len(seen)
     age = max(0.0, (now_ms - oldest) / 1000)
     wait = (
         f"{waiting} write{'' if waiting == 1 else 's'} waiting for the server (oldest {_age(age)})"
