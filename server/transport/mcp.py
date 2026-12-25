@@ -1014,6 +1014,7 @@ async def _with_activation_context(
     # omits the whole pack, as does a refusal or a reply too small for the fence.
     with served_reads.embedded_pack(check) as served:
         try:
+            # not a setting: the pack's deadline_ms (3000) above is sized under it
             rendered = await asyncio.wait_for(asyncio.create_task(recall()), 4.0)
         except TimeoutError:
             return answer

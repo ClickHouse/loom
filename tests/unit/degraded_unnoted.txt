@@ -802,7 +802,7 @@ server/memory/app/sensitivity_sweep.py::_close_mined_facts::1                   
 server/memory/app/sensitivity_sweep.py::_close_owed_now::1                             logged_only_nonanswer
 server/memory/app/sensitivity_sweep.py::apply::1                                       logged_only_nonanswer
 server/memory/app/served_duplicates.py::_substitute::1                                 full_answer_fallback
-server/memory/app/served_reads.py::records_served.wrap.handle::1                       telemetry
+server/memory/app/served_reads.py::records_served.wrap.handle.record::1                telemetry  # the served-day row of an answer already built; the read returns it whole
 server/memory/app/served_reads.py::schedule_served._write::1                           telemetry
 server/memory/app/session_outcomes.py::distil_contrasts::1                             logged_only_nonanswer
 server/memory/app/session_outcomes.py::label_sessions::1                               logged_only_nonanswer
