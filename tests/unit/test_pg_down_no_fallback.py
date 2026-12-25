@@ -500,6 +500,7 @@ _OFFERS = [
         "stated_key": stated_key,
         "repo_tag": "",
         "reopened": 0,
+        "source_class": "derived",
     }
     for group, stated_key in ((_GROUP, ""), (_STATED_GROUP, "k"))
 ]
