@@ -750,11 +750,8 @@ def _typed(symbol: str, rng: list[int], roles: int, span: list[int] | None = Non
     return o
 
 
-def test_a_typed_range_is_read_and_a_typed_enclosing_range_is_not(tmp_path: Path):
-    """scip-java writes typed ranges only: they give the rows their lines and the
-    fallback its columns. Its typed enclosing ranges are not read: each of the two
-    one-line methods' spans covers the whole line, so by line alone both calls would
-    bind to the last method, where the fallback binds each to the body holding it."""
+def test_typed_ranges_and_same_line_methods_use_the_enclosing_body(tmp_path: Path):
+    """Both enclosing ranges cover the line. Each call belongs to its own method."""
     rel = "src/main/java/example/A.java"
     src = (
         "package example;\n\nclass A {\n"
@@ -1245,13 +1242,19 @@ class _ReadCount(list):
 
 
 def test_a_body_s_lines_are_read_once_however_many_references_it_holds():
-    """The bound below a definition depends on its line alone, so a document finds it
-    once: 400 references in one body read each of its lines once, not once a
-    reference below it."""
-    lines = _ReadCount(["    void run() {", *["        step();"] * 400, "    }"])
-    ends: dict[int, int] = {}
-    assert all(c._jvm_in_body(lines, 1, 9, n, 8, ends) for n in range(2, 402))
-    assert not c._jvm_in_body(lines, 1, 9, 402, 4, ends)
+    """Locating a reference must not scan the file's declarations or the entire body."""
+    from scripts.scip_harness.scip_sites import Sites
+
+    lines = _ReadCount(["class A {", "    void run() {", *["        step();"] * 400, "    }", "}"])
+    sites = Sites(lines, "java", 2)
+    owner = ("A.run", "()")
+    sites.define(_occ(_JAVA + "example/A#run().", 1, 9, 12, 1), owner)
+    for row in range(2, 402):
+        token = sites.token([row, 8, 12])
+        assert token is not None
+        result = sites.reference(token, type_ref=False)
+        assert result is not None and result[0] == owner
+    assert sites.token([402, 4, 5]) is None
     assert lines.taken < 3 * len(lines)
 
 

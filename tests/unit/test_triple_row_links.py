@@ -124,6 +124,9 @@ async def test_a_row_link_lands_before_its_triple() -> None:
         ({"status": "conflicted"}, True),
         ({"status": "proposed"}, False),
         ({"tombstoned_at": datetime(2020, 1, 1)}, False),
+        # No graph read applies a label: a labelled or removal-carrying row states nothing.
+        ({"reach_removed": ["ops#5:everyone"]}, False),
+        ({"label_set_id": 7}, False),
     ],
 )
 async def test_a_point_write_states_relations_only_for_a_row_that_may_hold_them(

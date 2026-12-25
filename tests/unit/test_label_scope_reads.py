@@ -125,6 +125,16 @@ _LABEL_HEADS = (
     "`admits` and none served: a write's pair read for supersession, and stewardship's "
     "test of a target `live_revisions` served no row for (`stewardship._unserved`)"
 )
+_FACET_TERM = (
+    "a term that keeps the items holding a facet value, AND-ed into a statement that takes "
+    "the reader's condition on the items' own rows: each facet row copies its owner head's "
+    "label columns, so the term keeps no item the statement leaves out"
+)
+_OWNER_HEAD = (
+    "an item's links, served only once the links read's visibility check admits the owner's "
+    "document head under the reader's condition (`item_links_read.visible`): each link "
+    "copies its owner head's label columns"
+)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -696,6 +706,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.identity.store.namespace_census:unregistered_live",
+            "server.knowledge.store.pg_threads:removal_heads",
             "server.knowledge.app.state_restore:_remove_released",
             "server.knowledge.app.state_restore:_tombstone_namespace",
             "server.knowledge.app.state_restore:_tombstone_turns",
@@ -746,7 +757,89 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    # A thread's metadata row and head, which writes rewrite and the titler re-checks:
+    # every row is read, each write carries its title's removals, and the request path
+    # (`thread_heads`) applies `admits` to what it serves.
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.conversations:fetch_thread",
+            "server.knowledge.store.pg_threads:fetch_head",
+        ),
+        _KEYED,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.conversations:thread_rows",
+            "server.knowledge.store.pg_threads:fetch_heads",
+            "server.knowledge.store.pg_threads:untitle",
+        ),
+        _WRITE,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.document_purge:_retracted_residue",
+            "server.knowledge.store.pg_threads:aged",
+            "server.knowledge.store.pg_threads:expire",
+            "server.knowledge.store.pg_threads:next_namespace",
+            "server.knowledge.store.pg_threads:projected_page",
+            "server.knowledge.store.thread_turns:copy_page",
+            "server.knowledge.store.thread_turns:thread_row_count",
+            "server.memory.app.entity_communities:has_pass",
+            "server.memory.app.entity_communities:retire_passes",
+        ),
+        _UPKEEP,
+    ),
     "server.memory.store.reads:_head_columns": _SERVED_HEADS,
+    # An item's links, facets and derivation record, which copy the owner head's label
+    # columns: the reads that serve them go through the owner's head, and the rest belong
+    # to the writes, the sources and the workers that keep them.
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.item_links:_arm",
+            "server.knowledge.store.item_links:mention_ends",
+            "server.knowledge.store.link_audits:_arm",
+            "server.knowledge.store.link_audits:live_samples",
+        ),
+        _OWNER_HEAD,
+    ),
+    "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
+    "server.tracker.domain.store_loom:_render_bound": _BUILDER,
+    "server.knowledge.store.document_facets:facets_record": _ADMITTED,
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.item_links:delete_owned_keys",
+            "server.knowledge.store.item_links:derivation_records",
+            "server.knowledge.store.item_links:live_owned",
+        ),
+        _WRITE,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.item_links:holds_items",
+            "server.knowledge.store.item_links:mark_source_pending",
+            "server.knowledge.store.item_links:pending_items",
+            "server.knowledge.store.item_links:retract_source_rows",
+            "server.knowledge.store.item_links:unstamped_since",
+        ),
+        _SOURCE,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.item_links:co_mentions",
+            "server.knowledge.store.item_links:mention_forms_since",
+        ),
+        _BACKGROUND,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.item_derive:pending_unsourced",
+            "server.knowledge.store.link_checks:backfill_sql",
+            "server.knowledge.store.link_checks:linked_keys",
+            "server.knowledge.store.link_checks:new_links",
+            "server.knowledge.store.link_checks:owner_sources",
+        ),
+        _UPKEEP,
+    ),
     "server.memory.store.pg_memory:newest_live_ids": _USAGE_LEDGER,
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,

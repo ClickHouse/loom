@@ -7,6 +7,7 @@ import asyncio
 import base64
 import dataclasses
 import json
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -14,6 +15,7 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.auth import reach
 from server.auth.jwt import AuthInfo
 from server.code.domain import units
 from server.core import cursor_envelope, gcra
@@ -1949,6 +1951,46 @@ def test_a_cursor_is_refused_to_another_caller_and_to_other_filters(
     monkeypatch.setattr(catalog, "current_auth", lambda: other)
     with pytest.raises(CursorFiltersChangedError):
         _ask(cursor=cursor)
+
+
+def _for(sent: str) -> AbstractContextManager[None]:
+    """A request read for the audience `sent`, by the `X-Loom-Audience` header or the
+    token's claim, so its `audience` field is unset; the caller alone for ""."""
+    return reach.bound(reach.Reach(org=ORG, audience=reach.parse_audience(sent)))
+
+
+@pytest.mark.parametrize("sent", ["group:g", ""])
+def test_a_pages_next_names_the_audience_the_request_named_by_header(
+    world: _World, sent: str
+) -> None:
+    """Fails when the `next` of a page read for an audience sent by header or token, not
+    by the `audience` field, names no audience, so following it as named reads for the
+    caller alone, where the cursor is refused; or when it names one for the caller
+    alone."""
+    world.platform = True
+    with bind_budget(ReplyBudget(4800, "call")), _for(sent):
+        first = _ask()
+    assert first.next is not None and first.cut is not None and first.cut.next == first.next
+    assert first.next.arguments.get("audience") == (sent or None)
+    following = {k: v for k, v in first.next.arguments.items() if k != "namespace"}
+    # The call as named, sent with no header: it reads for the audience its field names.
+    with bind_budget(ReplyBudget(4800, "call")), _for(following.get("audience", "")):
+        second = _ask(**following)
+    assert second.sources and second.set_changed is None
+
+
+def test_a_cursor_is_refused_under_another_audience_than_its_own(world: _World) -> None:
+    """Fails when a cursor minted for one audience pages for another or for the caller
+    alone, or one minted for the caller alone pages for an audience: each reads other
+    namespaces and items."""
+    world.platform = True
+    cursors = {}
+    for sent in ("group:g", ""):
+        with bind_budget(ReplyBudget(4800, "call")), _for(sent):
+            cursors[sent] = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
+    for minted, read in (("group:g", ""), ("", "group:g"), ("group:g", "group:h")):
+        with _for(read), pytest.raises(CursorFiltersChangedError):
+            _ask(cursor=cursors[minted])
 
 
 @dataclass

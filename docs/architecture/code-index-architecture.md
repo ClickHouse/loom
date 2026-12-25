@@ -560,11 +560,21 @@ reading the bytes. A generated input needs its own map to the original source.
 The array is empty for a line without measured ranges, including inferred calls.
 An empty array gives no evidence that a line contains only one call.
 
-The C++ compiler converter checks the original UTF-8 source for an explicit
-invocation at the referenced name. It normalizes the producer's column units
-and preserves line endings. Repeated calls, nested calls and direct recursion
-keep their expression ranges. A reference to an implicit operator, an inferred
-factory construction or a call without source can still have only a line.
+Compiler converters check the original UTF-8 source for an explicit
+invocation at the referenced name. They normalize the producer's column units
+and preserve line endings. Repeated calls, nested calls and direct recursion
+keep their expression ranges. A C++ reference to an implicit operator, an
+inferred factory construction or a call without source can still have only a line.
+
+For Python, Go, JavaScript, TypeScript, Java, Kotlin and Scala,
+`scripts/scip_harness/scip_sites.py` maps compiler definitions onto syntax
+nodes. The innermost callable must have a compiler identity and the invocation
+must be in its body and inside any compiler bounds. This separates adjacent
+methods on one line and prevents a callback body from leaking into its caller.
+In `register(handler)`, only `register` is invoked. Missing source, unmappable
+positions and conflicting targets leave gaps in call coverage. When embedded
+source disagrees with checkout bytes the converter skips the document.
+
 An older compiler delta without ranges replaces the evidence with an empty
 array. A skipped document keeps the existing stale mark rules.
 

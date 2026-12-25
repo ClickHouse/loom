@@ -672,3 +672,27 @@ async def test_a_failed_upload_keeps_the_mark_past_a_later_batch_that_moves_the_
     assert await repo.get_state(org, ns, "scip_commit_py") == third
 
     assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
+
+
+@pytest.mark.asyncio
+async def test_a_compiler_refresh_changes_confidence_at_an_unchanged_call(ch_client: Any) -> None:
+    from server.code.domain.extract.treesitter import symbol_id
+
+    org, ns = unique_org("scip-confidence"), "code-confidence"
+    repo = await _repo(ch_client, org, ns, [BAD])
+    caller, target = symbol_id("make", ""), symbol_id("Widget", "")
+    for sha, confidence in (("a", 1.0), ("b", 0.8), ("c", 1.0)):
+        file = _retry()
+        file.edges[0].confidence = confidence
+        file.edges[0].site_ranges = [(21, 29)]
+        delta = ScipDelta(commit=sha * 40, files=[file])
+        assert (await apply_delta(repo, org, ns, delta, tier="clang")).edges_new == 1
+        (row,) = await repo.live_edges_for_path(org, ns, BAD, "scip")
+        assert row["confidence"] == pytest.approx(confidence)
+        assert row["site_ranges"] == [(21, 29)]
+        assert row["from_symbol_id"] == caller
+        assert row["to_symbol_id"] == target
+        assert row["indexed_commit"] == delta.commit.encode()
+        assert (await apply_delta(repo, org, ns, delta, tier="clang")).edges_new == 0
+        sites = await repo.callee_site_counts(org, ns, [caller], min_confidence=1.0, limit=1)
+        assert sites == ({target: 1} if confidence == 1.0 else {})
