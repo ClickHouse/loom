@@ -350,9 +350,11 @@ operation.
   reads leave out admits nobody and answers `copy_withheld`: its source's connection went
   unverified past the bound
   ([unverified copies](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
-  a switch to `access: mirrored` left it in the namespace until it is retired, or its
+  a switch to `access: mirrored` left it in the namespace until it is retired, its
   source is set to withhold and its deletion clock is past its bound
-  ([a source past its deletion bound](../architecture/document-sources.md#a-source-past-its-deletion-bound)).
+  ([a source past its deletion bound](../architecture/document-sources.md#a-source-past-its-deletion-bound)),
+  or it is any mirrored copy while sign-in is off, or a connected or crawl source's copy
+  while `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off.
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
   in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
   Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
@@ -767,7 +769,10 @@ namespace admin who is not the owner does not: the server answers that preview `
 the list stops offering it once a review finds that the server knows no preview.
 
 Anyone else gets no menu, except on an assigned source that holds a retirement, where
-every reader gets that one item. A place that takes no new source offers Retire alone.
+every reader gets that one item, and on a `live` registration shared with the team, whose
+row adds, before Retire, the items that link and unlink a member's own account
+([document sources](dashboard.md#document-sources)). A place that takes no new source
+offers the unlinks of such a registration and Retire, and nothing else.
 Pause, Resume and a registration's Sync now show only when the list entry carries
 `paused`, and a registration's only when the entry carries its `worker` block: a worker
 row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
@@ -1162,8 +1167,10 @@ collection that has no source yet too. The dialog lists each approved profile by
 worker and profile ids, with its approved modes, whether team reads are approved, and
 whether the member's account is connected. **Connect my account**, on a profile a
 person authorizes, opens the authorization server's page; "Connecting is not available
-here" means the server refused the start. A profile an operator provisions shows the `worker-enroll` command
-for the connection the operator gives. The browser returns to the
+here" means the server refused the start. A profile an operator provisions takes the
+connection's ID and generation the operator gives, unless its worker enrolls no account,
+where the row says to ask the operator, and **Enroll connection** enrolls it, as
+`loom knowledge source worker-enroll` does. From a profile a person authorizes, the browser returns to the
 collection on the Documents page, whose Sources section says once how the attempt ended: "Your account is
 connected.", "You declined; nothing was connected." or "The account could not be
 connected." A collection that has no source yet shows the section for that sentence,
@@ -1425,7 +1432,8 @@ Members who linked this source must link it again.
 ```
 
 The second line is printed for a source shared with the team: a member's link is made
-for one selection, so each member links again (`loom knowledge source worker-link`). The
+for one selection, so each member links again (`loom knowledge source worker-link`, or
+**Read with my account…** in the source's row menu on the dashboard). The
 registration prints what becomes of the stored copies: "1 stored copies will be
 removed; the rest are kept.", "Stored copies are kept." or "Nothing is stored for this
 source." The source's next sync turn removes the copies of the resources taken out and
@@ -3428,7 +3436,10 @@ states it in `access_rule`, as codes:
   email and the source's `audience_groups`, read when the copy is written, and the
   source's listing is current while its turns keep opening the meeting store and an
   account stays within the user bound ([a recording source](#a-recording-source)). With
-  sign-in or mirrored sources off it answers `unavailable` with `mirrored_sources_off`.
+  sign-in off it answers `unavailable` with `auth_off`.
+  `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` turned off after its add leaves it
+  `source_permission_checked`: its copies are still read through their lists and its
+  turns run, as a shared chat or tracker source's are.
 - `stores_copy`: whether the source stores copies of what it reads; `null` when the
   policy is `not_stated`. It stays `true` on an `unavailable` connected, crawl or
   shared mirrored source, whose copies are kept and not served. A connected source's
@@ -5975,9 +5986,11 @@ returns, and `--json` prints the `live` section as the server sent it. The comma
 exits 0 whatever the outcomes. It exits 1 with "This server does not search live sources
 by name." when the answer holds no `live` section, and 1 when the call is refused: a
 call that declares no session protection is refused with 409
-`SESSION_PROTECTION_REQUIRED` while mirrored sources are on, and the command then says
-that a host that enforces session protection sets `LOOM_SESSION_PROTECTION=v1`. A call
-at a terminal declares it.
+`SESSION_PROTECTION_REQUIRED` while the session refusal holds, from the first time
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until the latch is cleared
+([the session rule](../architecture/document-sources.md#the-session-rule)), and the
+command then says that a host that enforces session protection sets
+`LOOM_SESSION_PROTECTION=v1`. A call at a terminal declares it.
 
 In the dashboard, the Documents page's **Find a passage** panel lists **Live sources**: the
 person's own connected sources that keep no copy, of a kind with a search of its own
@@ -9523,6 +9536,10 @@ removed document. Restore answers it whether or not the purge has run yet,
 and before `not_found` when no row is left. A removal a legal hold deferred answers
 nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
+
+Under the Postgres authority a delete that a restore of ClickHouse older than the restore
+horizon brought back has no text left in either store, so it answers `not_restorable`
+([backups](../operations/backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)).
 
 Restore asks for the signature a delete leaves (chunks of the document's revision,
 listed as retired at the row's own `superseded_at`) and reads the erasure ledger

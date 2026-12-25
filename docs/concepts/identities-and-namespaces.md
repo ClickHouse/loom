@@ -470,8 +470,11 @@ learned it. `memory.promote` copies a row into it, with a rationale and an optio
 approver, and `memory.demote` retires it (the response says whether that happened
 inside the promotion's `reversible_for_days` window, default 7, up to 90). A search with
 `scope="shared"` reads that layer, and `memory.lineage` walks a shared row back to its
-promotion. `memory.promote` and `memory.demote` need `admin`. `memory.cross_promote`
-copies a row into another namespace, with provenance, for a caller who is admin on both.
+promotion. `memory.promote` and `memory.demote` need `admin`. A row written from reads of
+other namespaces, which is served only to a reader of all of them, or one that carries a
+removal ([labels](../architecture/labels.md)), is not promoted (422
+`LABELLED_COPY_REFUSED`): the shared layer carries no label. `memory.cross_promote` copies a
+row into another namespace, with provenance, for a caller who is admin on both.
 
 A `definition` is promoted only:
 

@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any
 
 from server.core import label_scope, leases, naming
 from server.core.errors import OverloadedError
@@ -267,3 +268,29 @@ async def served_document(
     )
     admitted = (row for row in found if row is not None and label_scope.admits(row, scope))
     return max(admitted, key=lambda r: (r.superseded_at is None, r.version), default=None)
+
+
+async def served_documents(
+    org: str, namespace: str, source_uris: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """The live document at each of `source_uris` the request is served, by address, as
+    `served_document` chooses one, with its version and label columns alone
+    (`documents_repo.head_reach`): one read of each name for every address, the names read
+    at once. An address with no served document is absent."""
+    target = naming.target_of(namespace)
+    scope = await label_scope.scope(org, [target])
+    uris = list(dict.fromkeys(source_uris))
+    held: dict[str, list[dict[str, Any]]] = {}
+    for found in await asyncio.gather(
+        *(
+            documents_repo.head_reach(org, name, uris)
+            for name in (target, *label_scope.reads_shadows(scope, [target]))
+        )
+    ):
+        for uri, row in found.items():
+            held.setdefault(uri, []).append(row)
+    out: dict[str, dict[str, Any]] = {}
+    for uri, rows in held.items():
+        if (served := label_rules.pair_of(rows, scope).served) is not None:
+            out[uri] = served
+    return out

@@ -52,15 +52,22 @@ class Answer:
     code: str = ""
     committed: bool | None = None
     unknown: bool = False
+    # The client's exception when no answer came (status 0).
+    error: str = ""
+
+    def __str__(self) -> str:
+        said = f"{self.status} {self.code}"
+        return f"{said} ({self.error})" if self.error else said
 
 
 def sign_as_the_servers() -> None:
     """This process signs as kid `default` under the root the servers verify that kid with
-    (GATE_ENV), not under its own settings' secret. The gate calls it once, at its start."""
+    (schedule.JWT_SECRET), not under its own settings' secret. The gate calls it once, at
+    its start."""
     from server.auth import keyring
     from server.settings import settings
 
-    settings.jwt_secret = schedule.GATE_ENV["LOOM_JWT_SECRET"]
+    settings.jwt_secret = schedule.JWT_SECRET
     keyring.sign_with_root_only()
 
 
@@ -75,9 +82,9 @@ class Tokens:
         from server.auth.jwt import mint_token
 
         key = (org, "admin" if admin else "org")
-        at, token = self._cache.get(key, (0.0, ""))
-        if time.monotonic() - at < 1200:
-            return token
+        cached = self._cache.get(key)
+        if cached and time.monotonic() - cached[0] < 1200:
+            return cached[1]
         if admin:
             token = mint_token(
                 "fault-gate-admin",
@@ -106,8 +113,8 @@ class Client:
         headers = {"Authorization": f"Bearer {self.tokens.get(org, admin)}"}
         try:
             r = await self.http.post(f"{url}/v1/{op}", json=body, headers=headers)
-        except httpx.HTTPError:
-            return Answer(0, None, "CONNECTION", unknown=True)
+        except httpx.HTTPError as e:
+            return Answer(0, None, "CONNECTION", unknown=True, error=f"{type(e).__name__}: {e}")
         try:
             data = r.json()
         except ValueError:
@@ -526,7 +533,7 @@ class Workload:
         request = {"org": org, "namespaces": [namespace], "identifiers": {"emails": [PERSON[1]]}}
         a = await self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
         if not 200 <= a.status < 300:
-            raise RuntimeError(f"erasure.speaker_preview answered {a.status} {a.code}")
+            raise RuntimeError(f"erasure.speaker_preview answered {a}")
         body = speaker_request_from_preview(
             {"request": request, "answer": a.body}, requester=REQUESTER, reference=f"fg-{e.id}"
         )
@@ -545,6 +552,14 @@ class Workload:
         e.state = state
         e.failure_reason = str(body.get("failure_reason") or "")
 
+    async def listed(self, e: Erasure, server: str | None = None) -> dict[str, Any]:
+        """`e`'s saga row in erasure.list, found by its reference; empty until the request
+        wrote it."""
+        a = await self.client.call(
+            self.url(server), "erasure.list", {"org": e.org, "limit": 500}, org=e.org
+        )
+        return next((r for r in _results(a.body) if r.get("reference") == f"fg-{e.id}"), {})
+
     async def follow(self, e: Erasure, server: str | None = None, until: float = 3600.0) -> None:
         """Poll erasure.status (finding the saga in erasure.list by its reference when the
         request's answer was lost) until it completes, fails for good, or `until` passes."""
@@ -552,13 +567,7 @@ class Workload:
         while e.state == "in_progress" and time.monotonic() < end:
             await asyncio.sleep(2.0)
             if not e.ref:
-                a = await self.client.call(
-                    self.url(server), "erasure.list", {"org": e.org, "limit": 500}, org=e.org
-                )
-                body = a.body if isinstance(a.body, dict) else {}
-                for row in body.get("erasures") or _results(body):
-                    if row.get("reference") == f"fg-{e.id}":
-                        e.ref = str(row.get("erasure_id"))
+                e.ref = str((await self.listed(e, server)).get("erasure_id") or "")
                 continue
             a = await self.client.call(
                 self.url(server), "erasure.status", {"erasure_id": e.ref}, org=e.org
@@ -802,7 +811,7 @@ class Workload:
                 for k in (w.merged_into, w.keeper, w.duplicate_of, *w.peers):
                     if k:
                         by_scope[w.ident()[:5]].add(k)
-            elif w.op in ("knowledge.upsert", "meeting"):
+            elif w.op in oracle.DOCUMENT_WRITES:
                 docs.add((w.org, w.namespace, w.key))
         gate = asyncio.Semaphore(8)
         memory: dict[Ident, ReadBack] = {}
@@ -872,7 +881,7 @@ class Workload:
             await asyncio.sleep(2.0)
             a = await call()
         if a.status == 0 or a.status >= 500 or a.status == 429:
-            raise RuntimeError(f"a read after the quiesce kept failing: {a.status} {a.code}")
+            raise RuntimeError(f"a read after the quiesce kept failing: {a}")
         return a
 
     async def visibility(self, faults: Iterable[float], deleted: set[str]) -> list[str]:

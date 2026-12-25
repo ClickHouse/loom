@@ -51,11 +51,12 @@ SDK_COMMANDS = {
     "compliance": "Export an org's evidence pack and verify a pack offline (loom compliance "
     "--help); the operator's loom compliance verify-chain checks the audit chain with "
     "database access.",
-    "erasure": "Erase or export what is filed under a user id or namespaces; preview one "
-    "person's words and items across a namespace's sources, with the accounts matched, what "
-    "could not be checked, names they may appear under and titles that name them, and erase "
-    "what the preview answered; follow the erasures, and list or remove the words they keep "
-    "out of later syncs (`loom erasure --help`).",
+    "erasure": "Erase what is filed under a user id or namespaces; preview one person's "
+    "words and items across a namespace's sources, with the accounts matched, what could not "
+    "be checked, names they may appear under and titles that name them, and erase what the "
+    "preview answered; export what Loom holds for a user, namespaces or a preview into one "
+    "file; follow the erasures, and list or remove the words they keep out of later syncs "
+    "(`loom erasure --help`).",
     "sources": "Read and change one source's retention and exclusion rules, previewed and "
     "confirmed, turn a Zoom source's recording links on or off, and print the catalogue's "
     "cards with their lint findings (`loom sources --help`); adding a source or its channels "
@@ -92,8 +93,8 @@ SDK_COMMANDS = {
     "that two both apply or that they disagree, or withdraw that record "
     "(`loom definitions --help`).",
     "ontology": "List, read and edit a namespace's team vocabulary (usage notes, aliases, code "
-    "refs, transitive verbs), follow a transitive relation, confirm stale terms and try a "
-    "prompt (`loom ontology --help`).",
+    "refs, parent types, transitive verbs), list its entity types as a tree, follow a "
+    "transitive relation, confirm stale terms and try a prompt (`loom ontology --help`).",
     "facts": "Read a namespace's entity graph under its registered relation names: facts, "
     "an entity's neighbours, a walk and a path (`loom facts --help`).",
     "learnings": "List the candidates that wait for review in a namespace, read one whole, "

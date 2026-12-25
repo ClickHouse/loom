@@ -90,7 +90,7 @@ async def test_late_comment_publication_advances_the_saved_tracker_cursor(view, 
         def __init__(self):
             self.db = "loom"
 
-        def repos(self):
+        async def repos(self):
             return ["widgets/repo"]
 
         def _item_scope(self, alias=""):
@@ -450,7 +450,7 @@ def test_linear_rows_read_through_the_issue_view_as_private_issues():
         def __init__(self):
             self.db = "loom"
 
-        def repos(self):
+        async def repos(self):
             return ["acme/ENG"]
 
         def _item_scope(self, alias=""):

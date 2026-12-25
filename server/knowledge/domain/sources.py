@@ -1664,20 +1664,20 @@ def access_rule(
         return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
     if not mirror_synced(src):
         return AccessRule(POLICY_NOT_STATED)
-    if src.kind == "recording":
-        # Each meeting's attendees read its copy in the mirror, which the deployment serves
-        # only with sign-in and mirrored sources on. The meeting store reports no group
-        # membership and none is read for the source: a group on a copy's list admits nobody.
-        if not (auth_on and mirrors_on):
-            return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
-        limits = (LIMIT_GROUPS_NOT_EXPANDED,) if src.config.get("audience_groups") else ()
-        return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True, limits=limits)
     if not auth_on:
         return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
+    # The switch stops what reads under a person's or a registrant's authority. A shared
+    # mirror's copies are read through their lists with it off (`source_access.prepare`).
     if src.credential_mode in ("connected", "crawl") and not mirrors_on:
         return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
     if owner_only(src):
         return AccessRule(POLICY_OWNER_ONLY, stores_copy=True)
+    if src.kind == "recording":
+        # Each meeting's attendees read its copy in the mirror. The meeting store reports no
+        # group membership and none is read for the source: a group on a copy's list admits
+        # nobody.
+        limits = (LIMIT_GROUPS_NOT_EXPANDED,) if src.config.get("audience_groups") else ()
+        return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True, limits=limits)
     if src.kind in ("linear", "slack"):
         return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True)
     if src.kind == "gdrive":

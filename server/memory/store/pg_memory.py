@@ -3086,12 +3086,20 @@ async def _read(sql: str, *args: Any, durable: bool) -> list[Any]:
 
 # A head past its `expires_at`; false for one with none.
 _EXPIRED = "coalesce((row->>'expires_at')::timestamp <= (now() AT TIME ZONE 'UTC'), false)"
+
+
+def _label_fields(prefix: str) -> str:
+    """A head's removal and label set columns, each named with `prefix`, which its `row`
+    holds when they are not the defaults."""
+    return (
+        f"row->'reach_removed' AS {prefix}reach_removed, "
+        f"(row->>'label_set_id')::numeric AS {prefix}label_set_id"
+    )
+
+
 # A head's label columns, which its `row` holds when they are not the defaults: what
 # `label_scope.admits` tests a fetched head by.
-_LABEL_FIELDS = (
-    "row->'input_namespaces' AS input_namespaces, row->'reach_removed' AS reach_removed, "
-    "(row->>'label_set_id')::numeric AS label_set_id"
-)
+_LABEL_FIELDS = f"row->'input_namespaces' AS input_namespaces, {_label_fields('')}"
 
 
 def _live_sql(include_tombstoned: bool, include_expired: bool) -> str:
@@ -3107,7 +3115,9 @@ async def key_heads_across_sessions(
     org: str, namespace: str, agent: str, user_id: str, memory_keys: Sequence[str], *, scope: Any
 ) -> list[dict[str, Any]]:
     """`reads.key_heads_across_sessions` from the authority: the newest head of each key
-    across the identity's sessions in `scope`, tombstones and every status included."""
+    across the identity's sessions in `scope`, tombstones and every status included, with
+    its version and label fields (`head_version`, `head_label_set_id`,
+    `head_reach_removed`)."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if (
         not keys
@@ -3122,7 +3132,8 @@ async def key_heads_across_sessions(
         "row->>'tombstoned_at' IS NOT NULL AS deleted, "
         "coalesce(row->>'status', 'active') AS head_status, content_sha256 AS head_sha256, "
         "coalesce(row->>'sensitivity', '') AS head_sensitivity, "
-        "(row->>'valid_to')::timestamp AS head_valid_to "
+        "(row->>'valid_to')::timestamp AS head_valid_to, "
+        f"version AS head_version, {_label_fields('head_')} "
         "FROM loom.memory_current WHERE org = $1 AND namespace = $2 AND agent = $3 "
         f"AND user_id = $4 AND memory_key = ANY($5::text[]){pg_scope_and(scope, args)} "
         "ORDER BY memory_key, version DESC",
@@ -3343,6 +3354,24 @@ async def served_key_heads(
     )
     rows = await pg.fetch(_counted_pick(pick), *args)
     return {key_in_namespace(r): _counted(r) for r in rows}
+
+
+async def label_heads_by_identity_keys(
+    keys: Sequence[IdentityKey],
+) -> dict[IdentityKey, dict[str, Any]]:
+    """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
+    key, expired ones included, with its identity, `version`, `input_namespaces` and label
+    columns alone; a key with none is absent."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        f"c.version, {_LABEL_FIELDS} "
+        f"{_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL",
+        *_key_arrays(keys),
+    )
+    return {identity_key(r): dict(r) for r in rows}
 
 
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:

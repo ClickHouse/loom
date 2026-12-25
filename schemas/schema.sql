@@ -6407,7 +6407,9 @@ CREATE TABLE IF NOT EXISTS loom.namespace_ontology
     `transitive` UInt8 DEFAULT 0,
     `ever_accepted` UInt8 DEFAULT 1,
     `entity_spec` String DEFAULT '',
-    `derived_json` String DEFAULT ''
+    `derived_json` String DEFAULT '',
+    `parent_type` String DEFAULT '',
+    `source` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY org

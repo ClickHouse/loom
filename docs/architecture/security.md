@@ -806,12 +806,13 @@ under `-`, which the reach admits, so `audit.list` across the org or of `-`, and
 rows of `erasure.export`, decide each `erasure.*` row there apart
 (`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
 its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
-`erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
-subject names none (an export's record keeps the names the export read, as a saga's
-`erasure.started` row does; a build N-1 replica's record keeps the list as sent, and a
-stored value that is no list is read as one name); a speaker saga's, request's or
-preview's row also needs every collection it names to be one the caller reads, as
-`erasure.list` decides a speaker saga.
+`erasure.speaker_preview`, or a person or namespace-list `erasure.exported` row only when
+its own subject names none (an export's record keeps the names the export read, as a
+saga's `erasure.started` row does, and a person export's the namespaces of its request; a
+build N-1 replica's record of a list keeps the list as sent, and a stored value that is no
+list is read as one name); a speaker saga's, request's, preview's or person export's row
+also needs every collection it names to be one the caller reads, as `erasure.list` decides
+a speaker saga.
 A saga that names only mirrors and code stores is one exception: `erasure.list` shows it
 to a platform admin alone, while its audit rows, which name none of them, show to an org
 admin too. A user's request, export and export record, and the record of an export of `-`,
@@ -4480,12 +4481,11 @@ caller-labelled `high` value that shares a chunk with a plain row (a chunk is he
 its own text, not by the rows it holds), a shared row's clip (the excerpt of its value
 that `memory.promote` wrote, served in every `bodies` mode but `none` and cut further under
 `excerpt` unless it is typed `decision`, and kept by a copy that reads as high),
-a shared row's copy that `bodies: "unit"`, and `"source"` where no linked passage is
-served, serve whole when its source row is labelled `high` or deleted with `memory.delete`
-after the promotion and the copy's text holds no high shape (a copy holds no label of its
-own and stays promoted until an admin demotes it or an erasure of its source's user or
-namespace tombstones it; only a definition is withheld on its source's label or
-deletion), the digest lines of the runs manifest, what the
+a shared row's copy that `bodies: "unit"` and `"source"` serve whole when its source row
+is labelled `high` or deleted with `memory.delete` after the promotion and the copy's text
+holds no high shape (a copy holds no label of its own and stays promoted until an admin
+demotes it or an erasure of its source's user or namespace tombstones it; only a definition
+is withheld on its source's label or deletion), the digest lines of the runs manifest, what the
 session-summary draft (the conversation turns), the period-digest draft and the outcome
 judge (session digest text) send their model,
 `memory.recall`'s raw turns, a title a caller set with `conversation.create` or
@@ -4508,10 +4508,10 @@ numbers) reads as the stored JSON always did. Text that has no level of its own,
 one a later sweep may not have set yet, is checked whatever the setting (`reads_high`, which
 also reads text holding JSON, such as a chunk of an object value, with its string escapes
 undone): `memory.export_evidence` (chunks, and digests with their key facts decoded),
-`bodies: "source"`, the shared copy in `loom.shared` that `bodies: "unit"`, and `"source"`
-where no linked passage is served, serve whole (also read decoded, as a stored value is,
-since each reading sees a shape the other misses; a copy that reads as high keeps its clip,
-which no check reads), the observations `observe_extract` sends its model, the entity
+`bodies: "source"`, the shared copy in `loom.shared` that `bodies: "unit"` and `"source"`
+serve whole (also read decoded, as a stored value is, since each reading sees a shape the
+other misses; a copy that reads as high keeps its clip, which no check reads), the
+observations `observe_extract` sends its model, the entity
 extractor's input, the existing memories an extraction prompt shows, the rows
 `memory.consolidate`, the profile fold and the structured profile send their models, and a
 session digest's key facts when written, listed by `memory.digests` or read by the outcome

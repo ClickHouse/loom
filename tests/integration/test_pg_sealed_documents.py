@@ -21,9 +21,9 @@ from server.core import content_keys, idempotency, pg, write_deadline
 from server.core.errors import RequestDeadlineError
 from server.core.seal import SEALED, unseal_content
 from server.erasure.store import key_tables, mutations, pg_ledger, steps_pg
-from server.knowledge.domain import sealed_documents
-from server.knowledge.domain.sealed_documents import name_key_id
-from server.knowledge.store import pg_documents, source_documents
+from server.knowledge.domain import document_heads
+from server.knowledge.domain.sealed_documents import CONTENT_BYTES, name_key_id
+from server.knowledge.store import document_text, pg_documents, source_documents
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration.test_pg_content_keys import _pages_holding
@@ -146,14 +146,31 @@ async def _delivery(
 
 
 async def _seal(conn: Any) -> int:
-    """The boot's seal, which finds every row stored plain."""
+    """The boot's seal, which finds every row stored plain: it seals each delivery and
+    keeps each head without its text."""
     sealed = await content_keys.seal_at_boot(boot.sealed_tables())
-    for table in ("knowledge_heads", "knowledge_deliveries"):
-        plain = await conn.fetchval(
-            f"SELECT count(*) FROM loom.{table} WHERE NOT row ? '{SEALED}' OR row ? 'content'"
-        )
-        assert plain == 0
+    assert not await _heads_hold_text(conn)
+    plain = await conn.fetchval(
+        "SELECT count(*) FROM loom.knowledge_deliveries "
+        f"WHERE NOT row ? '{SEALED}' OR row ? 'content'"
+    )
+    assert plain == 0
     return sealed
+
+
+async def _heads_hold_text(conn: Any) -> bool:
+    return bool(
+        await conn.fetchval(
+            "SELECT bool_or(row ?| $1::text[]) FROM loom.knowledge_heads",
+            list(document_heads.TEXT_KEYS),
+        )
+    )
+
+
+def _text_at(namespace: str, *uris: str, columns: tuple[str, ...] = ("content",)) -> Any:
+    """The text of these sources at version 3, read as owed: from their deliveries."""
+    at = {u: (3, True) for u in uris}
+    return document_text.text_at("o", namespace, at, columns=columns)
 
 
 async def _claimed(conn: Any) -> list[tuple[str, str, dict[str, Any]]]:
@@ -173,17 +190,15 @@ async def _replayed(key: str) -> Any:
     return got.hit.body
 
 
-_TEXT = ("content", "superseded_at", "hidden_json", "hidden_visible")
+_TEXT = ("content", "description", "hidden_json", "hidden_visible")
 _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
     "heads": lambda c: pg_documents.heads("o", "n", ["kb://a", "kb://b"]),
-    "heads of the text's columns": lambda c: pg_documents.heads(
-        "o", "n", ["kb://a", "kb://b"], columns=_TEXT
-    ),
+    "text_at": lambda c: _text_at("n", "kb://a", "kb://b", columns=_TEXT),
     "heads of plain columns": lambda c: pg_documents.heads(
         "o", "n", ["kb://a", "kb://b"], columns=("title", "tags", "access_json")
     ),
-    "heads of the description": lambda c: pg_documents.heads(
-        "o", "n", ["kb://a", "kb://b"], columns=("description", "content_preview", "superseded_at")
+    "text_at of the description": lambda c: _text_at(
+        "n", "kb://a", "kb://b", columns=("description", "content_preview")
     ),
     "head_revisions": lambda c: pg_documents.head_revisions("o", "n", {"kb://a": 0, "kb://b": 0}),
     "claim_due": _claimed,
@@ -198,22 +213,21 @@ _A = ("the text of a", "said of kb://a")
 _B = (ODD, "said of kb://b")
 # The text and description each reader that opens a row serves from it.
 _OPENED: dict[str, tuple[Callable[[Any], Any], Any]] = {
-    "heads": (
-        lambda a: {u: (h.row["content"], h.row["description"]) for u, h in a.items()},
-        {"kb://a": _A, "kb://b": _B},
-    ),
-    "heads of the text's columns": (
-        lambda a: {u: h.row for u, h in a.items()},
+    "text_at": (
+        lambda a: a,
         {
-            u: {"content": text, "superseded_at": None, "hidden_json": "", "hidden_visible": []}
-            for u, text in (("kb://a", _A[0]), ("kb://b", _B[0]))
+            u: {"content": text, "description": d, "hidden_json": "", "hidden_visible": []}
+            for u, (text, d) in (("kb://a", _A), ("kb://b", _B))
         },
     ),
-    "heads of the description": (
-        lambda a: {u: h.row for u, h in a.items()},
+    "text_at of the description": (
+        lambda a: a,
         {
-            u: {"description": d, "superseded_at": None}
-            for u, d in (("kb://a", _A[1]), ("kb://b", _B[1]))
+            "kb://a": {"description": _A[1], "content_preview": _A[0]},
+            "kb://b": {
+                "description": _B[1],
+                "content_preview": ODD.encode()[:220].decode("utf-8", "replace"),
+            },
         },
     ),
     "claim_due": (
@@ -229,6 +243,12 @@ _OPENED: dict[str, tuple[Callable[[Any], Any], Any]] = {
 }
 # What each reader that reads no text serves, from the plain fields.
 _PLAIN = {
+    "heads": (
+        lambda a: {
+            u: (h.row["title"], set(document_heads.TEXT_KEYS) & set(h.row)) for u, h in a.items()
+        },
+        {"kb://a": ("title of kb://a", set()), "kb://b": ("title of kb://b", set())},
+    ),
     "heads of plain columns": (
         lambda a: {u: (h.row["title"], h.row["tags"], "content" in h.row) for u, h in a.items()},
         {"kb://a": ("title of kb://a", ["t"], False), "kb://b": ("title of kb://b", ["t"], False)},
@@ -270,12 +290,12 @@ async def test_a_sealed_heads_text_is_measured_and_previewed(conn: Any) -> None:
     assert listed["description"] == "said of kb://b" and "content" not in listed
 
 
-async def test_a_sealed_heads_description_is_read_without_its_text(conn: Any) -> None:
+async def test_a_sealed_deliverys_description_is_read_without_its_text(conn: Any) -> None:
     await _seal(conn)
     # The list fields' own sealed copy serves it: the sealed text is not read.
-    await conn.execute(f"UPDATE loom.knowledge_heads SET row = row - '{SEALED}'")
-    heads = await pg_documents.heads("o", "n", ["kb://b"], columns=("description", "version"))
-    assert heads["kb://b"].row == {"description": "said of kb://b", "version": 3}
+    await conn.execute(f"UPDATE loom.knowledge_deliveries SET row = row - '{SEALED}'")
+    got = await _text_at("n", "kb://b", columns=("description",))
+    assert got == {"kb://b": {"description": "said of kb://b"}}
 
 
 async def _keys(conn: Any) -> set[tuple[str, uuid.UUID]]:
@@ -288,16 +308,19 @@ async def test_a_commit_stores_its_rows_sealed_under_a_key_postgres_made(conn: A
     await pg_documents.commit(
         [row], over={"kb://a": 3}, targets={"kb://a": pg_documents.DOCUMENT_ROW}
     )
-    stored = await conn.fetch(
-        "SELECT row FROM loom.knowledge_heads WHERE namespace = 'n' AND source_uri = 'kb://a' "
-        "UNION ALL SELECT row FROM loom.knowledge_deliveries "
+    delivery = await conn.fetchval(
+        "SELECT row FROM loom.knowledge_deliveries "
         "WHERE namespace = 'n' AND source_uri = 'kb://a' AND version = 4"
     )
-    assert len(stored) == 2
-    assert all(SEALED in r["row"] and "content" not in r["row"] for r in stored)
+    assert SEALED in delivery and "content" not in delivery
+    head = await conn.fetchval(
+        "SELECT row FROM loom.knowledge_heads WHERE namespace = 'n' AND source_uri = 'kb://a'"
+    )
+    assert not set(document_heads.TEXT_KEYS) & set(head)
+    assert head[CONTENT_BYTES] == len(b"the written text")
     assert await _keys(conn) == {("n", name_key_id("kb://a"))}
-    heads = await pg_documents.heads("o", "n", ["kb://a"])
-    assert heads["kb://a"].row["content"] == "the written text"
+    got = await document_text.text_at("o", "n", {"kb://a": (4, True)}, columns=("content",))
+    assert got == {"kb://a": {"content": "the written text"}}
 
 
 async def _saga(conn: Any) -> str:
@@ -324,8 +347,8 @@ async def test_a_namespace_erasure_deletes_its_sources_keys_and_spares_a_copys(
     assert ("copy", name_key_id("kb://a")) in await _keys(conn)
     assert ("n", name_key_id("kb://a")) not in await _keys(conn)
     assert ("n", name_key_id("kb://b")) not in await _keys(conn)
-    copy = await pg_documents.heads("o", "copy", ["kb://a"])
-    assert copy["kb://a"].row["content"] == "the text of a"
+    copy = await _text_at("copy", "kb://a")
+    assert copy == {"kb://a": {"content": "the text of a"}}
 
 
 async def test_a_user_erasure_keeps_the_key_another_users_head_holds(conn: Any) -> None:
@@ -335,8 +358,8 @@ async def test_a_user_erasure_keeps_the_key_another_users_head_holds(conn: Any) 
     await _seal(conn)
     await steps_pg._erase_knowledge_once("o", None, "u1")
     assert await _keys(conn) == {("n", name_key_id("kb://b"))}
-    heads = await pg_documents.heads("o", "n", ["kb://b"])
-    assert heads["kb://b"].row["content"] == ODD
+    got = await _text_at("n", "kb://b")
+    assert got == {"kb://b": {"content": ODD}}
 
 
 async def test_a_dropped_last_row_takes_its_sources_key(conn: Any) -> None:
@@ -615,17 +638,14 @@ async def test_a_seal_page_past_its_first_row_stops_at_its_byte_bound(conn: Any)
 
     async def page(after: Any, max_bytes: int) -> tuple[int, Any]:
         async with conn.transaction():
-            return await content_keys.seal_plain(
-                conn, sealed_documents.HEADS, after, 1000, max_bytes
-            )
+            return await content_keys.seal_plain(conn, document_heads.HEADS, after, 1000, max_bytes)
 
     assert await page(None, 1) == (1, ("o", "copy", "kb://a"))
     assert await page(("o", "copy", "kb://a"), 1 << 20) == (2, ("o", "n", "kb://b"))
     assert await page(("o", "n", "kb://b"), 1 << 20) == (0, None)
     # A sealed row counts toward its page, which moves past it.
     assert await page(None, 1) == (0, ("o", "copy", "kb://a"))
-    heads = await pg_documents.heads("o", "n", ["kb://b"])
-    assert heads["kb://b"].row["content"] == ODD
+    assert not await _heads_hold_text(conn)
 
 
 async def _claim(conn: Any, key: str, *, days_ago: int = 0, expires: str = "1 day") -> None:

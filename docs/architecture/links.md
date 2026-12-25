@@ -464,7 +464,13 @@ An inverse spelling swaps the ends and stores the link under the relation's name
 does a forward spelling whose ends fit the relation's direction only the other way
 round. A link from an address to itself is refused `self_link`, and an end outside the
 relation's types `endpoint_type`. An end whose item kind is unknown passes a list that
-names any item kind; an entity end never passes an item-only list.
+names any item kind; an entity end never passes an item-only list. An `entity:<type>` end
+passes a list naming a type above it, at most three levels up (`RelationIndex.subtypes`,
+from the namespace's [parent types](team-vocabulary.md#parent-types)), so a relation from
+`entity:service` takes a link from an `entity:microservice` once that type is a kind of
+`service`. Both tokens find their type by `key_text` of its name and aliases, as the
+type tree resolves a spelling, so `entity:sales_order` names a type `Sales Order`. An end
+of the listed type itself passes only as listed, whether or not that type has a subtype.
 
 `check_attributes` reads a link's attributes as canonical text by their declared types
 (`attribute_unknown`, `attribute_type`, `attribute_missing`): a number without a

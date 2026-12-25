@@ -983,9 +983,9 @@ def _require_team_options(items: Sequence[Mapping[str, Any]], options: Mapping[s
 
 def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[str, Any]) -> None:
     """A tracker add's private-team options (`options`, parsed), before any tracker
-    request: member access runs with sign-in and mirrored sources on, since its copies
-    live in the namespace's mirror; namespace access carries a person's attestation, and
-    an attestation goes with namespace access alone."""
+    request: member access is added only with sign-in and mirrored sources on, since its
+    copies live in the namespace's mirror; namespace access carries a person's
+    attestation, and an attestation goes with namespace access alone."""
     _require_team_options(items, options)
     access = domain.private_access("linear", options)
     if access == "members" and (refused := _team_members_refusal()) is not None:
@@ -1001,9 +1001,10 @@ def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[
 
 
 def _team_members_refusal() -> BadConfigError | None:
-    """Why this deployment refuses a tracker source whose private teams are kept for their
-    members, or None where it offers one: its copies live in the namespace's mirror, which
-    needs sign-in and mirrored sources on. The add check and the list's
+    """Why this deployment refuses to add a tracker source whose private teams are kept
+    for their members, or None where it takes one: the add needs sign-in and mirrored
+    sources on, since its copies live in the namespace's mirror. A kept source's copies
+    are read while sign-in is on, whatever the setting says. The add check and the list's
     `linear_private_team_members` both read it."""
     if not settings.auth_actually_required():
         return BadConfigError(
@@ -2975,7 +2976,7 @@ async def _mirror_for_add(src: KnowledgeSource) -> str:
 def _recording_attendees(input: KnowledgeSourceAddInput, kind: str) -> bool:
     """Whether a recording add keeps each meeting's copy for its attendees (`audience:
     participants`), in the namespace's mirror: refused (`mirrored_sources_off`) before
-    any store request on a deployment that serves no mirrored source."""
+    any store request while mirrored sources are off or sign-in is not required."""
     if kind != "recording" or input.config is None:
         return False
     if recording_scope.parse(input.config)[0].audience != "participants":
@@ -2985,8 +2986,9 @@ def _recording_attendees(input: KnowledgeSourceAddInput, kind: str) -> bool:
 
 
 def _require_mirrors_on() -> None:
-    """A participants audience's copies are read only from the namespace's mirror, which
-    a deployment serves with mirrored sources on and sign-in required."""
+    """A participants audience is added only with mirrored sources on and sign-in
+    required, since its copies are read only from the namespace's mirror. A kept
+    source's copies are read while sign-in is on, whatever the setting says."""
     if not (settings.knowledge_mirrored_sources_enabled and settings.auth_actually_required()):
         raise BadConfigError(
             "config.audience: participants needs mirrored sources, which this deployment has "

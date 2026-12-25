@@ -291,6 +291,22 @@ async def _held(conn: Any, at: tuple[str, str] = _HERE) -> dict[str, Any]:
     }
 
 
+async def _commit(rows: list[dict[str, Any]], over: dict[str, int]) -> None:
+    """Commit `rows` as one commit over the versions `over` its writer read."""
+    from server.knowledge.store import pg_documents
+
+    targets = {r["source_uri"]: pg_documents.DOCUMENT_ROW for r in rows}
+    await pg_documents.commit(rows, over=over, targets=targets)
+
+
+async def _owed(conn: Any) -> dict[str, bool]:
+    """Each org with a retirement row, and whether it is owed a retirement of its wrap."""
+    rows = await conn.fetch(
+        "SELECT org, owed_since IS NOT NULL AS owed FROM loom.content_key_retirements"
+    )
+    return {r["org"]: r["owed"] for r in rows}
+
+
 async def test_the_reconcile_deletes_what_is_below_each_floor_and_fences_no_head_it_keeps(
     own_pg: Any,
 ) -> None:
@@ -314,21 +330,11 @@ async def test_the_reconcile_deletes_what_is_below_each_floor_and_fences_no_head
     from server.knowledge.domain.sealed_documents import name_key_id
     from server.knowledge.store import pg_documents
 
-    async def commit(rows: list[dict[str, Any]], over: dict[str, int]) -> None:
-        targets = {r["source_uri"]: pg_documents.DOCUMENT_ROW for r in rows}
-        await pg_documents.commit(rows, over=over, targets=targets)
-
-    async def owed() -> dict[str, bool]:
-        rows = await own_pg.fetch(
-            "SELECT org, owed_since IS NOT NULL AS owed FROM loom.content_key_retirements"
-        )
-        return {r["org"]: r["owed"] for r in rows}
-
-    await commit([_text(_ONE, 1, "p-1"), _text("kept.md", 1, "k")], {})
-    await commit([_text(_ONE, 2, "p-2"), _text("kept.md", 2, "k")], {_ONE: 1, "kept.md": 1})
+    await _commit([_text(_ONE, 1, "p-1"), _text("kept.md", 1, "k")], {})
+    await _commit([_text(_ONE, 2, "p-2"), _text("kept.md", 2, "k")], {_ONE: 1, "kept.md": 1})
     beside = [("org-a", "b"), ("org-b", "a")]
     for at in beside:
-        await commit([_text(_ONE, 1, f"n-{at[0]}-{at[1]}", at)], {})
+        await _commit([_text(_ONE, 1, f"n-{at[0]}-{at[1]}", at)], {})
     other = {
         "heads": {(_ONE, 1)},
         "deliveries": {(_ONE, 1)},
@@ -344,10 +350,10 @@ async def test_the_reconcile_deletes_what_is_below_each_floor_and_fences_no_head
     }
     assert await _held(own_pg, beside[0]) == other | {"documents": 3}
     assert await _held(own_pg, beside[1]) == other | {"documents": 1}
-    assert await owed() == {"org-a": False, "org-b": False}
+    assert await _owed(own_pg) == {"org-a": False, "org-b": False}
 
     assert await pg_documents.drop_purged(*_HERE, [(_ONE, 3), ("kept.md", 2)]) == 1
-    assert await owed() == {"org-a": True, "org-b": False}
+    assert await _owed(own_pg) == {"org-a": True, "org-b": False}
     assert await _held(own_pg) == {
         "heads": {("kept.md", 2)},
         "deliveries": {("kept.md", 2)},
@@ -357,8 +363,33 @@ async def test_the_reconcile_deletes_what_is_below_each_floor_and_fences_no_head
     }
     assert await _held(own_pg, beside[0]) == other | {"documents": 2}
     assert await _held(own_pg, beside[1]) == other | {"documents": 1}
-    await commit([_text("kept.md", 3, "k")], {"kept.md": 2})
+    await _commit([_text("kept.md", 3, "k")], {"kept.md": 2})
     assert (await _held(own_pg))["heads"] == {("kept.md", 3)}
+
+
+async def test_a_floor_that_deletes_no_key_leaves_the_org_unmarked(own_pg: Any) -> None:
+    """`kept.md` of org-a's namespace a holds a head at version 2 and the deliveries of
+    versions 1 and 2. `pg_documents.drop_purged` with the floor at its head's version
+    deletes the delivery of version 1 and no head, so the head keeps the source's key and
+    org-a is not marked owed a retirement of its wrap. Fails when the delete marks the org
+    whether or not it deleted a key, which has the retirement worker wrap every live key
+    of the org again for nothing."""
+    from server.knowledge.domain.sealed_documents import name_key_id
+    from server.knowledge.store import pg_documents
+
+    await _commit([_text("kept.md", 1, "k")], {})
+    await _commit([_text("kept.md", 2, "k")], {"kept.md": 1})
+    assert await _owed(own_pg) == {"org-a": False}
+
+    assert await pg_documents.drop_purged(*_HERE, [("kept.md", 2)]) == 0
+    assert await _owed(own_pg) == {"org-a": False}
+    assert await _held(own_pg) == {
+        "heads": {("kept.md", 2)},
+        "deliveries": {("kept.md", 2)},
+        "keys": {name_key_id("kept.md")},
+        "evidence": set(),
+        "documents": 1,
+    }
 
 
 _ADDRESSES = tuple(f"doc://made-up/{n}" for n in ("one", "two", "three", "four", "five", "six"))
