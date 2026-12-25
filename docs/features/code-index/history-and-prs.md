@@ -1664,7 +1664,11 @@ repository contains it. A base counts as checked when git answers for it against
 the mirror holds. When no run names the commit, no base git answered for descends from
 it, the PR has no builds of its own and a base of the window stays unchecked (the mirror
 lacks the commit or the base, git gives no answer, or the window holds more than ten
-bases), the answer is `unknown` with the cause `candidates_exhausted`.
+bases), the answer is `unknown` with the cause `candidates_exhausted`. A read of the
+mirror that gives no answer is named in `degraded`: `git_mirror: commit_unread` for a
+read of the commit that ran past its limit, `git_mirror: ancestry_unread` for a base
+check that did, and `git_mirror: containing_branches_unread` for a failed read of the
+branches that contain the commit.
 
 ## PR and tracker planes
 

@@ -408,7 +408,8 @@ async def test_a_commit_the_mirror_lacks_is_not_unbuilt_while_bases_stand_unchec
 ) -> None:
     """Fails when a commit the ledger holds and the mirror does not is answered
     `not_yet_built` over a window that holds runs: no base was checked against it. A
-    window with no run leaves nothing unchecked."""
+    window with no run leaves nothing unchecked. A sha the mirror lacks is no failed
+    read, so nothing is noted."""
     _, git, src, _ = wired
     gap: list[str] = []
     if mirror == "none on the host":
@@ -421,9 +422,11 @@ async def test_a_commit_the_mirror_lacks_is_not_unbuilt_while_bases_stand_unchec
     else:
         del git.commits[MERGE]
     src.after = [_agg(NEXT, 30, 5)]
-    out = await h.handle_code_first_build(
-        CodeFirstBuildInput(org=ORG, namespace=NS, pr_number=118706)
-    )
+    with degradations.scoped():
+        out = await h.handle_code_first_build(
+            CodeFirstBuildInput(org=ORG, namespace=NS, pr_number=118706)
+        )
+        assert degradations.current() == []
     assert out.sha == MERGE and out.ledger_known and not out.mirror_known
     assert (out.verdict, out.causes) == ("unknown", ["candidates_exhausted", *gap])
     assert (out.candidates_checked, out.candidates_total) == (0, 1)

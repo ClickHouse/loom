@@ -153,6 +153,7 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
         out = await gitrepo.run(git_dir, "log", "-1", "--format=%H %ct", sub.sha)
     except gitrepo.GitTimedOut as e:  # no answer, which is not a sha the mirror lacks
         degradations.partial("git_mirror", "commit_unread", e)
+        logger.info("first_build: git log ran past its limit (%s)", e)
         return
     except gitrepo.GitError:
         return
