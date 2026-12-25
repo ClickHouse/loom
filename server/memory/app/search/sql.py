@@ -134,7 +134,8 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
                        e.version AS version,
                        e.status AS status,
                        e.content_sha256 AS content_sha256,
-                       e.scope AS scope
+                       e.scope AS scope,
+                       e.namespace AS namespace
                 FROM loom.memory_embeddings AS e FINAL
                 WHERE {where_sql}
                 -- rows that hold one value tie on distance: take them in row order
@@ -164,7 +165,8 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
                            e.version AS version,
                            e.status AS status,
                            e.content_sha256 AS content_sha256,
-                           e.scope AS scope
+                           e.scope AS scope,
+                           e.namespace AS namespace
                     FROM loom.memory_embeddings AS e FINAL
                     WHERE {where_sql}
                     ORDER BY distance ASC
@@ -248,6 +250,7 @@ def key_match_sql(where_sql: str, names: str) -> str:
                e.agent AS agent,
                e.user_id AS user_id,
                e.session_id AS session_id,
+               e.namespace AS namespace,
                e.version AS version,
                e.status AS status,
                e.content_sha256 AS content_sha256,
@@ -404,7 +407,7 @@ def digest_descent_sql(where_sql: str) -> str:
                        source_class,
                        verified,
                        toString(created_at) AS created_at,
-                       tags, agent, user_id, session_id, version, content_sha256
+                       tags, namespace, agent, user_id, session_id, version, content_sha256
                 FROM loom.memory_embeddings FINAL
                 WHERE {where_sql}
                 -- rows that hold one value tie on distance: take them in row order

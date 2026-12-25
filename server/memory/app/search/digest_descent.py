@@ -17,7 +17,12 @@ from server.memory.app.search.sql import _digest_descent_where, digest_descent_s
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_parsing import _iso_date
-from server.memory.domain.search_types import hit_row_key, row_identity, row_key_of
+from server.memory.domain.search_types import (
+    hit_row_key,
+    row_identity,
+    row_key_of,
+    row_namespace,
+)
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -156,6 +161,7 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                 )
                 _stamp_row_tags(hit, row.get("tags"))
                 hit._row_identity = row_identity(row)
+                hit._row_namespace = row_namespace(row)
                 hit._row_content_sha256 = hash_text(row.get("content_sha256"))
                 present.add(row_key)
                 ctx.all_hits.append(hit)

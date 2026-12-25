@@ -723,5 +723,6 @@
  "worker_backoff_cap_s",
  "worker_partial_retry_s",
  "working_memory_lease_wait_s",
- "write_label_max_namespaces"
+ "write_label_max_namespaces",
+ "write_trace_enabled"
 ]

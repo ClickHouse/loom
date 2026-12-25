@@ -17,6 +17,7 @@ from server.memory.store import protection_gate, review_gate, suite_gate
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
+from server.observability.otel import traced
 
 
 def _lease_client(ch: _CHClient) -> _CHClient:
@@ -81,17 +82,20 @@ async def checked_write(
         slots, wait_s = refusals.fence_slots(rows), _admission_wait_s()
     # Before the fences: no fence is held across the read of the rules or the suites.
     writer = review_gate.writer()
-    rules = await review_gate.rules_for(rows, writer=writer, ch=ch)
-    required = await suite_gate.read(rows, ch)
+    with traced("memory.write.rules"):
+        rules = await review_gate.rules_for(rows, writer=writer, ch=ch)
+    with traced("memory.write.suites"):
+        required = await suite_gate.read(rows, ch)
     async with (
         protection_gate.refusals(),
         lease_writes.fenced_many(
             sorted(names), gates=gates, slots=slots, ch=_lease_client(ch), wait_s=wait_s
         ) as mark,
     ):
-        current = await memory_rows_by_identity_keys(
-            list(fenced_keys), ch=ch, sequential=True, include_tombstoned=True
-        )
+        with traced("memory.write.heads"):
+            current = await memory_rows_by_identity_keys(
+                list(fenced_keys), ch=ch, sequential=True, include_tombstoned=True
+            )
         admit(
             rows,
             current,
@@ -107,7 +111,8 @@ async def checked_write(
                 for key, head in expected_heads.items()
             ):
                 raise AdmissionContendedError("the memory changed while it was read")
-        await refusals.check_clickhouse(ch, rows)
+        with traced("memory.write.refusals"):
+            await refusals.check_clickhouse(ch, rows)
         mark(True)
         with write_attempts() as attempts:
             try:

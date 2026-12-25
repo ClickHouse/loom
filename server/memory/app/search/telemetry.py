@@ -16,6 +16,7 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.app import after_write, private_notes
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
+from server.memory.domain.search_types import hit_row
 
 if TYPE_CHECKING:
     from server.memory.app.search.clock import StageClock
@@ -361,7 +362,8 @@ def _schedule_recall_credit(input: MemorySearchInput, hits: list[Any]) -> None:
 
             ns_keys: dict[str, list[str]] = {}
             for h in hits:
-                ns_keys.setdefault(h.namespace or input.namespace, []).append(h.memory_key)
+                # The row's own namespace: a labelled row's derived shadow.
+                ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(h.memory_key)
             # Through the same funnel memory.ask's cited-used credit takes, rather than one
             # per row (which would credit every session's copy of a key).
             await memory_repo_usage.record_usage_for_keys(

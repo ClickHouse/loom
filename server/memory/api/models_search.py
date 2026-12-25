@@ -753,6 +753,17 @@ class _MemorySearchHit(
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
+    # The namespace the stored memory is in as the leg read it, private and never on the
+    # wire: a labelled row's derived shadow, which `namespace` names by its target. Every
+    # read of the row by its key (its head, its receipt, the run's record) takes it. '' =
+    # not read; `namespace` then names the row's.
+    _row_namespace: str = ""
+    # The label columns of the row a hit with no head of its own quotes (a chunk, a record,
+    # an observation), or of a row memory.ask's own lookups read: (label_set_id,
+    # reach_removed, input_namespaces), private. A parked page tests the reading caller's
+    # label condition against them, and the ask's window note records them for the run's
+    # record (`read_receipts.note_window`). None = not read.
+    _row_label: tuple[int, tuple[str, ...], tuple[str, ...]] | None = None
     # The id of the head the guidance read found holding the served body, private: a
     # decision hit's trust fields name its own lineage edges by it. '' when none was read.
     _memory_id: str = ""

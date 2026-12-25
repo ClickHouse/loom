@@ -180,6 +180,8 @@ def fact_columns(t: _FactRankTerms, key_axis: bool) -> str:
             -- write-time base carried here.
             e.agent AS agent,
             e.user_id AS user_id,
+            -- Where the row is stored, a derived shadow for a labelled row (`row_namespace`).
+            e.namespace AS namespace,
             e.reinforcement_count AS reinforcement_base,
             e.last_reinforced_at AS last_reinforced_base"""
 

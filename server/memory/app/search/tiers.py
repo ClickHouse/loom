@@ -137,6 +137,7 @@ async def _prepend_tier(
         who = [getattr(r, c, None) for c in ("agent", "user_id", "session_id")]
         if None not in who:
             hit._row_identity = (str(who[0]), str(who[1]), str(who[2]))
+        hit._row_namespace = str(getattr(r, "namespace", "") or "")
         hit._row_version = int(getattr(r, "version", 0) or 0)
         # The body served: guidance takes the head's review only for this one.
         hit._row_content_sha256 = hash_text(getattr(r, "content_sha256", ""))

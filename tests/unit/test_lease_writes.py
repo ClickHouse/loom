@@ -1757,3 +1757,36 @@ async def test_a_client_built_on_a_driver_release_the_count_does_not_cover_says_
         assert ch_mod._DRIVER_RELEASE in line
     finally:
         common.set_setting("max_error_size", before)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_step", [False, True])
+async def test_admission_and_release_are_timed_for_the_write_trace(monkeypatch, in_step):
+    """loom.write_trace reads the fence's admission and release as spans of the request that
+    took it, or of the step that did."""
+    from server.core import request_work
+
+    async def take(name, **kw):
+        await asyncio.sleep(0.01)
+        return SimpleNamespace(name=name)
+
+    async def release(lease):
+        await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes.leases, "release_shielded", release)
+    monkeypatch.setattr(writes.leases, "work_left", lambda *args: 24.0)
+
+    async def write() -> tuple[request_work.RequestWork, request_work.StepWork | None]:
+        bag = request_work.begin()
+        step = request_work.begin_step() if in_step else None
+        async with writes.fenced_many(["key"]):
+            pass
+        return bag, step
+
+    with request_work.http_owner({}):
+        bag, step = await asyncio.create_task(write())  # a context of its own
+    timed = step.span_ms if step is not None else bag.span_ms
+    assert set(timed) == {"fence.admit", "fence.release"}
+    assert min(timed.values()) >= 10
+    assert step is None or bag.span_ms == {}

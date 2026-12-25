@@ -36,6 +36,7 @@ from server.memory.domain.search_types import (
     hit_sort_key,
     row_identity,
     row_key_of,
+    row_namespace,
 )
 from server.memory.store import pg_memory
 from server.memory.store.rows import parse_memory_value
@@ -83,6 +84,7 @@ async def _recency_backfill(
             e.agent AS agent,
             e.user_id AS user_id,
             e.session_id AS session_id,
+            e.namespace AS namespace,
             e.version AS version,
             e.content_sha256 AS content_sha256,
             e.tags AS tags
@@ -119,6 +121,7 @@ async def _recency_backfill(
                 verified=bool(int(r.get("verified") or 0)),
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
+                row_namespace=row_namespace(r),
                 version=int(r.get("version") or 0),
                 content_sha256=hash_text(r.get("content_sha256")),
                 tags=[str(t) for t in (r.get("tags") or []) if t],
