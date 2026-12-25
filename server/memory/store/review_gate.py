@@ -11,6 +11,7 @@ from operator import itemgetter
 from typing import Any, NamedTuple
 
 from server.core import pg, pg_registry
+from server.core.ch import decision_reads
 from server.core.error_summary import error_summary
 from server.core.errors import OverloadedError
 from server.core.repo_base import _CHClient, _default_client
@@ -93,7 +94,8 @@ async def _read_or_refuse(
     """`read` by (org, namespace), refusing the write with 503 when it fails: an unread rule
     stores nothing."""
     try:
-        got = await read(ch, org, namespaces)
+        with decision_reads():
+            got = await read(ch, org, namespaces)
     except Exception as e:  # an unread rule refuses the write
         log.warning("namespace rules read failed: %s", error_summary(e))
         raise OverloadedError(review_policy.RULE_UNREAD, retry_after_s=1) from e
