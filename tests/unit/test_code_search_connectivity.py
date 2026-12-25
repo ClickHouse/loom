@@ -12,11 +12,13 @@ from server.code.api.models_search import CodeSearchInput
 from server.code.app import search_cursor, search_memo
 from server.code.app.search import connectivity as graph
 from server.code.app.search import handler
+from server.code.app.search.rerank import _rerank_stage
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
 from server.code.domain.deadline import Budget
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.settings import settings
+from tests.unit.code_search_world import PickModel
 
 _HEAD = "b" * 40
 _QUERY = "how does handler reach writer"
@@ -199,6 +201,35 @@ async def test_skip_without_independent_seeds_or_when_order_is_protected() -> No
     st.result.abstain = True
     await _run(repo, st)
     assert not repo.calls
+
+
+@pytest.mark.asyncio
+async def test_empty_listwise_pick_keeps_the_unit_its_confidence_describes() -> None:
+    repo, st = _Repo(), _state()
+    rows = [_row(name) for name in ("noise", "handler", "writer")]
+    picker = PickModel('{"picks":[],"confidence":"low"}')
+    ranked, st.reranked = await _rerank_stage(
+        ("builtin:pick", 3, 0, picker),
+        _QUERY,
+        [unit_from_chunk(row) for row in rows],
+        st.work,
+        st.result,
+        org="org",
+    )
+    assert not st.reranked and st.result.pick_confidence == "low"
+    units = await graph.rank_connected(
+        repo,
+        "org",
+        "ns",
+        st,
+        ranked,
+        {row["chunk_id"]: row["symbol_ids"] for row in rows},
+        query=_QUERY,
+        method="support",
+        path_prefix="",
+    )
+    assert [u.symbol for u in units] == ["noise", "handler", "writer"]
+    assert st.result.pick_confidence == "low" and not repo.calls
 
 
 @pytest.mark.asyncio

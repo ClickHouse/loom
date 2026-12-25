@@ -277,6 +277,7 @@ async def rank_connected(
         or st.shape == "symbol"
         or st.constrained
         or st.reranked
+        or result.pick_confidence  # An empty pick still describes the first unit.
         or result.abstain
         or result.partial
         or query_names_file(query)
