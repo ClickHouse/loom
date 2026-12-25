@@ -5,7 +5,9 @@ leader.
 
 Each turn claims every org due (`key_retirement.due`), oldest owed first, then gives one
 page to the retirement in progress whose last page is oldest, so orgs take pages in turn and
-a small org's retirement never queues behind a large org's walk. A claim that waited past
+a small org's retirement never queues behind a large org's walk. A retirement's pages walk
+`loom.content_keys`, then the other tables of keys under the org's wrap key
+(`content_keys.RETIRED_KEY_TABLES`), before its wrap is deleted. A claim that waited past
 its lock timeout is tried again in the next pass, not the next turn: each try holds the
 org's inserts back while it waits. A held row that waited, or a claim or a page that fails,
 leaves its org to the next pass too, so one org's wait or failure stops no other. An org is
@@ -202,8 +204,7 @@ async def _step(
     walking = r.end_block is not None and r.cursor_block < r.end_block
     walk_just_ended = r.end_block is not None and not walking and r.cursor is None
     if walk_just_ended and await key_retirement.walked_in_place(r):
-        if await key_retirement.finish(r):
-            outcome["retired"] += 1
+        await _close(r, outcome, skipped, stop_at)
         return
     started = await _paced()
     if walking:
@@ -214,8 +215,7 @@ async def _step(
         cost, rows = await key_retirement.key_page(r)
         _spent(cost, started)
         if rows is None:
-            if await key_retirement.finish(r):
-                outcome["retired"] += 1
+            await _close(r, outcome, skipped, stop_at)
             return
         held = rows
         outcome["key_pages"] += 1
@@ -230,6 +230,32 @@ async def _step(
             outcome["rows_waited"] += 1  # a delete in flight still holds the row
             skipped.add(r.org)
             return
+
+
+async def _close(
+    r: Retirement, outcome: Counter[str], skipped: set[str], stop_at: float = math.inf
+) -> None:
+    """Once no row of `loom.content_keys` is left under `r`'s generation: a page of the
+    other tables of keys (`content_keys.RETIRED_KEY_TABLES`), its held rows waited for as a
+    key page's, and once none of their rows is left under it either, the wrap's deletion."""
+    if _stopped(stop_at):
+        return
+    started = await _paced()
+    cost, table, held = await key_retirement.table_page(r)
+    _spent(cost, started)
+    if table is None:
+        if await key_retirement.finish(r):
+            outcome["retired"] += 1
+        return
+    outcome["table_pages"] += 1
+    if not held or _stopped(stop_at):
+        return
+    started = await _paced()
+    try:
+        _spent(await key_retirement.rewrap_held_rows(r, table), started)
+    except key_retirement.LockWaited:
+        outcome["rows_waited"] += 1  # a delete in flight still holds a row
+        skipped.add(r.org)
 
 
 async def _export(interval: int, refused: list[str]) -> None:

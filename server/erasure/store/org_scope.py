@@ -495,6 +495,11 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.content_orgs": (
         "the org's numeric id, no content; kept while the org's content shard rows remain."
     ),
+    "loom.content_source_keys": (
+        "the org's source keys and their numbers, no content: no key opens once the org's "
+        "deletion deletes its wraps; kept while the org's content shard heads naming the "
+        "numbers remain."
+    ),
     "loom.content_shards": (
         "a dedicated content shard's registry row, no content; kept while its database remains."
     ),

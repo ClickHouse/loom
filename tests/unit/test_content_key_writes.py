@@ -846,10 +846,11 @@ def test_the_boot_seals_every_table_a_sealing_module_declares() -> None:
     """A module that uses the seal primitives (`seal_content`, `seal_fields`) declares the
     tables it seals for the boot (`SealedTable`), and the boot seals every table declared. A
     store that seals through such a module's helpers (`seal_document`, `sealed_rows`) is not
-    checked itself: that module's declared tables stand for it."""
+    checked itself: that module's declared tables stand for it. The content shards' sealing
+    is not the boot's: their rows are in ClickHouse, and no build stored them plain."""
     declared: set[str] = set()
     for path in (ROOT / "server").rglob("*.py"):
-        if path == ROOT / "server/core/seal.py":
+        if path in (ROOT / "server/core/seal.py", ROOT / "server/knowledge/domain/content_seal.py"):
             continue
         tree = ast.parse(path.read_text())
         seals = _uses_seal_primitives(tree)

@@ -1058,8 +1058,8 @@ Runbook for retirement work that stays overdue:
 1. In `/v1/admin/workers.status`, the last passes of `content_key_retire` and
    `key_tables_rewrite`: a failing pass names its error, and so does a pass in which one
    org's claim or page failed; that org waits for the next pass, and the others go on.
-2. `heap_pages` and `key_pages` rising on each pass while the gauge grows: at its pace the
-   walk takes longer than the threshold for the org's keys. Raise
+2. `heap_pages`, `key_pages` and `table_pages` rising on each pass while the gauge grows: at
+   its pace the walk takes longer than the threshold for the org's keys. Raise
    `LOOM_PG_CONTENT_KEY_REWRAP_WAL_BYTES_PER_SECOND` or
    `LOOM_PG_CONTENT_KEY_REWRAP_READ_BYTES_PER_SECOND` within what the standbys and the disks
    absorb beside the cell's commits.
