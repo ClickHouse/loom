@@ -210,6 +210,16 @@ Background workers never read a binding on Loom's store: it has no caller. So th
 candidates and the embedding workers skip it, and the nightly backport report and the
 weekly risk fit leave out a code namespace bound to it.
 
+A read serves no item to a request a
+[field class](../../architecture/sharing.md#field-classes) is hidden from in a read
+namespace it reads, whichever fields the binding maps: its rows are projected in SQL and
+none is masked. Each tracker op then answers as for a tracker that cannot serve, and its
+`degraded` notes say `tracker: field_class_not_granted` and name the namespace and the
+class as far as a note's bound holds them. `knowledge.get`, `knowledge.search` and
+`knowledge.list` serve those items masked, and a grant on the namespace that lists the
+class reads the binding. A class of a read namespace the request does not read refuses
+nothing.
+
 A run's record of its reads counts a reply as served from every read namespace and
 readable shadow the caller's scope reads, with every label a row of it may carry, so a
 write the run makes afterwards is labelled from them.
@@ -327,9 +337,11 @@ under `tracker_source_check_timeout_s` (8 seconds by default), the check's own b
 Each figure stands alone: one whose statement fails, such as one past that bound, is null
 while the others are served, and the answer's degradations name `loom_health_unread`;
 `columns` is null too when `items` is. A caller who reads none of the read namespaces
-gets every family, column and edge type at 0. `health` itself is null when the caller's
-reach over the binding cannot be read, for example with no signed-in caller where auth is
-required, and while `LOOM_TRACKER_LIVE_SERVE` is off, which refuses every tracker read.
+gets every family, column and edge type at 0. A request a field class is hidden from gets
+the figures too: they are counts, and no statement of them selects a value. `health`
+itself is null when the caller's reach over the binding cannot be read, for example with
+no signed-in caller where auth is required, and while `LOOM_TRACKER_LIVE_SERVE` is off,
+which refuses every tracker read.
 `loom tracker-contract-check` has no caller, so it prints the call that reads them in the
 binding's org: `loom call tracker.source.check name=<name> --org <org>`.
 
