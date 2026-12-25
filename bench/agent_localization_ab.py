@@ -168,6 +168,7 @@ def run_arm(
     ]
     allowed = list(BUILTIN)
     env = dict(os.environ)
+    cfg = None
     if arm == "with":
         token = Path(args.token_file).read_text().strip()
         config = {
@@ -179,8 +180,9 @@ def run_arm(
                 }
             }
         }
-        cfg = Path(tempfile.mkstemp(suffix=".json")[1])
-        cfg.write_text(json.dumps(config))
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as output:
+            cfg = Path(output.name)
+            json.dump(config, output)
         cmd += ["--mcp-config", str(cfg), "--strict-mcp-config"]
         # Tool search loads the deferred MCP definitions in a stock session.
         allowed += ["ToolSearch", "mcp__loom"]
@@ -196,16 +198,33 @@ def run_arm(
     # The tool flags take several values, so the prompt goes on stdin.
     cmd += ["--allowedTools", ",".join(allowed)]
     t0 = time.monotonic()
-    proc = subprocess.run(
-        cmd,
-        cwd=cwd,
-        input=prompt.format(tools_note=note, issue=issue) + run_tag(args),
-        capture_output=True,
-        text=True,
-        timeout=args.timeout_s,
-        check=False,
-        env=env,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            input=prompt.format(tools_note=note, issue=issue) + run_tag(args),
+            capture_output=True,
+            text=True,
+            timeout=args.timeout_s,
+            check=False,
+            env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.stdout or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode(errors="replace")
+        result, tools, _ = stream_trace(partial)
+        return {
+            "arm": arm,
+            "error": "timeout",
+            "tool_calls": tools,
+            "incomplete_tool_log": True,
+            "wall_s": round(time.monotonic() - t0, 1),
+            "cost_usd": result.get("total_cost_usd"),
+        }
+    finally:
+        if cfg is not None:
+            cfg.unlink(missing_ok=True)
     wall = time.monotonic() - t0
     out, tools, steps = stream_trace(proc.stdout)
     if not out:
@@ -221,7 +240,11 @@ def run_arm(
     cache_read = int(usage.get("cache_read_input_tokens") or 0)
     return {
         "arm": arm,
-        "error": "" if not out.get("is_error") else str(out.get("result"))[:500],
+        "error": str(out.get("result") or "client error")[:500]
+        if out.get("is_error")
+        else f"client exit {proc.returncode}"
+        if proc.returncode
+        else "",
         answer[0]: answer[1](str(out.get("result") or "")),
         # the reply itself, for a judge to grade against a reference answer
         "answer_text": str(out.get("result") or "")[:20000],
@@ -235,7 +258,7 @@ def run_arm(
         "input_cache_write": cache_write,
         "input_cache_read": cache_read,
         "output_tokens": int(usage.get("output_tokens") or 0),
-        "cost_usd": float(out.get("total_cost_usd") or 0.0),
+        "cost_usd": out.get("total_cost_usd"),
         "wall_s": round(wall, 1),
     }
 
@@ -261,6 +284,7 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
     tools: dict[str, int] = {}
     steps: list[dict[str, Any]] = []
     pending: dict[str, dict[str, Any]] = {}
+    seen: set[str] = set()
     incomplete = False
     for line in stdout.splitlines():
         try:
@@ -275,7 +299,10 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
         if result and kind in ("result", "user", "assistant"):
             incomplete = True
         if kind == "assistant":
-            message = event.get("message") or {}
+            message = event.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+                incomplete = True
+                continue
             usage = message.get("usage") or {}
             step: dict[str, Any] = {
                 "context": sum(
@@ -289,18 +316,30 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
                 "calls": [],
             }
             for block in message.get("content") or []:
+                if (
+                    not isinstance(block, dict)
+                    or block.get("type") == "tool_use"
+                    and not block.get("name")
+                ):
+                    incomplete = True
+                    continue
                 if block.get("type") == "text" and block.get("text"):
                     step["text"] = str(block["text"])[:300]
                 if block.get("type") == "tool_use":
                     tools[block["name"]] = tools.get(block["name"], 0) + 1
                     call = {"tool": block["name"], "input": json.dumps(block.get("input"))[:160]}
-                    if not block.get("id") or str(block["id"]) in pending:
+                    if not block.get("id") or str(block["id"]) in seen:
                         incomplete = True
+                    seen.add(str(block.get("id")))
                     pending[str(block.get("id"))] = call
                     step["calls"].append(call)
             steps.append(step)
         elif kind == "user":
-            for block in (event.get("message") or {}).get("content") or []:
+            content = (event.get("message") or {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if not isinstance(block, dict):
+                    incomplete = True
+                    continue
                 if block.get("type") == "tool_result":
                     call = pending.pop(str(block.get("tool_use_id")), None)
                     if call is None:
@@ -428,7 +467,9 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "input_tokens_mean": round(sum(r["input_tokens"] for r in rs) / n),
             "output_tokens_mean": round(sum(r["output_tokens"] for r in rs) / n),
             "turns_mean": round(sum(r["turns"] for r in rs) / n, 1),
-            "cost_usd_mean": round(sum(r["cost_usd"] for r in rs) / n, 4),
+            "cost_usd_mean": round(sum(r["cost_usd"] for r in rs) / n, 4)
+            if all(r.get("cost_usd") is not None for r in rs)
+            else None,
             "wall_s_mean": round(sum(r["wall_s"] for r in rs) / n, 1),
             "loom_calls_mean": round(sum(r.get("loom_calls", 0) for r in rs) / n, 1),
             "runs_calling_loom": sum(bool(r.get("loom_calls")) for r in rs),

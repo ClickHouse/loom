@@ -88,6 +88,7 @@ unknown numbers null. Use `tool_prefix` for E and F to identify their tools.
 Supply chronological one-based inclusive spans from actual delivery and local
 read events. Leave `spans` absent if unavailable. A local read overlapping an
 earlier answer counts once for the same repository, revision, file and blob.
+Add `{"kind":"reset"}` to clear earlier delivery on a context reset.
 An overlap alone cannot tell whether the client required the local read.
 Enter time to the first correct location only from a timestamped match to the
 oracle. The result event supplies token counts and the client bill. Estimates
@@ -110,8 +111,3 @@ Repeat the same task flags, revision, instructions and oracle for each repetitio
 Use a single client stream for each receipt. Concatenating streams would drop earlier charges.
 For B and C, load only the code tools and keep both listings and versions identical.
 The two arms use no plugin. C installs the pointer hook separately.
-
-Supply the spans in delivery order. Mark a source span delivered only when it reached the
-agent. Record the verified blob and the actual line interval. Add `{"kind":"reset"}` to
-clear prior delivery on a context reset. The overlap count cannot say whether the client
-required a local read before an edit. Leave spans null if delivery was unobserved.

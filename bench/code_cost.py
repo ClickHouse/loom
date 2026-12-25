@@ -64,32 +64,71 @@ def receipt(events: Iterable[Row], context: Row) -> Row:
     tools = plugins = None
     messages: set[str] = set()
     calls: dict[str, str] = {}
+    pending: set[str] = set()
     complete = True
     initialized = False
+    session_id = None
     for event in events:
+        if not isinstance(event, dict):
+            complete = False
+            continue
+        if session := event.get("session_id"):
+            if session_id and session != session_id:
+                raise ValueError("receipt needs one client session")
+            session_id = session
         if event.get("type") == "system" and event.get("subtype") == "init":
             if initialized or messages or result:
                 raise ValueError("receipt needs one client session")
             initialized = True
             tools = event.get("tools")
-            if "plugins" in event:
-                plugins = [p["name"] for p in event["plugins"]]
+            if isinstance(event.get("plugins"), list):
+                names = event["plugins"]
+                if all(isinstance(p, dict) and isinstance(p.get("name"), str) for p in names):
+                    plugins = [p["name"] for p in names]
+                else:
+                    complete = False
         elif event.get("type") == "assistant":
             if result:
                 raise ValueError("assistant message after result")
-            message = event["message"]
+            message = event.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+                complete = False
+                continue
             if message.get("id"):
                 messages.add(message["id"])
             else:
                 complete = False
             for block in message.get("content") or []:
+                if not isinstance(block, dict) or not block.get("type"):
+                    complete = False
+                    continue
                 if block.get("type") == "tool_use":
-                    calls[block["id"]] = block["name"]
+                    key = block.get("id")
+                    if not key or key in calls or not block.get("name"):
+                        complete = False
+                        continue
+                    calls[key] = block["name"]
+                    pending.add(key)
+        elif event.get("type") == "user":
+            if result or not isinstance(event.get("message"), dict):
+                complete = False
+                continue
+            content = event["message"].get("content")
+            for block in content if isinstance(content, list) else []:
+                if not isinstance(block, dict):
+                    complete = False
+                    continue
+                if block.get("type") == "tool_result":
+                    key = block.get("tool_use_id")
+                    if key not in pending:
+                        complete = False
+                    else:
+                        pending.remove(key)
         elif event.get("type") == "result":
             if result:
                 raise ValueError("multiple session results")
             result = event
-    complete = complete and initialized and bool(messages)
+    complete = complete and initialized and bool(messages) and not pending
     usage = result.get("usage") or {}
     spans = context.get("spans")
     return {
@@ -207,7 +246,7 @@ def treatment(pairs: list[tuple[Row, Row]]) -> Row:
                 continue
             loom = any(_loom_code(tool) for tool in tools)
             pointers = row.get("pointers_delivered")
-            if arm in ("A", "B") and (hooks or pointers != 0):
+            if arm in ("A", "B") and (hooks or type(pointers) is not int or pointers != 0):
                 reasons["unexpected or unknown hooks"] += 1
             if arm in ("A", "B", "C") and row.get("plugins") is None:
                 reasons["unknown plugins"] += 1
@@ -223,6 +262,11 @@ def treatment(pairs: list[tuple[Row, Row]]) -> Row:
                 for tool in (*tools, *row["tool_calls"])
             ):
                 reasons["other server tools in a code-only arm"] += 1
+            if any(
+                (t.startswith("mcp__") or _loom_code(t)) and t not in tools
+                for t in row["tool_calls"]
+            ):
+                reasons["unlisted server call"] += 1
             if arm in ("B", "C", "D") and not loom:
                 reasons["code listing missing"] += 1
             if arm == "C" and (

@@ -56,6 +56,10 @@ def session(arm="B", paid=1, resolved=True, calls=True):
                 else [],
             },
         },
+        {
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}] if calls else []},
+        },
         {"type": "assistant", "message": {"id": "a", "content": []}},
         {
             "type": "result",
@@ -185,3 +189,80 @@ def test_reset_clears_delivered_source_and_site_is_an_assignment_control():
     assert cost.report([a, b], "B", "C")["groups"]["known_site"]["pairs"] == 1
     with pytest.raises(ValueError, match="controls"):
         cost.report([a, dict(b, known_site=False)], "B", "C")
+
+
+@pytest.mark.parametrize("case", ["unknown", "duplicate", "missing", "repeated_result"])
+def test_receipt_keeps_the_bill_without_certifying_a_broken_tool_stream(case):
+    tool = "mcp__loom__loom_code_read"
+    init = {"type": "system", "subtype": "init", "tools": [tool], "plugins": []}
+    call = {"type": "tool_use", "id": "t", "name": tool}
+    reply = {"type": "tool_result", "tool_use_id": "t"}
+    blocks = [] if case == "unknown" else [call]
+    if case == "duplicate":
+        blocks.append(dict(call, name="Read"))
+    replies = [] if case == "missing" else [reply]
+    if case == "repeated_result":
+        replies.append(reply)
+    stream = [
+        init,
+        {"type": "assistant", "message": {"id": "a", "content": blocks}},
+        {"type": "user", "message": {"content": replies}},
+        {"type": "result", "total_cost_usd": 1},
+    ]
+    row = cost.receipt(stream, session("C"))
+    if case == "duplicate":
+        assert row["tool_calls"] == {tool: 1}
+    assert row["dollars"] == 1 and not row["stream_complete"]
+    assert cost.stats([row])["pointer_only"] == cost.stats([row])["no_calls"] == 0
+    assert not cost.report([session(), row], "B", "C")["treatment"]["verified"]
+
+
+@pytest.mark.parametrize("mode", ["timeout", "empty_error", "missing_message"])
+def test_a_client_failure_or_missing_assistant_never_certifies_the_audit(
+    mode, monkeypatch, tmp_path
+):
+    import argparse
+    import subprocess
+
+    from bench import agent_localization_ab as runner
+
+    tool = {"type": "tool_use", "name": "Agent", "id": "x"}
+    assistant = {"type": "assistant", "message": {"content": [tool] if mode == "timeout" else []}}
+    if mode == "missing_message":
+        assistant.pop("message")
+
+    def run(*args, **kwargs):
+        if mode == "timeout":
+            raise subprocess.TimeoutExpired("client", 1, output=json.dumps(assistant).encode())
+        result = {"type": "result", "result": "", "is_error": mode == "empty_error"}
+        return subprocess.CompletedProcess(
+            [], 0, stdout=json.dumps(assistant) + "\n" + json.dumps(result)
+        )
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    args = argparse.Namespace(
+        session="bare", model="m", max_turns=1, timeout_s=1, unique_prompts=False
+    )
+    row = runner.run_arm("without", tmp_path, "q", args, "example")
+    audit = runner.delegation_audit([row])
+    assert not audit["verified"] and audit["arms"]["without"]["unknown"] == 1
+    if mode == "timeout":
+        assert row["tool_calls"] == {"Agent": 1} and row["cost_usd"] is None
+
+
+def test_question_cost_mean_requires_a_price_for_every_included_row():
+    from bench.agent_localization_ab import summarize
+
+    base = {"arm": "with", "input_tokens": 1, "output_tokens": 2, "wall_s": 1, "turns": 1}
+    assert summarize([base, dict(base, cost_usd=1)])["with"]["cost_usd_mean"] is None
+    assert summarize([dict(base, cost_usd=0)])["with"]["cost_usd_mean"] == 0
+
+
+def test_missing_assistant_payload_and_mixed_session_identifiers():
+    init = {"type": "system", "subtype": "init", "session_id": "s", "tools": [], "plugins": []}
+    result = {"type": "result", "total_cost_usd": 1}
+    missing = {"type": "assistant", "message": {"id": "a"}}
+    row = cost.receipt([init, missing, result], session())
+    assert not row["stream_complete"] and row["dollars"] == 1
+    with pytest.raises(ValueError, match="one client session"):
+        cost.receipt([init, dict(result, session_id="other")], session())
