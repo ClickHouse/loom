@@ -1,5 +1,5 @@
 {
- "format_version": 2,
+ "format_version": 3,
  "schemas": {
   "header": {
    "additionalProperties": false,
@@ -288,6 +288,28 @@
        "title": "Line",
        "type": "integer"
       },
+      "site_ranges": {
+       "default": [],
+       "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+         {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+         },
+         {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+         }
+        ],
+        "type": "array"
+       },
+       "title": "Site Ranges",
+       "type": "array"
+      },
       "to_qualified_name": {
        "default": "",
        "title": "To Qualified Name",
@@ -529,6 +551,28 @@
        "minimum": 0,
        "title": "Line",
        "type": "integer"
+      },
+      "site_ranges": {
+       "default": [],
+       "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+         {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+         },
+         {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+         }
+        ],
+        "type": "array"
+       },
+       "title": "Site Ranges",
+       "type": "array"
       }
      },
      "required": [

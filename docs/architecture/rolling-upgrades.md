@@ -20292,7 +20292,21 @@ in ClickHouse as before.
      `tests/unit/test_catalog_section.py` and `tests/unit/test_composite_cards.py` check
      N's side; the mixed-version gate does not check this rule.
 
-840. **Under an audience that narrows the read, a live source's card lists no operation of
+840. **A grant carries an expiry and a reason** (`416_grant_expiry.sql` and Postgres
+     migration `165_grant_expiry.sql` add `expires_at` and `reason` to
+     `loom.namespace_grants`; wire change: `grants.create` and `grants.invite` take both and
+     answer the grant's `expires_at`, and `grants.list` answers both). N ends a grant at its
+     expiry in every read that decides liveness (`UNENDED_GRANT` in
+     `server/core/grant_sql.py`), and every writer of a grant row names both columns. N-1
+     reads no expiry, so a grant would admit on N-1 past it, and N-1's rewrites of a row (a
+     member's request, an approval, a revoke) leave both columns out, which would make a
+     grant that ends last. N is the first release after 1.4, whose upgrade is a full stop,
+     so no N-1 process serves on migration 416. A grant written with no expiry admits on N
+     as on N-1. A rollback is the full stop's restore. No gate holds the rollout.
+     `tests/unit/test_grant_expiry.py` and `tests/unit/test_grant_expiry_census.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+841. **Under an audience that narrows the read, a live source's card lists no operation of
      a source that reads a person's account, an operation's catalogue hit reads its
      namespace's label, and a catalogue page's `next` names the audience** (no migration;
      no wire field added or removed; no stored form). Under such an audience, N lists no

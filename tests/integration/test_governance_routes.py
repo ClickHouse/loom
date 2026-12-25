@@ -14,7 +14,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -65,6 +65,8 @@ def _grant(org: str, **kw: Any) -> dict[str, Any]:
         "granted_at": datetime.now(UTC).replace(tzinfo=None, microsecond=0),
         "granted_by": "user:bo@example.com",
         "revoked_at": None,
+        "expires_at": None,
+        "reason": "",
         "version": time.time_ns(),
         **kw,
     }
@@ -88,6 +90,21 @@ async def test_a_new_grant_widens_and_its_revocation_restricts(journal: Any) -> 
     (restrictive,) = await _records(journal, revoked)
     assert restrictive["effect"] == "restrictive"
     assert '"revoked_at"' in restrictive["body"] and '"status"' in restrictive["body"]
+
+
+async def test_an_expiry_brought_forward_restricts_and_one_lifted_widens(journal: Any) -> None:
+    org = unique_org("gov-expiry")
+    ends = datetime.now(UTC).replace(tzinfo=None, microsecond=0) + timedelta(days=7)
+    _request()
+    await grants_repo.insert_row(_grant(org, expires_at=ends))
+    sooner = _request()
+    await grants_repo.insert_row(_grant(org, expires_at=ends - timedelta(days=6)))
+    (restrictive,) = await _records(journal, sooner)
+    assert restrictive["effect"] == "restrictive" and '"expires_at"' in restrictive["body"]
+    lifted = _request()
+    await grants_repo.insert_row(_grant(org, reason="kept on"))
+    (widening,) = await _records(journal, lifted)
+    assert widening["effect"] == "widening" and '"expires_at"' in widening["body"]
 
 
 async def test_a_restrictive_record_lands_before_its_write(journal: Any) -> None:
