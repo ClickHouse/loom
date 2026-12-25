@@ -3,11 +3,11 @@
 
 An admin of the namespace by the gate reads every class: a platform or org admin, the owner
 of a personal collection, a namespace admin whose token's claim does not cap it. Anyone
-else reads the classes its grants list there. A read that answers for several parties
-shows only the classes every one of them reads, an admin's read too: the bot a person's
-read runs through, and a narrowed audience. A delegated token reads its creator's classes,
-as the gate reads its creator's role. A token's claim never adds a class. A grant read
-that fails raises, so the read refuses rather than serve a classed value.
+else reads the classes its grants list there. A read that answers for several parties (the
+bot a person's read runs through, a narrowed audience) shows only the classes every one of
+them reads, an admin's read too. A delegated token reads its creator's classes, as the gate
+reads its creator's role. A token's claim never adds a class. A grant read that fails
+raises, so the read refuses rather than serve a classed value.
 """
 
 from __future__ import annotations
