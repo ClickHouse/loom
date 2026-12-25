@@ -150,7 +150,7 @@ def launch(
         collected.result()
 
 
-def grade(grader: Row, root: Path, cell: Path) -> bool | None:
+def grade(grader: Row, root: Path, cell: Path) -> Row:
     """Offer the same patch and neutral paths to the external test oracle in every arm."""
     git(root, "add", "-A")
     patch = git(root, "diff", "--cached", "--binary", "--no-renames", "HEAD")
@@ -167,11 +167,17 @@ def grade(grader: Row, root: Path, cell: Path) -> bool | None:
         stderr=subprocess.DEVNULL,
         timeout_s=grader["timeout_s"],
     )
-    report = json.loads(output.read_bytes()) if output.exists() else None
-    outcome: bool | None = grade_outcome(report, grader["selected_tests"], status, timeout)[
-        "resolved"
-    ]
-    return outcome
+    try:
+        report = json.loads(output.read_bytes())
+    except (FileNotFoundError, ValueError):
+        report = None
+    outcome = grade_outcome(report, grader["selected_tests"], status, timeout)
+    return {
+        "grader_exit_code": status,
+        "grader_timed_out": timeout,
+        "grader_status": outcome["status"],
+        "resolved": outcome["resolved"],
+    }
 
 
 def initial(study: Study, plan: Row, info: Row, assignment: Row) -> Row:
@@ -235,7 +241,7 @@ def attempt(
         elif not row["stream_complete"]:
             row["state"] = "incomplete"
     if row.get("exit_code") not in (125, 126, 127):
-        row["resolved"] = grade(info["grader"], root, cell)
+        row.update(grade(info["grader"], root, cell))
         row["elapsed_seconds"] = time.monotonic() - spans.started
 
 
@@ -249,7 +255,7 @@ def preflight(assignment: Row, info: Row, env: dict[str, str]) -> None:
             status = post_json(
                 client,
                 url + "/v1/code.index_status",
-                {"namespace": task.namespace, "brief": True},
+                {"namespace": task.namespace, "brief": True, "commit": task.revision},
                 token=env["LOOM_API_KEY"],
                 timeout_s=10,
                 waits_429=0,
@@ -301,7 +307,11 @@ def run(study: Study, out: Path, approved: str, cap: Decimal) -> None:
                 receipts.write(json.dumps(row, allow_nan=False) + "\n")
                 receipts.flush()
                 os.fsync(receipts.fileno())
-            if row.get("error") or row.get("exit_code") in (125, 126, 127):
+            if (
+                row.get("error")
+                or row.get("exit_code") in (125, 126, 127)
+                or row.get("grader_status") == "invalid_setup"
+            ):
                 raise RuntimeError(f"assignment {cell.name} failed, inspect the receipts")
             if (
                 row["dollars"] is not None

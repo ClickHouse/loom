@@ -253,6 +253,7 @@ def native(
             if fingerprint(home / "pointer") != plan["profiles"]["C"]:
                 raise ValueError("pointer code changed after approval")
     if study.exec_json:
+        (home / ".codex").mkdir(exist_ok=True)
         env["CODEX_HOME"] = HOME + "/.codex"
         return [
             "codex",

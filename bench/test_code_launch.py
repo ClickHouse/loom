@@ -57,6 +57,7 @@ assert not Path(".git/FETCH_HEAD").exists()
 args = sys.argv
 model = args[args.index("--model")+1]
 if args[1] == "exec":
+    assert os.environ["CODEX_HOME"] == "/client/.codex" and (home/".codex").is_dir()
     assert "--json" in args and args[-1] == "-" and "CODEX_API_KEY" in os.environ
     if "LOOM_API_KEY" in os.environ:
         config = (home/".codex/config.toml").read_text()
@@ -150,7 +151,7 @@ def spec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtur
             assert self.path == "/v1/code.index_status"
             assert self.headers["Authorization"].startswith("Bearer private-")
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            assert request["brief"] is True
+            assert request["brief"] is True and request["commit"] == sha
             payload = json.dumps(dict(namespace="cart", repo="team/cart", git_head=sha)).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -265,8 +266,22 @@ def test_exec_json(tmp_path: Path, spec: Row) -> None:
     for row in rows:
         assert row["input_tokens"] == 20 and row["output_tokens"] == 3
         assert row["stream_complete"] and row["listed"] is None and row["dollars"] is None
-        assert row["resolved"] is False
+        assert row["resolved"] is False and row["grader_status"] == "graded"
     assert not report(rows, "A", "B")["treatment"]["verified"]
+
+
+def test_failed_grader_stops_after_receipt(tmp_path: Path, spec: Row) -> None:
+    (tmp_path / "grader.py").write_text("raise SystemExit(2)\n")
+    study = Study.model_validate(dict(spec, arms=["B", "C"]))
+    plan, _ = freeze(study)
+    out = tmp_path / "run"
+    with pytest.raises(RuntimeError, match="failed"):
+        live.run(study, out, plan["protocol"], Decimal("1"))
+    (row,) = billing.attempts(out)
+    assert row["attempt"] == plan["cells"][0]["attempt"]
+    assert row["dollars"] == 0.2 and row["resolved"] is None
+    assert row["grader_status"] == "invalid_setup" and row["grader_exit_code"] == 2
+    assert not (out / plan["cells"][1]["attempt"]).exists()
 
 
 def test_timeout_and_cutoff(tmp_path: Path, spec: Row) -> None:
