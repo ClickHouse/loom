@@ -28,8 +28,11 @@ const facts = {
 };
 
 try {
-  // 3. Remember three things the user said across two conversations.
-  for (const [key, text] of Object.entries(facts)) await bot.remember(key, text, { ...scope, tags: ["travel"] });
+  // 3. Remember three things the user said across two conversations. `wait_for_verdict`
+  // answers once a search finds the memory.
+  for (const [key, text] of Object.entries(facts)) {
+    await bot.remember(key, text, { ...scope, tags: ["travel"], wait_for_verdict: true });
+  }
 
   // 4. Recall by meaning.
   const hits = await bot.recall("what seat should I book for a long flight?", { ...scope, top_k: 3 });

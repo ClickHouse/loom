@@ -66,6 +66,11 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
   and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
   its inspect answers it (skipped where N-1 carries the migration);
+- while N-1 serves without a live source's tier columns, N answers a `live.source.add`
+  that sends a tier with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry
+  before its checklist runs, and N-1 takes the add as it takes one without the tier;
+  once N-1 has stopped, N's add reaches the checklist (skipped where N-1 carries the
+  migration);
 - while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
   it (beside an N-1 with the store, at once);
@@ -146,6 +151,10 @@ Then it writes from each build and reads from the other, and checks:
   N-1 carries the entity pairs migration); an N-1 that refuses entity addresses refuses
   them with a 422 `entity_address_unsupported` and no retry, and another N-1's answer is
   printed;
+- while N-1 serves, N refuses a `namespace.register_ontology` that sets an entity kind's
+  `live` binding with a 503, a 30-second retry and reason `rollout_incomplete`, and
+  registers the same kind without the binding (skipped where N-1 carries the entity
+  catalogue gate migration, or has no entity records);
 - an N-1 that does not switch a tracker's store refuses `store` on
   `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry, before
   it reads the binding, and N reads the field (another N-1's answer is printed);
@@ -1233,6 +1242,7 @@ class Scenario:
         self.reads_as_across()
         self.run_reads_wait_for_the_fleet()
         self.entity_address_decisions_wait_for_the_fleet()
+        self.live_bindings_wait_for_the_fleet()
         self.tracker_store_switch_across()
         self.grant_field_classes_across()
         self.audience_across()
@@ -1311,6 +1321,7 @@ class Scenario:
         self.write_labels_across()
         self.facets_across()
         self.source_tier_across()
+        self.live_tier_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -1576,7 +1587,9 @@ class Scenario:
         text = f"the gate keeps {uuid.uuid4().hex[:8]} spare gaskets in the east locker"
         uri, key = "doc://mixed-version-gaskets", "facts/gaskets"
         self.call("N", "knowledge.add", {**scope, "content": text, "source_uri": uri})
-        self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": text})
+        # Waits for the vector the reads below find the memory by.
+        fact = {**self.ident, "memory_key": key, "value": text, "wait_for_verdict": True}
+        self.call("N", "memory.set", fact)
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         recorded = any(migrations.glob("*_read_receipts.sql"))
         beside = self.receipts_beside_base()
@@ -3097,6 +3110,41 @@ class Scenario:
                 f"N refuses entity.decide on entity addresses (dry_run {dry_run}) while N-1 "
                 f"serves {refused}",
             )
+
+    def live_bindings_wait_for_the_fleet(self) -> None:
+        """An entity kind's live binding on a mixed fleet, in a namespace of its own. While
+        N-1 serves, N refuses a `namespace.register_ontology` that sets `entity.live` with
+        a 503, a 30-second retry and reason `rollout_incomplete`, before it checks the
+        binding or stores anything: N-1 would rewrite the kind without it. The same kind
+        without the binding is registered, so the refusal is the binding's. A spec's
+        `catalogues` wait on the same migration; the gate's servers reach no live source,
+        so the unit suite checks that refusal. Skipped where N-1 carries the entity
+        catalogue gate, or has no entity records, whose own gate would refuse first."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_entity_catalog_gate.sql")):
+            print("  skip  live bindings: N-1 carries the entity catalogue gate")
+            return
+        if not any(migrations.glob("*_entity_records.sql")):
+            print("  skip  live bindings: N-1 has no entity records")
+            return
+        ns = f"binding-{uuid.uuid4().hex[:6]}"
+        token = mint(self.org, ns)
+        spec = {"key_pattern": "[a-z][a-z0-9-]{1,62}"}
+        body = {"org": self.org, "namespace": ns, "kind": "entity_type", "name": "instance"}
+        live = {"registration": "inventory", "operation": "instance", "key_param": "id"}
+        status, detail = self.answer(
+            "N", "namespace.register_ontology", {**body, "entity": {**spec, "live": live}}, token
+        )
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses an entity kind's live binding with a 503 and a 30-second retry while "
+            f"N-1 serves ({status} {detail.get('reason')})",
+        )
+        plain, _ = self.answer("N", "namespace.register_ontology", {**body, "entity": spec}, token)
+        self.check(
+            plain == 200, f"N registers the kind without a binding while N-1 serves ({plain})"
+        )
 
     def tracker_store_switch_across(self) -> None:
         """An N-1 that does not switch a tracker's store refuses `store` on
@@ -9102,6 +9150,72 @@ class Scenario:
                 base.start()
         finally:
             asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
+
+    def live_tier_across(self) -> None:
+        """A live source's environment tier on a mixed fleet (rule 864 of
+        `docs/architecture/rolling-upgrades.md`): N-1 holds no live source, and its rewrite
+        of a live source row drops the tier, so N stores none while N-1 serves. N answers
+        an add that names one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
+        retry before its checklist runs, while the same add without the tier reaches the
+        checklist, which refuses a host that does not resolve: the wait is the tier's.
+        N-1 serves `tier` and `tier_override_reason` as fields it does not know: its add
+        that sends them reaches the checklist as the add without them does (it names
+        them in `ignored_args` on a stored add, which needs a target the gate does not
+        run). Once N-1 has stopped, N's tiered add reaches the checklist too. Nothing is
+        stored. A base build that carries the migration, or has no live sources, is no
+        such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_live_source_tier.sql")):
+            print("  skip  a live source tier: N-1 stores one")
+            return
+        if not any(migrations.glob("*_live_sources.sql")):
+            print("  skip  a live source tier: N-1 has no live sources")
+            return
+        source = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "name": "gate-tiered",
+            "host": "gate.invalid",
+            "login": "gate_reader",
+            "credential": "gate-not-a-secret",
+            "objects": ["logs.events"],
+        }
+        tiered = {**source, "tier": "production"}
+        sent = {**tiered, "tier_override_reason": "a mixed-version gate check"}
+        old = [self.answer("N-1", "live.source.add", body) for body in (sent, source)]
+        shapes = [(status, detail.get("code"), detail.get("reason")) for status, detail in old]
+        self.check(
+            shapes[0] == shapes[1] and shapes[0][0] not in (200, 503),
+            f"N-1 checks a live source that sends a tier as one that sends none {shapes}",
+        )
+        status, detail = self.answer("N", "live.source.add", tiered)
+        refused = (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+        self.check(
+            refused == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            f"N stores no live source tier while N-1 serves {refused}",
+        )
+        status, _ = self.answer("N", "live.source.add", source)
+        self.check(
+            status != 503, f"N checks a live source with no tier while N-1 serves ({status})"
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while (status := self.answer("N", "live.source.add", tiered)[0]) == 503:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(2)
+            self.check(
+                status != 503, f"N checks a tiered live source once N-1 has stopped ({status})"
+            )
+            listed = self.call(
+                "N", "live.source.list", {"org": self.org, "namespace": source["namespace"]}
+            )
+            names = [row.get("name") for row in listed.get("sources") or []]
+            self.check(source["name"] not in names, "N stores no live source its checklist refused")
+        finally:
+            base.start()
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

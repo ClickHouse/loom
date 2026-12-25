@@ -87,10 +87,13 @@ async def overlap(
     seconds = _MAX_SECONDS
     if budget is not None:
         seconds = min(seconds, (budget.left_ms() - _PAGE_RESERVE_MS) / 1000)
+        if seconds <= 0:
+            # What is left belongs to serving the page: nothing is read.
+            st.work["overlap_unavailable"] = 1
+            budget.drop("visible ranges skipped")
+            return None
     started = time.monotonic()
     try:
-        if seconds <= 0:
-            raise TimeoutError
         with (
             ch.stops_when_cut(),
             ch.statement_timeout(seconds),

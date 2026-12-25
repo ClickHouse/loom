@@ -310,6 +310,7 @@ export async function setMemory(
     memory_key: key,
     value,
     tags: opts.tags || [],
+    wait_for_verdict: true, // the receipt says whether Loom kept, merged or flagged the memory
     // Server defaults to "semantic" when omitted.
     ...(opts.memoryType ? { memory_type: opts.memoryType } : {}),
   };

@@ -4,7 +4,8 @@ scripted call of each operation: the probe spacing is read on each pass, in whol
 the due read and the write share; due operations are probed the longest unprobed first, at
 most `PROBES_PER_PASS` a pass and none after `PROBE_STARTS_S`, one operation of a
 registration at a time, each bounded by `PROBE_RUN_S`; an operation of another spec, of a
-registration that does not serve or of an org that takes no work is left alone; one
+registration that does not serve (one held for its tier included) or of an org that takes
+no work is left alone; one
 failure, a LookupError past the call included, leaves the other probes running, a failed
 read leaves the re-checks to run, a stop reaches the supervisor as `PassStopped`, and a
 pass deadline cancels the probes; the operations of a registration whose probe a pass
@@ -303,15 +304,17 @@ async def test_probes_left_counts_what_a_pass_did_not_start(
 
 
 async def test_a_registration_out_of_service_or_another_spec_is_not_probed(
-    store: Store, target: tuple[Target, Told]
+    store: Store, target: tuple[Target, Told], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     t, told = target
+    monkeypatch.setattr(settings, "environment_tier", "staging")
     _ready(store, "moved", digest="d2")  # approved another spec since the read
     _ready(store, "refused", check_state="refused")
     _ready(store, "stale", check_ok_at=datetime(2000, 1, 1))  # past its check's age
     _ready(store, "removed", deleted=1, credential_enc="")
+    _ready(store, "held", tier="production")  # held for its tier since the read
     _ready(store, "served")
-    for name in ("moved", "refused", "stale", "removed", "served"):
+    for name in ("moved", "refused", "stale", "removed", "held", "served"):
         _due_op(store, name, "errors", 900)
     written = len(store.specs)
     await worker.run_pass()

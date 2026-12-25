@@ -43,6 +43,39 @@ async def test_touch_extends_ttl(control_plane_url: str, mint_test_token) -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_versioned_clear_cannot_remove_a_later_timer(
+    control_plane_url: str, mint_test_token
+) -> None:
+    from loom import Agent
+    from loom.errors import PreconditionFailed
+
+    ns = f"mt-{uuid.uuid4().hex[:6]}"
+    async with Agent(
+        org=ORG,
+        namespace=ns,
+        agent="w",
+        base_url=control_plane_url,
+        api_key=mint_test_token(org=ORG),
+    ) as a:
+        await a.memory.set("k", "Payment deadline", memory_type="semantic")
+        await a.memory.touch("k", ttl_seconds=300)
+        old = await a.memory.get("k")
+        written = await a.memory.touch("k", ttl_seconds=3600, expire_reason="Reviewed again")
+        updated = await a.memory.get("k")
+        by_id = await a.call("memory.get_by_id", {"memory_id": updated["memory_id"]})
+        assert written["version_text"] == by_id["version_text"] == str(updated["version"])
+        with pytest.raises(PreconditionFailed):
+            await a.memory.touch("k", clear_expiry_at_version=old["version_text"])
+        assert (await a.memory.get("k"))["version"] == updated["version"]
+        await a.memory.touch("k", clear_expiry_at_version=written["version_text"])
+        fresh = await a.memory.get("k")
+        assert not fresh["expires_at"] and not fresh["expire_reason"]
+        with pytest.raises(PreconditionFailed):
+            await a.memory.touch("k", clear_expiry_at_version=updated["version"])
+        assert (await a.memory.get("k"))["version"] == fresh["version"]
+
+
+@pytest.mark.asyncio
 async def test_touch_missing_key_returns_false(control_plane_url: str, mint_test_token) -> None:
     from loom import Agent
 

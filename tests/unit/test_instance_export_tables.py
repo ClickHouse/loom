@@ -305,6 +305,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.knowledge_source_changes",
             "loom.knowledge_source_controls",
             "loom.knowledge_source_kept_items",
+            "loom.knowledge_source_passes",
             "loom.knowledge_source_push",
             "loom.knowledge_source_rules",
             "loom.link_audit_labels",
@@ -315,7 +316,10 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         {"loom.knowledge_held_items"}
     ),
     "label sets and removal entries, which the import stores again from the entries and "
-    "removals of the memories it carries": frozenset({"loom.label_removals", "loom.label_sets"}),
+    "removals of the memories it carries, and the item sets of per-item labels: the export "
+    "leaves every memory whose label carries items behind": frozenset(
+        {"loom.label_item_sets", "loom.label_removals", "loom.label_sets"}
+    ),
     "a namespace's label settings: a namespace that holds them refuses the export": frozenset(
         {"loom.namespace_label_settings"}
     ),

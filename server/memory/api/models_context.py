@@ -17,6 +17,7 @@ from pydantic import (
     PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
+    model_validator,
 )
 
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
@@ -94,6 +95,14 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # recall; with no query it serves pins and recent memories), `task` and `handoff`
     # (balanced), `debug` (quality). The recipe sets the search planes, never LLM steps.
     mode: Literal["startup", "task", "debug", "handoff"] = "task"
+    startup_pins_only: bool = Field(
+        default=False,
+        description=(
+            "In a startup pack without a query, load only pins in memories and "
+            "private notes. Use only_sections to choose which sections to receive."
+        ),
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Add a `knowledge` section of matching document chunks; needs a `query`.
     include_knowledge: bool = False
     # Add a `conversations` section of past-session turns that match the query's rare words
@@ -200,6 +209,12 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # Startup only: also return `vocabulary_manifest`, what a coding-agent plugin needs to
     # match prompts and files itself.
     vocabulary_manifest: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+    @model_validator(mode="after")
+    def _pins_need_startup(self) -> ContextPackInput:
+        if self.startup_pins_only and (self.mode != "startup" or self.query):
+            raise ValueError("startup_pins_only requires mode=startup and an empty query")
+        return self
 
 
 class ScopedEnded(BaseModel):

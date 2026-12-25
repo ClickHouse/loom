@@ -1447,9 +1447,9 @@ def _register_worker_gauges(meter: Any) -> None:
         "for its transcript was queued, as the knowledge_transcribe pass last read it, aged "
         "since, by format (audio, video) and route: up when a route the format can go to "
         "declared it at that reading, down when none did or none could be read. 0 with none; "
-        "mirrors, quota and spend waits in force and the jobs of an org the passes refuse "
-        "left out. Reported by its process until two of the pass's longest gaps between "
-        "readings have passed, ten minutes at least.",
+        "mirrors, quota, spend and source_busy waits in force and the jobs of an org the "
+        "passes refuse left out. Reported by its process until two of the pass's longest "
+        "gaps between readings have passed, ten minutes at least.",
         unit="s",
     )
 

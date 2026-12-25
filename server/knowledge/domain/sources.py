@@ -492,16 +492,16 @@ class KnowledgeSource:
     # only when set.
     recheck_after_s: int = 0
     # Whether a namespace administrator paused the source's sync (`paused_option`): Loom
-    # starts no turn, probe, backfill or live read of it. A turn already running, a pass
-    # that read the registry before the pause, an act that names the source (an item
-    # update's or rotation's probe, `check`, `push_configure`) and a speaker erasure's
-    # preview, which looks up a person's chat member ids with a Slack source's token,
-    # still call its upstream. Its copies follow their clocks meanwhile: a mirrored
-    # source's are withheld once its last listing is older than
-    # `knowledge_source_acl_stale_seconds`, and a namespace source's follow its card's
-    # `deletion_lag_action` once its last complete listing passes the deletion bound.
-    # Stored under PAUSED in a native row's options only when on; a worker row keeps its
-    # own pause in its registration or assignment, and reads False here.
+    # starts no turn, probe, backfill, live read or source media job run of it (the job
+    # waits). A turn already running, a pass that read the registry before the pause, an act
+    # that names the source (an item update's or rotation's probe, `check`,
+    # `push_configure`) and a speaker erasure's preview, which looks up a person's chat
+    # member ids with a Slack source's token, still call its upstream. Its copies follow
+    # their clocks meanwhile: a mirrored source's are withheld once its last listing is
+    # older than `knowledge_source_acl_stale_seconds`, and a namespace source's follow its
+    # card's `deletion_lag_action` once its last complete listing passes the deletion bound.
+    # Stored under PAUSED in a native row's options only when on; a worker row keeps its own
+    # pause in its registration or assignment, and reads False here.
     paused: bool = False
     # Whether the source's worker reads its upstream's users and groups in identity turns,
     # and the entity kind its users are recorded as; set by a namespace administrator on a
@@ -2234,6 +2234,10 @@ SYNC_FIELDS: dict[str, type] = {
     # The last machine blocks the last turn's derives ignored, each {address, block,
     # reason}.
     "block_issues": list,
+    # When a full listing last and first completed; a mirrored source's namespace row
+    # copies both from its mirror row.
+    "last_full_at": str,
+    FIRST_FULL_KEY: str,
 }
 
 
@@ -2503,8 +2507,9 @@ def full_request_waits(
 
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
 # reasons or its error text, which describe what the mirror holds. Its upstream hold, a
-# dependency and its times, describes none of it, and nor does a recording source's walk
-# progress: days, users counted and times, never a user or a meeting.
+# dependency and its times, describes none of it, nor do the times a full listing last
+# and first completed, and nor does a recording source's walk progress: days, users
+# counted and times, never a user or a meeting.
 _MIRRORED_SYNC_SHOWN = frozenset(
     {
         "requested_at",
@@ -2513,6 +2518,8 @@ _MIRRORED_SYNC_SHOWN = frozenset(
         "dependency_hold",
         "transcription_codes",
         *recording_scope.SHOWN_KEYS,
+        "last_full_at",
+        FIRST_FULL_KEY,
     }
 )
 # What the extraction leg records about documents that wait. With mining off none

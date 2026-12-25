@@ -855,7 +855,7 @@ async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> ReviewTe
     for sha, version in found.items():
         if guard.hides(version):
             continue
-        value = history_row(version, guard).value
+        value = history_row(version, guard, readable=set()).value
         texts[sha] = value if isinstance(value, str) or value is None else json.dumps(value)
         if cls := copied_of(version.source_class):
             copied[sha] = cls

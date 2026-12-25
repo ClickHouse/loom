@@ -683,6 +683,20 @@ async def test_a_source_whose_checks_are_pending_is_not_serving(
     assert engine.calls == []
 
 
+async def test_a_source_held_for_its_tier_is_not_serving(
+    caller: ScriptedReach, store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an operation call reaches a source whose tier differs from the
+    deployment's with no override for the pair, or answers without what to do."""
+    monkeypatch.setattr(settings, "environment_tier", "staging")
+    store.held[("team", "events")] = replace(store.held[("team", "events")], tier="production")
+    out = await query.handle_live_query(_input(_call()))
+    [call] = out.calls
+    assert (call.status, call.reason) == ("unavailable", "tier_mismatch")
+    assert call.rewrite == {"text": outcomes.TIER_MISMATCH.format(name="events")}
+    assert engine.calls == []
+
+
 def test_an_unreadable_key_says_how_to_fix_it() -> None:
     """An `obo` source whose sealed key cannot be read is fixed by a re-add, whose new key
     its upstream pins."""

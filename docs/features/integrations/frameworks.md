@@ -896,12 +896,16 @@ Find more projects using AG2 in [Build with AG2](https://github.com/ag2ai/build-
 
 ## Microsoft Agent Framework
 
-`LoomContextProvider` implements Agent Framework's `ContextProvider`, which an `Agent`
-takes in `context_providers=[...]`: before each run it adds the Loom memories that match
-the user's input to the run's instructions, and after the run it sends the turn's text to
-Loom, which extracts the facts. Install with
-`pip install 'clickhouse-loom[agent-framework]'`. Agent Framework succeeds AutoGen; a new project
-uses this provider, and the [AutoGen](#autogen) memory stays for AutoGen projects.
+`LoomContextProvider` implements Agent Framework's `ContextProvider`, which an `Agent` takes
+in `context_providers=[...]`: before each run it adds the Loom memories that match the
+user's input to the run's instructions, and after the run it sends the turn's text to Loom,
+which extracts the facts. Install with
+`pip install 'clickhouse-loom[agent-framework]==1.4.1' 'opentelemetry-api!=1.46.0'`;
+`agent-framework-core` 1.26 fails to import on `opentelemetry-api` 1.46.0, which the extra
+excludes only in releases after 1.4.2. In `clickhouse-loom` 1.3.0 through 1.4.2 the extra
+installs `agent-framework-core` 1.26.x; later releases allow 1.26.x or 1.29.x. Agent
+Framework succeeds AutoGen; a new project uses this provider, and the [AutoGen](#autogen)
+memory stays for AutoGen projects.
 
 Configure the [Loom SDK connection](../../reference/python-sdk.md#construction) and
 replace `acme` and `support` with your organization and namespace. Await
@@ -1059,7 +1063,8 @@ Give each user their own namespace when users must not read each other's files.
 `memory_service=`. ADK's own memory tools read it: `preload_memory` searches with the
 user's message before each model call and adds the matches to the prompt, and
 `load_memory` lets the model search. A callback saves each turn. Install with
-`pip install 'clickhouse-loom[google-adk]==1.4.1'` (`google-adk` 2.14.x).
+`pip install 'clickhouse-loom[google-adk]==1.4.1'`. In `clickhouse-loom` 1.3.0 through 1.4.2
+the extra installs `google-adk` 2.14.x; later releases allow 2.14.x or 2.17.x.
 
 ```python
 from google.adk.agents import LlmAgent
@@ -1138,12 +1143,13 @@ sent, and neither is `custom_metadata` or an entry's `author` and `id`.
 | `defer`                      | `True`   | queue the extraction on the server instead of waiting for it                                   |
 | `key_prefix`                 | `adk`    | the prefix of `add_memory`'s keys; an empty one is refused                                     |
 
-The TypeScript service implements `@google/adk` 2.5's `BaseMemoryService` interface
-(`npm install @clickhouse/loom@1.4.1 @google/adk@~2.5`; its dependencies need Node 22.17
-or later). It exposes `addSessionToMemory` and `searchMemory`;
-that interface has no individual-memory deletion or event-append method. Both SDKs
-use the same derived Loom session for the same user and ADK session id. TypeScript
-options are `appName`, `topK`, `honourAbstain` and `defer`, with the Python defaults.
+The TypeScript service implements ADK's `BaseMemoryService` interface
+(`npm install @clickhouse/loom@1.4.1 @google/adk@~2.5`; its dependencies need Node 22.17 or
+later). `@clickhouse/loom` 1.3.0 through 1.4.2 accept `@google/adk` 2.5; later releases
+accept 2.5 or 2.7. It exposes `addSessionToMemory` and `searchMemory`; that interface has no
+individual-memory deletion or event-append method. Both SDKs use the same derived Loom
+session for the same user and ADK session id. TypeScript options are `appName`, `topK`,
+`honourAbstain` and `defer`, with the Python defaults.
 
 ```ts
 import { InMemorySessionService, LlmAgent, PRELOAD_MEMORY, Runner } from "@google/adk";
@@ -1500,7 +1506,7 @@ closes with the agent. For parallel store calls, run the graph with `ainvoke`, u
 | LangGraph                                    | Loom                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | namespace `("users", "alice")` + key `prefs` | memory key `lg/users/alice/prefs`, tags `lg:users` and `lg:users/alice` (one per prefix, so a prefix search is one tag filter) |
-| `put(value)`                                 | `memory.set`; the JSON object is the memory's value                                                                            |
+| `put(value)`                                 | `memory.set` with `wait_for_verdict`, so a search right after it finds the item; the JSON object is the memory's value         |
 | `put(..., index=False)`                      | `memory_type="episodic"`: kept, not ranked                                                                                     |
 | `put(..., ttl=minutes)`                      | `ttl_seconds`                                                                                                                  |
 | `search(query=…)`                            | `memory.search`, then one `memory.bulk_get` for the values; `SearchItem.score` is the similarity                               |

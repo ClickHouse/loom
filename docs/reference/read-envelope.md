@@ -157,6 +157,7 @@ not in memory does, else `warm`; it is absent when no vector read ran or none wa
 | `budget`                  | The org ran too many live legs at once.                                         | no      |
 | `source_limit`            | The live source is past the limit of sources one search reads.                  | no      |
 | `registration_refused`    | The live registration failed its checks.                                        | no      |
+| `tier_mismatch`           | The live source's environment tier does not match this deployment.              | no      |
 | `reach_unverified`        | The caller's access to the live source could not be verified.                   | no      |
 | `credential`              | The live source's stored key could not be read.                                 | no      |
 | `upstream_error`          | The live source answered with an error.                                         | no      |
@@ -592,8 +593,12 @@ reply budget's.
 
 The caller's own [private notes](../architecture/security.md#private-notes) in a
 `memory.search`, `memory.list` or `search.query` answer take only the room the rest of the
-reply leaves. A reply with no room for all of them is not cut for it: it holds those that fit,
-and `degraded` names `private_notes_unread` when it has room for that too.
+reply leaves. A reply with no room for all of them is not cut for it: it holds those that
+fit, and `degraded` names `private_notes_unread` when it has room for that too. The
+`lessons` a code answer lists beside its rows take the same room: a reply with no room for
+all of them holds the first that fit and adds the others to `lessons_left_out` when it has
+room for that too. A task briefing's lessons are instead the items its cut pages ([a task
+briefing cut](#a-task-briefing-cut)), and a symbol's are fitted to its own budget.
 
 A reply that does not fit with one item kept, whole or clipped, or its text through its
 first non-blank character, and a `whole` reply over its budget, is refused

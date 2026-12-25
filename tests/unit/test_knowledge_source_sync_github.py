@@ -20,6 +20,7 @@ from server.core.datetimes import parse_iso_aware
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import revalidation, source_sync
 from server.knowledge.domain import failures, kinds
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.settings import settings
@@ -251,6 +252,29 @@ def test_the_stamp_follows_each_whole_page_and_a_cut_turn_resumes_from_it(
     assert state["stamp"] == source_sync.stamp_of(newest - timedelta(seconds=60))
     assert state["status"] == "ok" and state["documents"] == 1050
     assert state["full_listed_at"] == started and "first_listing_at" not in state
+
+
+def test_the_first_listing_adds_each_turn_s_issues_and_stays_once_it_ended(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source's first listing, which reads on over turns from each
+    repository's stamp, keeps only its largest turn's issues in place of their sum, a turn
+    with a stamp begins a listing, or a quiet turn after it takes the ended listing's
+    place."""
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    for n in range(1, 251):
+        hub.issue(API, n, updated=n)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 100)
+    _sync()
+    first = passes.ListingProgress.of(_detail(world))
+    assert first is not None and not first.ended_at and first.base_done >= len(world.upserts)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2000)
+    _sync()
+    done = passes.ListingProgress.of(_detail(world))
+    assert done is not None and done.ended_at and done.started_at == first.started_at
+    assert len(world.upserts) == 250 and 250 <= done.base_done < 250 + 4
+    _sync()
+    assert passes.ListingProgress.of(_detail(world)) == done
 
 
 def test_author_tags_follow_the_option_and_the_author_is_stamped_either_way(

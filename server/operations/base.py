@@ -308,7 +308,7 @@ class Operation:
     client_timeout_s: int = 0
     # How the transport cuts the reply to its reply budget; None: a read op's reply is cut
     # in its largest top-level list or longest top-level text, found on the reply
-    # (`server.transport.reply_budget.DEFAULT_SHAPE`), and any other op's is not cut.
+    # (`server.operations.reply_shape.DEFAULT_SHAPE`), and any other op's is not cut.
     reply_shape: ReplyShape | None = None
     # How this op's requests are shed when the process is near its request limit
     # (server/core/admission.py): batch past admission_share_batch of the pool,

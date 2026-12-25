@@ -329,6 +329,8 @@ class JobLease(Lease):
 
     def __init__(self, org: str, namespace: str, ingestion_id: str, *, ttl_s: float) -> None:
         super().__init__(f"knowledge-ingest:{ingestion_id}", ttl_s=ttl_s)
+        # The lease is the job's row, not a KeeperMap key: its renewals stay on the event loop.
+        self._on_thread = False
         self.key = (org, namespace, ingestion_id)
         self.row: dict[str, Any] = {}  # the job as the take read it
 
@@ -437,6 +439,28 @@ async def open_for_source(org: str, namespace: str, source_uri: str) -> bool:
     return hit is not None
 
 
+async def open_at(
+    org: str, namespace: str, source_uris: Sequence[str], *, limit: int
+) -> list[dict[str, str]]:
+    """The `ingestion_id` and `sha256` of at most `limit` jobs held here still to run or
+    running at any of `source_uris`: one read over the open jobs' index
+    `knowledge_jobs_open`, as `ingestions.open_at` reads them. An address Postgres cannot
+    store holds no job."""
+    uris = [uri for uri in source_uris if not pg.unstorable(uri)]
+    if pg.unstorable([org, namespace]) or not uris:
+        return []
+    rows = await pg.fetch(
+        "SELECT ingestion_id, coalesce(row->>'sha256', '') AS sha256 FROM loom.knowledge_jobs"
+        " WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[])"
+        f" AND {OPEN_JOB} AND {_LIVE} LIMIT $4",
+        org,
+        namespace,
+        uris,
+        limit,
+    )
+    return [{"ingestion_id": str(r["ingestion_id"]), "sha256": str(r["sha256"])} for r in rows]
+
+
 async def latest_media_jobs(
     org: str, namespace: str, prefix: str, *, after: str = "", limit: int
 ) -> dict[str, dict[str, Any]]:
@@ -464,20 +488,22 @@ async def latest_media_jobs(
     return {str(job["source_uri"]): {k: job[k] for k in keys} for job in jobs}
 
 
-async def open_media_items(org: str, namespace: str, prefix: str) -> int:
-    """How many `source_uri` under `prefix` (one source's media items) have a live job
-    still to run or running: a count over the open jobs' index `knowledge_jobs_open`, with
-    no job's row read."""
+async def open_media_items(org: str, namespace: str, prefix: str, *, besides: str = "") -> int:
+    """How many `source_uri` under `prefix` (one source's media items) but `besides` have
+    a live job still to run or running: a count over the open jobs' index
+    `knowledge_jobs_open`, with no job's row read. A `besides` Postgres cannot store holds
+    no job, so it leaves out none."""
     if pg.unstorable([org, namespace, prefix]) or not prefix:
         return 0
     found = await pg.fetchval(
         "SELECT count(DISTINCT source_uri) FROM loom.knowledge_jobs"
         " WHERE org = $1 AND namespace = $2 AND source_uri >= $3 AND source_uri < $4"
-        f" AND {OPEN_JOB} AND {_LIVE}",
+        f" AND source_uri <> $5 AND {OPEN_JOB} AND {_LIVE}",
         org,
         namespace,
         prefix,
         _past(prefix),
+        "" if pg.unstorable(besides) else besides,
     )
     return int(found or 0)
 
@@ -642,13 +668,14 @@ async def open_in_lane(org: str, namespaces: Sequence[str], *, lane: Lane) -> in
 async def oldest_open(lane: Lane, *, refused: Sequence[str]) -> dict[tuple[str, str], datetime]:
     """When the oldest unexpired open job of `lane` of each format and org was queued (naive
     UTC), by (format, org); a pair with none is absent. Left out as `ingestions.oldest_open`
-    leaves them (mirrors, a job its namespace's quota or spend share holds back while that
-    wait lasts), and the jobs of the `refused` orgs and of deleted ones, which `due` never
-    offers. The transcribe lane's are read on `knowledge_jobs_transcribe_open`."""
+    leaves them (mirrors, a job its namespace's quota or spend share, or its source, holds
+    back while that wait lasts), and the jobs of the `refused` orgs and of deleted ones,
+    which `due` never offers. The transcribe lane's are read on
+    `knowledge_jobs_transcribe_open`."""
     rows = await pg.fetch(
         "SELECT coalesce(row->>'format', '') AS format, j.org, min(created_at) AS oldest"
         f" FROM loom.knowledge_jobs j WHERE {_lane_open(lane)} AND {_LIVE} AND {NOT_RESERVED_PG}"
-        f" AND NOT (coalesce(row->>'error_code', '') IN {ingestions.QUOTA_WAITS_SQL}"
+        f" AND NOT (coalesce(row->>'error_code', '') IN {ingestions.AGE_EXEMPT_WAITS_SQL}"
         " AND next_attempt_at > now())"
         f" AND {org_registry.pg_refused_sql('j.org', 1)} GROUP BY 1, 2",
         list(refused),

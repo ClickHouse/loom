@@ -780,10 +780,13 @@ flowchart LR
 **Why derive.** A `memory.set` that awaited its graph projection, BM25 update and audit
 fan-out would pay each round trip and fail when any failed. The response path keeps only
 what the caller's next read needs: the `memory` row, its `memory_embeddings` row, the
-same-key supersession and the audit receipt. Projections are fail-open
-(`memory/app/after_write.py`), and a read of the same namespace in the same process waits
-for the graph projection (`after_write.settle`). A derived table lags its source by
-seconds; the BM25 legs merge that lag themselves.
+same-key supersession and the audit receipt. Under ClickHouse alone, a new key's
+`memory_embeddings` row follows the answer with its verdict ([a verdict reached after the
+answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+Projections are fail-open (`memory/app/after_write.py`), and a graph walk of the same
+namespace in the same process waits for the graph projection and for that verdict
+(`after_write.settle`). A derived table lags its source by seconds; the BM25 legs merge that
+lag themselves.
 
 An embedding row may land under the refresh watermark when its version is more than 5 s
 old once it is in (half the views' 10 s lag). A long embed or judge, or slow inserts, do
@@ -3936,7 +3939,8 @@ every ClickHouse statement built in its block
 (`tests/unit/test_cell_scim_precondition.py`; under the Postgres authority, which both
 commands require, its reads are Postgres statements), a mirror's per-row permission check
 and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
-the source retirement listing, a document source's reads of its stored copies, the reads
+the source retirement listing, a document source's reads of its stored copies, the
+tracker feed's checks of a bound repository's rows and its retirement pages, the reads
 of a namespace's withhold cards, their sources and clocks, and of the tags of the
 addresses a read holds while a native source is withheld, every statement a task sends
 once it has built the term that leaves a withheld native source out

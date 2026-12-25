@@ -446,6 +446,8 @@ no model is called on the client. The body:
 - `tags` are a capture's (`captureTags` in `lib/session-memory.mjs`: `source:<client>`,
   the scope's and the line of work's), `work:<name>` when the session is bound,
   `source_role:user`, so the server reads the row as said by the person, and `save:<id>`;
+- `wait_for_verdict` is true, so the reply says whether another key already holds the text
+  or a pinned memory refuses it;
 - no `proposed`, `pinned` or `sensitivity`: the server's blacklist, sensitivity check and
   the namespace's review rule decide.
 

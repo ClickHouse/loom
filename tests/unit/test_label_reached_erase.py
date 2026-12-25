@@ -27,7 +27,7 @@ import pytest
 
 from server.auth import authz, machines, namespace_labels
 from server.auth import context as auth_context
-from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
 from server.core import label_scope, naming, pg
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.label_scope import LabelScope
@@ -207,7 +207,7 @@ def loaded(caller: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str,
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
         if world["fail"]:
             raise RuntimeError("replica down")
-        held = {"c~derived": ShadowSets(((7, ("r1#0",)), (8, ("r2#0",))))}
+        held = {"c~derived": ShadowSets((ShadowSet(7, ("r1#0",)), ShadowSet(8, ("r2#0",))))}
         return {s: held.get(s, ShadowSets()) for s in shadows}
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:

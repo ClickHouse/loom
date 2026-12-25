@@ -248,7 +248,18 @@ def _review_parser(actions: Any) -> None:
         "run", help="preview a team review or apply the changes you selected"
     )
     review.add_argument("--namespace", required=True, help="a shared memory namespace")
-    review.add_argument(
+    scope = review.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--prefix",
+        metavar="KEY",
+        help="review only proposals and expiry candidates whose keys start with KEY",
+    )
+    scope.add_argument(
+        "--merges-only",
+        metavar="AGENT",
+        help="check this agent's merge groups only (may call the model)",
+    )
+    scope.add_argument(
         "--weekly",
         metavar="AGENT",
         help="also preview this agent's duplicate groups (may call the model)",

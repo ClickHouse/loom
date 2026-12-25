@@ -498,6 +498,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "extraction_failed": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "facets_dropped": {
               "default": 0,
               "minimum": 0,
@@ -541,6 +546,46 @@
               "minimum": 0,
               "type": "integer"
             },
+            "no_extractor": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "object_mismatch": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "object_missing": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "object_outside": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "object_refused": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects_audio": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects_document": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects_video": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "over_budget": {
               "default": 0,
               "minimum": 0,
@@ -556,7 +601,36 @@
               "minimum": 0,
               "type": "integer"
             },
+            "pages": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "passed": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "profile_refused": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "queued": {
               "default": 0,
               "minimum": 0,
               "type": "integer"
@@ -1227,6 +1301,19 @@
             }
           ],
           "default": null
+        },
+        "total_estimate": {
+          "anyOf": [
+            {
+              "maximum": 1000000000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1379,6 +1466,25 @@
           ],
           "type": "object"
         },
+        "KnowledgeMediaParticipant": {
+          "additionalProperties": false,
+          "properties": {
+            "email": {
+              "default": "",
+              "maxLength": 320,
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
         "KnowledgeSourceWorkerRateLimitAnswer": {
           "additionalProperties": false,
           "properties": {
@@ -1447,6 +1553,11 @@
           "maxLength": 256,
           "type": "string"
         },
+        "content_sha256": {
+          "default": "",
+          "pattern": "^([0-9a-f]{64})?$",
+          "type": "string"
+        },
         "created_at": {
           "default": "",
           "maxLength": 40,
@@ -1466,6 +1577,11 @@
           "additionalProperties": true,
           "maxProperties": 32,
           "type": "object"
+        },
+        "filename": {
+          "default": "",
+          "maxLength": 255,
+          "type": "string"
         },
         "labels": {
           "anyOf": [
@@ -1492,8 +1608,14 @@
           "maxItems": 200,
           "type": "array"
         },
+        "media_type": {
+          "default": "",
+          "maxLength": 255,
+          "type": "string"
+        },
         "mime_type": {
-          "pattern": "^text/(plain|markdown)$",
+          "default": "",
+          "pattern": "^(text/(plain|markdown))?$",
           "type": "string"
         },
         "modified_at": {
@@ -1516,7 +1638,15 @@
         "org": {
           "type": "string"
         },
+        "participants": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeMediaParticipant"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
         "payload": {
+          "default": "",
           "maxLength": 8000000,
           "type": "string"
         },
@@ -1528,6 +1658,15 @@
           ],
           "type": "string"
         },
+        "payload_kind": {
+          "default": "text",
+          "enum": [
+            "text",
+            "original",
+            "transcript"
+          ],
+          "type": "string"
+        },
         "rate_limit_answers": {
           "items": {
             "$ref": "#/$defs/KnowledgeSourceWorkerRateLimitAnswer"
@@ -1535,9 +1674,20 @@
           "maxItems": 16,
           "type": "array"
         },
+        "recording_link": {
+          "default": "",
+          "maxLength": 2048,
+          "type": "string"
+        },
         "revision": {
           "maxLength": 2048,
           "type": "string"
+        },
+        "size_bytes": {
+          "default": 0,
+          "maximum": 2199023255552,
+          "minimum": 0,
+          "type": "integer"
         },
         "source_author": {
           "default": "",
@@ -1547,6 +1697,11 @@
         "source_link": {
           "default": "",
           "maxLength": 2048,
+          "type": "string"
+        },
+        "started_at": {
+          "default": "",
+          "maxLength": 40,
           "type": "string"
         },
         "tags": {
@@ -1559,11 +1714,17 @@
           "type": "array"
         },
         "text_sha256": {
-          "pattern": "^[0-9a-f]{64}$",
+          "default": "",
+          "pattern": "^([0-9a-f]{64})?$",
           "type": "string"
         },
         "title": {
           "maxLength": 4096,
+          "type": "string"
+        },
+        "upload_id": {
+          "default": "",
+          "pattern": "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$",
           "type": "string"
         }
       },
@@ -1574,10 +1735,7 @@
         "claim",
         "document_id",
         "revision",
-        "text_sha256",
-        "title",
-        "mime_type",
-        "payload"
+        "title"
       ],
       "type": "object"
     },
@@ -1626,6 +1784,10 @@
         "facets_invalid": {
           "default": 0,
           "type": "integer"
+        },
+        "format": {
+          "default": "",
+          "type": "string"
         },
         "links_capped": {
           "default": 0,

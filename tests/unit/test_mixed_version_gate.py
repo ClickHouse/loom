@@ -3314,6 +3314,68 @@ def test_n_stores_no_source_tier_until_every_process_runs_the_migration(
     assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
 
 
+_CHECKLIST = (422, {"code": "VALIDATION_FAILED", "reason": "checklist"})
+_UNKNOWN_FIELD = (422, {"code": "VALIDATION_FAILED"})
+
+
+@pytest.mark.parametrize(
+    ("carried", "old", "failures"),
+    [
+        pytest.param((), _CHECKLIST, 0, id="n-1-ignores-the-fields"),
+        pytest.param((), _UNKNOWN_FIELD, 1, id="n-1-refuses-the-fields"),
+        pytest.param(("404_live_source_tier.sql",), _CHECKLIST, 0, id="base-stores-one"),
+    ],
+)
+def test_n_stores_no_live_source_tier_until_every_process_runs_the_migration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    old: tuple[int, dict[str, object]],
+    failures: int,
+) -> None:
+    """Fails when N-1 answers a live source add that sends `tier` and
+    `tier_override_reason` otherwise than the same add without them, or when N's tiered
+    add is not refused with a 503 `OVERLOADED` `rollout_incomplete` beside N-1 and does
+    not reach the checklist once N-1 stops."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in ("290_live_sources.sql", *carried):
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    steps: list[str] = []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert op == "live.source.add"
+        steps.append(build)
+        if build == "N-1":
+            return old if "tier_override_reason" in body else _CHECKLIST
+        if "tier" not in body or "stop" in steps:
+            return _CHECKLIST
+        return _ROLLOUT
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        assert (build, op) == ("N", "live.source.list")
+        return {"sources": []}
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(
+            tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+        )
+    }
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.live_tier_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == []
+        return
+    assert steps == ["N-1", "N-1", "N", "N", "stop", "N", "start"]
+
+
 _CLAIM = "knowledge.source.worker.claim"
 _ASSIGN = "knowledge.source.worker_assign"
 

@@ -68,6 +68,7 @@ from server.erasure.store.predicates import (
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
     LABEL_ACTOR,
+    MIRROR_NS_EQ,
     MISS_ASKER,
     NS_EQ,
     ORG_IDENTITY_MEMBERS,
@@ -752,6 +753,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # namespace's refresh marker, which holds a time alone.
     # Derived and rebuilt by the next refresh; no user's content, so no user step.
     Substrate("loom.knowledge_catalog_index", None, "knowledge_catalog_index.delete", None),
+    # What each pass of a source did, in counts, codes and times, and the source's name;
+    # a mirrored source's counts under its mirror's name: gone after 90 days.
+    Substrate("loom.knowledge_source_passes", None, "knowledge_source_passes.delete", None),
     # Source-scoped ACL evidence, under the mirror: retain none after its erasure. The org
     # identity source's rows sit under no namespace (org scope), which no namespace erasure
     # reaches: a user erasure rewrites those naming the user without them and deletes every
@@ -1207,11 +1211,13 @@ _CENSUS: tuple[Substrate, ...] = (
         SPELLING_TABLE, USER_LIVE_SEARCH_NAMESPACES, "term_aggregates.delete", "memory.retire"
     ),
     # Label state (docs/architecture/labels.md): which label entries each of a shadow's
-    # set ids stands for, and a target's removal entries; namespace names, set ids and
-    # person entries, no content. A user's sets are those that hold the user's person
-    # entry; a removal entry names no person.
+    # set ids stands for, a target's removal entries and the items per-item labels carry;
+    # namespace names, set ids, person entries and item addresses, no content. A user's
+    # sets are those that hold the user's person entry; a removal entry and an item name
+    # no person. An item belongs to the namespace of its mirror.
     Substrate("loom.label_sets", LABEL_SET_USER, "label_state.delete", "label_state.delete"),
     Substrate("loom.label_removals", None, "label_state.delete", None),
+    Substrate("loom.label_item_sets", None, "label_state.delete", None, ns_pred=MIRROR_NS_EQ),
 )
 
 # Steps that mutate a table the census does not count, with the reason. The
@@ -1364,8 +1370,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.
     "query_history_sources.delete": ("loom.query_history_sources",),
-    # Connection settings, a sealed credential and the target's schema description; no
-    # memory content. Removed so an erased namespace cannot be read again.
+    # Connection settings, a sealed credential, the target's schema description and a
+    # tier override (`tier_override`: an admin's free-text reason and actor id); no memory
+    # content. Removed so an erased namespace cannot be read again.
     "live_sources.delete": ("loom.live_sources",),
     # A namespace's composite reads: an admin's descriptions and declarations, no memory
     # value and no person. Every version is deleted, so an approved one stops serving its

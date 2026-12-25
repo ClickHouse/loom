@@ -362,6 +362,72 @@ def test_cli_audience_words_match_the_tab() -> None:
     for entry in cli_live.AUDIENCE_LABELS:
         assert f'"{entry}"' in tab, entry
     assert cli_live.HOSTS_LINE.removesuffix(": {hosts}") + "." in tab
+    for words in (cli_live.CATALOGUE_ADDED, cli_live.CATALOGUE_CHANGED, cli_live.CATALOGUE_REMOVED):
+        assert f"`{words}: " in tab, words
+
+
+_DECLARATION = {
+    "operation": "accounts",
+    "entity_kind": "instance",
+    "columns": {
+        "key": "id",
+        "names": ["name"],
+        "aliases": [],
+        "match_keys": {},
+        "attributes": {"region": "region"},
+    },
+    "partition_column": None,
+    "identity_attributes": ["region"],
+}
+
+
+def test_a_spec_that_only_changes_catalogues_prints_each_one() -> None:
+    """An approval that adds, changes or removes an entity catalogue prints it after the
+    operation lines, so no catalogue change reaches an approval unseen."""
+    diff = {
+        "changes": [],
+        "header": None,
+        "catalogue_changes": [
+            {
+                "operation": "accounts",
+                "change": "added",
+                "fields": list(_DECLARATION),
+                "before": None,
+                "after": _DECLARATION,
+            },
+            {
+                "operation": "hosts",
+                "change": "changed",
+                "fields": ["partition_column", "columns"],
+                "before": {"partition_column": "region", "columns": {"key": "id"}},
+                "after": {"partition_column": "zone", "columns": {"key": "host_id"}},
+            },
+            {
+                "operation": "teams",
+                "change": "removed",
+                "fields": list(_DECLARATION),
+                "before": {**_DECLARATION, "entity_kind": "team"},
+                "after": None,
+            },
+        ],
+    }
+    assert cli_live.diff_lines(diff) == [
+        "  New catalogue: accounts -> instance · key id · names name · attributes region=region"
+        " · one partition",
+        "  Changed catalogue: hosts",
+        "    partition_column: region -> zone",
+        '    columns: {"key":"id"} -> {"key":"host_id"}',
+        "  Removed catalogue: teams -> team",
+    ]
+
+
+def test_a_catalogue_without_names_or_attributes_says_so() -> None:
+    bare = {**_DECLARATION, "columns": {"key": "id"}, "partition_column": "region"}
+    change = {"operation": "a", "change": "added", "fields": [], "before": None, "after": bare}
+    assert cli_live.catalogue_lines([change]) == [
+        "  New catalogue: a -> instance · key id · no names · no attributes"
+        " · partition column region"
+    ]
 
 
 def test_a_key_on_one_side_of_a_change_prints_a_dash() -> None:
@@ -543,6 +609,94 @@ def test_list_prints_each_source_its_connection_its_operations_and_its_pending_s
             digest,
         )
     assert _source(capsys, "list")[1] == "No live sources.\n"
+
+
+def test_add_sends_the_tier_and_the_reason_and_inherit_as_an_empty_tier(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `inherit` is sent as a tier name, or an answer that shows the tier check
+    reads as one a server a release behind gave."""
+    checked = _row(tier_check={"state": "unchecked", "tier": "", "deployment_tier": ""})
+    server = wired(ScriptedServer(live_source_add=[checked, checked, _row()]))
+    assert _source(capsys, "add", "--tier", "inherit")[0] == 0
+    reason = ("--tier-override-reason", "a read-only replica")
+    assert _source(capsys, "add", "--tier", "production", *reason)[0] == 0
+    # A server a release behind answers no tier check: the tier was not stored.
+    code, _, err = _source(capsys, "add", "--tier", "staging")
+    assert code == 1 and "tier" in err
+    assert _sent(server, "live.source.add") == [
+        {"name": "events", "tier": ""},
+        {"name": "events", "tier": "production", "tier_override_reason": "a read-only replica"},
+        {"name": "events", "tier": "staging"},
+    ]
+
+
+def test_an_add_refused_for_its_tier_says_how_to_add_it_anyway(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    detail = {
+        "code": "VALIDATION_FAILED",
+        "message": "live source 'events' has tier 'production' and this deployment's tier is "
+        "'staging'.",
+        "reason": "tier_mismatch",
+        "tier": "production",
+        "deployment_tier": "staging",
+    }
+    wired(ScriptedServer(live_source_add=[(422, {"detail": detail})]))
+    code, out, err = _source(capsys, "add", "--tier", "production")
+    assert (code, out) == (1, "")
+    assert err.splitlines()[-1] == f"loom live source add: {cli_live.TIER_OVERRIDE_HINT}"
+
+
+def test_list_prints_each_tier_and_a_tier_line_with_the_commands_that_set_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source held for its tier lists as serving, one that takes the
+    deployment's tier reads as one stored with it, or the `TIER` line's commands do not
+    parse back to an add that sets the tier."""
+    monkeypatch.setattr("loom.cli_live._age", lambda at: "3h")
+
+    def check(state: str, tier: str = "production") -> dict[str, str]:
+        return {"state": state, "tier": tier, "deployment_tier": "staging"}
+
+    rows = [
+        _row(check_ok_at="2026-12-01T10:00:00Z", tier="production", tier_check=check("mismatch")),
+        _row(name="other", tier="production", tier_check=check("override")),
+        _row(name="own", tier="staging", tier_check=check("match", "staging")),
+        _row(name="taken", tier_check=check("inherited", "staging")),
+        _row(
+            name="loose",
+            tier="production",
+            tier_check={**check("unchecked"), "deployment_tier": ""},
+        ),
+        _row(name="plain"),
+    ]
+    wired(ScriptedServer(live_source_list=[{"sources": rows}]))
+    code, out, _ = _source(capsys, "list")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[:6] == [
+        "events  clickhouse  not serving  last passing check 3h ago  tier production (mismatch)",
+        "other  clickhouse  ready  last passing check -  tier production (override)",
+        "own  clickhouse  ready  last passing check -  tier staging",
+        "taken  clickhouse  ready  last passing check -  tier staging (inherited)",
+        "loose  clickhouse  ready  last passing check -  tier production (unchecked)",
+        "plain  clickhouse  ready  last passing check -",
+    ]
+    [line] = lines[6:]
+    assert line.startswith(
+        "TIER events: tier production does not match this staging deployment; not serving."
+    )
+    inherit, override = re.findall(r"`([^`]+)`", line)
+    for command, tier in ((inherit, "inherit"), (override, "production")):
+        args = parsed(command)
+        assert (args.source_cmd, args.namespace, args.name, args.tier) == (
+            "add",
+            "analytics",
+            "events",
+            tier,
+        )
+    assert parsed(override).tier_override_reason == "<why>"
 
 
 # ---- loom live query ----

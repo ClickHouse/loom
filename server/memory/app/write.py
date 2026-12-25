@@ -45,6 +45,7 @@ from server.memory.app import (
     pin_guard,
     private_notes,
     scan_ceiling,
+    set_after_answer,
     write_notes,
 )
 from server.memory.app import provenance as app_provenance
@@ -61,6 +62,7 @@ from server.memory.app.set_commit import (
     _set_merge,
     _set_plain_insert,
     _SetWrite,
+    _store_label_state,
     as_said,
     count_attribute_tags,
     count_write,
@@ -318,17 +320,6 @@ async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
     if person := await labels.person_user(ctx, label, input.user_id):
         input.user_id = person
     return label
-
-
-async def _store_label_state(w: _SetWrite) -> None:
-    """Store the label set and removal entries of the label the write's row stores
-    (`_SetWrite.label`, `labels.record_write`) once the write is judged, right before the
-    row, so a write refused before then leaves none. A dry run stores none."""
-    input = w.input
-    if w.label is not None and not input.dry_run:
-        await labels.record_write(
-            input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or ""
-        )
 
 
 async def handle_memory_set(
@@ -1270,6 +1261,10 @@ async def _set_decided(
     # Searchable: prepare the embedding too, validating its width before calling
     # the embedder. Memory commits before its embedding row is published.
     await codes_state.refuse_width("memory_embeddings", get_embedder().dim)
+    if set_after_answer.answers_before_verdict(w):
+        # An ordinary new memory under ClickHouse alone: its vectors and verdict follow the
+        # answer.
+        return await finished(w, set_after_answer.insert_then_judge(w, ch, _cfg_task, embedder))
     await _set_embed(w, embedder)
 
     deadline = time.monotonic() + settings.pg_admission_deadline_ms / 1000

@@ -28,6 +28,7 @@ SITES = {
     "server/insights/store/usage.py::held_ch_bytes": "source",
     "server/insights/store/usage_measures.py::storage_by_namespace": "source",
     # Never a mirror's rows through the guard.
+    "server/cli/authority_mover.py::_check_lockable": "a message",
     "server/cli/authority_mover.py::_holds_copied": "a Postgres statement",
     "server/cli/authority_mover.py::_pages": "the tables the authority move copies",
     "server/cli/authority_mover.py::_partition_fingerprints": "the tables the authority move copies",
@@ -137,6 +138,7 @@ SITES = {
     "server/tracker/app/onboarding.py::_read_one_row_each_mapped": "a team's mapped tables",
     "server/tracker/store/github_feed.py::create_table": "the GitHub feed tables",
     "server/tracker/store/github_feed.py::item_view": "the GitHub feed tables",
+    "server/tracker/store/github_feed.py::_next_version": "the GitHub feed tables",
 }
 
 # The cell-wide scans that may leave out the orgs owing a mirror delivery: their work for

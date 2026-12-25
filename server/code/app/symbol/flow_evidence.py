@@ -113,7 +113,7 @@ class FlowEvidence:
         stale: set[str],
         remaining: int,
     ) -> str:
-        if flow["status"] not in {"found", "same_endpoint"}:
+        if flow.get("status") not in {"found", "same_endpoint"}:
             return ""
         symbols = {s["id"] for s in flow["symbols"]}
         owners = {hop["caller"] for hop in flow["hops"]}

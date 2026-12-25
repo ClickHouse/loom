@@ -77,7 +77,7 @@ from server.memory.domain.labels import (
     is_person_entry,
 )
 from server.memory.domain.run_reads import READS_MAX, RunReads, ServedEntry, entry_text
-from server.memory.store import label_sets, label_sets_pg
+from server.memory.store import label_item_sets, label_item_sets_pg, label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
 from server.observability import metrics, run_context
 from server.observability.invocation import call_transport
@@ -1154,6 +1154,31 @@ async def set_stored(org: str, target: str) -> None:
     except Exception as e:  # noqa: BLE001 — the row landed; the TTL bounds the sets elsewhere
         log.warning("label sets: watermark for org %s not moved: %s", log_value(org), log_value(e))
     namespace_labels.drop_shadow_sets(org, naming.shadow_of(target))
+
+
+async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> int:
+    """Store the item set of `items` and answer its id (0 for none), the one a label that
+    carries them names, before that label set and before any row that carries it, by a
+    waited insert (Postgres under its authority). A set a whole purge retired is never
+    stored again: the items go under the first generation's id no purge retired
+    (`label_scope.item_set_id`), so a label that carried the retired set stays unreadable.
+    No process remembers a set as stored, since a purge in any process can retire it.
+    Raises `DerivationPendingError` when a read or the write fails: the caller stores
+    neither, and retries; ValueError, before any read, for an item `label_scope.item_key`
+    refuses."""
+    set_id = label_scope.item_set_id(items)
+    if not set_id:
+        return 0
+    store = label_item_sets_pg if pg.enabled() else label_item_sets
+    try:
+        generation = 0
+        while await store.retired(org, set_id):
+            generation += 1
+            set_id = label_scope.item_set_id(items, generation)
+        await store.insert_set(org, set_id, items)
+    except Exception as e:  # any failure: a set not stored names no row, the caller retries
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    return set_id
 
 
 async def _write_set(org: str, shadow: str, label: LabelSet, actor: str) -> bool:

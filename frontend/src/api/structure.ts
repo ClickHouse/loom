@@ -248,6 +248,16 @@ export interface EntityMatchKey {
   contact: boolean;
 }
 
+/** The approved live operation that reads an entity kind's record's current state, with
+ *  the record's key as its `key_param` (`server/memory/domain/entity_kinds.py::LiveBinding`):
+ *  a read of a record carries it as the call to make. */
+export interface EntityLiveBinding {
+  /** A live source's name in the kind's namespace. */
+  registration: string;
+  operation: string;
+  key_param: string;
+}
+
 /** An entity kind's identity spec, on an entity type
  *  (`server/memory/domain/entity_kinds.py::EntitySpec`): patterns and field names, never a
  *  value. */
@@ -267,6 +277,8 @@ export interface EntitySpec {
   suggest_min_score: number;
   /** The kind's records are people. */
   person: boolean;
+  /** Set through the API; null: none. A spec sent without it keeps the stored one. */
+  live?: EntityLiveBinding | null;
 }
 
 /** One refusal of a spec, as a 422 lists them in `refusals`: `field` is the spec's path

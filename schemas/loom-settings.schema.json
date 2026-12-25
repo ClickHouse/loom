@@ -3683,7 +3683,7 @@
             "development"
           ],
           "type": "string",
-          "description": "This deployment's environment tier. A document source of another tier needs a namespace admin's override reason to be added, and does not sync while its tier and this one differ without an override for the pair. '' runs no check, which each source's tier_check reports (docs/architecture/security.md#environment-tiers)."
+          "description": "This deployment's environment tier. A document source or a live source of another tier needs a namespace admin's override reason to be added; a document source does not sync, and a live source serves no call, while its tier and this one differ without an override for the pair. '' runs no check, which each source's tier_check reports (docs/architecture/security.md#environment-tiers)."
         },
         "erasure_compaction_interval_hours": {
           "default": 24,
@@ -4347,6 +4347,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
+        },
+        "knowledge_entity_catalog_refresh_s": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 300,
+          "type": "integer",
+          "description": "Seconds between refreshes of each entity catalogue a live source's approved spec declares, 300 to 86,400. The worker checks every minute which catalogues are due, so a change applies at the next check; a failed run also waits this long."
         },
         "knowledge_entity_name_candidates_max": {
           "default": 4,
@@ -5227,6 +5234,13 @@
           "maximum": 8.0,
           "type": "number",
           "description": "Seconds a live read may spend on authority checks and its worker request. At most 8, the default: a value can only shorten it."
+        },
+        "knowledge_source_worker_max_original_bytes": {
+          "default": 268435456,
+          "maximum": 2147483648,
+          "minimum": 1048576,
+          "type": "integer",
+          "description": "Largest original a source worker uploads under its turn's claim (POST /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused with 413, and a put naming a larger file answers `too_large` before any upload. A replica holds about five times this in memory while a worker uploads one or a put reads a transcript original back, apart from the plain uploads: lower it on a small pod."
         },
         "knowledge_source_worker_publication_timeout_s": {
           "default": 2.0,
@@ -6828,7 +6842,7 @@
           "default": 3.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds facts.traverse waits, when it starts, for the graph projections of its namespace still in flight in this process and the others."
+          "description": "Seconds facts.traverse waits, when it starts, for the graph projections of its namespace still in flight in this process and the others, and for the conflict verdicts this process reaches after its memory.set answers."
         },
         "memory_facts_traverse_ttl_s": {
           "default": 60.0,
@@ -7501,6 +7515,12 @@
           "default": 48,
           "type": "integer",
           "description": "Max chunks per memory.set value (48 ≈ 34 KB); the tail is recorded in loom.memory_drops as chunk.split/truncated."
+        },
+        "memory_set_verdict_steps_max": {
+          "default": 64,
+          "minimum": 0,
+          "type": "integer",
+          "description": "How many writes of new keys a process may have answered, or be storing, before their verdict under ClickHouse alone: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits."
         },
         "memory_shared_definitions_max": {
           "default": 500,

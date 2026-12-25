@@ -743,21 +743,19 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     request, the last turn's end, status and reason, which bound cut that turn short,
     when the source was last verified, the seconds between its verified turns
     (`gap_seconds`) and when its next turn is due ('' while a person must act), when its
-    copies were last retired for their age, when a full listing last completed, the
+    copies were last retired for their age, when a full listing last and first completed, the
     retirement the share guard holds with the copies it was measured against (both 0
     when none is held), the turn's counts and the copies it retired as the sync block
     names them, why its failed documents failed, the counts its reader last reported, the
     elements the HTML conversion of the turn's documents left out, whether a changed
     profile is still to be rewritten, what the turn's field profile did (None for
     nothing), the links and facet values of its uploads not kept or not stored, and with
-    `upstream_disabled` what an admin of the upstream does."""
+    `upstream_disabled` what an admin of the upstream does. A worker that puts originals
+    also reports the originals its turn handed to transcription (`pending_transcription`,
+    None for none) and the objects it handled by media type."""
     state = turn_state(detail)
     counts = state.counts
-    refused = {
-        k: counts[k]
-        for k in ("too_large", "failed", "over_cap", "over_budget", "profile_refused")
-        if counts.get(k)
-    }
+    refused = {k: counts[k] for k in _REFUSED_COUNTS if counts.get(k)}
     waiting = needs_person(state, version)
     return {
         "requested_at": state.requested_at,
@@ -769,6 +767,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "verified_gap_seconds": gap_seconds(state, interval=interval),
         "copies_expired_at": state.copies_expired_at,
         "last_full_at": state.last_full_at,
+        FIRST_FULL_KEY: _text(detail.get(FIRST_FULL_KEY)),
         "absent_held": state.absent_held,
         "copies": state.copies if state.absent_held else 0,
         "next_due_at": ""
@@ -791,7 +790,29 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "links_refused": links_refused(detail),
         "facets_dropped": counts.get("facets_invalid", 0) + counts.get("facets_dropped", 0),
         "disabled": disabled_record(detail) if state.status == UPSTREAM_DISABLED else None,
+        "pending_transcription": counts.get("queued") or None,
+        **{key: counts.get(key, 0) for key in OBJECT_COUNTS},
     }
+
+
+# The turn counts of the documents a source did not import, each a reason of the sync
+# block's `unconverted_reasons`.
+_REFUSED_COUNTS = (
+    "too_large",
+    "failed",
+    "over_cap",
+    "over_budget",
+    "profile_refused",
+    "no_extractor",
+    "extraction_failed",
+    "object_missing",
+    "object_mismatch",
+    "object_refused",
+    "object_outside",
+)
+# The turn counts of the object rows a worker handled, by media type, which the sync block
+# shows as they are.
+OBJECT_COUNTS = ("objects_audio", "objects_video", "objects_document")
 
 
 def links_refused(detail: dict[str, Any]) -> dict[str, int]:
