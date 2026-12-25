@@ -963,10 +963,15 @@ def test_the_recall_runs_as_the_callers_own_pack_call(_recall_world: dict[str, A
 
 
 def _activate(
-    world: dict[str, Any], who: str = "sa:bot", query: str = "toolset=core", **headers: str
+    world: dict[str, Any],
+    who: str = "sa:bot",
+    query: str = "toolset=core",
+    *,
+    primer: str = "RULES",
+    **headers: str,
 ) -> dict[str, Any]:
     with mock.patch.object(
-        mcp_call, "_render_primer_and_emit", mock.AsyncMock(return_value="RULES")
+        mcp_call, "_render_primer_and_emit", mock.AsyncMock(return_value=primer)
     ):
         resp = world["client"].post(
             f"/mcp?{query}",
@@ -981,6 +986,60 @@ def _activate(
     assert resp.status_code == 200, resp.text
     result: dict[str, Any] = resp.json()["result"]
     return result
+
+
+@pytest.mark.parametrize(
+    ("query", "primer_size", "rendered", "included"),
+    [
+        ("", 2400, "p" * 5700, False),
+        ("&reply_chars=9000", 2400, "p" * 5700, False),
+        ("&reply_chars=3000", 2700, "p" * 200, False),
+        ("&reply_chars=3010", 2960, "p" * 100, False),
+        ("&reply_chars=3000", 2400, "`" * 200, False),
+        ("", 2400, "A short pin", True),
+        ("&reply_chars=3100", 2400, "A short pin", True),
+    ],
+    ids=["ceiling", "larger_url", "combined", "no_room", "fence", "fits", "fits_url"],
+)
+def test_activation_records_only_the_pack_a_caller_receives(
+    _recall_world: dict[str, Any],
+    settings_override: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    query: str,
+    primer_size: int,
+    rendered: str,
+    included: bool,
+) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.api.models_context import ContextPackOutput
+    from server.memory.api.ops_context import context_pack as registered
+    from server.memory.app import context_pack, read_receipts, served_reads
+
+    settings_override(mcp_reply_max_chars=8000, read_receipts_enabled=True)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_context_pack", registered)
+    out = ContextPackOutput(rendered=rendered, sections={}, section_count=0, token_budget=800)
+    out._served_rows = [("n", "chart")]
+    checked = SimpleNamespace(
+        current=mock.AsyncMock(return_value=out), publication_proofs=lambda: ()
+    )
+    monkeypatch.setattr(context_pack, "run_checked_pack", mock.AsyncMock(return_value=checked))
+    served = mock.Mock()
+    committed = mock.AsyncMock()
+    monkeypatch.setattr(served_reads, "schedule_served", served)
+    monkeypatch.setattr(read_receipts, "_commit_answer", committed)
+    primer = "x" * primer_size
+    result = _activate(_recall_world, query="toolset=core" + query, primer=primer)
+    text = result["structuredContent"]["primer"]
+    if included:
+        assert text.endswith(f"```\n{rendered}\n```") and text.startswith(primer)
+        assert served.call_count == 1 and served.call_args.args[2] == [("n", "chart")]
+        assert committed.await_count == 1
+    else:
+        assert text == primer
+        served.assert_not_called()
+        committed.assert_not_awaited()
+    assert text == result["content"][0]["text"] and len(text) <= 8000
 
 
 def test_explicit_activation_loads_only_the_members_guides_and_pins(
@@ -1024,7 +1083,7 @@ def test_activation_never_appends_a_refused_or_incomplete_section(
         _activate(_recall_world, query="toolset=core&reply_chars=60")["structuredContent"]["primer"]
         == "RULES"
     )
-    assert len(seen["ran"]) == 1
+    assert seen["ran"] == []
 
 
 @pytest.mark.parametrize(

@@ -46,11 +46,14 @@ again after `retry_after_s` ([rate limit](../../reference/mcp.md#security)).
 Ask the agent to use Loom. A client that calls `loom_activate` and lists
 `loom_context_pack` can receive the [namespace guide](../namespaces-and-sharing.md#a-namespaces-guide)
 and pinned memories for the default namespace and the teams the caller has taken up.
-The pack runs as the caller. It uses the startup budget of 800 tokens for this call and
-leaves out unpinned memories, including recent private notes. A pinned private note
-about a team is visible only to its author. The text is reference material from those namespaces.
+The pack runs as the caller. The home namespace has an 800-token budget. The other
+namespaces share up to 400 more tokens for pins and 500 for guides. Unpinned
+memories stay out, including recent private notes. A pinned private note about
+a team is visible only to its author. Treat the text as reference material.
 
-If the read fails, times out or will not fit, activation still returns the primer.
+The pack can return completed sections at its three-second deadline. A failed read,
+a wait of four seconds or a pack too large for the remaining reply leaves the
+primer alone.
 Check a missing guide with `namespace.guide_get`. For the same sections request
 `context.pack` with `mode="startup"`, `startup_pins_only=true`, no query and
 `only_sections=["namespace_guide", "memories", "other_namespaces"]`.

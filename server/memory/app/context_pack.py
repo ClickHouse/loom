@@ -1158,6 +1158,20 @@ async def _pack_startup_recall(st: _PackState) -> None:
     guidance, flags, upstream, trust = await _listed_guidance(
         input.org, [h.row for h in hits], input.namespace
     )
+    if input.startup_pins_only:
+        # A dispute warns the reader. Its other claims can include unpinned text.
+        guidance = [
+            g.model_copy(
+                update={
+                    "definition_dispute": detail.model_copy(
+                        update={"others": [], "incomplete": True}
+                    )
+                }
+            )
+            if (detail := g.definition_dispute) is not None and detail.others
+            else g
+            for g in guidance
+        ]
     labels = [
         # No undecided row is listed: a pinned idea prints the option alone, and only an
         # event, an upstream change, the row's scope or an unconfirmed meeting or chat
