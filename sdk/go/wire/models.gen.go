@@ -14458,6 +14458,7 @@ type KnowledgeSourceSync struct {
 	SecretsHeld                   *int64                              `json:"secrets_held,omitempty"`
 	DocumentsRefused              *int64                              `json:"documents_refused,omitempty"`
 	BotThreadsLeftOut             *int64                              `json:"bot_threads_left_out,omitempty"`
+	BotThreadsForgotten           *int64                              `json:"bot_threads_forgotten,omitempty"`
 	LinksWritten                  *int64                              `json:"links_written,omitempty"`
 	LinksRetracted                *int64                              `json:"links_retracted,omitempty"`
 	LinksInvalid                  *int64                              `json:"links_invalid,omitempty"`

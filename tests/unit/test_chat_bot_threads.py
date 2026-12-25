@@ -311,25 +311,32 @@ def test_threads_left_out_are_kept_down_to_their_channel_s_walk_floor(
 ) -> None:
     """Fails when a thread left out at or above its channel's walk floor is dropped (the
     daily walk would fetch it again each day), when one below the floor or of a channel
-    the source no longer reads is kept, or when the bound drops a thread that started
-    later before one that started first."""
+    the source no longer holds is kept, when a channel the turn did not resolve loses its
+    entries, or when the bound drops a thread that started later before one that started
+    first, uncounted."""
     from server.knowledge.app import source_sync_slack as sync
     from server.settings import settings
 
     monkeypatch.setattr(sync, "_walk_floor", lambda t, cid: AT - timedelta(days=30))
     ts = {age: slack.ts_of(AT - timedelta(days=age)) for age in (1, 10, 29, 31)}
+    unresolved = f"{CID}/{ts[31]}"  # a followed channel whose follow listing failed
     t: Any = SimpleNamespace(
         bot_threads=BotThreads(True),
-        entries={OTHER: {}},
+        items={OTHER: {}},
+        entries={OTHER: {}, CID: {}},
+        result=SimpleNamespace(kind_state={sync.BOT_THREADS_FORGOTTEN: 0}),
         bot_left_out={
             **{f"{OTHER}/{ts[age]}": f"r{age}" for age in ts},
-            f"C0123GONE/{ts[1]}": "r",  # a channel the source no longer reads
+            unresolved: "rc",
+            f"C0123GONE/{ts[1]}": "r",  # a channel the source no longer holds
         },
     )
     kept = {f"{OTHER}/{ts[age]}": f"r{age}" for age in (1, 10, 29)}
-    assert sync._left_out_state(t) == kept
+    assert sync._left_out_state(t) == kept | {unresolved: "rc"}
+    assert t.result.kind_state[sync.BOT_THREADS_FORGOTTEN] == 0
     monkeypatch.setattr(settings, "knowledge_source_max_documents", 2)
     assert sync._left_out_state(t) == {f"{OTHER}/{ts[age]}": f"r{age}" for age in (1, 10)}
+    assert t.result.kind_state[sync.BOT_THREADS_FORGOTTEN] == 2
     t.bot_threads = BotThreads()
     assert sync._left_out_state(t) == {}
 

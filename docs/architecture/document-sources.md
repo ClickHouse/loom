@@ -4451,10 +4451,14 @@ authority a turn writes only the entries it changed), under a digest of the rule
 `exclude_authors` and the retention days (`slack_bot_threads_lists`). A later listing at
 that revision, by leg 1 or by the daily walk, leaves it out again unread; a reply moves
 the revision, so the thread is read and written once a person replies, and a listing at
-another revision, of a stored copy or of a thread a hold covers drops the entry. An entry
-is kept while its thread starts at or above its channel's walk floor (`_walk_floor`), the
-lowest a listing reaches, and the map holds at most `knowledge_source_max_documents`
-entries, the threads that started first dropped first. The turn applies the rule only once
+another revision or of a stored copy drops the entry. So does a listing of a thread a
+legal hold covers that started before the retention cut-off, since the hold keeps the
+messages the cut would remove; without retention a hold changes nothing and the entry
+holds. An entry is kept while its thread starts at or above its channel's walk floor
+(`_walk_floor`), the lowest a listing reaches; the entries of a channel the turn did not
+resolve (a followed channel whose follow listing failed) are kept as they were. The map
+holds at most `knowledge_source_max_documents` entries, the threads that started first
+dropped first and counted in `bot_threads_forgotten`. The turn applies the rule only once
 every live process runs migration 413 (`BOT_THREADS_MIGRATION`), and until then a released
 hold keeps (`keep`) the copies it deferred under the rule.
 

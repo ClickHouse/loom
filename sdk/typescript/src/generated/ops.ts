@@ -13781,6 +13781,8 @@ export interface KnowledgeSourceSync {
   documents_refused?: number;
   /** slack only, with `bot_threads.exclude`: the threads the last sync pass did not copy because no person wrote in them, each also counted in `skipped`. 0 otherwise */
   bot_threads_left_out?: number;
+  /** slack only, with `bot_threads.exclude`: the threads the last sync pass stopped remembering as left out because the source's memory of them passed `knowledge_sou */
+  bot_threads_forgotten?: number;
   /** The link rows the last sync pass's writes stored: new links and links whose relation, attributes, validity or authority changed. */
   links_written?: number;
   /** The links the last sync pass tombstoned: no longer stated by their item, or their item went. */

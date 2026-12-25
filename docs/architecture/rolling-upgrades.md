@@ -20207,8 +20207,8 @@ in ClickHouse as before.
      `exclude_authors` and keeps the copy (`cancel`), so N's next read of the thread
      removes it again, and N's release answers `keep` for such a record until
      `machines.fleet_at_cached` holds. N-1 serves no `bot_threads` on
-     `knowledge.source.list` or `inspect` and no `sync.bot_threads_left_out`, which clients
-     read as absent and 0. N-1 keeps N's `slack_bot_threads_lists` key and
+     `knowledge.source.list` or `inspect` and no `sync.bot_threads_left_out` or
+     `sync.bot_threads_forgotten`, which clients read as absent and 0. N-1 keeps N's `slack_bot_threads_lists` key and
      `slack_bot_threads_left_out` map as it keeps any sync state key it does not read
      (under the Postgres authority it writes the map's entries into the head's `detail`,
      and N's next write moves them back to `loom.cursor_entries`). An archive import

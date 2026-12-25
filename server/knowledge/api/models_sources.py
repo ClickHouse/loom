@@ -2044,6 +2044,13 @@ class KnowledgeSourceSync(BaseModel):
         "did not copy because no person wrote in them, each also counted in `skipped`. 0 "
         "otherwise.",
     )
+    bot_threads_forgotten: int = Field(
+        default=0,
+        description="slack only, with `bot_threads.exclude`: the threads the last sync pass "
+        "stopped remembering as left out because the source's memory of them passed "
+        "`knowledge_source_max_documents`; the next listing of each reads it again. 0 "
+        "otherwise.",
+    )
     links_written: int = Field(
         default=0,
         description="The link rows the last sync pass's writes stored: new links and links "

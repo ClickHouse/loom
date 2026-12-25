@@ -28478,6 +28478,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     secrets_held: NotRequired[int]
     documents_refused: NotRequired[int]
     bot_threads_left_out: NotRequired[int]
+    bot_threads_forgotten: NotRequired[int]
     links_written: NotRequired[int]
     links_retracted: NotRequired[int]
     links_invalid: NotRequired[int]

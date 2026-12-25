@@ -872,6 +872,23 @@ def test_a_person_s_message_past_retention_counts_only_while_a_hold_keeps_it(
     assert again.kind_state["bot_threads_left_out"] == (0 if held else 1)
 
 
+def test_a_hold_without_retention_reads_no_left_out_thread_again(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a legal hold has a thread the rule left out fetched at every listing
+    though the source has no retention: with no cut to lift, the hold changes nothing."""
+    src = _added(world)
+    _bot_rule(world, src, monkeypatch)
+    ts = _alert_thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    world.held = HeldSet({}, {_thread_uri(DESIGN, ts): (1,)})
+    world.slack.requests.clear()
+    world.advance(900)
+    again = _turn(world, src, monkeypatch)
+    assert again.kind_state["bot_threads_left_out"] == 1
+    assert not _requests_of(world, "conversations.replies") and docs.written() == []
+
+
 def test_a_reply_round_removes_an_opted_out_bot_thread_for_the_reaction(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

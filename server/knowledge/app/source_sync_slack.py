@@ -78,6 +78,7 @@ import asyncio
 import bisect
 import contextlib
 import functools
+import heapq
 import logging
 import math
 import time
@@ -223,14 +224,18 @@ BEYOND_KEPT = "slack_beyond_kept"
 # The threads the turn left out under the source's bot thread rule (`_bot_only`), which
 # `knowledge.source.list` and `inspect` serve.
 BOT_THREADS_LEFT_OUT = "bot_threads_left_out"
+# The threads the turn's memory of them (`BOT_THREADS_SEEN`) dropped past its bound, which
+# the next listing of each reads again; served beside `BOT_THREADS_LEFT_OUT`.
+BOT_THREADS_FORGOTTEN = "bot_threads_forgotten"
 # The threads the rule left out with no copy stored: item id -> the revision it was read
 # at, a map keyed by document (`sources.DOCUMENT_MAPS`). A later listing of one at that
 # revision, by leg 1 or the walk, leaves it out again unread, as a stored copy at its
 # revision is skipped; a listing at another revision drops the entry and reads the thread.
 # An entry is kept while its thread starts at or above its channel's walk floor
-# (`_walk_floor`), under the lists that decided it (`BOT_THREADS_LISTS`, `_lists_key`), at
-# most `knowledge_source_max_documents` of them, as many as the source's documents: past
-# that the threads that started first are dropped first.
+# (`_walk_floor`; a channel the turn did not resolve keeps its entries as they were), under
+# the lists that decided it (`BOT_THREADS_LISTS`, `_lists_key`), at most
+# `knowledge_source_max_documents` of them, as many as the source's documents: past that
+# the threads that started first are dropped first (`BOT_THREADS_FORGOTTEN`).
 BOT_THREADS_SEEN = "slack_bot_threads_left_out"
 BOT_THREADS_LISTS = "slack_bot_threads_lists"
 _ROUND_KEYS: dict[str, Any] = {
@@ -585,6 +590,7 @@ async def _turn(
     result.kind_state[RENDERED_RICH] = 0
     result.kind_state[SKIPPED_BLOCK_TYPES] = {}
     result.kind_state[BOT_THREADS_LEFT_OUT] = 0
+    result.kind_state[BOT_THREADS_FORGOTTEN] = 0
     gate = source_gate.current()
     if gate is None:
         # `_sync_turn` binds one for every served source: never read ungoverned.
@@ -716,19 +722,26 @@ def _left_out_before(detail: Mapping[str, Any], rule: BotThreads, lists: str) ->
 
 
 def _left_out_state(t: _Turn) -> dict[str, str]:
-    """`BOT_THREADS_SEEN` as the turn leaves it: the threads that start at or above their
-    channel's walk floor, which a listing still reaches, at most
-    `knowledge_source_max_documents` of them, the latest started kept."""
+    """`BOT_THREADS_SEEN` as the turn leaves it: the threads of the channels the turn
+    resolved (its items) that start at or above the channel's walk floor, which a listing
+    still reaches, and those of the source's other channels as they were, since a turn
+    whose follow listing failed knows no floor of a followed channel. At most
+    `knowledge_source_max_documents` of them, the latest started kept, the others counted
+    (`BOT_THREADS_FORGOTTEN`)."""
     if not t.bot_threads.exclude:
         return {}
-    floors = {cid: _walk_floor(t, cid) for cid in t.entries}
-    listed = []
+    floors = {cid: _walk_floor(t, cid) for cid in t.items}
+    kept: list[tuple[tuple[int, int], str, str]] = []
     for item, revision in t.bot_left_out.items():
         cid, _, ts = item.partition("/")
         at = slack_domain.parse_ts(ts)
-        if cid in floors and at is not None and at >= floors[cid]:
-            listed.append((slack_domain.ts_key(ts), item, revision))
-    kept = sorted(listed, reverse=True)[: int(settings.knowledge_source_max_documents)]
+        if at is None or cid not in t.entries or (cid in floors and at < floors[cid]):
+            continue
+        kept.append((slack_domain.ts_key(ts), item, revision))
+    bound = int(settings.knowledge_source_max_documents)
+    if len(kept) > bound:
+        t.result.kind_state[BOT_THREADS_FORGOTTEN] = len(kept) - bound
+        kept = heapq.nlargest(bound, kept)
     return {item: revision for _, item, revision in kept}
 
 
@@ -2365,7 +2378,7 @@ async def _thread(
             t.remove(uri, cause="optout")  # a person's request: at once, never coalesced
         t.result.skipped += 1
         return True
-    if _left_out_unchanged(t, f, uri, prior):
+    if _left_out_unchanged(t, f, uri, prior, at):
         _count_bot_thread(t)  # left out at this revision before: no person replied since
         return True
     behind = thread_behind(parent, prior) if prior is not None else ""
@@ -2624,17 +2637,20 @@ def _leave_out_bot_thread(t: _Turn, f: Mapping[str, Any], uri: str, *, stored: b
 
 
 def _left_out_unchanged(
-    t: _Turn, f: Mapping[str, Any], uri: str, prior: Mapping[str, str] | None
+    t: _Turn, f: Mapping[str, Any], uri: str, prior: Mapping[str, str] | None, at: datetime
 ) -> bool:
-    """Whether the listed thread `f`, with no copy stored, was left out at this revision
-    before (`BOT_THREADS_SEEN`), so no person wrote in it since. A thread a legal hold
-    covers is read again, since the hold keeps its older messages from the retention cut;
-    a listing at another revision, of a stored copy or of a held thread drops the entry."""
+    """Whether the listed thread `f`, started at `at`, with no copy stored, was left out at
+    this revision before (`BOT_THREADS_SEEN`), so no person wrote in it since. A thread
+    started before the retention cut-off that a legal hold covers is read again, since the
+    hold keeps its older messages from the cut; a listing at another revision, of a stored
+    copy or of such a held thread drops the entry."""
     item = str(f["id"])
     revision = t.bot_left_out.get(item)
     if revision is None:
         return False
-    if prior is None and revision == f["modifiedTime"] and not t.held.covers(t.src.name, uri):
+    cut = t.cutoff()
+    uncut = cut is not None and at < cut and bool(t.held.covers(t.src.name, uri))
+    if prior is None and revision == f["modifiedTime"] and not uncut:
         return True
     del t.bot_left_out[item]
     return False
