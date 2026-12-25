@@ -595,8 +595,7 @@ of at most 1,000 items. Equal values remain distinct occurrences. A refused entr
 existing key refuses the whole batch before any history is appended. An empty call sends
 nothing. Discovery failures, an older replica's missing operation and storage refusals
 propagate without a point-write or bulk-write fallback. Existing history remains readable
-on older servers. This changes the server requirement for additions in both SDKs; their supported
-OpenAI Agents SDK dependency ranges are unchanged.
+on older servers.
 
 A committed batch whose publication is pending reports `PUBLICATION_PENDING` with
 `committed=true`; it is not a rollback. Preserve the original request's idempotency key
