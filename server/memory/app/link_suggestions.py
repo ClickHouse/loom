@@ -1275,7 +1275,7 @@ def _prompt_row(
         held=new and row.status == PROPOSED_STATUS,
         stage=memory_stage.row_stage(row) if state and state.kind == "decision" else "",
         key_shared=key_shared,
-        source_class=_prov.copied_of(row.source_class),
+        source_class=row.source_class,
     )
 
 

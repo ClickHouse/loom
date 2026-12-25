@@ -573,8 +573,8 @@ async def test_a_key_split_across_two_chunks_is_exported_as_held_and_imported_wi
     async def no_links(*_: Any, **__: Any) -> dict[tuple[str, int], list[str]]:
         return {}
 
-    async def no_high_keys(*_: Any, **__: Any) -> set[str]:
-        return set()
+    async def no_marks(*_: Any, **__: Any) -> memory_repo.EvidenceMarks:
+        return memory_repo.EvidenceMarks(set(), set())
 
     audited: list[dict[str, Any]] = []
 
@@ -583,7 +583,7 @@ async def test_a_key_split_across_two_chunks_is_exported_as_held_and_imported_wi
 
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _Export())
     monkeypatch.setattr(chunk_links, "chunk_memory_keys", no_links)
-    monkeypatch.setattr(memory_repo, "high_keys", no_high_keys)
+    monkeypatch.setattr(memory_repo, "evidence_marks", no_marks)
     monkeypatch.setattr(audit, "emit_many", emit_many)
 
     def export(include_high: bool) -> Any:

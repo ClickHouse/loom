@@ -716,7 +716,7 @@ class LoomSource:
             aud_containers=self.audience,
         )
 
-    def repos(self) -> list[str]:
+    async def repos(self) -> list[str]:
         return list(self.containers)
 
     async def reads_loom(self) -> bool:

@@ -927,6 +927,44 @@ Before a rollback below this release, remove each binding on Loom's store with
 registry snapshot, so its tracker namespaces read as unconfigured there, and that build
 cannot remove it. The columns the migration adds stay, and an older build ignores them.
 
+## Tracker store switching
+
+`tracker.source.set_mapping` switches the store a tracker binding reads, with `store`,
+`store_spec` and `allow_address_ids`, and each replica of this release serves a switch from
+its next request ([switching stores](../features/tracker/loom-store.md#switching-stores)).
+A switch writes the store columns that bindings on Loom's store use, so a switch to Loom's
+store waits until every replica reads them, as an add on Loom's store does. What a switch
+sent during the rollout does depends on the release it upgrades from:
+
+- **From a release that serves bindings on Loom's store.** Its replicas declare `store` and
+  `store_spec` without serving them: they answer a switch with 422 `VALIDATION_FAILED`,
+  reason `store_switch_unsupported`, and change nothing, so send it again until a replica
+  of this release serves it. They serve a switch made on a replica of this release from
+  their next registry refresh, within `tracker_sources_refresh_seconds`, and still serve a
+  switched binding after a rollback to that release: a switch to Loom's store stores the
+  repositories and audience containers as Loom's addresses spell them, which those
+  replicas read, and keeps the external database's spelling beside them for switching
+  back. An audience one of those replicas sets on a switched binding drops the kept
+  spelling. Where the kind lower-cases its addresses, the binding keeps serving from
+  Loom's store, but a switch back, or a spec whose kinds keep containers as given, then
+  refuses 422 `DATABASE_SPELLING_LOST`, and reading the external database again takes
+  removing the binding, which deletes its tracker namespaces and their grants, and adding
+  it again. Set the audience of a switched binding on a replica of this release.
+- **From a release before bindings on Loom's store.** Send no switch until every replica
+  runs this release: a switch that reaches a replica of the previous release can reset a
+  mapped binding to Loom's views. A replica of this release answers a switch to Loom's
+  store, a dry run included, with 503 `rollout_incomplete` and changes nothing. A replica
+  of the previous release does not know `store`, `store_spec` or `allow_address_ids`. It
+  names them in `ignored_args` and serves the call as a mapping change with no `mapping`,
+  which it stores unless the call is a dry run. A mapped binding whose database also
+  holds Loom's views is reset to those views, and the call answers 200; a mapped binding
+  whose database lacks them is refused with the contract's failure, and a binding on the
+  views stays as it is. The SDKs raise their not-applied error for such an answer and the
+  dashboard's Store… shows it as not applied, but the reset is stored: send the binding's
+  `mapping` again with `tracker.source.set_mapping`.
+
+Once every replica runs this release, a switch is served from the next request.
+
 ## The reserved subject `public`
 
 From this release `public` is a reserved grant subject, kept for writes. No grant is
@@ -3204,7 +3242,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 811). A namespace erasure the previous build runs leaves the
+(rule 816). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 from server.core import pg
 from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_params import one_of
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import IdentifiedHashes
@@ -541,6 +542,28 @@ async def read_identified(
     return IdentifiedHashes(frozenset(by_kind["slack_id"]), frozenset(by_kind["uid"]))
 
 
+async def preview_markers(
+    org: str,
+    preview_id: str,
+    namespaces: Sequence[str],
+    *,
+    younger_than: timedelta,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Of `namespaces`, those whose marker row a preview record holds, written less than
+    `younger_than` ago: `preview_marker` of every one in one statement."""
+    if not namespaces:
+        return set()
+    term, params = one_of("namespace", sorted(set(namespaces)), "markers")
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT namespace, value FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            f" AND erasure_id = {{id:UUID}} AND kind = {{kind:String}} AND {term}",
+            {"org": org, "id": preview_id, "kind": PREVIEW_NAMESPACE, **params},
+        )
+    return {str(r["namespace"]) for r in found if _younger(str(r["value"]), younger_than)}
+
+
 async def preview_person(
     org: str, preview_id: str, *, younger_than: timedelta, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
@@ -581,6 +604,26 @@ async def count(org: str, erasure_id: str, kind: str, *, ch: _CHClient | None = 
             {"org": org, "id": erasure_id, "kind": kind},
         )
     return int(rows[0]["n"]) if rows else 0
+
+
+async def preview_holders(
+    org: str, preview_id: str, kind: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, set[str]]:
+    """key -> the namespaces under which a preview record holds `kind` rows of `keys`:
+    a derived row found from the person's items in several namespaces is recorded under
+    each."""
+    if not keys:
+        return {}
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT namespace, key FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String} AND key IN {keys:Array(String)}",
+            {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))},
+        )
+    out: dict[str, set[str]] = {}
+    for r in found:
+        out.setdefault(str(r["key"]), set()).add(str(r["namespace"]))
+    return out
 
 
 async def items_page(
@@ -652,9 +695,11 @@ __all__ = [
     "loads",
     "outside_item",
     "page",
+    "preview_holders",
     "preview_holds",
     "preview_keys",
     "preview_marker",
+    "preview_markers",
     "preview_page",
     "preview_person",
     "preview_values",

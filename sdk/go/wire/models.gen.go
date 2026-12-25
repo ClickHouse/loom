@@ -242,8 +242,9 @@ type AgentsConnectedOutput struct {
 
 // AggregateRow is a model used by Loom operations.
 type AggregateRow struct {
-	Group  *map[string]string `json:"group,omitempty"`
-	Metric float64            `json:"metric"`
+	Group       *map[string]string `json:"group,omitempty"`
+	Metric      float64            `json:"metric"`
+	SourceClass *string            `json:"source_class,omitempty"`
 }
 
 // AliasAddInput is a model used by Loom operations.
@@ -5993,11 +5994,12 @@ type ConsolidateApplyResult struct {
 
 // ConsolidateMember is a model used by Loom operations.
 type ConsolidateMember struct {
-	MemoryKey      string `json:"memory_key"`
-	MemoryID       string `json:"memory_id"`
-	ContentSHA256  string `json:"content_sha256"`
-	Value          string `json:"value"`
-	ValueTruncated *bool  `json:"value_truncated,omitempty"`
+	MemoryKey      string  `json:"memory_key"`
+	MemoryID       string  `json:"memory_id"`
+	ContentSHA256  string  `json:"content_sha256"`
+	Value          string  `json:"value"`
+	ValueTruncated *bool   `json:"value_truncated,omitempty"`
+	SourceClass    *string `json:"source_class,omitempty"`
 }
 
 // ConsolidationRunRow is a model used by Loom operations.
@@ -9026,28 +9028,41 @@ type ErasureExportInput struct {
 	Requester         string           `json:"requester"`
 	IncludeTombstoned *bool            `json:"include_tombstoned,omitempty"`
 	SectionLimit      *int64           `json:"section_limit,omitempty"`
+	Cursor            *string          `json:"cursor,omitempty"`
+	LastCursor        *string          `json:"last_cursor,omitempty"`
 	IncludePerItem    json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // ErasureExportOutput is the response from erasure.export.
 type ErasureExportOutput struct {
-	IgnoredArgs         *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean          *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored            *bool                `json:"mirrored,omitempty"`
-	Degraded            *[]string            `json:"degraded,omitempty"`
-	Audience            Optional[string]     `json:"audience,omitempty"`
-	ExportedAt          string               `json:"exported_at"`
-	Org                 string               `json:"org"`
-	ScopeType           string               `json:"scope_type"`
-	ScopeValue          string               `json:"scope_value"`
-	Requester           string               `json:"requester"`
-	Counts              map[string]int64     `json:"counts"`
-	Memory              ErasureExportSection `json:"memory"`
-	Knowledge           ErasureExportSection `json:"knowledge"`
-	Conversations       ErasureExportSection `json:"conversations"`
-	ConversationThreads ErasureExportSection `json:"conversation_threads"`
-	AgentEvents         ErasureExportSection `json:"agent_events"`
-	AuditLog            ErasureExportSection `json:"audit_log"`
+	IgnoredArgs         *[]string                      `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string             `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                          `json:"mirrored,omitempty"`
+	Degraded            *[]string                      `json:"degraded,omitempty"`
+	Audience            Optional[string]               `json:"audience,omitempty"`
+	ExportedAt          string                         `json:"exported_at"`
+	AsOf                string                         `json:"as_of"`
+	Org                 string                         `json:"org"`
+	ScopeType           string                         `json:"scope_type"`
+	ScopeValue          string                         `json:"scope_value"`
+	Requester           string                         `json:"requester"`
+	Counts              map[string]int64               `json:"counts"`
+	Memory              Optional[ErasureExportSection] `json:"memory,omitempty"`
+	Knowledge           Optional[ErasureExportSection] `json:"knowledge,omitempty"`
+	Conversations       Optional[ErasureExportSection] `json:"conversations,omitempty"`
+	ConversationThreads Optional[ErasureExportSection] `json:"conversation_threads,omitempty"`
+	AgentEvents         Optional[ErasureExportSection] `json:"agent_events,omitempty"`
+	AuditLog            Optional[ErasureExportSection] `json:"audit_log,omitempty"`
+	ReadReceipts        Optional[ErasureExportSection] `json:"read_receipts,omitempty"`
+	Items               Optional[ErasureExportSection] `json:"items,omitempty"`
+	DerivedRows         Optional[ErasureExportSection] `json:"derived_rows,omitempty"`
+	Decisions           Optional[ErasureExportSection] `json:"decisions,omitempty"`
+	AddedRows           Optional[ErasureExportSection] `json:"added_rows,omitempty"`
+	MatchedIds          Optional[[]ExportMatchedID]    `json:"matched_ids,omitempty"`
+	Unchecked           Optional[[]string]             `json:"unchecked,omitempty"`
+	Scope               Optional[ExportPersonScope]    `json:"scope,omitempty"`
+	ScopeSentence       Optional[string]               `json:"scope_sentence,omitempty"`
+	UserErasureSentence Optional[string]               `json:"user_erasure_sentence,omitempty"`
 }
 
 // ErasureExportSection is a model used by Loom operations.
@@ -9055,6 +9070,7 @@ type ErasureExportSection struct {
 	Rows      []map[string]json.RawMessage `json:"rows"`
 	Count     int64                        `json:"count"`
 	Truncated *bool                        `json:"truncated,omitempty"`
+	Next      Optional[NextCall]           `json:"next,omitempty"`
 }
 
 // ErasureListInput is the request to erasure.list.
@@ -9382,6 +9398,7 @@ type EvidenceChunk struct {
 	LineEnd         *int64    `json:"line_end,omitempty"`
 	CreatedAt       *string   `json:"created_at,omitempty"`
 	SourceURL       *string   `json:"source_url,omitempty"`
+	SourceClass     *string   `json:"source_class,omitempty"`
 }
 
 // EvidenceDigest is a model used by Loom operations.
@@ -9394,6 +9411,7 @@ type EvidenceDigest struct {
 	DerivedFrom *[]string `json:"derived_from,omitempty"`
 	ValidAt     *string   `json:"valid_at,omitempty"`
 	CreatedAt   *string   `json:"created_at,omitempty"`
+	SourceClass *string   `json:"source_class,omitempty"`
 }
 
 // EvidenceEdge is a model used by Loom operations.
@@ -9404,6 +9422,7 @@ type EvidenceEdge struct {
 	Confidence  *float64 `json:"confidence,omitempty"`
 	Explanation *string  `json:"explanation,omitempty"`
 	CreatedAt   *string  `json:"created_at,omitempty"`
+	SourceClass *string  `json:"source_class,omitempty"`
 }
 
 // ExampleResult is a model used by Loom operations.
@@ -9493,6 +9512,19 @@ type ExperimentRecordOutput struct {
 	StatusSet        *[]StatusSet       `json:"status_set,omitempty"`
 	Next             *string            `json:"next,omitempty"`
 	TestsMissing     *[]string          `json:"tests_missing,omitempty"`
+}
+
+// ExportMatchedID is a model used by Loom operations.
+type ExportMatchedID struct {
+	Kind     string `json:"kind"`
+	IDSHA256 string `json:"id_sha256"`
+	Step     string `json:"step"`
+}
+
+// ExportPersonScope is a model used by Loom operations.
+type ExportPersonScope struct {
+	Namespaces []string  `json:"namespaces"`
+	UserIds    *[]string `json:"user_ids,omitempty"`
 }
 
 // ExposureSummaryInput is a model used by Loom operations.
@@ -10615,6 +10647,7 @@ type HookDocumentRow struct {
 
 // HookMarkRow is a model used by Loom operations.
 type HookMarkRow struct {
+	SourceClass    *string          `json:"source_class,omitempty"`
 	Location       string           `json:"location"`
 	Section        string           `json:"section"`
 	SectionPath    *[]string        `json:"section_path,omitempty"`
@@ -11156,6 +11189,15 @@ type InstanceTransferListInput = TransferListInput
 // InstanceTransferListOutput is the response from instance.transfer.list.
 type InstanceTransferListOutput = TransferListOutput
 
+// InstructionCopied is a model used by Loom operations.
+type InstructionCopied struct {
+	MemoryID    string  `json:"memory_id"`
+	Key         string  `json:"key"`
+	Namespace   string  `json:"namespace"`
+	SourceClass string  `json:"source_class"`
+	Reason      *string `json:"reason,omitempty"`
+}
+
 // InstructionEdit is a model used by Loom operations.
 type InstructionEdit struct {
 	Op     string    `json:"op"`
@@ -11250,6 +11292,7 @@ type InstructionsPlanOutput struct {
 	AlreadyStated    *[]InstructionLine    `json:"already_stated,omitempty"`
 	Close            *[]InstructionLine    `json:"close,omitempty"`
 	Refused          *[]InstructionRefusal `json:"refused,omitempty"`
+	Copied           *[]InstructionCopied  `json:"copied,omitempty"`
 	Reason           *string               `json:"reason,omitempty"`
 	RefusedNamespace *string               `json:"refused_namespace,omitempty"`
 	Scanned          *InstructionsScanned  `json:"scanned,omitempty"`
@@ -16685,6 +16728,7 @@ type MemoryAskOutput struct {
 	Degraded               *[]string          `json:"degraded,omitempty"`
 	Audience               Optional[string]   `json:"audience,omitempty"`
 	Answer                 *string            `json:"answer,omitempty"`
+	SourceClass            *string            `json:"source_class,omitempty"`
 	Coverage               Optional[Coverage] `json:"coverage,omitempty"`
 	Source                 *string            `json:"source,omitempty"`
 	Abstain                *bool              `json:"abstain,omitempty"`
@@ -16887,6 +16931,7 @@ type MemoryBriefOutput struct {
 	Audience    Optional[string]   `json:"audience,omitempty"`
 	Query       *string            `json:"query,omitempty"`
 	Answer      *string            `json:"answer,omitempty"`
+	SourceClass *string            `json:"source_class,omitempty"`
 	Abstained   *bool              `json:"abstained,omitempty"`
 	Grounding   *string            `json:"grounding,omitempty"`
 	Evidence    *[]BriefEvidence   `json:"evidence,omitempty"`
@@ -17177,6 +17222,7 @@ type MemoryConsolidateOutput struct {
 type MemoryConsolidateResult struct {
 	CanonicalKey   string               `json:"canonical_key"`
 	CanonicalValue string               `json:"canonical_value"`
+	SourceClass    *string              `json:"source_class,omitempty"`
 	MergedKeys     []string             `json:"merged_keys"`
 	ClusterSize    int64                `json:"cluster_size"`
 	ClusterHash    *string              `json:"cluster_hash,omitempty"`
@@ -29772,24 +29818,28 @@ type TrackerSourceSetAudienceOutput struct {
 
 // TrackerSourceSetMappingInput is the request to tracker.source.set_mapping.
 type TrackerSourceSetMappingInput struct {
-	Org       string                               `json:"org"`
-	Name      string                               `json:"name"`
-	Mapping   Optional[map[string]json.RawMessage] `json:"mapping,omitempty"`
-	DryRun    *bool                                `json:"dry_run,omitempty"`
-	Store     Optional[string]                     `json:"store,omitempty"`
-	StoreSpec Optional[StoreSpec]                  `json:"store_spec,omitempty"`
+	Org             string                               `json:"org"`
+	Name            string                               `json:"name"`
+	Mapping         Optional[map[string]json.RawMessage] `json:"mapping,omitempty"`
+	DryRun          *bool                                `json:"dry_run,omitempty"`
+	Store           Optional[string]                     `json:"store,omitempty"`
+	StoreSpec       Optional[StoreSpec]                  `json:"store_spec,omitempty"`
+	AllowAddressIds *bool                                `json:"allow_address_ids,omitempty"`
 }
 
 // TrackerSourceSetMappingOutput is the response from tracker.source.set_mapping.
 type TrackerSourceSetMappingOutput struct {
-	IgnoredArgs *[]string                   `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string          `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                       `json:"mirrored,omitempty"`
-	Degraded    *[]string                   `json:"degraded,omitempty"`
-	Name        string                      `json:"name"`
-	Contract    *map[string]json.RawMessage `json:"contract,omitempty"`
-	DryRun      *bool                       `json:"dry_run,omitempty"`
-	Written     *bool                       `json:"written,omitempty"`
+	IgnoredArgs        *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                       `json:"mirrored,omitempty"`
+	Degraded           *[]string                   `json:"degraded,omitempty"`
+	Name               string                      `json:"name"`
+	Contract           *map[string]json.RawMessage `json:"contract,omitempty"`
+	DryRun             *bool                       `json:"dry_run,omitempty"`
+	Written            *bool                       `json:"written,omitempty"`
+	Store              *string                     `json:"store,omitempty"`
+	StoreSpec          Optional[StoreSpec]         `json:"store_spec,omitempty"`
+	IdsFollowAddresses Optional[int64]             `json:"ids_follow_addresses,omitempty"`
 }
 
 // TrackerTestSignalInput is the request to tracker.test_signal.

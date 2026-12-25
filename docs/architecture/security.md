@@ -806,12 +806,13 @@ under `-`, which the reach admits, so `audit.list` across the org or of `-`, and
 rows of `erasure.export`, decide each `erasure.*` row there apart
 (`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
 its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
-`erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
-subject names none (an export's record keeps the names the export read, as a saga's
-`erasure.started` row does; a build N-1 replica's record keeps the list as sent, and a
-stored value that is no list is read as one name); a speaker saga's, request's or
-preview's row also needs every collection it names to be one the caller reads, as
-`erasure.list` decides a speaker saga.
+`erasure.speaker_preview`, or a person or namespace-list `erasure.exported` row only when
+its own subject names none (an export's record keeps the names the export read, as a
+saga's `erasure.started` row does, and a person export's the namespaces of its request; a
+build N-1 replica's record of a list keeps the list as sent, and a stored value that is no
+list is read as one name); a speaker saga's, request's, preview's or person export's row
+also needs every collection it names to be one the caller reads, as `erasure.list` decides
+a speaker saga.
 A saga that names only mirrors and code stores is one exception: `erasure.list` shows it
 to a platform admin alone, while its audit rows, which name none of them, show to an org
 admin too. A user's request, export and export record, and the record of an export of `-`,
@@ -3925,11 +3926,14 @@ own row never reads as a group.
 
 Everything an agent stores is untrusted input to later prompts. Two mechanisms bound it:
 
-- **Fencing.** Recalled memory in a synthesis or extraction prompt is always wrapped in `<<memory LABEL NONCE>>` and
+- **Fencing.** Recalled memory in a synthesis or extraction prompt, in the prompts of
+  `memory.ask`'s consistency and premise judges and in `memory.consolidate`'s merge prompt
+  is always wrapped in `<<memory LABEL NONCE>>` and
   `<</memory NONCE>>` (`fence` in `server/memory/domain/prompt_fence.py`). The nonce is an
   HMAC over `LOOM_PROMPT_FENCE_SECRET` (`LOOM_JWT_SECRET` when empty) and the prompt
   parts. An identical prompt renders identically, so the response cache still works, but
-  a memory author cannot predict the closing marker; a forged one is neutralised.
+  a memory author cannot predict the closing marker; a forged one is neutralised. The
+  consolidation prompts, which nothing caches, draw a random nonce.
 - **Capped priors.** `LOOM_MEMORY_PRIOR_CAP` (0.08) caps `memory.search`'s metadata
   priors (confidence, soft tags, categories), so a writer's self-declared confidence only
   breaks ties. A request's `prior_cap` overrides it.

@@ -3374,11 +3374,9 @@ async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
 
 def _holds_text(row: str) -> str:
     """The predicate that the stored row `row` (a jsonb expression) still holds its text:
-    not redacted, and a value or a sealed one's ciphertext."""
-    return (
-        f"({row}->>'redacted_at' IS NULL "
-        f"AND ({row} ? '{SEALED}' OR coalesce({row}->>'value', '') <> ''))"
-    )
+    it is not redacted. Every stored row holds its content sealed, and a redaction seals the
+    cleared content in its place, so `redacted_at` alone tells which rows hold text."""
+    return f"({row}->>'redacted_at' IS NULL)"
 
 
 # The current heads and the journal revisions of exact keys, each at or below its bound,

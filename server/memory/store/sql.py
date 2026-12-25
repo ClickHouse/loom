@@ -182,6 +182,12 @@ def attested_sql(alias: str = "") -> str:
     )
 
 
+def probationary_sql(alias: str = "") -> str:
+    """ClickHouse form of `memory.domain.probation.row_is_probationary`: an `external`
+    row whose attestation binds no content of it (`attested_sql`)."""
+    return f"({alias}source_class = 'external' AND NOT {attested_sql(alias)})"
+
+
 # On ClickHouse Cloud (Shared*MergeTree, several replicas) a SELECT that lands
 # on a different replica than the INSERT can miss a row written moments ago,
 # even with synchronous inserts. `select_sequential_consistency = 1` forces a fresh

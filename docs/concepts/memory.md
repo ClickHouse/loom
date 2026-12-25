@@ -1566,14 +1566,14 @@ The server stamps two columns on every write and never takes them from the body:
 - `actor`: `human:<subject>` or `process:<subject>` (a service account), from the token.
 - `source_class`: how Loom came to hold the content, from the operation and the token.
 
-| `source_class` | Means                                                                         |
-| -------------- | ----------------------------------------------------------------------------- |
-| `asserted`     | A caller stated it directly (`memory.set`).                                   |
-| `extracted`    | The extraction pipeline inferred it from a transcript.                        |
-| `observed`     | Loom recorded it from activity it saw.                                        |
-| `derived`      | Computed from other memories (consolidation output, session digests).         |
-| `imported`     | Loaded from another system by an importer.                                    |
-| `external`     | Declared by the writer as outside content: a tool result, a page, a document. |
+| `source_class` | Means                                                                                                                            |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `asserted`     | A caller stated it directly (`memory.set`).                                                                                      |
+| `extracted`    | The extraction pipeline inferred it from a transcript.                                                                           |
+| `observed`     | Loom recorded it from activity it saw.                                                                                           |
+| `derived`      | Computed from other memories: a merge of memories written in Loom, session digests. A merge of a copied memory takes `imported`. |
+| `imported`     | Loaded from another system by an importer.                                                                                       |
+| `external`     | Declared by the writer as outside content: a tool result, a page, a document.                                                    |
 
 A request may only declare a downgrade (`derived`, `external` or `imported`); anything
 else is a 422. `memory.set_from_messages` takes one for every fact it extracts: the

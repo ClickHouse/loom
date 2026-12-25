@@ -88,13 +88,15 @@ vector search once the worker's walk over every memory reaches them, one slice o
    refusals under the shadow. A namespace whose shadow holds a live memory or document,
    or such a refusal, refuses the export before anything is written, and the refusal
    names each such namespace. Deleting the shadow's memories with `memory.delete` does
-   not lift the refusal, since each such deletion records one under the shadow. Nor
-   does a bundle carry label settings: a namespace to export whose settings differ from
-   the defaults refuses the export before anything is written, and so does such an
-   account that a named namespace brings as its owner or for a grant on it, whose
-   refusal names the namespaces that bring it. After any of these refusals, export the
-   other namespaces, each named with `--namespace`, and leave on the source the refused
-   one or those that bring the refused account.
+   not lift the refusal, since each such deletion records one under the shadow.
+
+   A bundle carries no label settings either: a namespace to export whose settings
+   differ from the defaults refuses the export before anything is written. So does such
+   an account that a namespace to export brings as its owner or for a grant on it, in an
+   export of the whole org too: the refusal names the account's own namespace when its
+   content moves, and those that bring it. After any refusal for what a bundle does not
+   carry, export the other namespaces, each named with `--namespace`, and leave on the
+   source the refused ones and those that bring a refused account.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. An export
@@ -132,7 +134,7 @@ vector search once the worker's walk over every memory reaches them, one slice o
    a live server and no live process of a build without the recheck columns beating into
    the Postgres: until then such a memory's commit answers 503 `OVERLOADED`
    (`reason: "rollout_incomplete"`) and the run stops part way; run it again once the
-   servers have rolled ([rolling upgrades](../architecture/rolling-upgrades.md), rule 811).
+   servers have rolled ([rolling upgrades](../architecture/rolling-upgrades.md), rule 816).
 
 6. Hand out the receipt's `set_up_again` list (the source org's service accounts, bots
    and connected accounts, whichever namespaces the bundle selects), and register the

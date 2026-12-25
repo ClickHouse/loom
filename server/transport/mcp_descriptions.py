@@ -587,8 +587,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "it outside the chat."
     ),
     "erasure.export": (
-        "Export the rows about a user, a namespace or a list of namespaces, each section "
-        "capped at `section_limit`."
+        "Export the rows about a user, a namespace, a list of namespaces or a person from a "
+        "preview, at most `section_limit` rows a section a page; a section's `next` reads "
+        "its next page."
     ),
     # ---- Namespace lifecycle + membership ----
     "namespace.register": (

@@ -4675,6 +4675,46 @@ def test_n_refuses_decisions_on_entity_addresses_while_a_base_without_the_pairs_
     assert all(b["entity"].startswith("entity:service/") for _, _, b in asked)  # type: ignore[union-attr]
 
 
+_SWITCH_UNSUPPORTED = (422, {"reason": "store_switch_unsupported", "field": "store"})
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "failures"),
+    [
+        pytest.param(_SWITCH_UNSUPPORTED, (404, {}), 0, id="base-refuses"),
+        pytest.param((200, {}), (404, {}), 0, id="base-switches-printed"),
+        pytest.param(
+            (422, {"reason": "store_switch_unsupported", "retry_after_s": 30}),
+            (404, {}),
+            1,
+            id="base-asks-a-retry",
+        ),
+        pytest.param(_SWITCH_UNSUPPORTED, _SWITCH_UNSUPPORTED, 1, id="n-refuses-too"),
+    ],
+)
+def test_a_base_without_tracker_store_switching_refuses_the_switch_without_a_retry(
+    old: tuple[int, dict[str, object]], new: tuple[int, dict[str, object]], failures: int
+) -> None:
+    """Fails when an N-1 that refuses the switch asks for a retry, or when N refuses it as
+    such an N-1 does."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures = "org", []
+    asked: list[tuple[str, str, dict[str, object]]] = []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        asked.append((build, op, body))
+        return old if build == "N-1" else new
+
+    scenario.answer = answer  # type: ignore[method-assign,assignment]
+    scenario.tracker_store_switch_across()
+    assert len(scenario.failures) == failures
+    assert [(build, op) for build, op, _ in asked] == [
+        ("N-1", "tracker.source.set_mapping"),
+        ("N", "tracker.source.set_mapping"),
+    ]
+    assert all(body["store"] == "loom" for _, _, body in asked)
+
+
 _REPOSITORY_FIELDS = (
     '    "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},\n'
 )

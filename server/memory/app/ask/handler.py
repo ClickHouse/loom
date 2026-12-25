@@ -384,6 +384,7 @@ async def _handle_prepared_ask(
     _grounding = _grounding_for(res, retrieval_query, input)
     out = MemoryAskOutput(
         answer=res.answer,
+        source_class=_served_class(res),
         source=res.source,  # type: ignore[arg-type]
         abstain=res.abstain,
         abstain_reason=res.abstain_reason,
@@ -445,6 +446,13 @@ async def _handle_prepared_ask(
     )
     out._knowledge_passages = list(res.knowledge_passages)
     return out
+
+
+def _served_class(res: MemoryAskResult) -> str:
+    """The class of the text the answer serves built from records (its answer, notes and
+    followed entities: `MemoryAskOutput.source_class`); '' when it serves none."""
+    built = res.answer or res.consistency_note or res.premise_note or res.entity_followed
+    return res.source_class if built else ""
 
 
 def _upstream_changed_keys(res: MemoryAskResult) -> list[str]:
@@ -509,6 +517,7 @@ async def _route_to_synthesize(
         from server.knowledge.app.synthesize import handle_knowledge_synthesize
         from server.memory.api.models_ask import MemoryAskOutput
         from server.memory.app.agent_rules import request_rule_agent, served_hits
+        from server.memory.app.ask.result import answer_class
 
         async def search(top_k: int) -> list[Any]:
             if prepared.request is None:
@@ -557,8 +566,11 @@ async def _route_to_synthesize(
         )
         if synth.abstain or not synth.answer:
             return None
+        read = set(docs)
         return MemoryAskOutput(
             answer=synth.answer,
+            # the documents read whole, by the class their hits name
+            source_class=answer_class(h for h in hits if ask_routing.document_of(h) in read),
             source="synthesized",
             abstain=False,
             memory_keys=[],

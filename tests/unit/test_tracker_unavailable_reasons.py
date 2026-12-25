@@ -34,6 +34,9 @@ class _Gate:
     async def refresh_sources(self) -> None:
         return None
 
+    async def active_binding(self, cfg: Any) -> Any:
+        return cfg
+
     def configured(self, cfg: Any) -> bool:
         return True
 
@@ -131,7 +134,9 @@ async def test_a_source_check_that_cannot_reach_names_the_kind(monkeypatch) -> N
     monkeypatch.setattr(tsources, "_require_same_org", lambda org: None)
     monkeypatch.setattr(registry_sources, "refresh_db_sources", _refresh)
     monkeypatch.setattr(dsources, "key_for", lambda org, name: name)
-    monkeypatch.setattr(dsources, "endpoint", lambda name: NS(database="qa", store="external"))
+    monkeypatch.setattr(
+        dsources, "endpoint", lambda name: NS(database="qa", store="external", store_spec_json="")
+    )
     monkeypatch.setattr(dsources, "credential_configured", lambda name: True)
     monkeypatch.setattr(tsources.contract, "check", _check)
     out = await tsources.handle_tracker_source_check(TrackerSourceCheckInput(org="o", name="qa"))
