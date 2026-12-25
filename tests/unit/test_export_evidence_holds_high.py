@@ -38,6 +38,11 @@ class _CH:
         ]
 
 
+async def _none_hidden(*_a: Any, **_k: Any) -> set[str]:
+    """Every row a chunk names is one the caller reads."""
+    return set()
+
+
 @pytest.fixture
 def evidence(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values) -> list[list[dict[str, Any]]]:
     async def _links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
@@ -76,6 +81,7 @@ def evidence(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values) -> list[lis
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH(digests))
     monkeypatch.setattr(chunk_links, "chunk_memory_keys", _links)
     monkeypatch.setattr(memory_repo, "evidence_marks", _marks)
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
     audits: list[list[dict[str, Any]]] = []
 
     async def _emit_many(_event: str, **kw: Any) -> None:

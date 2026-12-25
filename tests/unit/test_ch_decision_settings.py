@@ -279,6 +279,7 @@ from server.memory.store import (
     MemoryRow,
     decision_sources,
     entity_records,
+    hidden_keys,
     history,
     label_heads_by_identity_keys,
     label_heads_by_keys,
@@ -3623,6 +3624,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The rows an evidence export's links and chunks name decide which it leaves out.
+    "hidden keys of exported evidence": lambda c: hidden_keys(
+        "acme",
+        "team",
+        ["k1", "k2"],
+        scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),
     "label heads of cited documents": lambda c: documents.head_reach(
