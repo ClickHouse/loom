@@ -1043,6 +1043,28 @@ async def _bench_name_holds_rows(
     return await directory().in_use(input.org, input.namespace, ch=ch, skip_request_traces=True)
 
 
+async def _put_label_settings(
+    input: NamespaceRegisterInput,
+    row: dict[str, Any],
+    types: list[dict[str, Any]],
+    caller: str,
+) -> None:
+    """Store the `label_person_writes` the call sends, set by the caller's writer actor;
+    nothing when it sends none. Under Postgres the row's and its types' refusals run
+    first, so a call they refuse changes no label setting."""
+    if input.label_person_writes is None:
+        return
+    if pg.enabled():
+        pg_namespace_types.refuse(types)
+        pg_registry.refuse([row])
+    await namespace_labels.put_settings(
+        input.org,
+        input.namespace,
+        set_by=writer_actor(caller) or "",
+        label_person_writes=input.label_person_writes,
+    )
+
+
 async def _write_registered(
     ch: CHClient,
     org: str,
@@ -1276,21 +1298,10 @@ async def handle_namespace_register(
         async with retention_admitted(row, existing, lengthens, ch), indexed:
             if revived:
                 await identity_index.account_reactivated(revived, input.org)
-            if input.label_person_writes is not None:
-                if pg.enabled():
-                    # The row's refusals, before the label settings change for a call
-                    # that stores nothing.
-                    pg_namespace_types.refuse(types)
-                    pg_registry.refuse([row])
-                # Before the registry row: a failure here leaves a confirmed opt-out list
-                # unstored for the same `preview_sha256`; a retry after a later failure
-                # writes nothing.
-                await namespace_labels.put_settings(
-                    input.org,
-                    input.namespace,
-                    set_by=writer_actor(caller) or "",
-                    label_person_writes=input.label_person_writes,
-                )
+            # Before the registry row: a failure here leaves a confirmed opt-out list
+            # unstored for the same `preview_sha256`; a retry after a later failure
+            # writes nothing.
+            await _put_label_settings(input, row, types, caller)
             # A changed rule, clean-up, opt-out list or person grouping is in the table
             # before the call answers.
             await _write_registered(

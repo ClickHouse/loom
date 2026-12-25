@@ -268,6 +268,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "DEFINITION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_PROMOTION_REFUSED": ValidationError,  # a 422 with no SDK class
     "SENSITIVE_DEFINITION_REFUSED": ValidationError,  # a 422 with no SDK class
+    "LABELLED_COPY_REFUSED": ValidationError,  # a 422 with no SDK class
     "SECRET_REFUSED": SecretRefused,
     "NO_ROOT_SECRET": ValidationError,  # a 422: the deployment has no sealing root
     "ERASURE_RUNNING": PreconditionFailed,  # a 409 the server names retryable

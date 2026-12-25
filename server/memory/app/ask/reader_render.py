@@ -96,10 +96,12 @@ def reader_block(
     note, and an out-of-date one names the writer of a row the caller did not write after
     its type (`by=`, from its event's `writer`, set only on a server with sign-in). The
     text of a hit copied from outside Loom (`UNTRUSTED_CLASSES`), with what it names of a
-    replaced decision, and the body of another claim copied so (`DisputeItem.copied`), is
-    fenced as data under one nonce drawn for the block, its links written as text
-    (`prompt_fence.fence_data`). The block then opens with what was compared
-    (`code_change.compared`) and the legend of the labels printed (`served_label.legend`).
+    replaced decision, its type, and the body of another claim copied so
+    (`DisputeItem.copied`), is fenced as data under one nonce drawn for the block, its
+    links written as text (`prompt_fence.fence_data`); a check line fences the words it
+    quotes and the term it suggests on the line, whatever the hit's class. The block then
+    opens with what was compared (`code_change.compared`) and the legend of the labels printed
+    (`served_label.legend`).
 
     A definition whose guidance carries a dispute object is followed, inside its
     paragraph, by one indented item per other claim (`dispute_items`): data with its own
@@ -138,9 +140,8 @@ def reader_block(
     for h, lead, claims, noted in zip(ordered, leads, under, unshown_notes(disputes), strict=True):
         key = str(_get(h, "memory_key") or "")
         raw_type = str(_get(h, "memory_type") or "")
-        mtype = raw_type or "memory"
-        if label_namespace and _get(h, "namespace") == label_namespace:
-            mtype = f"{mtype}, {label_namespace}"
+        copied = _get(h, "source_class") in UNTRUSTED_CLASSES
+        mtype = _type_part(h, raw_type, copied, label_namespace, nonce)
         stage = str(_get(h, "stage") or "")
         event = _get(h, "event")
         lbl = served_label.line_label(
@@ -165,7 +166,7 @@ def reader_block(
             memory_key=str(_get(h, "memory_key") or ""),
         )
         text = excerpt[:READER_EXCERPT_CHARS]
-        if _get(h, "source_class") in UNTRUSTED_CLASSES:
+        if copied:
             # What it names of a replaced decision quotes text writers chose: fenced too.
             text, fenced, names_lead = _fenced(names_lead + text, rest_mark(h), nonce), True, ""
         guidance = _get(h, "use_guidance")
@@ -177,7 +178,8 @@ def reader_block(
         code = "" if quiet else code_change.hit_note(h)
         by = author_label([writer]) if writer else ""
         text = served_label.lead(lbl) + names_lead + (f"{lead} {text}" if lead else text)
-        checks = "".join(f"\n  {c}" for c in check_lines(_get(h, "check_flags") or ()))
+        checks, term = _check_part(h)
+        fenced = fenced or term
         items = ""
         for claim in claims:
             line = dispute_item_line(claim, body_chars=None, read=not read_named, nonce=nonce)
@@ -196,6 +198,27 @@ def reader_block(
     legend = served_label.legend(labels, writer_shown=writer_shown)
     opening = [x for x in (compared, legend) if x]
     return "\n\n".join([*opening, *parts]), fenced
+
+
+def _type_part(h: Any, raw_type: str, copied: bool, label_namespace: str, nonce: str) -> str:
+    """What a hit's paragraph names its type by: its type, `memory` for none, and beside
+    it `label_namespace` for a hit of that namespace. A request names a type freely, so a
+    copied hit's type is its writer's text, fenced on the line under the block's
+    `nonce`."""
+    mtype = raw_type or "memory"
+    if copied and raw_type:
+        mtype = prompt_fence.fence_data("memory_type", raw_type, nonce).replace("\n", " ")
+    if label_namespace and _get(h, "namespace") == label_namespace:
+        mtype = f"{mtype}, {label_namespace}"
+    return mtype
+
+
+def _check_part(h: Any) -> tuple[str, bool]:
+    """The check lines under a hit's paragraph (`check_flags.check_lines`), each fencing
+    the words it quotes and the term it suggests, whatever the hit's class, and whether
+    they fence any text."""
+    text = "".join(f"\n  {c}" for c in check_lines(_get(h, "check_flags") or (), fence=True))
+    return text, prompt_fence.has_fence(text)
 
 
 def _fenced(text: str, mark: str, nonce: str) -> str:

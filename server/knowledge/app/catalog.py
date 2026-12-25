@@ -1421,11 +1421,14 @@ def _without_entries(
     every: Sequence[Entry],
     at_ms: int,
     generations: str,
+    budget: ReplyBudget,
 ) -> int:
-    """What a page takes without its entries, as `units.reply_chars` measures a reply:
-    with the longest cut and `next` it can carry, their `reply_chars`, when the request
-    sends one, at the widest a call may send, so the least budget a refusal names serves
-    the page when it is sent back as `reply_chars`."""
+    """What a page takes without its entries, as `units.reply_chars` measures a reply
+    written as `budget` sends it (`ReplyBudget.as_sent`), with the coverage sentence MCP
+    writes on a line before the JSON (`ReplyBudget.writes_coverage_line`): with the
+    longest cut and `next` it can carry, each as the reply names it, their `reply_chars`,
+    when the request sends one, at the widest a call may send, so the least budget a
+    refusal names serves the page when it is sent back as `reply_chars`."""
     cursor = "0" * catalog_fill.longest_cursor(every, at_ms, generations)
     arguments = _arguments(input, cursor)
     if "reply_chars" in arguments:
@@ -1439,7 +1442,11 @@ def _without_entries(
             "next": nxt,
         }
     )
-    return units.reply_chars(skeleton.model_dump(mode="json"))
+    sent = units.reply_chars(budget.as_sent(skeleton.model_dump(mode="json")))
+    coverage = skeleton.coverage
+    if budget.writes_coverage_line and coverage is not None and coverage.summary:
+        sent += len(coverage.summary) + 1
+    return sent
 
 
 def _page(
@@ -1456,7 +1463,7 @@ def _page(
         every,
         start=position.place if position is not None else None,
         most=CATALOG_ENTRIES_MAX,
-        measure=catalog_page.measure(),
+        measure=catalog_page.measure(budget),
         header=catalog_page.measure_header(),
     )
     if budget.chars is None:
@@ -1536,7 +1543,9 @@ async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
         set_changed=True if first != generations else None,
     )
     budget = current_budget()
-    page = _page(every, position, budget, lambda: _without_entries(out, input, every, at_ms, first))
+    page = _page(
+        every, position, budget, lambda: _without_entries(out, input, every, at_ms, first, budget)
+    )
     shown = catalog_page.page_of(page.kept, every)
     out.sources, out.repository_sets = shown.sources, shown.repository_sets
     out.summary, out.pushed_sets = shown.summary, shown.pushed_sets

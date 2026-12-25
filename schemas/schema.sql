@@ -7521,7 +7521,8 @@ CREATE TABLE IF NOT EXISTS loom.search_trace_log
     `stage_ms` Map(String, UInt32) DEFAULT map(),
     `loop_lag_ms` Float32 DEFAULT 0,
     `operation` LowCardinality(String) DEFAULT '',
-    `actor` String DEFAULT ''
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)

@@ -79,6 +79,9 @@ def _build_trace_row(
         # shows a non-admin only the rows recorded for it.
         "actor": _reader_actor(),
         "query": input.query if may_log_query else "",
+        # The query's class: the caller's own, or that of the records a query Loom
+        # composed holds text of. memory.search_trace_log fences a copied one.
+        "source_class": str(getattr(input, "_query_class", "") or "asserted"),
         "returned_keys": [h.memory_key for h in hits],
         "returned_scores": [float(getattr(h, "rank_score", 0.0)) for h in hits],
         "top_k": int(input.top_k),

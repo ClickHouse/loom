@@ -7,9 +7,11 @@ embeddings), carries the label set id and the removals. Every content table the 
 knows is one of the two or is listed in `UNLABELLED_TABLES` with the reason it needs neither
 (`tests/unit/test_label_table_census.py`).
 
-`memory.set`, `memory.pin` and `knowledge.upsert` store a labelled write in its target's
-shadow with the label columns (`server/memory/app/labels.py`); every other version write
-carries the columns from the row it replaces, so a row keeps its label through rewrites.
+`memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes
+(`working_memory.set`, `working_memory.append`, `working_memory.replace`) compute their own
+label and store a labelled write in its target's shadow with the label columns
+(`server/memory/app/labels.py`); every other version write carries the columns from the
+row it replaces, so a row keeps its label through rewrites.
 
 A read of a labelled or dependent table takes its whole namespace condition from here
 (`where`, `namespaces_sql`, `admits`): the namespaces the request reads, and the rows whose
@@ -31,6 +33,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel
 
 from server.core import ch_params, naming, readiness
+from server.core.set_ids import pg_int64
 
 # The migration that adds the columns and the label state tables
 # (schemas/migrations/350_label_state.sql). A default label is written only once every live
@@ -45,6 +48,12 @@ LABEL_MIGRATION: Final = 373
 # no statement). The build before it runs `LABEL_MIGRATION` too, but stores such a write
 # unlabelled in its target, so the write-labels capability is enforced only from here.
 WRITE_LABELS_MIGRATION: Final = 394
+# The first build that reads a working-memory block under its namespace and the namespace's
+# derived shadow (schemas/migrations/408_working_memory_labels_gate.sql, no statement). The
+# builds before it store a working-memory write unlabelled in its target and keep only their
+# own text when they append to a block stored in the shadow, so a labelled block is stored,
+# and the write-labels capability is enforced, only once every live build runs it.
+LABELLED_BLOCKS_MIGRATION: Final = 408
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -160,11 +169,6 @@ def head_defaults() -> dict[str, Any]:
     return {c: list(v) if isinstance(v, tuple) else v for c, v in HEAD_COLUMNS.items()}
 
 
-def as_bigint(label_set_id: int) -> int:
-    """A `label_set_id` as a Postgres `bigint` holds it: the same 64 bits, signed."""
-    return label_set_id - (1 << 64) if label_set_id >= 1 << 63 else label_set_id
-
-
 def _getter(row: object) -> Callable[[str, Any], Any]:
     """The column reader of `row`, a mapping of column to value or an object with the
     columns as attributes: `get(column, default)`."""
@@ -193,6 +197,22 @@ def carried(row: object, columns: Mapping[str, Any] = HEAD_COLUMNS) -> dict[str,
 def is_labelled(row: object) -> bool:
     """Whether `row` (as `carried` reads it) holds a head column other than its default."""
     return carried(row) != head_defaults()
+
+
+def copy_widens(row: object, into: str) -> bool:
+    """Whether a copy of `row` (as `carried` reads it) stored in `into` would be served to
+    readers `row` is not, or carry a label column into a namespace that holds none: `row`
+    is stored in a derived shadow, or holds a label set or entries, or carries a removal
+    and the copy leaves its namespace. A read tests a removal against the summary of the
+    namespace it reads, which lists only that namespace's removals, so only a copy into
+    the row's own namespace keeps a removal tested. Elsewhere every removal is refused,
+    the destination's own too: no reader of the destination needs it, and a row that
+    carries one makes the destination refuse a snapshot or an export."""
+    label = carried(row)
+    namespace = str(_getter(row)("namespace", "") or "")
+    if naming.is_shadow(namespace) or label["label_set_id"] or label["input_namespaces"]:
+        return True
+    return into != namespace and bool(label["reach_removed"])
 
 
 # --- Reading labelled rows ------------------------------------------------------------
@@ -716,14 +736,31 @@ def pg_namespaces(
     table: str = "",
 ) -> str:
     """`namespaces_sql` for Postgres, over a head whose label fields sit in the `jsonb`
-    column `row`: `bind` binds each value and returns its placeholder. A row with no
-    removal field reads as one that carries none. `own_actor` and `table` add the writer's
-    own shadow rows, as `namespaces_sql` does."""
+    column `row`, or with `row` '' in columns of their own (`reach_removed text[]`, and
+    `label_set_id bigint` holding the id signed, `set_ids.pg_int64`): `bind` binds each
+    value and returns its placeholder. A row with no removal field reads as one that
+    carries none. `own_actor` and `table` add the writer's own shadow rows, as
+    `namespaces_sql` does."""
     col, a = _column(column, alias)
-    removed = f"({a}{row}->'reach_removed')"
+    if row:
+        removed = f"({a}{row}->'reach_removed')"
+        count, elements = f"jsonb_array_length({removed})", f"jsonb_array_elements_text({removed})"
+    else:
+        removed = f"{a}reach_removed"
+        count, elements = f"cardinality({removed})", f"unnest({removed})"
+
+    def field(name: str) -> str:
+        return f"{a}{row}->>'{name}'" if row else f"{a}{name}"
 
     def carries(entries: Iterable[str]) -> str:
-        return f"coalesce({removed} ?| {bind(list(entries))}::text[], false)"
+        if row:
+            return f"coalesce({removed} ?| {bind(list(entries))}::text[], false)"
+        return f"({removed} && {bind(list(entries))}::text[])"
+
+    def in_sets(ids: list[int]) -> str:
+        if row:
+            return f"({field('label_set_id')})::numeric = ANY({bind(ids)}::numeric[])"
+        return f"{field('label_set_id')} = ANY({bind([pg_int64(i) for i in ids])}::bigint[])"
 
     if scope.targets is None:
         condition = f"{col} !~ {bind(naming.RESERVED_NAME_PATTERN)}::text"
@@ -738,8 +775,7 @@ def pg_namespaces(
         for entries, members in _groups(scope).items():
             names = [f"{col} = ANY({bind(members)}::text[])"]
             names += [
-                f"({col} = {bind(shadow)}::text"
-                f" AND ({a}{row}->>'label_set_id')::numeric = ANY({bind(ids)}::numeric[]))"
+                f"({col} = {bind(shadow)}::text AND {in_sets(ids)})"
                 for shadow, ids in _readable_shadows(scope, members)
             ]
             part = " OR ".join(names)
@@ -750,14 +786,14 @@ def pg_namespaces(
             shadows = [naming.shadow_of(t) for t in scope.targets]
             alternatives.append(
                 f"({col} = ANY({bind(shadows)}::text[])"
-                f" AND {a}{row}->>'{writer}' = {bind(own_actor)}::text)"
+                f" AND {field(writer)} = {bind(own_actor)}::text)"
             )
         condition = " OR ".join(alternatives)
     if scope.summary_unread:
-        unread = f"coalesce(jsonb_array_length({removed}), 0) = 0"
+        unread = f"coalesce({count}, 0) = 0"
         if scope.allowed:
             unread = (
-                f"({unread} OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text({removed})"
+                f"({unread} OR NOT EXISTS (SELECT 1 FROM {elements}"
                 f" AS e(v) WHERE NOT (regexp_replace(e.v, '{_RULE_TAIL}', '')"
                 f" = ANY({bind(sorted(scope.allowed))}::text[]))))"
             )

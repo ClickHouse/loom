@@ -202,7 +202,8 @@ with `status: "denied"` on `knowledge.source.live` and the `knowledge.source.wor
 operations.
 
 `requireWriteLabels: true` sends an op that stores content (`memory.set`, `memory.pin`,
-`knowledge.upsert`: the entries of `OPS` with `storesContent`) only once
+`knowledge.upsert` and the working-memory writes: the entries of `OPS` with
+`storesContent`) only once
 `ops.capabilities` reads `write_labels: "enforced"`, every replica then storing a write
 under the label of what it was derived from. Until then such a call throws
 `NotAppliedError` (`fields` `["write_labels"]`, `stored` false) and sends nothing.
