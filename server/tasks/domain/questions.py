@@ -2,10 +2,10 @@
 how its status and an answer's choice read, and when an earlier decision settles it.
 
 A question is posted by `question.ask` alone. Its brief and poster are never edited and it
-is never moved to another inbox (`task.update`, `task.unblock`, `task.reopen` and
-`task.reassign` refuse it), so every row version of a question holds the one brief it was
-posted with: the computed `q_` columns of `loom.tasks` read it, and user erasure deletes the
-task by it (`server.erasure.store.predicates.QUESTION_PEOPLE`).
+is never moved to another inbox (`task.update`, `task.unblock`, `task.wont_do`,
+`task.reopen` and `task.reassign` refuse it), so every row version of a question holds the
+one brief it was posted with: the computed `q_` columns of `loom.tasks` read it, and user
+erasure deletes the task by it (`server.erasure.store.predicates.QUESTION_PEOPLE`).
 """
 
 from __future__ import annotations
@@ -61,7 +61,8 @@ ANSWER_OUTCOME_KEYS: Final = (
 # What an answer that carries items holds instead (`question.answer` records no decision
 # for it, since a decision carries no per-item line): the choice, its text and note, kept
 # on the question's row under the row's line, and `KEPT_FOR` when the answer is kept for
-# another identity than the question's.
+# another identity than the question's. The answer builds its outcome from these keys, in
+# this order.
 HELD_OUTCOME_KEYS: Final = (
     "choice",
     "text",

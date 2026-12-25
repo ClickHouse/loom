@@ -315,9 +315,6 @@ class QuestionCountRow(TypedDict):
     for_me: int
     n: int
     oldest: datetime
-    # The item set of the group's labelled questions, 0 for the others
-    # (`per_item.counted_groups` folds the groups its caller is served).
-    line_set: NotRequired[int]
 
 
 class OpenQuestionRow(TypedDict):
@@ -343,7 +340,8 @@ class OpenCountRow(TypedDict):
     n: int
     oldest: datetime
     oldest_q: tuple[str, str]
-    # As `QuestionCountRow.line_set`.
+    # The item set of the group's labelled questions, 0 for the others
+    # (`per_item.counted_groups` folds the groups its caller is served).
     line_set: NotRequired[int]
 
 

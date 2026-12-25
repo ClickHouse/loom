@@ -215,25 +215,11 @@ async def test_a_namespaces_open_questions_and_their_counts_are_for_me_or_anyone
     assert args == (ORG, "team", ["human:maya@x.test"], 11)
     sent.clear()
     sent.answer = [
-        {
-            "namespace": "team",
-            "inbox": "questions-team",
-            "for_me": False,
-            "n": 3,
-            "oldest": AWARE,
-            "line_set": 0,
-        }
+        {"namespace": "team", "inbox": "questions-team", "for_me": False, "n": 3, "oldest": AWARE}
     ]
     counts = await store.question_counts(ORG, ["team"], me, ch=_NoClickHouse())  # type: ignore[arg-type]
     assert counts == [
-        {
-            "namespace": "team",
-            "inbox": "questions-team",
-            "for_me": 0,
-            "n": 3,
-            "oldest": NAIVE,
-            "line_set": 0,
-        }
+        {"namespace": "team", "inbox": "questions-team", "for_me": 0, "n": 3, "oldest": NAIVE}
     ]
     assert "GROUP BY namespace, inbox, for_me" in sent[0][0]
     assert sent[0][1] == (ORG, ["team"], ["human:maya@x.test"], store.COUNT_ROWS)

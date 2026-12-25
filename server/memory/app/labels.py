@@ -815,16 +815,25 @@ class Line:
 NO_LINE: Final = Line()
 
 
-async def line_label(ctx: WriteContext, *, stored: Line = NO_LINE) -> Line:
+async def line_label(
+    ctx: WriteContext,
+    *,
+    stored: Line = NO_LINE,
+    migration: int = label_scope.LINE_PER_ITEM_MIGRATION,
+    for_person: bool = False,
+) -> Line:
     """The line a task or run board text write stores: its own outcome (`resolve_outcome`
     over the item reads that attribute it), joined with `stored`, the line of the text the
     write leaves in place, and its item set stored first (`record_items`). A write that
     drew on no item keeps `stored`. A joined line carries both item sets and is kept for
     the holder of either side; 409 when both sides are kept, for different holders. 503
     `derivation_pending` when the reads could not be read, `rollout_incomplete` for an
-    attributed line before every live build serves lines
-    (`label_scope.LINE_PER_ITEM_MIGRATION`); 422 past `kept_label_max_items`."""
-    own = await _own_line(ctx)
+    attributed line before every live build runs `migration` (by default the one that
+    serves lines, `label_scope.LINE_PER_ITEM_MIGRATION`); 422 past `kept_label_max_items`,
+    and, for a line a person must read (`for_person`: a question), for a withheld outcome,
+    which only its writer identity reads (`cause: label_limit`). Each refusal comes before
+    anything is stored."""
+    own = await _own_line(ctx, migration, for_person=for_person)
     if own.label is None:
         return dataclasses.replace(stored, label=None)
     label = own.label
@@ -851,7 +860,7 @@ async def line_label(ctx: WriteContext, *, stored: Line = NO_LINE) -> Line:
     return Line(label.item_set_id, stored.kept_person or own.kept_person, label, stored.readers)
 
 
-async def _own_line(ctx: WriteContext) -> Line:
+async def _own_line(ctx: WriteContext, migration: int, *, for_person: bool) -> Line:
     """`line_label`'s outcome of the write itself, with no stored line."""
     p = ctx.principal
     if p is None:
@@ -872,10 +881,12 @@ async def _own_line(ctx: WriteContext) -> Line:
     resolved = await resolve_outcome(ctx, found, requested=ctx.requested)
     if resolved.outcome == "none":
         return NO_LINE
-    if resolved.outcome != "refused" and not await machines.fleet_at_cached(
-        label_scope.LINE_PER_ITEM_MIGRATION
-    ):
+    if resolved.outcome != "refused" and not await machines.fleet_at_cached(migration):
         raise run_reads.rollout_incomplete()
+    if for_person and resolved.outcome == "withheld":
+        if not ctx.dry_run:
+            metrics.count_write_derived_from_mirror("refused", p.kind)
+        raise PerItemLabelOverLimitError(cause="label_limit")
     label = await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
     holder = {"kept": resolved.person, "withheld": _writer_identity(ctx)}.get(resolved.outcome, "")
     return Line(label.item_set_id, holder, label)

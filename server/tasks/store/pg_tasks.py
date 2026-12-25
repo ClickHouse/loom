@@ -1049,7 +1049,7 @@ _OF_RUN = f"{_QUESTION} AND q_run_id = $3 AND q_run_namespace = $2"
 _OPEN = "status = 'blocked'"
 # Whether the question is for anyone, or for one of the caller's principal spellings ($3).
 _FOR_ME = "(q_addressed_to = '' OR q_addressed_to = ANY($3::text[]))"
-# The item set a count groups a question by, as `questions._LINE_SET`.
+# The item set a run's count groups a question by, as `questions._LINE_SET`.
 _LINE_SET = "CASE WHEN item_set_id <> 0 AND kept_person = '' THEN item_set_id ELSE 0 END"
 
 
@@ -1155,21 +1155,38 @@ async def namespace_open_questions(
     ]
 
 
+async def question_line_sets(org: str, nss: Sequence[str]) -> list[int]:
+    """`questions.question_line_sets`: the item sets of the open labelled questions of the
+    namespaces `nss`, at most `TASK_COUNT_SETS_MAX` + 1, through tasks_per_item."""
+    names = _stored(nss)
+    if pg.unstorable(org) or not names:
+        return []
+    rows = await pg.fetch(
+        "SELECT DISTINCT item_set_id FROM loom.tasks "
+        f"WHERE {_QUESTION} AND namespace = ANY($2::text[]) AND {_OPEN} "
+        "AND item_set_id <> 0 AND kept_person = '' LIMIT $3",
+        org,
+        names,
+        TASK_COUNT_SETS_MAX + 1,
+    )
+    return [set_ids.u64(int(r["item_set_id"])) for r in rows]
+
+
 async def question_counts(
     org: str, nss: Sequence[str], me: Sequence[str], *, limit: int, left: LeftOut = NONE_LEFT_OUT
 ) -> list[QuestionCountRow]:
-    """Open questions `left` keeps per namespace, inbox, whether they are for `me` or
-    anyone, and item set of the labelled ones."""
+    """Open questions `left` keeps per namespace, inbox and whether they are for `me` or
+    anyone."""
     names = _stored(nss)
     if pg.unstorable(org) or not names:
         return []
     args: list[Any] = [org, names, _stored(me), int(limit)]
     left_cond = per_item_candidates_pg(left, args, prefix=" AND ")
     rows = await pg.fetch(
-        f"SELECT namespace, inbox, {_FOR_ME} AS for_me, {_LINE_SET} AS line_set, "
-        "count(*) AS n, min(created_at) AS oldest FROM loom.tasks "
+        f"SELECT namespace, inbox, {_FOR_ME} AS for_me, count(*) AS n, "
+        "min(created_at) AS oldest FROM loom.tasks "
         f"WHERE {_QUESTION} AND namespace = ANY($2::text[]) AND {_OPEN}{left_cond} "
-        "GROUP BY namespace, inbox, for_me, line_set ORDER BY namespace, inbox, for_me LIMIT $4",
+        "GROUP BY namespace, inbox, for_me ORDER BY namespace, inbox, for_me LIMIT $4",
         *args,
     )
     return [
@@ -1179,7 +1196,6 @@ async def question_counts(
             for_me=int(r["for_me"]),
             n=int(r["n"]),
             oldest=_naive(r["oldest"]),
-            line_set=set_ids.u64(int(r["line_set"])),
         )
         for r in rows
     ]

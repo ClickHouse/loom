@@ -1623,7 +1623,8 @@ by answerer would need a user predicate over decision records that no step has y
 - `server/tasks/app/questions.py` — `handle_question_ask`, `handle_question_answer`,
   `answer_view`, `open_questions_for`, `questions_for_run`.
 - `server/tasks/store/questions.py` — `open_for_run`, `for_run`, `open_counts_by_run`,
-  `open_for_namespace`, `question_counts`; `server/tasks/store/repo.py` — `task_waits`.
+  `open_for_namespace`, `question_line_sets`, `question_counts`; `server/tasks/store/repo.py`
+  — `task_waits`.
 - `server/memory/app/decision.py` — `decision_versions`;
   `server/memory/store/records.py` — `decision_record_versions`.
 

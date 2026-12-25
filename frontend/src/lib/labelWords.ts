@@ -51,4 +51,4 @@ export const ANSWERED_PRIVATELY = "Answered privately: the answer is kept for th
 export const answerKeptLine = (inOwnScope: boolean): string =>
   inOwnScope
     ? "Kept in your own scope: the question's other readers see that it was answered privately."
-    : "Kept with the question, for the readers its items admit; no decision was recorded.";
+    : "Kept with the question, for its readers; no decision was recorded.";

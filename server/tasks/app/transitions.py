@@ -815,8 +815,8 @@ async def handle_task_block(input: TaskBlockInput) -> TaskOutput:
 
 
 # A question waits for a person without a lease, so only question.answer or task.cancel
-# moves it; its brief, poster and inbox stay as question.ask wrote them, because the
-# erasure predicate and the answer's status read them.
+# moves it; its brief, poster, inbox and line stay as question.ask wrote them, because the
+# erasure predicate, the answer's status and every read's line check read them.
 _QUESTION_ONLY = "a question is answered with question.answer or dismissed with task.cancel"
 
 
@@ -945,6 +945,8 @@ async def handle_task_wont_do(input: TaskWontDoInput) -> TaskOutput:
     if not owner_side:
         _owner_refusal(unverified)
         raise _not_found()
+    if is_question(task):
+        raise _invalid(_QUESTION_ONLY)
     line = await _line(input, task, "task.wont_do", keeps_outcome=True)
     # The lease goes before the status row, so a claim racing this one finds none.
     await _drop_lease(task)

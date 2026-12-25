@@ -488,10 +488,6 @@ def rollback_checks(
     if lines[0][1] == FAIL or target_schema >= QUESTION_READERS_MIGRATION:
         return lines
     with sequential_reads():
-        if target_schema >= LINE_PER_ITEM_MIGRATION:
-            # Below it, `_task_lines_line` refuses every line with items, a question's too.
-            lines.append(_question_lines_line(run, pg_read))
-            return lines
         if target_schema < LABEL_MIGRATION:
             lines += _writer_lines(run, quiet_s=quiet_s, window_s=window_s, now_ms=now)
             lines.append(_registered_line(run))
@@ -502,5 +498,10 @@ def rollback_checks(
         if target_schema < PER_ITEM_MIGRATION:
             lines.append(_item_reads_line(run, pg_read))
             lines.append(_isolating_line(run, pg_read))
-        lines.append(_task_lines_line(run, pg_read))
+        if target_schema < LINE_PER_ITEM_MIGRATION:
+            lines.append(_task_lines_line(run, pg_read))
+        # Below every target: an answer kept for another identity leaves no line on its
+        # question's row, and under the Postgres authority its event may still wait in
+        # the outbox, so only the outcome's `kept_for` shows it.
+        lines.append(_question_lines_line(run, pg_read))
     return lines

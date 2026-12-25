@@ -9,9 +9,11 @@ columns computed from its brief are the same in every version of the row
 is `pg_tasks`' over Postgres's `loom.tasks`.
 
 A question carries the line of the reads it was asked after: its readers, which a read
-binds as `left.readers` (`rows.per_item_candidates`), and its item set, whose refused sets
-the app leaves out of the rows (`per_item.served`) and the counts (`per_item.counted_groups`),
-each grouped by the item set of the labelled questions it counts.
+binds as `left.readers` (`rows.per_item_candidates`), and its item set. The app leaves the
+refused sets out of a list's rows (`per_item.served`), out of a namespace count by binding
+them (`question_line_sets`, then `left.sets`), and out of a run's count by its groups,
+one per item set of the labelled questions it counts (`per_item.counted_groups`). The
+sixth-question limit (`open_for_run`) counts every open question, served or not.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from server.tasks.store import pg_tasks
 from server.tasks.store.rows import (
     NONE_LEFT_OUT,
     TASK_COLS,
+    TASK_COUNT_SETS_MAX,
     LeftOut,
     OpenCountRow,
     OpenQuestionRow,
@@ -61,9 +64,15 @@ _OWNED_INBOXES = (
     "inbox IN (SELECT inbox FROM loom.task_inboxes WHERE org = {org:String} "
     "AND inbox LIKE 'questions-%' AND owner_namespace IN {nss:Array(String)})"
 )
-# The item set a count groups a question by: its own for a labelled question, which the
-# caller's check may refuse, 0 for every other.
+# The item set a run's count groups a question by: its own for a labelled question, which
+# the caller's check may refuse, 0 for every other.
 _LINE_SET = "if(item_set_id != 0 AND kept_person = '', item_set_id, toUInt64(0)) AS line_set"
+# The open questions of the namespaces `nss`, read by the inboxes they own.
+_OPEN_IN = (
+    f"PREWHERE org = {{org:String}} AND {_OWNED_INBOXES} AND kind = 'question' "
+    "AND namespace IN {nss:Array(String)} "
+    "WHERE status = 'blocked' AND is_deleted = 0"
+)
 
 
 async def open_for_run(
@@ -195,6 +204,24 @@ async def open_for_namespace(
     )
 
 
+async def question_line_sets(
+    org: str, nss: Sequence[str], *, ch: _CHClient | None = None
+) -> list[int]:
+    """The item sets of the open labelled questions of the namespaces `nss`, at most
+    `TASK_COUNT_SETS_MAX` + 1: a count leaves out those its caller's check refuses."""
+    if not nss:
+        return []
+    if pg.enabled():
+        return await pg_tasks.question_line_sets(org, nss)
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"SELECT DISTINCT item_set_id FROM loom.tasks FINAL {_OPEN_IN} "
+        "AND item_set_id != 0 AND kept_person = '' LIMIT {limit:UInt32}",
+        params={"org": org, "nss": list(nss), "limit": TASK_COUNT_SETS_MAX + 1},
+    )
+    return [int(r["item_set_id"]) for r in rows]
+
+
 async def question_counts(
     org: str,
     nss: Sequence[str],
@@ -203,8 +230,8 @@ async def question_counts(
     left: LeftOut = NONE_LEFT_OUT,
     ch: _CHClient | None = None,
 ) -> list[QuestionCountRow]:
-    """Open questions `left` keeps per namespace, inbox, whether they are for `me` or
-    anyone, and item set of the labelled ones."""
+    """Open questions `left` keeps per namespace, inbox and whether they are for `me` or
+    anyone."""
     if not nss:
         return []
     if pg.enabled():
@@ -217,12 +244,9 @@ async def question_counts(
         await ch.query_all(
             "SELECT namespace, inbox, "
             "(q_addressed_to = '' OR has({me:Array(String)}, q_addressed_to)) AS for_me, "
-            f"{_LINE_SET}, count() AS n, min(created_at) AS oldest "
-            "FROM loom.tasks FINAL "
-            f"PREWHERE org = {{org:String}} AND {_OWNED_INBOXES} AND kind = 'question' "
-            "AND namespace IN {nss:Array(String)} "
-            f"WHERE status = 'blocked' AND is_deleted = 0{left_cond} "
-            "GROUP BY namespace, inbox, for_me, line_set "
+            "count() AS n, min(created_at) AS oldest "
+            f"FROM loom.tasks FINAL {_OPEN_IN}{left_cond} "
+            "GROUP BY namespace, inbox, for_me "
             "ORDER BY namespace, inbox, for_me LIMIT {limit:UInt32}",
             params=params,
         ),

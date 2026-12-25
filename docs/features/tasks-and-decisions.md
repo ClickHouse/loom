@@ -1791,8 +1791,9 @@ and an open question makes its run read `waiting_on_person` whatever its client 
 A question is a task of kind `question`: `task.get`, `task.list`, `task.history` and the Tasks board read it, and
 `task.cancel` dismisses it.
 
-- **Only these ops write it.** `task.create` refuses the kind (422), and `task.update`, `task.unblock`, `task.reopen` and
-  `task.reassign` refuse a question (422), so its brief, poster and inbox stay as the ask wrote them.
+- **Only these ops write it.** `task.create` refuses the kind (422), and `task.update`, `task.unblock`, `task.wont_do`,
+  `task.reopen` and `task.reassign` refuse a question (422), so its brief, poster, inbox and line stay as the ask wrote
+  them.
 - **No answer on the task.** Its `outcome` holds the choice and where the decision is, never the answer's text, its
   note or who answered. The answer's `done` event and the task's `last_actor` name `system:question_answer`: who
   answered is in the decision alone. An answer drawn from per-item reads, which records no decision, is the one
@@ -1832,8 +1833,17 @@ answer `withheld`, `withheld_from_readers` and `applied`.
   opens, for the choice it starts on, and shows a notice when the answer would be kept; a later pick, an edit and the
   submit send no other dry run. A dry run records nothing. It is hidden on MCP: an agent reads how its answer was
   stored from the answer's own `withheld`.
+- **A question no person could read** is refused: an agent that acts for no person and read more restricted
+  documents than a labelled row carries (`write_label_max_items`) gets 422 `per_item_label_over_limit` with
+  `cause: label_limit`, since its question could be kept only for the agent itself. Nothing is stored.
+- **Retries.** Only the call that stores a question or an answer answers `withheld`, `withheld_from_readers` and
+  `applied`. A retry of the ask with the same `idempotency_key`, and a poll, answer the question as stored, without
+  them.
+- **Erasure.** An answer kept on the question goes with the question: a user erasure of its asker or addressee
+  deletes it. An answer kept in your own scope names you in the outcome's `kept_for`, and your own user erasure does
+  not reach it when you are neither the asker nor the addressee.
 - **During an upgrade**, a question or an answer that carries a document is refused 503 `rollout_incomplete` until
-  every live process runs this release ([rolling upgrades](../architecture/rolling-upgrades.md)).
+  every live process runs this release, and nothing is stored ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Every action on every surface
 

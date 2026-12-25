@@ -1241,15 +1241,19 @@ receiver is checked against no list, drops every labelled event. Each statement 
 `question.ask` and `question.answer` store lines too (`stores_lines`), settled for the
 readers of the namespace that owns the question's inbox.
 
-- **Asking.** A question asked after a per-item read takes the ask's line. A kept or
-  withheld question also names its `readers` (a third column, `Array(String)` in
-  ClickHouse and `text[]` in Postgres): its holder and the token subject that asked it,
-  spelled `sub:<subject>` (`per_item.poster_reader`). A row or event whose `readers` is set
-  is served, listed and counted only to a request whose identities it names: the
-  identities it holds a kept line by (`labels.line_holders`) and its token subject
+- **Asking.** A question asked after a per-item read takes the ask's line. A kept
+  question also names its `readers` (a third column, `Array(String)` in ClickHouse and
+  `text[]` in Postgres): its person and the token subject that asked it, spelled
+  `sub:<subject>` (`per_item.poster_reader`). A row or event whose `readers` is set is
+  served, listed and counted only to a request whose identities it names: the identities
+  it holds a kept line by (`labels.line_holders`) and its token subject
   (`per_item.identities`). A labelled question names no reader and is left out by its
-  items, as a labelled line is. Every event of a question carries the question's readers,
-  and an event with no line of its own takes the question's.
+  items, as a labelled line is. A question is for a person to read, so the ask settles
+  its line with `for_person`: a withheld outcome, which a writer with no person reaches
+  past `write_label_max_items` and only that writer's own identity would read, is refused
+  422 `per_item_label_over_limit`, `cause: label_limit`, before anything is stored. Every
+  event of a question carries the question's readers, and an event with no line of its own
+  takes the question's.
 - **Answering.** An answer that carries items, the question's or the answerer's own,
   records no decision, since a decision carries no line. It closes the question with its
   choice, text and note in the outcome (`questions.HELD_OUTCOME_KEYS`). When the answer's
@@ -1261,13 +1265,22 @@ readers of the namespace that owns the question's inbox.
   choice, text, note or time. An answer that carries no item records its decision as
   before. `question.answer` takes `dry_run` (hidden on MCP), which answers `withheld` and
   stores nothing; the dashboard's answer dialog sends it once when it opens.
-- **Reads.** Every question statement (`server/tasks/store/questions.py` and its Postgres
-  twins) leaves out the rows whose readers leave the caller out, in the statement
-  (`LeftOut.readers`). `task.counts`' question counts, the run board's open questions and
-  the worklist group the labelled questions by item set (`line_set`), and
-  `per_item.counted_groups` drops the refused sets. The inbox counts subtract the hidden
-  rows with the refused labelled lines, and a webhook notice drops every event that names
-  readers.
+- **Reads.** Every question statement that serves or counts questions
+  (`server/tasks/store/questions.py` and its Postgres twins) leaves out the rows whose
+  readers leave the caller out, in the statement (`LeftOut.readers`). The one exception is
+  the sixth-question limit's read (`open_for_run`), which counts every open question of
+  the run; its refusal names only those the caller is served. `task.counts`' question
+  counts first read the item sets of the open labelled questions (`question_line_sets`)
+  and bind those the caller's check refuses (`LeftOut.sets`, or `every` past
+  `TASK_COUNT_SETS_MAX`), so each group stays one row. The run board's open questions are
+  grouped by item set (`line_set`; a run holds at most six), and `per_item.counted_groups`
+  drops the refused sets. The worklist lists through `per_item.listed`. The inbox counts
+  subtract the hidden rows with the refused labelled lines, and a webhook notice drops
+  every event that names readers.
+- **Retries.** Only the call that stores a question or an answer answers `withheld`,
+  `withheld_from_readers` and `applied`; the stored row does not keep the outcome's
+  reason, ways forward or items, so a retry of the ask's idempotency key and a poll answer
+  the question as stored.
 
 ## One current version per key
 

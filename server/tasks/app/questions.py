@@ -28,7 +28,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from typing import Any, Final, cast
 
-from server.auth import authz, machines
+from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.call_identity import own_actor_spellings
 from server.core import leases, pg
@@ -55,7 +55,7 @@ from server.memory.api.models_decision import (
     DecisionRecordInput,
     DecisionRow,
 )
-from server.memory.app import blacklist_guard, labels, run_reads
+from server.memory.app import blacklist_guard, labels
 from server.memory.app.answer_provenance import answer_via
 from server.memory.app.decision import (
     decision_versions,
@@ -111,6 +111,7 @@ from server.tasks.app.trust import _decide_mode, _require_poster
 from server.tasks.domain.questions import (
     ANSWER_ACTOR,
     ANSWER_OUTCOME_KEYS,
+    HELD_OUTCOME_KEYS,
     KEPT_FOR,
     MAX_OPEN_PER_RUN,
     QUESTION_INBOX_AGENT,
@@ -331,30 +332,26 @@ async def handle_question_ask(input: QuestionAskInput) -> QuestionAskOutput:
 
 
 def _line_fields(line: Line) -> dict[str, Any]:
-    """The answer parts of a write that stored `line`, as a memory write answers them."""
+    """The answer parts of a write that stored `line`, as a memory write answers them.
+    Only the call that stores a question or an answer carries them: a retry of the ask's
+    key and a poll answer the question as stored."""
     return {
         "applied": labels.per_item_applied([line.label]),
         **labels.per_item_fields(line.label),
     }
 
 
-async def _gated(line: Line) -> Line:
-    """`line`, once every live build reads a question's line and readers: before, a
-    question or an answer that carries an item answers 503 `rollout_incomplete`, since an
-    older build would serve it to every reader of its inbox."""
-    if line.item_set_id and not await machines.fleet_at_cached(QUESTION_READERS_MIGRATION):
-        raise run_reads.rollout_incomplete()
-    return line
-
-
 async def _ask_line(input: QuestionAskInput, owner: str, subject: str) -> Line:
     """The line a new question is stored with (`labels.line_label`), judged for the readers
-    of the inbox's owner namespace. A kept or withheld question names its readers: its
-    holder and the subject that asked it, who polls it."""
+    of the inbox's owner namespace, once every live build reads a question's line and
+    readers (`QUESTION_READERS_MIGRATION`; an older build would serve it to every reader of
+    its inbox). A question is for a person to read, so one no person could read is refused
+    (`for_person`). A kept question names its readers: its person and the subject that
+    asked it, who polls it."""
     ctx = labels.WriteContext.current(
         input.org, owner, "question.ask", requested=input.per_item_outcome
     )
-    line = await _gated(await labels.line_label(ctx))
+    line = await labels.line_label(ctx, migration=QUESTION_READERS_MIGRATION, for_person=True)
     if not line.kept_person:
         return line
     asker = (per_item.poster_reader(subject),) if subject else ()
@@ -921,7 +918,7 @@ async def answer_view(
     outcome = per_item.question_outcome(task, _loads(task.get("outcome"), {}))
     if outcome.get("answered_privately"):
         return QuestionAnswer(answered_privately=True)
-    if _held(outcome):
+    if _answer_on_question(outcome):
         return _held_view(outcome, brief)
     key = str(outcome.get("decision_key") or "")
     ns = str(outcome.get("decision_namespace") or "")
@@ -948,7 +945,7 @@ async def answer_view(
     )
 
 
-def _held(outcome: Mapping[str, Any]) -> bool:
+def _answer_on_question(outcome: Mapping[str, Any]) -> bool:
     """Whether `outcome` is an answer kept on its question rather than as a decision."""
     return "text" in outcome and not outcome.get("decision_key")
 
@@ -1012,65 +1009,10 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
         by = _actor(f"process:{input.agent}")
         line = await _answer_line(input, task)
         pending: PublicationPending | None = None
-        key = record_id = decision_ns = ""
-        row_line: dict[str, Any] = {}
-        event_line = NO_LINE
         if line.item_set_id:
-            stored = _held_outcome(given, via)
-            holder = str(task.get("kept_person") or "")
-            if line.kept_person and line.kept_person != holder:
-                stored[KEPT_FOR] = line.kept_person
-                event_line = Line(line.item_set_id, line.kept_person)
-            else:
-                event_line = line
-                row_line = {
-                    "item_set_id": line.item_set_id,
-                    "kept_person": line.kept_person,
-                    "readers": list(line.readers),
-                }
-            outcome_keys = list(stored)
+            closing = _kept_on_question(task, given, via, line)
         else:
-            # The decision lands before the question closes: an answer is durable before
-            # it is acknowledged. One whose row's publication is pending under Postgres is
-            # committed with its record: the question closes on it, then answers the
-            # pending.
-            try:
-                decided = await handle_decision_record(
-                    DecisionRecordInput(
-                        org=input.org,
-                        namespace=str(task["namespace"]),
-                        agent=input.agent,
-                        run_id=brief.run_id,
-                        category=CATEGORY,
-                        scenario=brief.question,
-                        outcome=given.label,
-                        alternatives=alternatives(brief, given.choice),
-                        reasoning=_reasoning(given.note, brief, given.choice),
-                        decision_maker=by,
-                        files=list(brief.links.get("files") or []) or None,
-                        stage="decided",
-                    ),
-                    provenance=DecisionProvenance(
-                        answered_via=via,
-                        addressed_to=brief.addressed_to,
-                        question_id=task_id,
-                        decision_maker=by,
-                    ),
-                )
-                key, record_id = decided.memory_key, decided.record_id
-            except PublicationPending as e:  # it names the decision's key and record
-                pending, key, record_id = e, e.extra["memory_key"], e.extra["record_id"]
-            decision_ns = str(task["namespace"])
-            stored = {
-                "choice": given.choice,
-                "decision_key": key,
-                "decision_namespace": decision_ns,
-                "decision_record_id": record_id,
-                "answered_via": via,
-                "answered_at": utc_now().isoformat(),
-                "noted": bool(given.note),
-            }
-            outcome_keys = list(ANSWER_OUTCOME_KEYS)
+            closing, pending = await _recorded_as_decision(input, task, brief, given, via, by)
         await _drop_lease(task)
         try:
             await _record(
@@ -1078,14 +1020,14 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
                 event="done",
                 actor=ANSWER_ACTOR,
                 agent=input.agent,
-                patch={"outcome_keys": outcome_keys},
-                line=event_line,
+                patch={"outcome_keys": list(closing.outcome_keys)},
+                line=closing.event_line,
                 status="done",
                 blocked_on="",
                 owner="",
                 lease_until=None,
-                outcome=json.dumps(stored, sort_keys=True, default=str),
-                **row_line,
+                outcome=json.dumps(closing.outcome, sort_keys=True, default=str),
+                **closing.row_line,
             )
         except TaskMoved:
             # The decision stays, as when the two race under ClickHouse-only, and the
@@ -1097,6 +1039,7 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
     record_question_event("answered", via)
     if pending is not None:
         raise pending
+    stored = closing.outcome
     return QuestionAnswerOutput(
         question_id=task_id,
         status="answered",
@@ -1108,9 +1051,9 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
             answered_by=by,
             answered_via=via,
             answered_at=parse_iso_dt(stored["answered_at"]),
-            decision_key=key,
-            decision_namespace=decision_ns,
-            decision_record_id=record_id,
+            decision_key=str(stored.get("decision_key") or ""),
+            decision_namespace=str(stored.get("decision_namespace") or ""),
+            decision_record_id=str(stored.get("decision_record_id") or ""),
         ),
         next=_answered_next(line, stored),
         ignored_args=["text"] if given.text_unused else [],
@@ -1145,22 +1088,88 @@ def _given(input: QuestionAnswerInput, task: TaskRow, brief: Brief) -> _Given:
     )
 
 
-def _held_outcome(given: _Given, via: str) -> dict[str, Any]:
-    """The outcome of an answer kept on its question (`HELD_OUTCOME_KEYS`)."""
-    return {
+@dataclass(frozen=True, slots=True)
+class _Closing:
+    """What an answer closes its question with: the outcome, the keys its `done` event
+    names, the line that event carries, and the line columns the row takes (none: the row
+    keeps its own)."""
+
+    outcome: dict[str, Any]
+    outcome_keys: tuple[str, ...]
+    event_line: Line
+    row_line: dict[str, Any]
+
+
+def _kept_on_question(task: TaskRow, given: _Given, via: str, line: Line) -> _Closing:
+    """An answer that carries items, kept on its question (`HELD_OUTCOME_KEYS`) under
+    the joined `line` when that line is the question holder's or labelled. One kept for
+    another identity leaves the question's own line on the row: its outcome names that
+    identity (`KEPT_FOR`), and its `done` event is kept for it."""
+    values = (given.choice, given.text, given.note, via, utc_now().isoformat(), bool(given.note))
+    outcome = dict(zip(HELD_OUTCOME_KEYS, values, strict=True))
+    if line.kept_person and line.kept_person != str(task.get("kept_person") or ""):
+        outcome[KEPT_FOR] = line.kept_person
+        kept = Line(line.item_set_id, line.kept_person)
+        return _Closing(outcome, (*HELD_OUTCOME_KEYS, KEPT_FOR), kept, {})
+    columns = {
+        "item_set_id": line.item_set_id,
+        "kept_person": line.kept_person,
+        "readers": list(line.readers),
+    }
+    return _Closing(outcome, HELD_OUTCOME_KEYS, line, columns)
+
+
+async def _recorded_as_decision(
+    input: QuestionAnswerInput, task: TaskRow, brief: Brief, given: _Given, via: str, by: str
+) -> tuple[_Closing, PublicationPending | None]:
+    """An answer that carries no item, recorded as a decision in the question's namespace
+    before the question closes: an answer is durable before it is acknowledged. One whose
+    row's publication is pending under Postgres is committed with its record: its pending
+    comes back beside it, and the question closes on it before answering the pending."""
+    pending: PublicationPending | None = None
+    try:
+        decided = await handle_decision_record(
+            DecisionRecordInput(
+                org=input.org,
+                namespace=str(task["namespace"]),
+                agent=input.agent,
+                run_id=brief.run_id,
+                category=CATEGORY,
+                scenario=brief.question,
+                outcome=given.label,
+                alternatives=alternatives(brief, given.choice),
+                reasoning=_reasoning(given.note, brief, given.choice),
+                decision_maker=by,
+                files=list(brief.links.get("files") or []) or None,
+                stage="decided",
+            ),
+            provenance=DecisionProvenance(
+                answered_via=via,
+                addressed_to=brief.addressed_to,
+                question_id=str(task["task_id"]),
+                decision_maker=by,
+            ),
+        )
+        key, record_id = decided.memory_key, decided.record_id
+    except PublicationPending as e:  # it names the decision's key and record
+        pending, key, record_id = e, e.extra["memory_key"], e.extra["record_id"]
+    outcome = {
         "choice": given.choice,
-        "text": given.text,
-        "note": given.note,
+        "decision_key": key,
+        "decision_namespace": str(task["namespace"]),
+        "decision_record_id": record_id,
         "answered_via": via,
         "answered_at": utc_now().isoformat(),
         "noted": bool(given.note),
     }
+    return _Closing(outcome, ANSWER_OUTCOME_KEYS, NO_LINE, {}), pending
 
 
 async def _answer_line(input: QuestionAnswerInput, task: TaskRow, *, dry_run: bool = False) -> Line:
     """The line an answer to `task` is stored with: the answerer's own per-item outcome
-    (`labels.line_label`, judged for the readers of the question's namespace) joined with
-    the question's line, which an answer that drew on no item keeps."""
+    (`labels.line_label`, judged for the readers of the question's namespace, once every
+    live build reads a question's line) joined with the question's line, which an answer
+    that drew on no item keeps."""
     ctx = labels.WriteContext.current(
         input.org,
         str(task["namespace"]),
@@ -1168,7 +1177,9 @@ async def _answer_line(input: QuestionAnswerInput, task: TaskRow, *, dry_run: bo
         requested=input.per_item_outcome,
         dry_run=dry_run,
     )
-    return await _gated(await labels.line_label(ctx, stored=per_item.row_line(task)))
+    return await labels.line_label(
+        ctx, stored=per_item.row_line(task), migration=QUESTION_READERS_MIGRATION
+    )
 
 
 def _answered_next(line: Line, stored: Mapping[str, Any]) -> str:

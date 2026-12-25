@@ -3,9 +3,10 @@ test_questions_ask.py: a kept question names its readers (its person and its ask
 reaches them alone, with every event it logs; a labelled one names none; no question
 carries an item before every build reads question lines. An answer that carries items
 records no decision: it stays on the question, under the joined line, or kept for its
-answerer and read as answered privately by every other reader. A dry run records nothing.
-The line each write stores is set by the test (`lines`), as is the request's identities;
-the reads' candidate filter, the event's line and the count folds are checked alone."""
+answerer and read as answered privately by every other reader. A dry run records nothing
+and answers where the answer would be kept. The line each write stores is set by the test
+(`lines`), as is the request's identities; the reads' candidate filter, the event's line
+and the count folds are checked alone."""
 
 from __future__ import annotations
 
@@ -18,9 +19,14 @@ import pytest
 
 from server.auth import machines
 from server.core.errors import NotFoundError, OverloadedError
-from server.core.label_scope import QUESTION_READERS_MIGRATION
-from server.memory.app import labels
+from server.core.label_scope import (
+    LINE_PER_ITEM_MIGRATION,
+    QUESTION_READERS_MIGRATION,
+    ItemRef,
+)
+from server.memory.app import labels, run_reads
 from server.memory.app.labels import NO_LINE, Line
+from server.memory.domain.labels import LabelSet, Resolved
 from server.tasks.api.models_question import QuestionAnswer
 from server.tasks.app import common, per_item, questions
 from server.tasks.domain.questions import HELD_OUTCOME_KEYS, KEPT_FOR
@@ -43,10 +49,11 @@ ASKER = "agent-1"
 @pytest.fixture
 def lines(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The line each write stores: `ask`, and `answer` for the answerer's own (None: it
-    drew on no item), joined with the question's as `labels.line_label` joins them; the
+    drew on no item), joined with the question's as `labels.line_label` joins them, and
+    refused, as it refuses them, before every build runs the migration the call names; the
     identities the request holds a line by (`held`) and its token subject (`subject`);
     whether every build reads question lines (`fleet`); the item sets the request's check
-    refuses (`refused`)."""
+    refuses (`refused`); each call's op, migration and `for_person` (`calls`)."""
     state = SimpleNamespace(
         ask=NO_LINE,
         answer=None,
@@ -55,13 +62,23 @@ def lines(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         fleet=True,
         refused=frozenset(),
         contexts=[],
+        calls=[],
     )
 
-    async def line_label(ctx: Any, *, stored: Line = NO_LINE) -> Line:
+    async def line_label(
+        ctx: Any,
+        *,
+        stored: Line = NO_LINE,
+        migration: int = LINE_PER_ITEM_MIGRATION,
+        for_person: bool = False,
+    ) -> Line:
         state.contexts.append(ctx)
+        state.calls.append((ctx.op.name, migration, for_person))
+        own = state.ask if ctx.op.name == "question.ask" else state.answer
+        if own is not None and own.item_set_id and not await machines.fleet_at_cached(migration):
+            raise run_reads.rollout_incomplete()
         if ctx.op.name == "question.ask":
-            return state.ask
-        own = state.answer
+            return own
         if own is None:
             return stored
         kept = stored.kept_person or own.kept_person
@@ -141,13 +158,22 @@ async def test_no_question_carries_an_item_before_every_build_reads_question_lin
     world: World,  # noqa: F811
     lines: SimpleNamespace,
 ) -> None:
+    """The ask and the answer name the question migration to `labels.line_label`, which
+    refuses before it stores anything; the ask also refuses a line no person could read."""
     lines.ask, lines.fleet = Line(5, PERSON), False
     with pytest.raises(OverloadedError) as refused:
         await ask()
     assert refused.value.extra.get("reason") == "rollout_incomplete"
     assert [t for t in world.fake.tasks.values() if t["kind"] == "question"] == []
     lines.ask = NO_LINE
-    assert (await ask()).status == "open"
+    asked = await ask()
+    assert asked.status == "open"
+    lines.answer = Line(9, PERSON)
+    with pytest.raises(OverloadedError):
+        await answer(asked.question_id, "a")
+    assert _row(world, asked.question_id)["status"] == "blocked" and world.recorded == []
+    assert lines.calls[-1] == ("question.answer", QUESTION_READERS_MIGRATION, False)
+    assert ("question.ask", QUESTION_READERS_MIGRATION, True) in lines.calls
 
 
 # --- answering ------------------------------------------------------------------------------
@@ -226,16 +252,22 @@ async def test_an_answer_with_no_item_records_its_decision(
     assert out.withheld is None and out.applied is None
 
 
-async def test_a_dry_run_answers_the_outcome_and_records_nothing(
+async def test_a_dry_run_answers_where_the_answer_would_be_kept_and_records_nothing(
     world: World,  # noqa: F811
     lines: SimpleNamespace,
 ) -> None:
     asked = await ask()
-    lines.answer = Line(9, PERSON)
+    item = ItemRef("acl-team-docs", "docs://plan")
+    resolved = Resolved("kept", (item,), PERSON, "derived_from_mirror", kept_in=("team", PERSON))
+    label = LabelSet((), (), "person", "person", items=(item,), item_set_id=9, resolved=resolved)
+    lines.answer = Line(9, PERSON, label)
     before = dict(_row(world, asked.question_id))
     events = len(world.fake.events)
     out = await answer(asked.question_id, "a", dry_run=True)
     assert out.dry_run and out.answer.choice == "a" and out.answer.decision_key == ""
+    assert out.withheld is not None and out.withheld.kept_in is not None
+    assert (out.withheld.kept_in.namespace, out.withheld.kept_in.user_id) == ("team", PERSON)
+    assert out.withheld.items is None
     assert lines.contexts[-1].dry_run
     assert world.recorded == [] and len(world.fake.events) == events
     assert _row(world, asked.question_id) == before

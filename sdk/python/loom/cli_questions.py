@@ -151,8 +151,7 @@ TEXT: Mapping[str, str] = {
     "answered": "Answered {id}: {label}. Recorded as decision {key} in {namespace}.",
     "answered_kept": "Answered {id}: {label}. Kept in your own scope; no decision was recorded.",
     "answered_held": (
-        "Answered {id}: {label}. Kept with the question, for the readers its items admit; "
-        "no decision was recorded."
+        "Answered {id}: {label}. Kept with the question, for its readers; no decision was recorded."
     ),
     "answered_privately": "Answered privately: the answer is kept for the person who gave it.",
     "dismissed_now": "Dismissed {id}.",

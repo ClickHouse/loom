@@ -250,22 +250,35 @@ PER_ITEM_OVER_KEPT_LIMIT_NEXT: Final = (
     "run only for work unrelated to those items; to share what they say, ask a person "
     "every item's list admits to write it."
 )
+# The refusal of a write a person must read (a question) from a writer with no person,
+# drawn from more per-item reads than a labelled row carries (`write_label_max_items`): it
+# could be kept only for the writer itself, which no person reads as.
+PER_ITEM_OVER_LABEL_LIMIT_TEXT: Final = (
+    "This write draws on more restricted items than a labelled row can carry, and its "
+    "writer has no person it could be kept for, so no person could read it. Nothing was "
+    "stored."
+)
+PER_ITEM_OVER_LABEL_LIMIT_NEXT: Final = (
+    "Write it from a run that read fewer restricted items, or from an agent that acts for "
+    "a person, which keeps it for that person."
+)
+_OVER_LIMIT: Final = {
+    "kept_limit": (PER_ITEM_OVER_KEPT_LIMIT_TEXT, PER_ITEM_OVER_KEPT_LIMIT_NEXT),
+    "label_limit": (PER_ITEM_OVER_LABEL_LIMIT_TEXT, PER_ITEM_OVER_LABEL_LIMIT_NEXT),
+}
 
 
 class PerItemLabelOverLimitError(ValidationError):
     """422 VALIDATION_FAILED, reason `per_item_label_over_limit`: the write draws on more
-    per-item reads than one row carries, and nothing was stored. `cause` says which bound
-    (`kept_limit`, `kept_label_max_items`) and `next_step` what to do. Every write that
-    takes per-item reads names a key (a memory key, a document's address, a block), whose
-    current version the refusal leaves as it was."""
+    per-item reads than one row carries, and nothing was stored. `cause` says which bound:
+    `kept_limit` (`kept_label_max_items`), or `label_limit` (`write_label_max_items`) for a
+    write a person must read from a writer with no person; `next_step` says what to do.
+    Every write that takes per-item reads names a key (a memory key, a document's address,
+    a block, a question), whose current version the refusal leaves as it was."""
 
-    def __init__(self, *, cause: Literal["kept_limit"]) -> None:
-        super().__init__(
-            PER_ITEM_OVER_KEPT_LIMIT_TEXT,
-            reason="per_item_label_over_limit",
-            cause=cause,
-            next_step=PER_ITEM_OVER_KEPT_LIMIT_NEXT,
-        )
+    def __init__(self, *, cause: Literal["kept_limit", "label_limit"]) -> None:
+        text, next_step = _OVER_LIMIT[cause]
+        super().__init__(text, reason="per_item_label_over_limit", cause=cause, next_step=next_step)
 
 
 class LabelTooWideError(ValidationError):

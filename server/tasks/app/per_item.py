@@ -176,18 +176,26 @@ async def listed[R: Mapping[str, Any]](
     return await read(dataclasses.replace(left, sets=(), every=True))
 
 
-async def pull_left_out(org: str, inbox: str) -> LeftOut:
-    """What a pull under the Postgres authority leaves out for the current request: the
-    rows whose readers leave it out, and the item sets of the inbox's labelled todo lines
-    its check refuses, or every labelled line past `TASK_COUNT_SETS_MAX` sets."""
+async def sets_left_out(org: str, line_sets: Callable[[], Awaitable[list[int]]]) -> LeftOut:
+    """What a read that counts or claims rows leaves out for the current request: the
+    rows whose readers leave it out, and of the item sets of the labelled lines it reaches
+    (`line_sets`, at most `TASK_COUNT_SETS_MAX` + 1) those its check refuses, or every
+    labelled line past `TASK_COUNT_SETS_MAX` sets. With auth off nothing is left out, and
+    the sets are not read."""
     left = reading()
     if left.readers is None:
         return left
-    sets = await pg_tasks.todo_line_sets(org, inbox)
+    sets = await line_sets()
     if len(sets) > TASK_COUNT_SETS_MAX:
         return dataclasses.replace(left, every=True)
     refused = await refused_sets(org, ({"item_set_id": i} for i in sets))
     return dataclasses.replace(left, sets=tuple(sorted(refused)))
+
+
+async def pull_left_out(org: str, inbox: str) -> LeftOut:
+    """What a pull under the Postgres authority leaves out (`sets_left_out`), of the
+    inbox's labelled todo lines."""
+    return await sets_left_out(org, lambda: pg_tasks.todo_line_sets(org, inbox))
 
 
 async def counted(
@@ -230,9 +238,10 @@ async def counted(
 async def counted_groups[R: Mapping[str, Any]](
     org: str, rows: Sequence[R], group: Callable[[R], Hashable]
 ) -> list[R]:
-    """A question count's `rows`, one per `group` and `line_set` (the item set of its
-    labelled questions), less the groups whose set the current request's check refuses,
-    folded to one row per `group`: `n` summed, the other fields the oldest row's."""
+    """A run's open question count's `rows`, one per `group` and `line_set` (the item set
+    of its labelled questions; a run holds at most six open questions, so few sets), less
+    the groups whose set the current request's check refuses, folded to one row per
+    `group`: `n` summed, the other fields the oldest row's."""
     refused = await refused_sets(org, ({"item_set_id": _line_set(r)} for r in rows))
     out: dict[Hashable, dict[str, Any]] = {}
     for r in rows:

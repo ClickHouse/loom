@@ -137,11 +137,10 @@ async def handle_task_counts(input: TaskCountsInput) -> TaskCountsOutput:
         # it asked about; an unreadable name is left out, never refused.
         subset = await readable_subset(input.org, input.namespace, input.question_namespaces)
         read = subset if input.namespace in input.question_namespaces else subset[1:]
-        counted = await per_item.counted_groups(
-            input.org,
-            await questions_store.question_counts(input.org, read, me, left=per_item.reading()),
-            lambda r: (r["namespace"], r["inbox"], int(r["for_me"])),
+        left = await per_item.sets_left_out(
+            input.org, lambda: questions_store.question_line_sets(input.org, read)
         )
+        counted = await questions_store.question_counts(input.org, read, me, left=left)
         questions = [
             QuestionCount(
                 namespace=str(r["namespace"]),

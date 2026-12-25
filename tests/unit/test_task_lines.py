@@ -13,8 +13,17 @@ import pytest
 from server.auth import context as auth_context
 from server.auth import machines
 from server.core import label_scope
-from server.core.errors import DerivationPendingError, OverloadedError, PreconditionFailedError
-from server.core.label_scope import KEPT_PRIVATE_TEXT, LINE_PER_ITEM_MIGRATION
+from server.core.errors import (
+    DerivationPendingError,
+    OverloadedError,
+    PerItemLabelOverLimitError,
+    PreconditionFailedError,
+)
+from server.core.label_scope import (
+    KEPT_PRIVATE_TEXT,
+    LINE_PER_ITEM_MIGRATION,
+    QUESTION_READERS_MIGRATION,
+)
 from server.memory.app import labels
 from server.memory.app.labels import NO_LINE, Line
 from server.settings import settings
@@ -78,6 +87,39 @@ async def test_no_line_carries_an_item_before_every_build_serves_lines(
     with pytest.raises(OverloadedError):
         await _line()
     assert world.stored_sets == []
+
+
+async def test_a_line_waits_for_the_migration_its_write_names_before_storing_anything(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A question's line waits for the migration that reads a question's readers: refused
+    before its item set is stored or its outcome counted."""
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return migration != QUESTION_READERS_MIGRATION
+
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    person_read(1)
+    with pytest.raises(OverloadedError):
+        await labels.line_label(_ctx(PERSON, "question.ask"), migration=QUESTION_READERS_MIGRATION)
+    assert world.stored_sets == [] and world.counted == []
+    assert (await _line(op="question.ask")).item_set_id
+
+
+async def test_a_line_for_a_person_refuses_a_withheld_outcome(
+    world: World, bot_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bot's line past the width is kept for the bot alone, which no person reads as: a
+    question no person could read is refused, and nothing is stored."""
+    monkeypatch.setattr(settings, "write_label_max_items", 2)
+    bot_read(1, 2, 3)
+    with pytest.raises(PerItemLabelOverLimitError) as refused:
+        await labels.line_label(_ctx(BOT, "question.ask"), for_person=True)
+    assert refused.value.to_detail()["cause"] == "label_limit"
+    assert world.stored_sets == [] and world.counted == [("refused", "service_account")]
+    got = await _line(BOT, op="task.progress")
+    assert got.kept_person and got.label is not None
+    assert got.label.resolved is not None and got.label.resolved.outcome == "withheld"
 
 
 def _stored_sets(monkeypatch: pytest.MonkeyPatch, sets: dict[int, tuple[Any, ...]]) -> None:
