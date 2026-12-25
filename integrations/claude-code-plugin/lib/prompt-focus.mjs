@@ -58,7 +58,11 @@ function identity(root, repo, token, sessionId, deadline) {
     !ownIndexed(repo) ||
     !repo.org ||
     !repo.namespace ||
+    // code.repos can supply asOf alone. Only index_status confirms the
+    // path prefixes for that commit.
     !/^[a-f0-9]{40}$/.test(repo.asOf) ||
+    repo.status?.git_head !== repo.asOf ||
+    !Array.isArray(repo.prefixes) ||
     !(Date.now() - repo.ts < CACHE_TTL_MS)
   )
     return null;
@@ -138,7 +142,7 @@ function readReceipt(payload) {
 export function noteFocus(event, payload, view) {
   try {
     const session = payload.session_id;
-    if (view.off || ["SessionStart", "PreCompact", "SessionEnd"].includes(event)) return clearFocus(session);
+    if (["SessionStart", "PreCompact", "SessionEnd"].includes(event)) return clearFocus(session);
     if (event !== "PostToolUse" || !enabled(payload, view) || !payload.cwd) return;
     const result = payload.tool_response;
     if (payload.tool_name === "Read" && !result?.file) return;
@@ -152,7 +156,7 @@ export function noteFocus(event, payload, view) {
     )
       return;
     const cwd = path.resolve(payload.cwd, payload.tool_input?.workdir || payload.tool_input?.cwd || ".");
-    const files = callFiles({ ...payload, cwd }).slice(0, LIMIT);
+    const files = callFiles({ ...payload, cwd });
     if (!files.length) return;
     const deadline = Date.now() + 1500;
     const root = gitToplevel(payload.cwd, { timeoutMs: 1000 });
@@ -160,23 +164,29 @@ export function noteFocus(event, payload, view) {
     const repo = lastLookup(root);
     const scope = identity(root, repo, token, session, deadline);
     if (!scope) return;
-    const paths = files.map((file) => pathUnder(root, file));
-    const found = filesAt(root, repo, token, paths, deadline);
-    if (!found.size) return;
     const read = readReceipt(payload);
     const at = Date.now();
-    const entries = [];
-    for (const [p, { stamp }] of found) {
-      // A shell result with no status can also be an error. Only an
-      // actual excerpt of this file shows it was read.
-      if (normalizeToolName(payload.tool_name) === "Bash") {
-        const output = typeof result === "string" ? result : result.stdout || result.output;
-        if (!output || typeof output !== "string" || !containsLine(path.join(root, p), output)) continue;
+    // A shell result with no status can also be an error. Only an
+    // actual excerpt of this file shows it was read.
+    const shell = normalizeToolName(payload.tool_name) === "Bash";
+    const output = typeof result === "string" ? result : result.stdout || result.output;
+    if (shell && (!output || typeof output !== "string")) return;
+
+    // Bound each Git call, but let later files qualify when a patch starts
+    // with untracked or excluded files.
+    const accepted = new Map();
+    for (let i = 0; i < files.length && accepted.size < LIMIT && Date.now() < deadline; i += LIMIT) {
+      const paths = files.slice(i, i + LIMIT).map((file) => pathUnder(root, file));
+      const found = filesAt(root, repo, token, paths, deadline);
+      for (const p of paths) {
+        const file = found.get(p);
+        if (!file || (shell && !containsLine(path.join(root, p), output))) continue;
+        accepted.set(p, { path: p, stamp: file.stamp, at, read });
+        if (accepted.size === LIMIT) break;
       }
-      entries.push({ path: p, stamp, at, read });
     }
-    if (!entries.length) return;
-    entries.push(...recent(session, scope).filter((e) => !found.has(e.path)));
+    if (!accepted.size) return;
+    const entries = [...accepted.values(), ...recent(session, scope).filter((e) => !accepted.has(e.path))];
     writeSessionState(KIND, session, { scope, entries: entries.slice(0, LIMIT) });
   } catch {
     // Missing or changing files cost a hint, never a tool result.

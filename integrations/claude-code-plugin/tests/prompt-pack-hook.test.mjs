@@ -1422,7 +1422,7 @@ async function focused(t, options = {}) {
     const asOf = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
     fs.writeFileSync(
       cachePathFor(dir, env.TMPDIR, { serverUrl: env.LOOM_BASE_URL, token: env.LOOM_API_KEY }),
-      JSON.stringify({ ...INDEXED, ts: Date.now(), asOf, ...values }),
+      JSON.stringify({ ...INDEXED, ts: Date.now(), asOf, status: { git_head: asOf }, ...values }),
     );
   };
   index();
@@ -1464,6 +1464,33 @@ test("active paths leave the checkout only for compact searches in the same scop
   execFileSync("git", ["remote", "set-url", "origin", "git@github.com:another/team.git"], { cwd: dir });
   await ask(structural);
   assert.ok(!("focus_paths" in seen.at(-1).body));
+});
+
+test("active paths need index status for the same commit on both recording and reuse", async (t) => {
+  const { post, ask, seen, index } = await focused(t);
+  // code.repos may still supply asOf when code.index_status failed and the
+  // checkout's indexed prefixes are unknown.
+  index({ status: null });
+  await post();
+  index();
+  await ask(structural);
+  assert.equal(seen.at(-1).body.focus_paths, undefined);
+  await post();
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
+  for (const status of [null, { git_head: "" }, { git_head: "a".repeat(40) }]) {
+    index({ status });
+    await ask(structural);
+    assert.equal(seen.at(-1).body.focus_paths, undefined);
+  }
+});
+
+test("off-record activity leaves earlier on-record active paths alone", async (t) => {
+  const { post, ask, seen } = await focused(t);
+  await post();
+  await post({ ...readCall, loom_off_record: true });
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
 });
 
 test("the shell result on a client without an exit status must contain source", async (t) => {
@@ -1586,6 +1613,10 @@ test("focus keeps eight recent source paths at most, skips redacted names and ex
       tool_input: { input: files.map((p) => `*** Update File: ${p}`).join("\n") },
       tool_response: "ok",
     });
+  const skipped = ["note.md", ...Array.from({ length: 6 }, (_, i) => `untracked-${i}.py`), paths[9]];
+  await patch([...skipped, paths[0]]);
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, [paths[0]]);
   await patch(paths.slice(0, 8));
   await patch(paths.slice(8));
   await ask(structural);

@@ -2227,15 +2227,18 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   `LOOM_PROMPT_PLAN=compact` to let recent reads and edits break close ties. Both
   plugins send up to eight repository-relative source paths in `code.search`'s
   `focus_paths`. Only the checkout's own index qualifies, even with
-  `LOOM_PROMPT_PACK=on`. Git must have the indexed commit and the file at that
-  revision. The hook skips paths that need redaction, files outside the indexed
-  prefixes and calls by subagents. For a shell read, it compares the output
-  locally with files up to 256 KiB and needs a matching source line.
+  `LOOM_PROMPT_PACK=on`. The hook needs a cached `code.index_status` answer for
+  the indexed commit both when recording a path and when using it. Git must have
+  the file at that revision. The hook skips paths that need redaction, files
+  outside the indexed prefixes and calls by subagents. For a shell read, it
+  compares the output locally with files up to 256 KiB and needs a matching
+  source line.
   A private file under the temporary directory keeps the paths, file metadata,
   timestamps, read ranges and hashes of the call and scope. It holds no source or
   command output. Entries expire after ten minutes and stop matching after an
-  edit or change of checkout, revision, server, namespace or token. A session
-  start, compaction or session end clears the list.
+  edit or change of checkout, revision, server, namespace or token. Off-record
+  calls leave earlier hints alone. A session start, compaction or session end
+  clears the list.
   For a bare edit request such as `Fix src/cart.py:80`, the hook can skip its
   automatic location lookup when the last inline `Read` result contains that
   line. It checks the numbered range against the unchanged file, its Git blob
