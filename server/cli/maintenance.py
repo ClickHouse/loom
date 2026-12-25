@@ -287,7 +287,7 @@ def _cmd_reextract(args: argparse.Namespace) -> int:
                 print(
                     render_report(rep, source=args.namespace, into=args.into, dry_run=args.dry_run)
                 )
-                return 1 if rep.failed and rep.failed == rep.sessions else 0
+                return 0 if rep.sessions > rep.failed_sessions else 1
         finally:
             first = sys.exception()
             try:

@@ -173,6 +173,26 @@ async def test_every_statement_sends_its_class_deadline(monkeypatch: pytest.Monk
     )
 
 
+async def test_read_checks_are_scoped_separately_from_write_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client(monkeypatch, _FakeAsync())
+    checks: list[str] = []
+    with (
+        ch_mod.checked_attempts(lambda: checks.append("write")),
+        ch_mod.checked_read_attempts(lambda: checks.append("outer")),
+    ):
+        await client.execute("ALTER TABLE loom.t UPDATE a = 1 WHERE 1")
+        with ch_mod.checked_read_attempts(lambda: checks.append("inner")):
+            await client.query_all("SELECT 1")
+        with ch_mod.shared_work():
+            await client.query_all("SELECT 2")
+        await asyncio.create_task(client.query_all("SELECT 3"), context=ch_mod.shared_context())
+        await client.query_one("SELECT 4")
+    await client.query_all("SELECT 5")
+    assert checks == ["write", "outer", "inner", "outer"]
+
+
 async def test_the_driver_read_timeout_is_the_largest_class(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

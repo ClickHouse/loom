@@ -15,12 +15,11 @@ from bench.code_graph import (
     Definition,
     bundle,
     neighborhood,
-    personalized,
     project,
-    support,
     witness,
 )
 from bench.code_graph_replay import ARMS, evaluate, main, overlap
+from server.code.domain.connectivity import personalized, support
 from server.code.domain.units import estimate_json_tokens
 from tests.unit.clock_fake import ManualClock
 
