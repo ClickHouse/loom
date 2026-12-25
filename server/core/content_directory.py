@@ -265,7 +265,7 @@ _HELD = (
 )
 
 
-async def held(c: Any, org_id: int, ns_ids: Sequence[int]) -> bool:
+async def held(c: ch.ContentShardClient, org_id: int, ns_ids: Sequence[int]) -> bool:
     """Whether the shard behind client `c` holds a `placement` row of any of `ns_ids`, or of
     `org_id` (0 for none)."""
     found = await c.query_all(_HELD, {"org_id": org_id, "ns_ids": list(ns_ids)})
