@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -15,12 +15,12 @@ from pydantic import BaseModel
 
 from server.core import governance_journal
 from server.core.ch import get_client, query_step_tag
-from server.core.ch_params import chunks, fitting, one_of
+from server.core.ch_params import chunks, fitting, none_of, one_of
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.past_time import kind_coverage, todays_coverage
 from server.core.ttl_cache import TtlCache
 from server.identity.domain import relation_map
-from server.identity.domain.relation_map import Forms, RelationMap, stored_form
+from server.identity.domain.relation_map import Anchor, Forms, RelationMap, stored_form
 from server.memory.api.models_facts import (
     FactRow,
     FactsExpireByAdapterInput,
@@ -43,6 +43,14 @@ from server.memory.app import identity as identity_app
 from server.memory.app.facts_served import anchor_of, asked_forms, serve_edges, serve_rows
 from server.memory.app.identity import EntityIdentity
 from server.memory.app.provenance import writer_actor
+from server.memory.app.type_filter import (
+    LabelBudget,
+    OntologyUnread,
+    TypeFilter,
+    entity_set,
+    resolve,
+    too_broad,
+)
 from server.memory.domain.entity_identity import not_current_across_names
 from server.memory.domain.graph_quality import entity_spellings, fits_entity
 from server.memory.store import entity_type_rows, fact_relations
@@ -82,14 +90,23 @@ def query_relation(raw: str) -> str:
 async def _snapshot_for_read(org: str, namespace: str, op: str) -> OntologySnapshot | None:
     """The namespace's ontology snapshot (a cache hit, mostly), for the registered names a
     read serves; None when it cannot be read, and the read serves the verbs as stored."""
+    try:
+        return await _filter_snapshot(org, namespace)
+    except OntologyUnread as e:
+        degradations.partial(op, "ontology_unread", e.__cause__)
+        log.warning("%s: ontology unread (%s); serving the verbs as stored", op, e.__cause__)
+        return None
+
+
+async def _filter_snapshot(org: str, namespace: str) -> OntologySnapshot:
+    """The namespace's ontology snapshot for a read with a type filter, which never answers
+    unfiltered: one that cannot be read refuses the read (503 `ontology_unread`)."""
     from server.identity.app.namespace_ontology import load_snapshot
 
     try:
         return await load_snapshot(org, namespace)
-    except Exception as e:  # noqa: BLE001 — names label a facts read; it serves stored verbs
-        degradations.partial(op, "ontology_unread", e)
-        log.warning("%s: ontology unread (%s); serving the verbs as stored", op, e)
-        return None
+    except Exception as e:
+        raise OntologyUnread() from e
 
 
 async def _relation_map_for_read(org: str, namespace: str, op: str) -> RelationMap:
@@ -222,20 +239,174 @@ def _list_filters(
     return where, params, having
 
 
+async def labels_of(
+    budget: LabelBudget, names: Iterable[str], identity: EntityIdentity
+) -> dict[str, str]:
+    """The label of each of `names`, stored names, that `budget` read, each by the votes of
+    its cluster's names in `identity`."""
+    clusters = {n: identity.names_for(n) for n in names}
+    got = await budget.labels(clusters)
+    return {n: got[n] for n in clusters if n in got}
+
+
+def _types_asked(input: FactsListInput) -> bool:
+    return input.subject_type is not None or input.object_type is not None
+
+
+def _admitted(f: TypeFilter | None, labels: Mapping[str, str], name: str) -> bool:
+    """Whether the end `name` passes `f`; every end passes no filter."""
+    return f is None or f.admits(labels.get(name))
+
+
+@dataclass
+class _TypedList:
+    """The entity-type filters of a `facts.list`, by the end of the served row each tests,
+    the relation map its rows are served by, and the request's labels."""
+
+    subject: TypeFilter | None
+    object: TypeFilter | None
+    rmap: RelationMap
+    budget: LabelBudget
+    ch: Any
+
+    @property
+    def filters(self) -> bool:
+        """Whether a filter is left for the rows read to pass."""
+        return self.subject is not None or self.object is not None
+
+    async def narrow(
+        self,
+        input: FactsListInput,
+        identity: EntityIdentity,
+        oriented: bool,
+        where: list[str],
+        params: dict[str, Any],
+    ) -> list[tuple[str, str]] | None:
+        """Narrow the read before it runs. A side anchor serves itself on its own side in
+        every row, so a filter of that side is decided once, by the anchor's label, and
+        dropped (None: outside the set, and no fact is read). An unanchored read binds each
+        filter's entities on the end it is served on, as tests of `where`, or of each half
+        of an oriented read (returned); None when no entity has the type. Refuses a type
+        whose entities it cannot bind (`entity_type_too_broad`)."""
+        anchor = anchor_of(input)
+        metrics.record_type_filter(kind="set" if anchor == "none" else "anchored")
+        if anchor == "none":
+            return await self._bind_sets(input, oriented, where, params)
+        if anchor != "side":
+            return []
+        raw = input.subject if input.subject is not None else input.object
+        own = self.subject if input.subject is not None else self.object
+        if own is None or raw is None:
+            return []
+        asked = identity.matching(raw)  # not empty: the read's filters bound it
+        label = (await self.budget.labels({asked[0]: asked})).get(asked[0])
+        if not own.admits(label):
+            return None
+        if input.subject is not None:
+            self.subject = None
+        else:
+            self.object = None
+        return []
+
+    async def _bind_sets(
+        self, input: FactsListInput, oriented: bool, where: list[str], params: dict[str, Any]
+    ) -> list[tuple[str, str]] | None:
+        """`narrow`'s unanchored case. A fact stored under an inverse is served swapped,
+        so on the statement that reads stored rows the set tests the stored other end of
+        those facts; an oriented read swaps them in its backward half."""
+        inv = sorted(self.rmap.inverse_stored())
+        halves: list[tuple[str, str]] = []
+        for f, end, other, name in (
+            (self.subject, "subject", "object", "tsubj"),
+            (self.object, "object", "subject", "tobj"),
+        ):
+            if f is None:
+                continue
+            found = await entity_set(self.ch, input.org, input.namespace, f)
+            if found is None:
+                raise too_broad(f, input.namespace)
+            if not found:
+                return None
+            served, bound = one_of(end, sorted(found), name)
+            swapped, _ = one_of(other, sorted(found), name)
+            params |= bound
+            if oriented:
+                halves.append((served, swapped))
+            elif inv:
+                stated, kept = none_of("relation", inv, "inv")
+                inverse, _ = one_of("relation", inv, "inv")
+                params |= kept
+                where.append(f"(({served} AND {stated}) OR ({swapped} AND {inverse}))")
+            else:
+                where.append(served)
+        return halves
+
+    def keep(
+        self, identity: EntityIdentity, *, asked: Forms | None, anchor: Anchor, oriented: bool
+    ) -> Keep:
+        """`_visible`'s check of the rows read: each kept row's ends, as served, pass the
+        filters by their labels. An oriented page's rows are read as served; another row is
+        served with its ends swapped when `serve_rows` swaps them."""
+
+        async def kept(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+            names = dict.fromkeys(str(r[side]) for r in rows for side in ("subject", "object"))
+            labels = await labels_of(self.budget, names, identity)
+            out = []
+            for r in rows:
+                subject, obj = str(r["subject"]), str(r["object"])
+                if not oriented and relation_map.swapped(
+                    str(r["relation"]), self.rmap, asked=asked, anchor=anchor
+                ):
+                    subject, obj = obj, subject
+                if _admitted(self.subject, labels, subject) and _admitted(self.object, labels, obj):
+                    out.append(r)
+            return out, self.budget.exhausted
+
+        return kept
+
+
+async def _typed_list(input: FactsListInput, ch: Any) -> _TypedList:
+    """The type filters of a `facts.list`, resolved in the namespace's snapshot, which must
+    be read (503 `ontology_unread`); refuses a spelling that names no accepted type."""
+    snap = await _filter_snapshot(input.org, input.namespace)
+
+    def pick(spelling: str | None) -> TypeFilter | None:
+        return resolve(snap.types, input.namespace, spelling) if spelling is not None else None
+
+    return _TypedList(
+        subject=pick(input.subject_type),
+        object=pick(input.object_type),
+        rmap=snap.relation_map,
+        budget=LabelBudget(
+            ch,
+            org=input.org,
+            namespace=input.namespace,
+            accepted=snap.types.accepted,
+            op="facts.list",
+        ),
+        ch=ch,
+    )
+
+
 async def _facts_list(input: FactsListInput) -> FactsListOutput:
     """A page of relations, each served under its registered name: a `relation` with
     aliases or an inverse reads its halves in one statement (`_oriented_list_sql`), any
     other read `list_sql`'s statement, whose rows are named and merged after the read
     (`facts_served.serve_rows`)."""
-    named_ends = _asked(input)
-    asked_names = list(named_ends.values())
+    asked_names = list(_asked(input).values())
     ch = get_client()
+    # A type filter resolves, or is refused, before the facts are read.
+    typed = await _typed_list(input, ch) if _types_asked(input) else None
     identity = await identity_app.resolve(
         input.org, input.namespace, asked_names, op="facts.list", ch=ch
     )
     identity_app.note_capped("facts.list", identity, asked_names)
     block = identity.block() or None
-    rmap = await _relation_map_for_read(input.org, input.namespace, "facts.list")
+    rmap = (
+        typed.rmap
+        if typed is not None
+        else await _relation_map_for_read(input.org, input.namespace, "facts.list")
+    )
     asked = asked_forms(rmap, input.relation)
     anchor = anchor_of(input)
     oriented = asked.read_by(anchor) if asked is not None and not asked.trivial(anchor) else None
@@ -243,11 +414,22 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
     if filters is None:
         return FactsListOutput(rows=[], identity=block)
     where, params, having = filters
+    typed_ends = (
+        await typed.narrow(input, identity, oriented is not None, where, params)
+        if typed is not None
+        else []
+    )
+    if typed_ends is None:  # no entity of the type, or the anchor is outside it
+        return FactsListOutput(
+            rows=[], truncated=typed is not None and typed.budget.exhausted, identity=block
+        )
     supported = await _needs_support(input.org, input.namespace)
     cut_short = False
     if oriented is not None:
         metrics.record_oriented_read()
-        first, second, sql = _oriented_list_sql(input, oriented, where, params, supported)
+        first, second, sql = _oriented_list_sql(
+            input, oriented, where, params, supported, typed_ends
+        )
     elif supported:
         named = (input.entity, input.subject, input.object, input.relation)
         first, second = fact_relations.list_statements(
@@ -274,18 +456,22 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
         return [r for r in rows if r.get("ok", True)]
 
     rows, refill_cut = await _visible(
-        relations, input.limit + 1, identity, sides=("subject", "object"), op="facts.list", ch=ch
+        relations,
+        input.limit + 1,
+        identity,
+        sides=("subject", "object"),
+        op="facts.list",
+        ch=ch,
+        keep=(
+            typed.keep(identity, asked=asked, anchor=anchor, oriented=oriented is not None)
+            if typed is not None and typed.filters
+            else None
+        ),
     )
     has_more = len(rows) > input.limit or refill_cut
     page = rows[: input.limit]
 
-    types = await cluster_types(
-        ch,
-        input,
-        {str(r[side]) for r in page for side in ("subject", "object")},
-        identity,
-        op="facts.list",
-    )
+    types = await _page_types(ch, input, page, identity, typed)
     sources, status_of = await _page_sources(ch, input, page, supported=supported, asked=oriented)
 
     def _row(r: dict[str, Any]) -> FactRow:
@@ -325,6 +511,21 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
         # first of them reads it.
         await _one_current_across_names(input, served, identity, probe=lambda r: r._stored[0])
     return FactsListOutput(rows=served, truncated=has_more or cut_short, identity=block)
+
+
+async def _page_types(
+    ch: Any,
+    input: FactsListInput,
+    page: list[dict[str, Any]],
+    identity: EntityIdentity,
+    typed: _TypedList | None,
+) -> dict[str, str]:
+    """The accepted type of each end of `page`: under a type filter from the labels its
+    budget holds or reads, else by `cluster_types`."""
+    names = {str(r[side]) for r in page for side in ("subject", "object")}
+    if typed is not None:
+        return await labels_of(typed.budget, names, identity)
+    return await cluster_types(ch, input, names, identity, op="facts.list")
 
 
 def _marked(row: FactRow, read: dict[str, Any], oriented: Forms | None) -> FactRow:
@@ -379,10 +580,12 @@ def _oriented_list_sql(
     where: list[str],
     params: dict[str, Any],
     supported: bool,
+    typed: Sequence[tuple[str, str]] = (),
 ) -> tuple[str, str, str]:
     """(the first read, the read made when the first is short, the read with no support
     test) of a `facts.list` over `asked`'s halves (as `Forms.read_by` narrows them), whose
-    parameters it binds in `params`; the reads the page does not make are ""."""
+    parameters it binds in `params`; the reads the page does not make are "". `typed`
+    holds an unanchored type set's test of each half, its parameters already bound."""
     backward = bool(asked.bwd)
     params |= {"fwd": sorted(asked.fwd), "shown": asked.shown}
     if backward:
@@ -393,6 +596,7 @@ def _oriented_list_sql(
         "symmetric": asked.symmetric,
         "min_co": input.min_co_occur > 1,
         "sort_by": input.sort_by,
+        "typed": typed,
     }
     if supported:
         first, second = fact_relations.oriented_statements(
@@ -407,6 +611,11 @@ def _oriented_list_sql(
 REFILLS: Final = 2
 
 
+# What a filtered read keeps of the rows it read: (the rows, whether its label budget ran
+# out, so rows it could not label were left out).
+Keep = Callable[[list[dict[str, Any]]], Awaitable[tuple[list[dict[str, Any]], bool]]]
+
+
 async def _visible(
     read: Callable[[int], Awaitable[list[dict[str, Any]]]],
     lim: int,
@@ -415,13 +624,15 @@ async def _visible(
     sides: tuple[str, ...],
     op: str,
     ch: Any,
+    keep: Keep | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """(the first `lim` rows of `read(n)`, a statement cut at `n` rows, that name no name
-    a person hides in `sides`; whether the store may hold more of them). Whether a far
-    side is hidden is known only once its rows are read, so they take places under the
-    statement's limit: when they did and the statement was full, it is read again with
-    twice the limit, until `lim` rows are visible or the store has no more, at most
-    `REFILLS` times."""
+    a person hides in `sides` and that `keep`, a type filter, keeps; whether the store may
+    hold more of them). Whether a far side is hidden, or of the type, is known only once
+    its rows are read, so they take places under the statement's limit: when they did and
+    the statement was full, it is read again with twice the limit, until `lim` rows are
+    visible or the store has no more, at most `REFILLS` times. Once `keep`'s labels run
+    out the rows it kept are the answer, and the store may hold more."""
     n = lim
     hidden: set[str] = set()
     checked: set[str] = set()
@@ -432,6 +643,10 @@ async def _visible(
         hidden |= await identity_app.hidden_among(identity, names, op=op, ch=ch)
         checked |= names
         visible = [r for r in rows if not any(str(r[side]) in hidden for side in sides)]
+        if keep is not None:
+            visible, spent = await keep(visible)
+            if spent:
+                return visible[:lim], True
         if len(visible) >= lim or len(rows) < n:
             return visible[:lim], False
         n *= 2
@@ -584,6 +799,8 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     if not spellings:
         return FactsRelatedOutput(entity="", related=[])  # no canonical form, no node
     ch = get_client()
+    # A type filter resolves, or is refused, before the neighbours are read.
+    typed = await _typed_neighbours(input, ch) if input.neighbor_type is not None else None
     identity = await identity_app.resolve(
         input.org, input.namespace, [input.entity], op="facts.related", ch=ch
     )
@@ -604,7 +821,11 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     # A relation stored under an inverse reads the other way round: its neighbour takes
     # the other side of the entity.
     inverse = ""
-    rmap = await _relation_map_for_read(input.org, input.namespace, "facts.related")
+    rmap = (
+        typed.rmap
+        if typed is not None
+        else await _relation_map_for_read(input.org, input.namespace, "facts.related")
+    )
     if inv := rmap.inverse_stored():
         inverse, bound = one_of("relation", sorted(inv), "inv")
         params.update(bound)
@@ -619,24 +840,78 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
             return await _supported_rows(ch, "facts.related", first, second, at)
         return await ch.query_all(fact_relations.related_sql(past=past, inverse=inverse), params=at)
 
-    # A list whose refills ran out is served short: more than three in four of the
-    # strongest four times `top_k` neighbours are hidden.
-    rows, _ = await _visible(
-        neighbours, input.top_k, identity, sides=("neighbor",), op="facts.related", ch=ch
+    # A list whose refills ran out is served short and says so: more than three in four of
+    # the strongest four times `top_k` neighbours are hidden or of another type.
+    rows, cut = await _visible(
+        neighbours,
+        input.top_k,
+        identity,
+        sides=("neighbor",),
+        op="facts.related",
+        ch=ch,
+        keep=typed.keep(identity) if typed is not None else None,
     )
-    related = [
-        _RelatedEntity(entity=str(r["neighbor"]), co_occur=int(r["co_occur"]), role=r["role"])
-        for r in rows
-    ]
-
     # The type of the entity returned, from its cluster's votes: another spelling can be
     # another entity ("mar").
-    types = await cluster_types(ch, input, spellings[:1], identity, op="facts.related")
+    if typed is None:
+        types = await cluster_types(ch, input, spellings[:1], identity, op="facts.related")
+    else:
+        named = [*spellings[:1], *(str(r["neighbor"]) for r in rows)]
+        types = await labels_of(typed.budget, named, identity)
+    related = [
+        _RelatedEntity(
+            entity=str(r["neighbor"]),
+            co_occur=int(r["co_occur"]),
+            role=r["role"],
+            entity_type=types.get(str(r["neighbor"]), "") if typed is not None else "",
+        )
+        for r in rows
+    ]
     return FactsRelatedOutput(
         entity=spellings[0],
         entity_type=types.get(spellings[0], ""),
         related=related,
+        truncated=cut,
         identity=block,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _TypedNeighbours:
+    """`facts.related`'s `neighbor_type`, the relation map its sides are read by, and the
+    request's labels."""
+
+    neighbor: TypeFilter
+    rmap: RelationMap
+    budget: LabelBudget
+
+    def keep(self, identity: EntityIdentity) -> Keep:
+        """`_visible`'s check: each kept neighbour's label lies in the filter's set."""
+
+        async def kept(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+            labels = await labels_of(self.budget, (str(r["neighbor"]) for r in rows), identity)
+            out = [r for r in rows if self.neighbor.admits(labels.get(str(r["neighbor"])))]
+            return out, self.budget.exhausted
+
+        return kept
+
+
+async def _typed_neighbours(input: FactsRelatedInput, ch: Any) -> _TypedNeighbours:
+    """`neighbor_type` resolved in the namespace's snapshot, which must be read (503
+    `ontology_unread`); refuses a spelling that names no accepted type."""
+    assert input.neighbor_type is not None
+    snap = await _filter_snapshot(input.org, input.namespace)
+    metrics.record_type_filter(kind="anchored")
+    return _TypedNeighbours(
+        resolve(snap.types, input.namespace, input.neighbor_type),
+        snap.relation_map,
+        LabelBudget(
+            ch,
+            org=input.org,
+            namespace=input.namespace,
+            accepted=snap.types.accepted,
+            op="facts.related",
+        ),
     )
 
 
@@ -646,18 +921,19 @@ async def read_cluster_types(
     """The type of each of `entities` that has one (`entity_type_rows.entity_types`), from
     the votes of every name of its cluster that `identity` gathered; no read when the
     namespace accepts no entity type. Raises when a read fails."""
-    from server.identity.app.namespace_ontology import load_ontology
+    from server.identity.app.namespace_ontology import load_snapshot
 
     if not entities:
         return {}
-    ontology = await load_ontology(input.org, input.namespace)
-    if not any(e.kind == "entity_type" for e in ontology):
+    types = (await load_snapshot(input.org, input.namespace)).types
+    if types.empty:
         return {}
     return await entity_type_rows.entity_types(
         ch,
         org=input.org,
         namespace=input.namespace,
         entities=entities,
+        accepted=types.accepted,
         clusters={e: identity.names_for(e) for e in entities},
     )
 
@@ -744,11 +1020,15 @@ _walks: TtlCache[tuple[Any, ...], _Walked] = TtlCache(
 
 
 async def _remembered_walk(
-    input: FactsTraverseInput, *, follow: Closure | None, rmap: RelationMap
+    input: FactsTraverseInput,
+    *,
+    follow: Closure | None,
+    rmap: RelationMap,
+    types: NodeTypes | None = None,
 ) -> FactsTraverseOutput:
     """The walk, from the memo when one is kept; `follow` is what a closure's relation
-    resolved to, None for a walk that is not a closure, and `rmap` the relation map a typed
-    walk serves its edges by."""
+    resolved to, None for a walk that is not a closure, `rmap` the relation map a typed
+    walk serves its edges by, and `types` what its `node_types` resolved to."""
     from server.core.ch import sequential_reads, sequential_reads_active
     from server.memory.store import read_your_writes_enabled
 
@@ -758,9 +1038,9 @@ async def _remembered_walk(
     except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
         degradations.partial("facts.traverse", "graph_marks_unread", e)
         log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
-        return await _handle_facts_traverse_uncached(input, follow=follow, rmap=rmap)
+        return await _handle_facts_traverse_uncached(input, follow=follow, rmap=rmap, types=types)
     started = marks.started
-    key = _traverse_key(input, follow=follow, rmap=rmap)
+    key = _traverse_key(input, follow=follow, rmap=rmap, types=types)
     hit = _walks.get(key)
     if (
         hit is not None
@@ -775,9 +1055,13 @@ async def _remembered_walk(
     with degradations.unit():
         if settling and read_your_writes_enabled() and not sequential_reads_active():
             with sequential_reads():
-                out = await _handle_facts_traverse_uncached(input, follow=follow, rmap=rmap)
+                out = await _handle_facts_traverse_uncached(
+                    input, follow=follow, rmap=rmap, types=types
+                )
         else:
-            out = await _handle_facts_traverse_uncached(input, follow=follow, rmap=rmap)
+            out = await _handle_facts_traverse_uncached(
+                input, follow=follow, rmap=rmap, types=types
+            )
         whole = degradations.keepable()  # a walk a read left smaller is not kept
     # A seed too long to be an entity is not kept either: no writer stores a node of that
     # length, and the walk answers the seed as sent.
@@ -807,7 +1091,11 @@ def walk_hops(input: FactsTraverseInput) -> int:
 
 
 def _traverse_key(
-    input: FactsTraverseInput, *, follow: Closure | None, rmap: RelationMap
+    input: FactsTraverseInput,
+    *,
+    follow: Closure | None,
+    rmap: RelationMap,
+    types: NodeTypes | None = None,
 ) -> tuple[Any, ...]:
     """A digest of the walk's seed and arguments, so the key does not follow the arguments
     a request sent; the org and the namespace stay as text. The hops are those the walk
@@ -816,7 +1104,9 @@ def _traverse_key(
     closures that differ only in those fields share an entry too. A closure also keys by
     `follow`, the stored forms, the direction and the names its relation resolved to in
     the relation map, and a typed walk by the map's fingerprint: a register that changes a
-    verb's aliases or inverse changes what a walk reads and the names it serves."""
+    verb's aliases or inverse changes what a walk reads and the names it serves. A walk
+    with `node_types` keys by the types they admit and the type tree's fingerprint, so a
+    register that moves a type under another is not answered from a walk read before it."""
     trim: tuple[Any, ...] = ()
     if not input.closure:
         # The EFFECTIVE hub thresholds: a request that leaves them unset must not read a
@@ -834,6 +1124,7 @@ def _traverse_key(
         input.closure or "",
         follow.key() if follow is not None else (),
         rmap.fingerprint,
+        (tuple(sorted(types.names)), types.fingerprint) if types is not None else (),
     )
     digest = hashlib.blake2b(repr(walk).encode(), digest_size=16)
     return (input.org, input.namespace, digest.hexdigest())
@@ -858,18 +1149,106 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
     refusal neither waits for the graph projections nor reads the seed."""
     follow: Closure | None = None
     rmap = relation_map.IDENTITY
+    types: NodeTypes | None = None
+    snap: OntologySnapshot | None = None
+    if input.node_types:
+        # Resolved, or refused, before the walk: an unread snapshot refuses it.
+        snap = await _filter_snapshot(input.org, input.namespace)
+        types = NodeTypes.of(snap, input.namespace, input.node_types)
+        metrics.record_type_filter(kind="anchored")
     if input.closure:
         # Imported here: the closure module imports this one.
         from server.memory.app.facts_closure import require_transitive
 
         follow = await require_transitive(input)
+    elif snap is not None:
+        rmap = snap.relation_map
     elif input.labeled or input.relations:
         rmap = await _relation_map_for_read(input.org, input.namespace, "facts.traverse")
-    return _dated(await _remembered_walk(input, follow=follow, rmap=rmap), input)
+    return _dated(await _remembered_walk(input, follow=follow, rmap=rmap, types=types), input)
+
+
+# A walk with `node_types` reads this many times each parent's `top_k_per_hop`, so that the
+# nodes its labels drop leave room for the parent's K of the types asked.
+# not a setting: the over-read the label budget is sized for
+NODE_TYPES_OVER_READ: Final = 4
+
+
+@dataclass(frozen=True, slots=True)
+class NodeTypes:
+    """A walk's `node_types`: the types they admit, each with its subtypes; the types the
+    namespace accepts, which label the nodes; and the fingerprint of its type tree, which
+    keys the walk's memo."""
+
+    names: frozenset[str]
+    accepted: tuple[str, ...]
+    fingerprint: int
+
+    @classmethod
+    def of(cls, snap: OntologySnapshot, namespace: str, spellings: Iterable[str]) -> NodeTypes:
+        """Each of `spellings` resolved in `snap`'s type tree (`type_filter.resolve`), which
+        refuses one that names no accepted type."""
+        names = frozenset[str]().union(
+            *(resolve(snap.types, namespace, s).names for s in spellings)
+        )
+        return cls(names, tuple(snap.types.accepted), snap.types.fingerprint)
+
+    def gate(self, ch: Any, input: FactsTraverseInput) -> NodeTypeGate:
+        """The gate of one walk, with its own label budget."""
+        budget = LabelBudget(
+            ch,
+            org=input.org,
+            namespace=input.namespace,
+            accepted=self.accepted,
+            op="facts.traverse",
+        )
+        return NodeTypeGate(self.names, budget, int(input.top_k_per_hop))
+
+
+@dataclass
+class NodeTypeGate:
+    """What a walk with `node_types` keeps of each hop: the names labelled with a type it
+    admits (`admit`), at most `per_parent` a parent (`trim`); `labels` holds the label of
+    each name admitted."""
+
+    names: frozenset[str]
+    budget: LabelBudget
+    per_parent: int
+    labels: dict[str, str] = field(default_factory=dict)
+
+    async def admit(self, clusters: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+        """Of `clusters`, each name a hop reached with its cluster's names as `see` answers
+        them, those labelled with an admitted type. A name the budget left unlabelled is
+        left out too."""
+        got = await self.budget.labels(clusters)
+        kept: dict[str, tuple[str, ...]] = {}
+        for name, names in clusters.items():
+            label = got.get(name)
+            if label in self.names:
+                self.labels[name] = label
+                kept[name] = names
+        return kept
+
+    def trim(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """`rows`, strongest first, at most `per_parent` a parent: the K a walk with no
+        `node_types` keeps of each parent. A name cut here stays reachable from another
+        parent."""
+        taken: dict[str, int] = {}
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            parent = str(r["src"])
+            if taken.get(parent, 0) < self.per_parent:
+                taken[parent] = taken.get(parent, 0) + 1
+                out.append(r)
+        return out
 
 
 async def _handle_facts_traverse_uncached(
-    input: FactsTraverseInput, *, follow: Closure | None, rmap: RelationMap
+    input: FactsTraverseInput,
+    *,
+    follow: Closure | None,
+    rmap: RelationMap,
+    types: NodeTypes | None = None,
 ) -> FactsTraverseOutput:
     """N-hop entity graph walk, one bounded ClickHouse query per hop; a hop under the
     support test whose window cannot answer is read a second time (`_supported_rows`).
@@ -904,19 +1283,27 @@ async def _handle_facts_traverse_uncached(
 
     A closure follows one transitive relation in one direction instead, over `follow`,
     what `handle_facts_traverse` resolved its relation to (`facts_closure.closure_walk`).
+
+    With `types` (`node_types`) a hop reads `NODE_TYPES_OVER_READ` times each parent's
+    top-K and keeps, per parent, the K strongest names of the types asked
+    (`NodeTypeGate`); the seed is never labelled. A hop the label budget cannot label
+    whole ends the walk, `truncated`.
     """
     ch = get_client()
+    gate = types.gate(ch, input) if types is not None else None
     if input.closure:
         # Imported here: the closure module imports this one.
         from server.memory.app.facts_closure import closure_walk
 
         # Never a typed walk over `relations`: that would answer a different question.
         assert follow is not None, "handle_facts_traverse resolves every closure's relation"
-        return await closure_walk(input, follow, ch)
+        return await closure_walk(input, follow, ch, gate=gate)
     setup = await walk_setup(input, ch)
     if setup.hidden:
         return setup.unwalked()
     params, supported = setup.params, setup.supported
+    if gate is not None:
+        params["top_k_per_hop"] = NODE_TYPES_OVER_READ * int(input.top_k_per_hop)
     asked: list[Forms] = []
     if input.relations:
         asked, params["rels"] = walked_relations(rmap, input.relations)
@@ -963,6 +1350,7 @@ async def _handle_facts_traverse_uncached(
             else None
         ),
         see=setup.see,
+        gate=gate,
     )
     seed_cid = await colour_by_community(ch, input.org, input.namespace, seed, nodes)
     return FactsTraverseOutput(
@@ -1200,6 +1588,7 @@ async def _walk(
     max_nodes: int,
     hub_fn: Any = None,
     see: Callable[[list[str]], Awaitable[Mapping[str, tuple[str, ...]]]] | None = None,
+    gate: NodeTypeGate | None = None,
 ) -> tuple[str, list[Any], bool, list[str]]:
     """The hop loop of facts.traverse: the first hop leaves from every name of the seed
     at once (each one a parent, none of them reported as a node), then the walk expands
@@ -1219,7 +1608,12 @@ async def _walk(
     `visited` so later hops spend no place on it. The names of one cluster are one node,
     shown under the display name and listing the stored names the walk reached in
     `spellings`; the cluster's other names join the frontier and are not reported
-    again."""
+    again.
+
+    `gate`, when given with `see` (`node_types`), keeps of the names `see` kept those of
+    the types asked, which a later hop does not reach again either, and of their rows the
+    K strongest a parent; once its label budget runs out the walk ends after the hop,
+    `truncated`."""
 
     rows: list[dict[str, Any]] = await hop_fn(list(seed_spellings), list(seed_spellings))
     with_edges = {str(r["src"]) for r in rows}
@@ -1236,9 +1630,14 @@ async def _walk(
         if see is not None and new_rows:
             dsts = [str(r["dst"]) for r in new_rows]
             names = await see(dsts)
+            if gate is not None:
+                names = await gate.admit(names)
             reached.visited.update(dict.fromkeys(n for n in dsts if n not in names))
             new_rows = [r for r in new_rows if str(r["dst"]) in names]
+            if gate is not None:
+                new_rows = gate.trim(new_rows)
         fresh, merged, capped = _by_cluster(new_rows, names, by_entity, max_nodes - len(nodes))
+        capped = capped or (gate is not None and gate.budget.exhausted)
         held, degree_of = await _hubs_of(list(fresh.values()), hub_fn)
         frontier: dict[str, None] = {}
         for entity, r in fresh.items():
@@ -1268,6 +1667,7 @@ async def _walk(
                 hub=held_here,
                 degree=int(degree_of.get(dst, 0)),
                 path=path,
+                entity_type=gate.labels.get(dst, "") if gate is not None else "",
             )
             by_entity[entity] = node
             nodes.append(node)

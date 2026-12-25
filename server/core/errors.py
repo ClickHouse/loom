@@ -106,6 +106,11 @@ class ValidationError(LoomServerError):
     `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
     answers it with `reason` `closure_needs_one_relation`, or `relation_not_transitive`
     with `relation`.
+    `facts.list`, `facts.related` and `facts.traverse` answer it, with `entity_type`, for a
+    type filter that names no accepted entity type (`entity_type_unknown`) or a pending one
+    (`entity_type_pending`); an unanchored `facts.list` answers it with `reason`
+    `entity_type_too_broad` for a type of more than 10,000 entities: add subject, object or
+    entity, or name a subtype.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
@@ -2317,6 +2322,10 @@ class BackendUnavailableError(LoomServerError):
     call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    `facts.list`, `facts.related` and `facts.traverse` with a type filter answer it with
+    `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the
+    namespace's vocabulary or its entity types could not be read: nothing was filtered,
+    so resend the call.
     `namespace.confirm_ontology` answers it with `reason: "ref_access_unread"` when the
     repository registry or a grant that decides whether the caller reads a stale ref's
     repository could not be read: nothing was written; resend the call.

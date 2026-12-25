@@ -553,6 +553,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_namespace_catalog:NamespaceAuditFinding.remedy": "server_text",
     "server.identity.api.models_namespace_catalog:NamespaceAuditFinding.samples": "id",
     "server.identity.api.models_namespace_catalog:NamespaceAuditOutput.skipped": "server_text",
+    "server.identity.api.models_namespace_catalog:NamespaceListOntologyOutput.type_counts": "count",
     "server.identity.api.models_namespace_catalog:NamespaceRegisterOntologyOutput.sha256": "hash",
     "server.identity.api.models_namespace_catalog:NamespaceValidateOutput.skipped": "server_text",
     "server.identity.api.models_namespace_catalog:_NamespaceValidateFinding.check": "enum",

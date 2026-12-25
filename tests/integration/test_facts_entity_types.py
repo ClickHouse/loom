@@ -112,3 +112,84 @@ async def test_the_facts_reads_serve_a_live_rows_type_only() -> None:
         FactsRelatedInput(org=org, namespace=ns, entity="billing api")
     )
     assert related.entity_type == ""
+
+
+async def _register(org: str, ns: str, kind: str, name: str, **fields: str) -> None:
+    await handle_namespace_register_ontology(
+        NamespaceRegisterOntologyInput(
+            org=org, namespace=ns, kind=kind, name=name, status="accepted", **fields
+        )
+    )
+
+
+async def test_a_type_filter_keeps_the_type_and_its_subtypes_on_every_read() -> None:
+    # Fails when a filter misses a subtype, keeps a parent type, tests a fact read from an
+    # inverse against its stored ends, or a walk passes through a node of another type.
+    from server.identity.api.models_namespace_catalog import NamespaceListOntologyInput
+    from server.identity.app.namespace_ontology import handle_namespace_list_ontology
+    from server.memory.api.models_facts import FactsTraverseInput
+    from server.memory.app import after_write
+    from server.memory.app.facts import handle_facts_traverse
+
+    org = unique_org("facts-type-filters")
+    ns = f"typed-{uuid.uuid4().hex[:8]}"
+    # Three levels, service > microservice > worker, and team beside them.
+    await _register(org, ns, "entity_type", "service")
+    await _register(org, ns, "entity_type", "microservice", parent_type="service")
+    await _register(org, ns, "entity_type", "worker", parent_type="microservice")
+    await _register(org, ns, "entity_type", "team")
+    await _register(org, ns, "relation_verb", "owns", inverse="owned_by")
+    typed = {
+        "gateway": "service",
+        "billing api": "microservice",
+        "ledger": "worker",
+        "finance": "team",
+    }
+    facts = {
+        "calls": ("gateway", "calls", "billing api"),
+        "depends": ("billing api", "depends_on", "ledger"),
+        # Stored under the inverse: read as `finance owns ledger`.
+        "owner": ("ledger", "owned_by", "finance"),
+    }
+    entries = [
+        _BulkSetEntry(memory_key=key, value=" ".join(f), entities=[f[0], f[2]], relations=[f])
+        for key, f in facts.items()
+    ]
+    await handle_memory_bulk_set(
+        MemoryBulkSetInput(org=org, namespace=ns, agent=AGENT, entries=entries),
+        entity_types={key: {f[0]: typed[f[0]], f[2]: typed[f[2]]} for key, f in facts.items()},
+    )
+    await after_write.drain()
+    assert await _subject_type(org, ns, "microservice") == "microservice"
+    rows = await handle_facts_list(
+        FactsListInput(org=org, namespace=ns, subject="gateway", object_type="service")
+    )
+    assert [(r.object, r.object_type) for r in rows.rows] == [("billing api", "microservice")]
+    rows = await handle_facts_list(
+        FactsListInput(org=org, namespace=ns, subject="gateway", object_type="worker")
+    )
+    assert rows.rows == []
+    # No anchor: the type's entities are bound on the end served, so the inverse-stored
+    # fact is found by its served subject.
+    rows = await handle_facts_list(FactsListInput(org=org, namespace=ns, subject_type="team"))
+    assert [(r.subject, r.relation, r.object, r.subject_type) for r in rows.rows] == [
+        ("finance", "owns", "ledger", "team")
+    ]
+
+    related = await handle_facts_related(
+        FactsRelatedInput(org=org, namespace=ns, entity="billing api", neighbor_type="microservice")
+    )
+    assert [(e.entity, e.entity_type) for e in related.related] == [("ledger", "worker")]
+
+    walk = await handle_facts_traverse(
+        FactsTraverseInput(
+            org=org, namespace=ns, seed_entity="gateway", max_hops=3, node_types=["microservice"]
+        )
+    )
+    nodes = {(n.entity, n.entity_type) for n in walk.nodes if n.entity != walk.seed}
+    assert nodes == {("billing api", "microservice"), ("ledger", "worker")}
+
+    listed = await handle_namespace_list_ontology(
+        NamespaceListOntologyInput(org=org, namespace=ns, kind="entity_type", counts=True)
+    )
+    assert listed.type_counts == {"microservice": 1, "service": 1, "team": 1, "worker": 1}

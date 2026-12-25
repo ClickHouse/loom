@@ -108,15 +108,7 @@ export function FollowRelation({
           <Loading layout="inline" label="Loading the transitive relations" />
         ) : relations.length === 0 ? (
           <span className="self-center text-text-muted">
-            {NONE_MARKED}{" "}
-            <Link
-              component="button"
-              type="button"
-              size="sm"
-              onClick={() => useStore.getState().navigate("setup", { query: { tab: "structure" } })}
-            >
-              Open Structure
-            </Link>
+            {NONE_MARKED} <OpenStructure />
           </span>
         ) : (
           <>
@@ -166,6 +158,21 @@ export function FollowRelation({
         {status}
       </p>
     </section>
+  );
+}
+
+/** The link to Settings → Structure that an empty vocabulary's line ends with, where an
+ *  admin marks a relation transitive or accepts an entity type. */
+export function OpenStructure() {
+  return (
+    <Link
+      component="button"
+      type="button"
+      size="sm"
+      onClick={() => useStore.getState().navigate("setup", { query: { tab: "structure" } })}
+    >
+      Open Structure
+    </Link>
   );
 }
 

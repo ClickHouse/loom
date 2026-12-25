@@ -1,0 +1,231 @@
+"""Entity-type filters of the facts reads (docs/features/entity-graph.md#entity-type-filters).
+
+A filter names a type by its name or an alias. It resolves in the namespace's ontology
+snapshot (`TypeTree.resolve`) and admits the type and its subtypes (`TypeTree.expand`), with
+no read. A read checks the label it serves, the vote of `entity_type_rows.entity_types`,
+against that set, so a served row's type always lies in it. The labels a request reads
+are bounded by its `LabelBudget`; past it, a read serves the rows it labelled and says the
+answer is cut, never a refusal and never an unfiltered row.
+
+An unanchored `facts.list` has no name to start from: it reads the entities the type rows
+give the set (`entity_set`), up to `TYPE_SET_MAX`, and refuses a broader type.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Final
+
+from server.core.ch import get_client, query_step_tag
+from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
+from server.core.errors import BackendUnavailableError, ValidationError
+from server.identity.domain.type_tree import TypeTree
+from server.memory.store import entity_type_rows
+from server.observability import degradations
+
+# Entities an unanchored type set may name in a namespace; a type covering more is refused
+# (`entity_type_too_broad`), since its set would not bind as a filter a statement carries.
+# not a setting: the product's bound on a set a statement binds
+TYPE_SET_MAX: Final = 10_000
+# The label budget of one request: vote reads, the stored names they label (each
+# entity's cluster names counted), and the names one read takes. A filtered facts.list
+# reads at most three pages (`facts.REFILLS`), each labelled once.
+# not settings: the bound of the reads one filtered request adds
+LABEL_READS_MAX: Final = 4
+LABEL_NAMES_MAX: Final = 4_000
+LABEL_CHUNK: Final = 1_000
+# The accepted types an `entity_type_unknown` or `entity_type_pending` refusal lists.
+LISTED_TYPES: Final = 20
+# A refusal's call that lists every accepted type.
+_LISTING = 'namespace.list_ontology {kind: "entity_type"} lists them all'
+# The waits the two refusals of an unread filter ask for.
+_RETRY_S: Final = 10
+
+
+class OntologyUnread(BackendUnavailableError):
+    """A filtered read's namespace vocabulary could not be read: nothing was filtered."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The namespace's vocabulary could not be read; nothing was filtered. Retry in 10 s.",
+            reason="ontology_unread",
+            retry_after_s=_RETRY_S,
+        )
+
+
+class EntityTypesUnread(BackendUnavailableError):
+    """A filtered read's entity types could not be read: nothing was filtered."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Entity types could not be read; nothing was filtered. Retry in 10 s.",
+            reason="entity_types_unread",
+            retry_after_s=_RETRY_S,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class TypeFilter:
+    asked: str  # the accepted type the spelling names
+    names: frozenset[str]  # it and its subtypes
+    subtype_hint: str  # one subtype, the first by name, for the too-broad refusal; "" none
+
+    def admits(self, label: str | None) -> bool:
+        """Whether a served label lies in the set; an unlabelled end never does."""
+        return label is not None and label in self.names
+
+
+def resolve(types: TypeTree, namespace: str, spelling: str) -> TypeFilter:
+    """The filter `spelling` names in `types`, the namespace's tree; refuses (422) a
+    spelling that names no accepted type: unknown, retired, hidden or claimed by two types
+    (`entity_type_unknown`), or pending (`entity_type_pending`)."""
+    found = types.resolve(spelling)
+    if found.state == "accepted":
+        names = types.expand(found.name)
+        below = sorted(names - {found.name})
+        return TypeFilter(found.name, names, below[0] if below else "")
+    listed = _accepted_list(types)
+    if found.state == "pending":
+        text = f"{found.name} is pending in {namespace}; an admin accepts it before it can filter."
+        if listed:
+            text += f" Accepted types: {listed}; {_LISTING}."
+        raise ValidationError(text, reason="entity_type_pending", entity_type=spelling)
+    if listed:
+        text = f"No entity type {spelling} in {namespace}. Accepted types: {listed}; {_LISTING}."
+    else:
+        text = (
+            f"{namespace} has no accepted entity types; an admin adds them with "
+            "namespace.register_ontology."
+        )
+    raise ValidationError(text, reason="entity_type_unknown", entity_type=spelling)
+
+
+def _accepted_list(types: TypeTree) -> str:
+    """The first `LISTED_TYPES` accepted types by name, "…" after them when more are."""
+    names = sorted(types.accepted)
+    shown = ", ".join(names[:LISTED_TYPES])
+    return f"{shown}, …" if len(names) > LISTED_TYPES else shown
+
+
+def too_broad(f: TypeFilter, namespace: str) -> ValidationError:
+    """The refusal of an unanchored read whose type covers more than `TYPE_SET_MAX`
+    entities, naming a subtype when the type has one."""
+    text = f"{f.asked} covers more than {TYPE_SET_MAX:,} entities in {namespace}; add subject, "
+    text += "object or entity"
+    if f.subtype_hint:
+        text += f", or name a subtype ({f.subtype_hint})"
+    return ValidationError(text, reason="entity_type_too_broad", entity_type=f.asked)
+
+
+class LabelBudget:
+    """The labels one filtered request reads, each name once: at most `LABEL_READS_MAX`
+    vote reads of at most `LABEL_CHUNK` stored names, `LABEL_NAMES_MAX` in all. Once a read
+    would pass a bound, or a vote passes its row cap (code 158), the budget is `exhausted`:
+    the request serves the rows it labelled, says its answer is cut and records
+    `entity_types_capped`. Any other failed vote refuses the request (503
+    `entity_types_unread`)."""
+
+    def __init__(
+        self, ch: Any, *, org: str, namespace: str, accepted: Collection[str], op: str
+    ) -> None:
+        self._ch = ch
+        self._org = org
+        self._namespace = namespace
+        self._accepted = tuple(accepted)
+        self._op = op
+        self._labels: dict[str, str] = {}
+        self._asked: set[str] = set()
+        self._reads = 0
+        self._names = 0
+        self.exhausted = False
+
+    async def labels(self, clusters: Mapping[str, Sequence[str]]) -> Mapping[str, str]:
+        """The label of each entity of `clusters` (entity -> the stored names of its
+        cluster) that has one, among every label the request read; the entities not asked
+        before are read, in order, while the budget lasts."""
+        pending = {e: tuple(names) or (e,) for e, names in clusters.items() if e not in self._asked}
+        while pending and not self.exhausted:
+            chunk = self._next_chunk(pending)
+            if not chunk:
+                self._run_out()
+                break
+            await self._vote(chunk)
+        return self._labels
+
+    def _next_chunk(self, pending: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+        """The next read's entities, taken from `pending`: as many as `LABEL_CHUNK` names
+        hold (a larger cluster alone), within the names and reads left; none once either
+        is spent."""
+        chunk: dict[str, tuple[str, ...]] = {}
+        if self._reads >= LABEL_READS_MAX:
+            return chunk
+        size = 0
+        for entity, names in list(pending.items()):
+            if self._names + size + len(names) > LABEL_NAMES_MAX:
+                break
+            if chunk and size + len(names) > LABEL_CHUNK:
+                break
+            chunk[entity] = names
+            size += len(names)
+            del pending[entity]
+        return chunk
+
+    async def _vote(self, chunk: dict[str, tuple[str, ...]]) -> None:
+        self._reads += 1
+        self._names += sum(len(names) for names in chunk.values())
+        try:
+            with query_step_tag("facts.type_labels"):
+                got = await entity_type_rows.entity_types(
+                    self._ch,
+                    org=self._org,
+                    namespace=self._namespace,
+                    entities=list(chunk),
+                    accepted=self._accepted,
+                    clusters=chunk,
+                )
+        except Exception as e:
+            if error_code(e) != TOO_MANY_ROWS_CODE:
+                raise EntityTypesUnread() from e
+            self._run_out(e)
+            return
+        self._labels.update(got)
+        self._asked.update(chunk)
+
+    def _run_out(self, reason: object = "") -> None:
+        self.exhausted = True
+        degradations.partial(self._op, "entity_types_capped", reason)
+
+
+async def entity_set(ch: Any, org: str, namespace: str, f: TypeFilter) -> frozenset[str] | None:
+    """The stored names a type row of `namespace` gives a type of `f`; None when more than
+    `TYPE_SET_MAX` are, or the read passes its row cap. Refuses (503
+    `entity_types_unread`) on any other failure."""
+    sql, params = entity_type_rows.type_set_sql(org, {namespace: f.names}, most=TYPE_SET_MAX + 1)
+    try:
+        with query_step_tag("facts.type_set"):
+            rows = await ch.query_all(sql, params=params)
+    except Exception as e:
+        if error_code(e) == TOO_MANY_ROWS_CODE:
+            return None
+        raise EntityTypesUnread() from e
+    if len(rows) > TYPE_SET_MAX:
+        return None
+    return frozenset(str(r["entity"]) for r in rows)
+
+
+async def type_counts(org: str, namespace: str, accepted: Collection[str]) -> dict[str, int] | None:
+    """The entities of each of `accepted`, the namespace's accepted entity types
+    (`entity_type_rows.type_counts_sql`, approximate), 0 for a type with none; None when
+    the count fails."""
+    if not accepted:
+        return {}
+    sql, params = entity_type_rows.type_counts_sql(org, namespace, accepted)
+    try:
+        with query_step_tag("ontology.type_counts"):
+            rows = await get_client().query_all(sql, params=params)
+    except Exception as e:  # noqa: BLE001 — a count labels the list's chips; the list answers without it
+        degradations.partial("namespace.list_ontology", "type_counts_unread", e)
+        return None
+    found = {str(r["entity_type"]): int(r["n"]) for r in rows}
+    return {name: found.get(name, 0) for name in sorted(accepted)}

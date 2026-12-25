@@ -33,6 +33,7 @@ from server.memory.api.models_facts import (
 )
 from server.memory.app.facts import (
     RELATIONS_SQL,
+    NodeTypeGate,
     WalkSetup,
     colour_by_community,
     walk_hops,
@@ -74,10 +75,14 @@ class Closure:
         return (self.forms, self.direction, self.inverse, self.asked.shown, self.asked.read_from)
 
 
-async def closure_walk(input: FactsTraverseInput, follow: Closure, ch: Any) -> FactsTraverseOutput:
+async def closure_walk(
+    input: FactsTraverseInput, follow: Closure, ch: Any, *, gate: NodeTypeGate | None = None
+) -> FactsTraverseOutput:
     """The closure of `input.relations[0]` from the seed, over what `handle_facts_traverse`
     resolved it to (`require_transitive`): the walk reads the forms its memo entry is
-    keyed by, even when a register lands in this process in between."""
+    keyed by, even when a register lands in this process in between. With `gate`
+    (`node_types`) a name of another type is left out as a hidden one is, and a hop the
+    label budget cannot label whole ends the walk, `truncated`."""
     setup = await walk_setup(input, ch)
     if setup.hidden:
         return setup.unwalked()
@@ -98,13 +103,18 @@ async def closure_walk(input: FactsTraverseInput, follow: Closure, ch: Any) -> F
     seed = setup.seeds[0]
     with query_step_tag(TAG):
         while not walk.done():
-            rows, seen = await _hop(walk, sql, setup, ch)
+            rows, seen = await _hop(walk, sql, setup, ch, gate)
             if walk.hop == 0:
                 # The first of the seed's names with an edge, as a walk names the seed.
                 with_edges = {str(r["src"]) for r in rows}
                 seed = next((s for s in setup.seeds if s in with_edges), seed)
             walk.take(_walked(rows, follow.asked, input.closure), seen)
-    nodes = sorted((_node(walk, n) for n in walk.nodes.values()), key=lambda n: (n.hop, n.entity))
+            walk.truncated = walk.truncated or (gate is not None and gate.budget.exhausted)
+    labels = gate.labels if gate is not None else {}
+    nodes = sorted(
+        (_node(walk, n, labels.get(n.reached, "")) for n in walk.nodes.values()),
+        key=lambda n: (n.hop, n.entity),
+    )
     seed_cid = await colour_by_community(ch, input.org, input.namespace, seed, nodes)
     return FactsTraverseOutput(
         seed=seed,
@@ -116,12 +126,13 @@ async def closure_walk(input: FactsTraverseInput, follow: Closure, ch: Any) -> F
 
 
 async def _hop(
-    walk: ClosureWalk, sql: str, setup: WalkSetup, ch: Any
+    walk: ClosureWalk, sql: str, setup: WalkSetup, ch: Any, gate: NodeTypeGate | None
 ) -> tuple[list[dict[str, Any]], dict[str, tuple[str, ...]]]:
     """One hop: the rows of every frontier chunk, and what `see` answered for their new
-    names. A chunk's statement that returned `cap` rows may hold more names. When the new
-    names of that chunk make `room` nodes or fewer (one cluster's names take one place, a
-    hidden name none), that chunk alone is read again with twice the cap. A chunk whose
+    names, those of a type `gate` does not admit left out. A chunk's statement that
+    returned `cap` rows may hold more names. When the new names of that chunk make `room`
+    nodes or fewer (one cluster's names take one place, a hidden name or one left out
+    none), that chunk alone is read again with twice the cap. A chunk whose
     own names make more already holds more nodes than the hop keeps, each stronger than
     any row it cut, so the nodes the walk keeps and `truncated` are those of the whole
     hop."""
@@ -139,7 +150,8 @@ async def _hop(
         )
         new = [n for n in walk.fresh(r for got in found for r in got) if n not in asked]
         asked.update(new)
-        seen |= await setup.see(new)
+        visible = await setup.see(new)
+        seen |= await gate.admit(visible) if gate is not None else visible
         again = []
         for part, got in zip(pending, found, strict=True):
             if len(got) == cap and not walk.overflows(got, seen):
@@ -165,7 +177,7 @@ def _walked(
     ]
 
 
-def _node(walk: ClosureWalk, node: ClosureNode) -> _TraversalNode:
+def _node(walk: ClosureWalk, node: ClosureNode, entity_type: str) -> _TraversalNode:
     """A listed node, its edge fields those of the last edge of its chain."""
     path, edges = walk.chain(node.reached)
     last = edges[-1]
@@ -185,6 +197,7 @@ def _node(walk: ClosureWalk, node: ClosureNode) -> _TraversalNode:
         valid_to=iso_utc_ms(last.valid_to),
         path=path,
         chain=[_PathEdge.model_validate(e, from_attributes=True) for e in edges],
+        entity_type=entity_type,
     )
 
 

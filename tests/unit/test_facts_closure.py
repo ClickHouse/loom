@@ -629,6 +629,55 @@ async def test_a_hidden_name_is_left_out_and_not_walked_through(
     assert "cart" in hops[1]["visited"]
 
 
+class TypedClosureCH(ClosureCH):
+    """`ClosureCH`, whose votes type `cart`, `pricing` and `tax` services and `ledger` a
+    team."""
+
+    labels = {"cart": "service", "pricing": "service", "tax": "service", "ledger": "team"}
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        if "WITH voting" not in sql:
+            return await super().query_all(sql, params)
+        p = params or {}
+        return [
+            {"entity": n, "entity_type": self.labels[n], "rows": 1}
+            for n in p["entities"]
+            if n in self.labels
+        ]
+
+
+@pytest.mark.asyncio
+async def test_node_types_leave_a_closures_other_types_out_as_hidden_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a closure lists, or walks through, a node of a type not asked.
+    from server.identity.domain import type_tree
+    from server.identity.domain.type_tree import TypeEntry
+
+    defs = [RelationDef("depends_on", transitive=True)]
+    snapshot = namespace_ontology.OntologySnapshot(
+        entries=(),
+        relations=relations.index(defs),
+        relation_map=relation_map.build(defs),
+        types=type_tree.build([TypeEntry("service", "accepted"), TypeEntry("team", "accepted")]),
+    )
+
+    async def load(org: str, ns: str) -> namespace_ontology.OntologySnapshot:
+        return snapshot
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load)
+    ch = TypedClosureCH(GRAPH)
+    out = await _closure(monkeypatch, ch, node_types=["service"])
+    assert [(n.entity, n.entity_type) for n in out.nodes] == [
+        ("cart", "service"),
+        ("pricing", "service"),
+        ("tax", "service"),
+    ]
+    hops = ch.hops()
+    assert hops[1]["frontier"] == ["cart"] and "ledger" in hops[1]["visited"]
+    assert not out.truncated
+
+
 @pytest.mark.asyncio
 async def test_a_full_hop_whose_names_make_room_nodes_or_fewer_is_read_again(
     monkeypatch: pytest.MonkeyPatch,

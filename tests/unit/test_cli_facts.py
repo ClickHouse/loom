@@ -214,6 +214,41 @@ def test_what_the_server_did_not_apply_is_printed_after_the_text(
     ]
 
 
+def test_a_list_cut_by_its_type_labels_says_so_and_names_what_narrows_it(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Fails when a list the label budget cut reads as whole, or as cut by its limit.
+    capped = "facts.list: entity_types_capped (code 158)"
+    wire = wired({"rows": [OWNED], "truncated": True, "degraded": [capped]})
+    code, _, err = _run(capsys, "list", "--namespace", "team", "subject_type=service")
+    assert code == 0 and wire.calls[0][1]["subject_type"] == "service"
+    assert err.splitlines() == [
+        f"degraded: {capped}",
+        "Type labels ran out, so some facts were left out: add subject, object or entity",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "field", "line"),
+    [
+        ("list", "subject=bob", "More facts may exist: raise limit"),
+        ("related", "entity=acme", "More neighbours may exist: raise top_k"),
+        ("traverse", "seed_entity=acme", "More entities may be reachable: raise max_nodes"),
+    ],
+)
+def test_a_cut_answer_names_the_field_to_raise(
+    wired: Any, capsys: pytest.CaptureFixture[str], command: str, field: str, line: str
+) -> None:
+    wired({"rows": [], "related": [], "nodes": [], "truncated": True})
+    code, _, err = _run(capsys, command, "--namespace", "team", field)
+    assert code == 0 and err.splitlines() == [line]
+
+
+def test_a_whole_answer_prints_no_cut_line(wired: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    wired({"rows": [OWNED], "truncated": False})
+    assert _run(capsys, "list", "--namespace", "team")[2] == ""
+
+
 def test_a_field_unknown_or_set_twice_is_refused_before_a_request(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
