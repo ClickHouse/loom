@@ -93,8 +93,7 @@ def _is_the_sagas_refusal(e: BaseException, count: int) -> bool:
     )
 
 
-# Fails when `erase_derived` raises the funnel's refusal as it is, or counts the documents
-# of another list than the group the funnel refused.
+# Fails when `erase_derived` raises the funnel's refusal as it is.
 @pytest.mark.parametrize(
     ("waiting", "count"),
     [([], 1), ([ONE, TWO], 2)],
@@ -111,6 +110,23 @@ async def test_a_refused_removal_of_a_document_erased_whole_raises_the_sagas_ref
         )
     assert _is_the_sagas_refusal(refused.value, count)
     assert reads.asked == [(ORG, NS, [ONE, TWO])]
+    assert _nothing_written(world)
+
+
+# Fails when `erase_derived` counts the documents of every address of its call: the count
+# read is asked for the group the funnel refused, and an address whose head is past the
+# revision judged is in no group.
+async def test_the_count_read_is_asked_for_the_refused_group_alone(
+    world: _World, reads: _Reads
+) -> None:
+    world.heads = {ONE: _head(DOC_A), TWO: _head(DOC_B)}
+    with pytest.raises(speaker_saga.SpeakerHeadsUnpublished) as refused:
+        # The head of TWO stands at revision 3: the call leaves it as revised.
+        await speaker_documents.erase_derived(
+            ORG, NS, {ONE: 3, TWO: 2}, erasure_id=E1, held=NO_HOLDS
+        )
+    assert _is_the_sagas_refusal(refused.value, 1)
+    assert reads.asked == [(ORG, NS, [ONE])]
     assert _nothing_written(world)
 
 
@@ -292,7 +308,8 @@ async def _run_one_step(
 
 
 # Fails when the reason a step stores for a refused removal is not its name and the kind
-# `SpeakerHeadsUnpublished`, or the step is recorded completed.
+# `SpeakerHeadsUnpublished`, when the step is recorded completed, or when the refusal's
+# text, the count and the namespace, does not reach the saga's log.
 @pytest.mark.usefixtures("no_mirrors")
 @pytest.mark.parametrize(
     ("step", "step_fn", "deleted"),
@@ -307,12 +324,15 @@ async def test_a_step_whose_removal_is_refused_records_its_step_and_the_kind(
     world: _World,
     reads: _Reads,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     step: str,
     step_fn: Callable[[], Awaitable[int]],
     deleted: bool,
 ) -> None:
     world.heads = {ONE: _head(DOC_A, deleted=deleted), TWO: _head(DOC_B, deleted=deleted)}
-    out, checkpoints, audits = await _run_one_step(monkeypatch, step, step_fn)
+    with caplog.at_level(logging.ERROR, logger=saga.__name__):
+        out, checkpoints, audits = await _run_one_step(monkeypatch, step, step_fn)
+    assert f"1 {REFUSED}" in caplog.text
     reason = f"{step}: SpeakerHeadsUnpublished"
     terminal = checkpoints[-1]
     assert (out.status, terminal["status"]) == ("failed", "failed")
