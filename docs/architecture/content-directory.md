@@ -173,7 +173,10 @@ The four tables hold no memory content and are in `PG_NO_MEMORY_CONTENT`. Org de
 keeps `content_namespaces`, `content_orgs` and `content_shards` (`PG_ORG_KEPT`): their
 rows name the org's rows on its content shards, which outlive them otherwise. The released
 lease rows of a namespace's old `ns_id` are deleted once its rows on the shards are gone
-(`forget_leases`).
+(`forget_leases`). The in-use check of a new name does not read `content_namespaces`: a
+namespace erasure gives the name a fresh `ns_id` (`renumber`), so a later owner reads none
+of the earlier id's documents. An instance export leaves the directory behind; the target
+places each namespace the import creates.
 
 The fault gate's `content` profile runs the directory's cases: a reader whose cached row is
 a generation behind, a directory read cut mid-request, two orgs from two cells on one pooled

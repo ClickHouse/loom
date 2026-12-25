@@ -76,12 +76,12 @@ jobs:
           - profile: content # 87 minutes
             timeout: 105
     timeout-minutes: ${{ matrix.timeout }}
-    env: &replicated_env
+    env:
       PYTHONDONTWRITEBYTECODE: "1"
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
       # The Postgres and content profiles' primary and standby; ClickHouse-only starts none.
       LOOM_PG_IMAGE: postgres:16
-    steps: &replicated_steps
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

@@ -196,6 +196,9 @@ SITES = {
     "server/cli/journal_replay.py::rebuild_mirrors": "pg: the restore's rebuild of the mirror from the head a replay wrote (pg_registry.rebuild_mirror)",
     "server/code/app/index/ingest_pass.py::_inactive_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/code/app/repos.py::_policy_rows": "ch_only: the head's writer or reader under Postgres",
+    "server/core/content_directory.py::_read_org": (
+        "pg: the head, whether a name with no content directory row was created"
+    ),
     "server/core/governance_replay.py::version_column": "mention: the version column a replay writes for a table not versioned by `version` (VERSION_COLUMNS)",
     "server/core/grant_cache.py::_pg_read_sql": "pg: the heads joined",
     "server/core/grant_cache.py::_read": "ch_only: _read_in_postgres joins the heads under Postgres",
