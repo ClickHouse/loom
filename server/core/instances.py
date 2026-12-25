@@ -70,6 +70,7 @@ from server.core import (
 from server.core.background import create_deferred_task
 from server.core.cell_ch import WHOLE_SQL
 from server.core.ch import heartbeat_slot, query_tag, set_query_tag
+from server.core.datetimes import as_aware_utc, parse_iso_dt
 from server.core.election_fence import Term
 from server.settings import settings
 
@@ -451,6 +452,22 @@ def _below(row: Mapping[str, Any], migration: int) -> bool:
     return int(row["schema_version"] or 0) < migration
 
 
+def build_started_s() -> float:
+    """Unix seconds of the first start of this build (`settings.build_commit`) among the
+    live processes of this deployment as of the last read, else of this process's start.
+    Reads no store."""
+    starts = [_started_s(r) for r in live_rows() if r.get("build_commit") == settings.build_commit]
+    return min([s for s in starts if s is not None] + [_this_process()[2].timestamp()])
+
+
+def _started_s(row: dict[str, Any]) -> float | None:
+    """A live row's start in Unix seconds: Postgres reads it as a datetime, ClickHouse as
+    a UTC string (the client's session time zone)."""
+    started = row.get("started_at")
+    at = started if isinstance(started, datetime) else parse_iso_dt(started)
+    return None if at is None else as_aware_utc(at).timestamp()
+
+
 def every_live_replica_at(migration: int, live: Sequence[Mapping[str, Any]] | None = None) -> bool:
     """Whether every live replica of this deployment runs `migration` or later, as of
     the last read, or of `live`, a caller's own read. A table that migration adds is
@@ -685,6 +702,7 @@ __all__ = [
     "TABLE",
     "beat",
     "boot_allowance_s",
+    "build_started_s",
     "cell_beat",
     "cell_row",
     "copy_step",

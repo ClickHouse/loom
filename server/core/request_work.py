@@ -54,6 +54,8 @@ _MAX_SKIPPED = 16
 _MAX_MARKED = 10  # not a setting: marked sections one ledger row names
 _MAX_DOCUMENT_SECTIONS = 3  # not a setting: the covering rows one file read prints
 _SECTION_URI_CHARS = 160  # not a setting: a longer source URI is cut, its section key kept
+_MAX_TRAIL_KEYS = 8  # not a setting: an answer's trail has five figures
+_TRAIL_VALUE_CHARS = 32  # not a setting: a trail figure is a count or a closed word
 
 
 @dataclass
@@ -127,6 +129,9 @@ class RequestWork:
     # `namespace|source_uri#section_key` with the URI cut at _SECTION_URI_CHARS: the hook
     # metrics read them from the ledger.
     document_sections: list[str] = field(default_factory=list)
+    # An assistant answer's quality trail (`server.assistant.domain.trail`): the `out_*`
+    # figures its ledger row carries, noted once its checks ran; a later note replaces it.
+    answer_trail: dict[str, str] = field(default_factory=dict)
     # The request answered as if refused because a read the check needed
     # failed (`row_in_scope`'s found=False; server.auth.fail_closed): its
     # row is the server's.
@@ -1172,6 +1177,16 @@ def note_document_section(namespace: str, source_uri: str, section_key: str) -> 
         bag.document_sections.append(entry)
 
 
+def note_answer_trail(args: Mapping[str, str]) -> None:
+    """An assistant answer's trail figures, for its ledger row: `out_*` keys only, at most
+    `_MAX_TRAIL_KEYS`, each value cut at `_TRAIL_VALUE_CHARS`."""
+    bag = current()
+    if bag is None:
+        return
+    kept = [(k, v) for k, v in args.items() if isinstance(k, str) and k.startswith("out_")]
+    bag.answer_trail = {k: str(v)[:_TRAIL_VALUE_CHARS] for k, v in kept[:_MAX_TRAIL_KEYS]}
+
+
 def summary_int(v: Any) -> int | None:
     """A number of a statement's response summary, which sends each as a string; None
     when it is missing or not a number."""
@@ -1199,6 +1214,7 @@ __all__ = [
     "keep_policy_call",
     "mark_stage",
     "next_query_seq",
+    "note_answer_trail",
     "note_argument_clamp",
     "note_ch_refused",
     "note_ch_summary",

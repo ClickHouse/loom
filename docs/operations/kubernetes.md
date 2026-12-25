@@ -1054,7 +1054,10 @@ searches may average, one for each part whose graph a search loads,
 CPU seconds one search may spend at p95 in a document leg and in a memory leg,
 `signupOrgsPerHour`
 the orgs self-service sign-ups may create in an hour, and `jitOrgsPerHour` the personal
-orgs platform sign-ins may create in an hour.
+orgs platform sign-ins may create in an hour. `answerTrailShiftRatio` is how many times its
+share over the week before the 24-hour share of unsupported or refused assistant answers
+must reach within a day of a build or live-settings change, and `answerTrailMinAnswers` the
+fewest answers in those 24 hours, for `LoomAnswerQualityShift` to fire.
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 `make check-alerts` renders the rules and runs their promtool tests, and
 `tests/unit/test_alert_inventory.py` fails on a rule without a row in [what to alert

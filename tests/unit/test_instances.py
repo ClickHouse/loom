@@ -6,8 +6,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -947,3 +948,26 @@ def test_stale_publish_config_read_does_not_clobber_newer_live_rows(
         assert [r["instance_id"] for r in instances.live_rows()] == ["fresh"]
 
     asyncio.run(_run())
+
+
+def test_the_build_started_when_its_first_live_process_did(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first start of this build among the live rows, read from ClickHouse's UTC string
+    or Postgres's datetime; another build's rows are not this build's change, and with no
+    row of this build the process's own start stands."""
+    monkeypatch.setattr(settings, "build_commit", "abc123")
+    own = instances._this_process()[2]
+    first = (own - timedelta(hours=2)).replace(microsecond=250000)
+    rows = [
+        {"build_commit": "abc123", "started_at": first.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]},
+        {"build_commit": "abc123", "started_at": own - timedelta(hours=1)},
+        {"build_commit": "old999", "started_at": own - timedelta(days=30)},
+        {"build_commit": "abc123", "started_at": None},
+    ]
+    monkeypatch.setattr(instances, "_live", (time.monotonic(), rows))
+    assert instances.build_started_s() == first.timestamp()
+    monkeypatch.setattr(instances, "_live", (time.monotonic(), rows[2:]))
+    assert instances.build_started_s() == own.timestamp()
+    monkeypatch.setattr(instances, "_live", None)
+    assert instances.build_started_s() == own.timestamp()

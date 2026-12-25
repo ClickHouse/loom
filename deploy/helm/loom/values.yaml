@@ -335,6 +335,12 @@ alerts:
     # Personal orgs platform sign-ins may create in an hour (LoomJitOrgFlood), under
     # oidc_jit_org_mode=personal. Set it from your own launches.
     jitOrgsPerHour: 500
+    # LoomAnswerQualityShift: the 24-hour share of assistant answers that are unsupported
+    # or have a citation or name that failed its check, as a multiple of its share over the
+    # 7 days before, within a day of a build or live-settings change; and the fewest
+    # answers in those 24 hours for it to fire.
+    answerTrailShiftRatio: 1.5
+    answerTrailMinAnswers: 50
 
 autoscaling:
   # Rate-limit shares resize by themselves as pods come and go.
