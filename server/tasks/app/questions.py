@@ -30,7 +30,7 @@ import json
 import time
 import uuid
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, fields
 from typing import Any, Final, cast
 
 from server.auth import authz
@@ -304,7 +304,7 @@ async def handle_question_ask(input: QuestionAskInput) -> QuestionAskOutput:
         # The same text against the same patterns: charged once, as a write that starts over.
         blacklist_guard.rewind_regex_work(blacklist_guard.regex_work_spent() - early_work)
     await blacklist_guard.enforce_on_insert(org=input.org, namespace=owner, value=joined)
-    line = await _ask_line(input, owner, subject)
+    line = await _ask_line(input, owner)
     found = await _found(input, texts, run.namespace, owner, prec_t)
     settled = None if input.force else _settling(found, addressed_to)
     row = _question_row(
@@ -347,21 +347,24 @@ def _line_fields(line: Line) -> dict[str, Any]:
     }
 
 
-async def _ask_line(input: QuestionAskInput, owner: str, subject: str) -> Line:
+async def _ask_line(input: QuestionAskInput, owner: str) -> Line:
     """The line a new question is stored with (`labels.line_label`), judged for the readers
     of the inbox's owner namespace, once every live build reads a question's line and
     readers (`QUESTION_READERS_MIGRATION`; an older build would serve it to every reader of
     its inbox). A question is for a person to read, so one no person could read is refused
-    (`for_person`). A kept question names its readers: its person and the subject that
-    asked it, who polls it."""
+    (`for_person`)."""
     ctx = labels.WriteContext.current(
         input.org, owner, "question.ask", requested=input.per_item_outcome
     )
-    line = await labels.line_label(ctx, migration=QUESTION_READERS_MIGRATION, for_person=True)
+    return await labels.line_label(ctx, migration=QUESTION_READERS_MIGRATION, for_person=True)
+
+
+def _readers(line: Line, subject: str) -> list[str]:
+    """The readers a question with `line` names: none for one not kept; for a kept one its
+    person and `subject`, the token subject that asked it, who polls it."""
     if not line.kept_person:
-        return line
-    asker = (per_item.poster_reader(subject),) if subject else ()
-    return replace(line, readers=(line.kept_person, *asker))
+        return []
+    return [line.kept_person, *((per_item.poster_reader(subject),) if subject else ())]
 
 
 def _inbox_name(to: str, run_namespace: str) -> str:
@@ -638,7 +641,7 @@ def _question_row(
         "is_deleted": 0,
         "item_set_id": line.item_set_id,
         "kept_person": line.kept_person,
-        "readers": list(line.readers),
+        "readers": _readers(line, subject),
     }
 
 

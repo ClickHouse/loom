@@ -50,9 +50,6 @@ class LeftOut:
     every: bool = False
     readers: tuple[str, ...] | None = None
 
-    def __bool__(self) -> bool:
-        return self.every or bool(self.sets) or self.readers is not None
-
 
 # A read that leaves out no row.
 NONE_LEFT_OUT: Final = LeftOut()

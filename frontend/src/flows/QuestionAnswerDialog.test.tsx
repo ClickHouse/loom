@@ -23,8 +23,11 @@ vi.mock("../components/Toast", async (importOriginal) => {
 import { answerQuestion, previewQuestionAnswer } from "../api/tasks";
 import type { Withheld } from "../api/labels";
 import { toast } from "../components/Toast";
-import { renderAsRoles } from "../test/renderAsRoles";
+import { ROLE_NAMESPACE, renderAsRoles } from "../test/renderAsRoles";
 import { KeptNotice } from "../components/KeptNotice";
+import { callReason } from "../lib/callReason";
+import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { useStore } from "../lib/state";
 
 const identity = { org: "dev", namespace: "team" };
 const LONG = `Should the importer retry ${"a slow replica ".repeat(26)}before it gives up?`;
@@ -85,6 +88,24 @@ function mount(b: QuestionBrief = brief(), reason: string | null = null, subject
     />,
   );
   return { onAnswered, onStale, onOpenChange, dialog: screen.getByRole("dialog", { name: "Answer a question" }) };
+}
+
+/** The dialog as the Tasks screen opens it, with the reason the caller's role gives. */
+function OpenedByRole() {
+  const whoami = useStore((s) => s.whoami);
+  const roleRead = useNamespaceRoleRead(ROLE_NAMESPACE);
+  return (
+    <QuestionAnswerDialog
+      open
+      onOpenChange={vi.fn()}
+      identity={identity}
+      task={task}
+      brief={brief()}
+      subject="maya@example.com"
+      reason={callReason("question.answer", roleRead, whoami, ROLE_NAMESPACE)}
+      onAnswered={vi.fn()}
+    />
+  );
 }
 
 /** How a dry run answers: stored for every reader (`null`), or `withheld`. */
@@ -156,6 +177,28 @@ describe("QuestionAnswerDialog", () => {
     const { dialog } = mount();
     await waitFor(() => expect(previewQuestionAnswer).toHaveBeenCalled());
     expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("under a viewer's role the dialog asks nothing and shows no notice; under a writer's it shows the kept notice", async () => {
+    vi.mocked(previewQuestionAnswer).mockResolvedValue(previewed(KEPT));
+    await renderAsRoles(
+      () => <OpenedByRole />,
+      ["viewer", "writer"],
+      async (role, view) => {
+        const dialog = view.getByRole("dialog", { name: "Answer a question" });
+        const submit = within(dialog).getByRole("button", { name: "Accept recommendation" });
+        if (role === "viewer") {
+          await Promise.resolve();
+          expect(previewQuestionAnswer).not.toHaveBeenCalled();
+          expect(within(dialog).queryByText("Kept in your own scope.")).toBeNull();
+          expect(submit).toHaveAttribute("aria-disabled", "true");
+          return;
+        }
+        expect(await within(dialog).findByText("Kept in your own scope.")).toBeInTheDocument();
+        expect(previewQuestionAnswer).toHaveBeenCalledTimes(1);
+        expect(submit).not.toHaveAttribute("aria-disabled", "true");
+      },
+    );
   });
 
   it("the kept notice reads the same to every role that can see it", async () => {

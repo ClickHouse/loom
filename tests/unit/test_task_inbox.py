@@ -105,6 +105,9 @@ class FakeLeases:
 
 def _left_out(row: dict, left: Any) -> bool:
     """Whether `left` (`rows.LeftOut`) leaves the row out, as `rows.per_item_candidates`."""
+    readers = row.get("readers")
+    if left.readers is not None and readers and set(readers).isdisjoint(left.readers):
+        return True
     set_id = int(row.get("item_set_id") or 0)
     labelled = bool(set_id) and not row.get("kept_person")
     return labelled and (left.every or set_id in left.sets)
@@ -226,7 +229,7 @@ class FakeRepo:
         left_out=None,
     ):
         rows = [r for r in self.tasks.values() if r["org"] == org and not r.get("is_deleted")]
-        if left_out:
+        if left_out is not None:
             rows = [r for r in rows if not _left_out(r, left_out)]
         if for_me is not None:
             rows = [r for r in rows if _addressed_to(r) in ("", *for_me)]

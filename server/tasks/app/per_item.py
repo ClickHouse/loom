@@ -11,7 +11,7 @@ refuses is not served, listed or counted, and a run board line's text reads as '
 A question is its own line: a kept question names its `readers`, its person and its
 poster, and is served, listed and counted to them alone, with every event it logs; a
 labelled one is left out as a labelled line is. An answer kept for another identity than
-the question's, and one whose items the request's check refuses, read as answered
+the request's, and one whose items the request's check refuses, read as answered
 privately (`question_outcome`); the question itself stays served.
 """
 
@@ -322,9 +322,7 @@ def _age(row: OpenCountRow) -> tuple[Any, ...]:
 
 def row_line(row: Mapping[str, Any]) -> labels.Line:
     """The line `row` is stored with."""
-    return labels.Line(
-        _set_of(row), str(row.get("kept_person") or ""), readers=tuple(row.get("readers") or ())
-    )
+    return labels.Line(_set_of(row), str(row.get("kept_person") or ""))
 
 
 def task_text(

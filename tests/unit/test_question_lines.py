@@ -88,7 +88,7 @@ def lines(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         if own is None:
             return stored
         kept = stored.kept_person or own.kept_person
-        return Line(own.item_set_id, kept, own.label, stored.readers)
+        return Line(own.item_set_id, kept, own.label)
 
     async def fleet_at_cached(migration: int) -> bool:
         return state.fleet or migration != QUESTION_READERS_MIGRATION

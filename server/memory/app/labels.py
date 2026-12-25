@@ -803,13 +803,11 @@ LINE_KEPT_FOR_ANOTHER_TEXT: Final = (
 class Line:
     """The per-item outcome a task or run board line is stored with: its item set (0 for
     none) and the one identity that reads its text ('' for every reader its items admit),
-    with the label the answer reports (None when the write drew on no item). A question's
-    line also names its `readers`: when set, the only identities served the row at all."""
+    with the label the answer reports (None when the write drew on no item)."""
 
     item_set_id: int = 0
     kept_person: str = ""
     label: LabelSet | None = None
-    readers: tuple[str, ...] = ()
 
 
 NO_LINE: Final = Line()
@@ -857,7 +855,7 @@ async def line_label(
         label = dataclasses.replace(label, items=items, item_set_id=set_id)
     if not ctx.dry_run:
         await record_items(ctx.org, label)
-    return Line(label.item_set_id, stored.kept_person or own.kept_person, label, stored.readers)
+    return Line(label.item_set_id, stored.kept_person or own.kept_person, label)
 
 
 async def _own_line(ctx: WriteContext, migration: int, *, for_person: bool) -> Line:
