@@ -728,3 +728,21 @@ async def test_unrelated_references_still_block_repeated_calls(graph):
     graph.link("start", "sink", tier="scip")
     graph.edges[-1]["site_ranges"] = [(305, 311), (313, 319)]
     assert (await run())["status"] == "no_path"
+
+
+@pytest.mark.parametrize(
+    ("code", "ranges"),
+    [
+        ("    return sink()", [(500, 506), (516, 522)]),
+        ("    return sink(), (lambda: sink())", [(500, 506)]),
+        ("    return sink()", [(500, 505)]),
+        ("    return sink(), sink()", [(0, 6), (8, 14)]),
+    ],
+)
+async def test_inconsistent_source_and_indexed_locations_do_not_prove_a_path(graph, code, ranges):
+    graph.node("start", code)
+    graph.link("start", "sink", tier="scip")
+    graph.edges[0]["site_ranges"] = ranges
+    result = await run()
+    assert result["status"] == "no_path"
+    assert result["boundaries"][0]["form"] == "invocation_unverified"
