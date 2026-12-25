@@ -1703,7 +1703,8 @@ class CommitRef:
     parent: str = ""  # the first of %P; '' for a root commit
 
 
-# the time last: a field that may be empty at the end would go with the line's `strip`
+# The time last: a name may hold the separator. A reader takes only the newline off the
+# line, as `str.strip` takes the separator too and an empty time would read as the name.
 _COMMIT_FORMAT = "%H%x1f%P%x1f%an%x1f%ct"
 # not a setting: paths one `git log` names, well under any argument limit
 _LOG_PATHS = 500
@@ -1733,7 +1734,7 @@ async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
         "--",
         path,
     )
-    return _commit_ref(out.strip())
+    return _commit_ref(out.removesuffix("\n"))
 
 
 async def path_commits(
@@ -1775,7 +1776,7 @@ async def ranked_commit(git_dir: str, sha: str, head: str) -> CommitRef | None:
     )
     rng = f"{_object_id(sha)}..{_object_id(head)}"
     rank = int(await run(git_dir, "rev-list", "--first-parent", "--count", rng))
-    ref = _commit_ref(line.strip())
+    ref = _commit_ref(line.removesuffix("\n"))
     return replace(ref, rank=rank) if ref else None
 
 
@@ -1825,7 +1826,7 @@ def _named_commits(text: str) -> Iterator[tuple[CommitRef, list[str]]]:
     each block is the commit line, a NUL, a newline, then each name NUL-terminated."""
     for block in text.removeprefix("\0").split("\0\0"):
         head_line, _, names = block.partition("\0")
-        ref = _commit_ref(head_line.strip())
+        ref = _commit_ref(head_line)
         if ref is not None:
             yield ref, [name for name in names.removeprefix("\n").split("\0") if name]
 
@@ -1861,13 +1862,14 @@ async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[s
 
 def _commit_meta(log: str) -> dict[str, tuple[str, int]]:
     """sha → (subject, committer unix seconds) for each `%H%x1f%s%x1f%ct` line of `log`.
-    A subject that holds the field separator is left out, as a line that is no commit."""
+    The time is last, so a subject keeps a field separator it holds."""
     meta: dict[str, tuple[str, int]] = {}
     for line in git_lines(log):
-        parts = line.split("\x1f")
-        when = unix_time(parts[2]) if len(parts) == 3 else None
-        if when is not None:
-            meta[parts[0]] = (parts[1], when)
+        sha, _, rest = line.partition("\x1f")
+        subject, _, seconds = rest.rpartition("\x1f")
+        when = unix_time(seconds)
+        if sha and when is not None:
+            meta[sha] = (subject, when)
     return meta
 
 

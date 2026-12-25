@@ -670,7 +670,8 @@ async def _authors(git_dir: str, shas: list[str]) -> dict[str, str]:
     text = await gitrepo.run(
         git_dir, "log", "--no-walk=unsorted", "-z", "--format=%H%x1f%an", "--end-of-options", *shas
     )
-    return dict(r.strip().split("\x1f", 1) for r in text.split("\x00") if "\x1f" in r)
+    # no `strip`: it takes the separator too, and a commit with a blank name has no other
+    return dict(r.split("\x1f", 1) for r in text.split("\x00") if "\x1f" in r)
 
 
 async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: KeepOut) -> bool:

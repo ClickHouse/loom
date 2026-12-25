@@ -49,7 +49,7 @@ def merge_title(subject: str, body: str) -> str:
 
 # The `git log` format `parse_log_records` reads. A NUL ends each field, and a commit
 # message holds none, so no subject or body can open a record.
-LOG_RECORD_FORMAT = "--format=%H%x00%s%x00%b%x00"
+LOG_RECORD_FORMAT = "%H%x00%s%x00%b%x00"
 
 
 def parse_log_records(text: str) -> list[tuple[str, str, str]]:
@@ -108,7 +108,7 @@ async def mirror_merge_facts(
             f"-{_MIRROR_LOG_CANDIDATES}",
             f"--grep=Merge pull request #{n} from",
             f"--grep=(#{n})",
-            LOG_RECORD_FORMAT,
+            f"--format={LOG_RECORD_FORMAT}",
             branch,
             timeout_s=timeout_s,
         )
@@ -138,7 +138,7 @@ async def mirror_commit_facts(
         git_dir,
         "log",
         "-1",
-        LOG_RECORD_FORMAT,
+        f"--format={LOG_RECORD_FORMAT}",
         sha,
         timeout_s=timeout_s,
     )

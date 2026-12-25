@@ -93,18 +93,20 @@ def test_blame_reads_the_same_forms() -> None:
     assert pr_number_of(backport) == landed_pr_of(backport) == 60
 
 
-def test_a_separator_in_a_message_stays_in_it() -> None:
+def test_a_separator_in_a_name_or_a_message_stays_in_it() -> None:
+    """Fails when the list's fields are split on a character a name or a message can
+    hold: what follows it in a name would stand where the subject does."""
     (commit,) = parse_list(
-        "aaa\x1fp1 p2\x1f1700000000\x1fAna\x1fAdd x (#3)\x1fone\x1ftwo\x1ethree\x00"
-        "broken\x1frecord\x00"
+        "aaa\x00p1 p2\x001700000000\x00Ana\x1fB (#9)\x00Add\x1fx (#3)\x00one\x1ftwo\x1ethree\x00"
+        "cut\x00short\x00"
     )
     assert (commit.sha, commit.parents, commit.at, commit.author) == (
         "aaa",
         ("p1", "p2"),
         1700000000,
-        "Ana",
+        "Ana\x1fB (#9)",
     )
-    assert (commit.subject, commit.body) == ("Add x (#3)", "one\x1ftwo\x1ethree")
+    assert (commit.subject, commit.body) == ("Add\x1fx (#3)", "one\x1ftwo\x1ethree")
     numstat = "\x00aaa\x00\n3\t1\tsrc/x\ty.py\x00-\t-\tlogo.png\x00\x00bbb\x00"
     assert parse_numstat(numstat) == {
         "aaa": (["src/x\ty.py", "logo.png"], 3, 1),
@@ -149,8 +151,8 @@ def test_a_record_whose_time_is_no_unix_time_is_skipped(when: str) -> None:
     `int` refuses and sets no length: the list would raise, or date a commit past any
     time a `datetime` holds, where a record whose fields do not parse is skipped."""
     (commit,) = parse_list(
-        f"aaa\x1fp1\x1f{when}\x1fAna\x1fAdd x (#3)\x1fbody\x00"
-        "bbb\x1faaa\x1f1700000000\x1fAna\x1fAdd y (#4)\x1fbody\x00"
+        f"aaa\x00p1\x00{when}\x00Ana\x00Add x (#3)\x00body\x00"
+        "bbb\x00aaa\x001700000000\x00Ana\x00Add y (#4)\x00body\x00"
     )
     assert (commit.sha, commit.at) == ("bbb", 1700000000)
 
@@ -371,6 +373,39 @@ async def test_a_path_that_holds_a_commit_is_counted_for_its_own_commit(
         (70, ["a.py"], 1),
         (71, [odd], 1),
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_author_name_that_holds_a_separator_lands_the_subjects_own_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when git's list is split on a character an author's name can hold: what
+    follows it in the name would be read as the subject, and the commit would land the
+    number the name ends in."""
+    work = _init(tmp_path / "w")
+    name = "Ana\x1fOther (#99)"
+    head = _commit(work, monkeypatch, "Add\x1fa (#70)", "a.py", "2026-01-02", author=name)
+    (pr,) = await _prs(_cfg(work / ".git"), _repo({}), head)
+    assert (pr.number, pr.title, pr.author) == (70, "Add\x1fa", name)
+
+
+@pytest.mark.asyncio
+async def test_a_tip_with_a_blank_author_name_keeps_every_author(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a record is stripped before it is split: `str.strip` takes the separator
+    of a record whose name is blank, which then splits into one piece and raised out of
+    the read."""
+    from server.code.app.index import gitrepo
+    from server.code.workers import pr_history as w
+
+    blank, named = "a" * 40, "b" * 40
+
+    async def run(git_dir: str, *args: str, **_kw: object) -> str:
+        return f"{blank}\x1f\x00{named}\x1fAna\x00"
+
+    monkeypatch.setattr(gitrepo, "run", run)
+    assert await w._authors("/mirror", [blank, named]) == {blank: "", named: "Ana"}
 
 
 @pytest.mark.asyncio

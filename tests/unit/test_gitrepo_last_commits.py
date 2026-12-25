@@ -161,6 +161,24 @@ def test_a_block_whose_time_is_no_unix_time_is_no_commit(when: str) -> None:
     ]
 
 
+def test_a_line_with_no_time_is_no_commit_whatever_its_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reader strips the commit line: `str.strip` takes the separator before
+    an empty time, and a name of digits then stands where the time does."""
+    sha, parent = "a" * 40, "b" * 40
+    line = f"{sha}\x1f{parent}\x1f1700000000\x1f"
+    assert list(gitrepo._named_commits(f"\x00{line}\x00\nsrc/a\x00")) == []
+    assert gitrepo._commit_ref(f"{sha}\x1f{parent}\x1fev\x1f17\x1f") is None
+
+    async def git(_dir: str, *args: str, **_kw: object) -> str:
+        return "3\n" if args[0] == "rev-list" else line + "\n"
+
+    monkeypatch.setattr(gitrepo, "_git", git)
+    assert asyncio.run(gitrepo.last_commit("/mirror", sha, "src/a")) is None
+    assert asyncio.run(gitrepo.ranked_commit("/mirror", sha, parent)) is None
+
+
 def test_a_commit_that_names_no_path_ends_at_the_next_commit() -> None:
     """Fails when a commit git lists with no name takes the next commit's line as its
     names, or hides it: such a commit's line is followed at once by the next one's."""
@@ -201,14 +219,18 @@ def test_commit_meta_reads_each_line_as_git_wrote_it() -> None:
     """Fails when the log is split with `str.splitlines`, which also breaks on separators a
     subject can hold: a commit whose subject holds one would be left out, and a piece of a
     subject read as a line of its own could put digits `int` refuses where the time
-    stands, which raised out of the read."""
+    stands, which raised out of the read. The time is the last field, so a subject that
+    holds the field separator keeps its commit."""
     one, two, three = "a" * 40, "b" * 40, "c" * 40
     log = (
         f"{one}\x1fFix x\u2028again\x1f1700000001\n"
         f"{two}\x1fa\u2028x\x1fy\x1f\u00b2\u2028z\x1f1700000002\n"
         f"{three}\x1fplain\x1f{'9' * 12}\n"
     )
-    assert gitrepo._commit_meta(log) == {one: ("Fix x\u2028again", 1700000001)}
+    assert gitrepo._commit_meta(log) == {
+        one: ("Fix x\u2028again", 1700000001),
+        two: ("a\u2028x\x1fy\x1f\u00b2\u2028z", 1700000002),
+    }
 
 
 def test_a_committer_time_no_datetime_holds_is_a_git_error(monkeypatch: pytest.MonkeyPatch) -> None:
