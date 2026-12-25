@@ -111,7 +111,8 @@ async def test_user_budget_status_uses_the_named_users_spend(
 
 
 @pytest.mark.parametrize(
-    "principal", ["none", "viewer", "platform_admin", "other_org_admin", "org_admin"]
+    "principal",
+    ["none", "viewer", "platform_admin", "other_org_admin", "client_session", "org_admin"],
 )
 @pytest.mark.parametrize("marked_spent", [0.0, 2.0])
 async def test_user_spend_is_org_admin_only_even_when_every_event_is_ordinary(
@@ -134,6 +135,8 @@ async def test_user_spend_is_org_admin_only_even_when_every_event_is_ordinary(
             namespaces=("n",),
             roles=(role,),
             is_service_account=False,
+            # An org admin's third-party client session holds the role, not the reach.
+            session_id="client-session" if principal == "client_session" else "",
         )
     )
     assert auth is None or not auth.read_user_id

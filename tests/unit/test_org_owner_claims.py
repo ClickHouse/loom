@@ -1499,6 +1499,38 @@ async def test_a_platform_admin_adds_no_org_admin_in_an_org_that_is_not_open(
     assert ("acme", "bob") not in cell_writes.admins
 
 
+async def test_an_operator_of_another_org_owns_nothing_under_a_members_handle(
+    directory: _Directory,
+    cell_writes: _Cell,
+    accounts: set[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the open check reads a token of another org under its bare subject: the
+    org's rows are a member's who shares the operator's handle, and they would count as the
+    operator's own, so the org would read as open to it. On a token of the org itself the
+    subject is the caller's, and its own rows leave the org open."""
+    import dataclasses
+
+    asked: list[str] = []
+
+    async def holds_others(org: str, subject: str, **_: Any) -> bool:
+        asked.append(subject)
+        return subject != ADMIN.subject  # every row is the member's
+
+    monkeypatch.setattr(org_admins, "holds_others", holds_others)
+    with acting_as(dataclasses.replace(ADMIN, org="ops")):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        with pytest.raises(PreconditionFailedError) as refused:
+            await handlers.handle_update(
+                OrgUpdateInput(name="acme", version=1, add_org_admin="bob")
+            )
+    assert refused.value.to_detail()["reason"] == "org_not_open"
+    assert asked == [f"platform:{ADMIN.subject}"] and cell_writes.admins == {}
+    with acting_as(ADMIN):
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, add_org_admin="bob"))
+    assert asked[1:] == [ADMIN.subject] and cell_writes.admins == {("acme", "bob"): True}
+
+
 async def test_a_platform_admin_never_removes_the_last_org_admin(
     directory: _Directory, cell_writes: _Cell, revocations: Any
 ) -> None:
@@ -1774,11 +1806,12 @@ async def test_only_an_org_admin_of_the_org_signed_in_itself_changes_its_org_adm
         for handle in (changes.handle_add, changes.handle_remove):
             with pytest.raises(AuthInsufficientError):
                 await handle(OrgAdminChangeInput(org="acme", subject="bob"))
-    assert cell_writes.admins == {}
-    # A platform admin changes them while the org is open to it (`org_claims.open_to`).
+    # Nor does a platform admin, in an open org too: there it uses org.update.
     with acting_as(ADMIN):
-        await changes.handle_add(OrgAdminChangeInput(org="acme", subject="bob"))
-    assert cell_writes.admins == {("acme", "bob"): True}
+        for handle in (changes.handle_add, changes.handle_remove):
+            with pytest.raises(AuthInsufficientError):
+                await handle(OrgAdminChangeInput(org="acme", subject="bob"))
+    assert cell_writes.admins == {}
 
 
 async def test_an_org_on_another_cell_has_its_org_admins_changed_there(
@@ -1790,10 +1823,9 @@ async def test_an_org_on_another_cell_has_its_org_admins_changed_there(
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme"))
     directory.rows["acme"]["cell"] = "c2"
-    for auth in (ADMIN, _org_admin()):
-        with acting_as(auth), pytest.raises(PreconditionFailedError) as refused:
-            await changes.handle_add(OrgAdminChangeInput(org="acme", subject="bob"))
-        assert refused.value.extra["reason"] == "cell"
+    with acting_as(_org_admin()), pytest.raises(PreconditionFailedError) as refused:
+        await changes.handle_add(OrgAdminChangeInput(org="acme", subject="bob"))
+    assert refused.value.extra["reason"] == "cell"
     assert cell_writes.admins == {}
 
 

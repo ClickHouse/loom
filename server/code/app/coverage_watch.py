@@ -20,7 +20,7 @@ from server.code.api.models_status import CodeCommitCoverage
 from server.code.app import watches as svc
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.store import coverage_watches as repo
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.listed_names import quoted_name
 
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -29,12 +29,12 @@ _SHORT_SHA = re.compile(r"^[0-9a-f]{7,39}$")
 
 async def _authorize(org: str, ns: str, inbox: str) -> dict[str, Any]:
     """The inbox row, after both sides' checks."""
-    from server.auth.authz import row_in_scope, scope_refusal
+    from server.auth.authz import row_in_scope
     from server.operations.base import Role
     from server.tasks.app.inboxes import fetch_inbox
 
     if not await row_in_scope(org, ns, Role.VIEWER):
-        raise scope_refusal(f"not a viewer of code namespace {quoted_name(ns)}")
+        raise AuthInsufficientError(f"not a viewer of code namespace {quoted_name(ns)}")
     row = await fetch_inbox(org, inbox)
     # Someone who cannot even read the owner namespace gets the unknown-inbox answer,
     # so the refusal does not confirm the inbox exists; a reader short of writer
@@ -43,7 +43,7 @@ async def _authorize(org: str, ns: str, inbox: str) -> dict[str, Any]:
         raise NotFoundError(f"inbox {inbox!r} is not registered")
     owner = str(row["owner_namespace"])
     if not await row_in_scope(org, owner, Role.WRITER):
-        raise scope_refusal("not a writer on the inbox's owner namespace")
+        raise AuthInsufficientError("not a writer on the inbox's owner namespace")
     return row
 
 

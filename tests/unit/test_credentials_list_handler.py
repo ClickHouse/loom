@@ -247,7 +247,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 def _as(world: dict[str, Any], who: str) -> None:
     world["auth"] = SimpleNamespace(org="acme", subject=f"{who}@example.com")
-    world["org_wide"] = who in ("org_admin", "platform")
+    # platform_admin is an operations role: no org-wide view of any org.
+    world["org_wide"] = who == "org_admin"
 
 
 async def _list(*, platform: bool = False, **kw: Any) -> Any:
@@ -321,13 +322,17 @@ async def test_a_namespace_admin_sees_its_namespaces_rows_and_no_bot_key(
     assert len(world["asked"]) == len(set(world["asked"]))  # each namespace asked once
 
 
-async def test_a_platform_admin_sees_a_bot_keys_every_role(world: dict[str, Any]) -> None:
+async def test_the_deployment_list_reads_the_deployments_own_rows_alone(
+    world: dict[str, Any],
+) -> None:
+    """Fails when the platform admin's route reads an org's rows, which it is shown none of:
+    every org's sources, bots and consents, and a view asked of each namespace they name."""
     _as(world, "platform")
-    out = await _list(platform=True)
-    bot = next(c for c in out.credentials if c.kind == "bot_key")
-    assert [(u.namespace, u.role) for u in bot.uses] == [("r", "writer"), ("n", "viewer")]
     deployment = await _list(scope="deployment", platform=True)
-    assert ("signing_key", "") in _kinds(deployment)
+    assert _kinds(deployment) == [("signing_key", "")]
+    assert list(world["named"]) == [SIGNING]
+    assert not world["bots_read"] and world["refs_named"] == []
+    assert world["consent_views"] == [] and world["asked"] == []
 
 
 @pytest.mark.parametrize(
@@ -348,10 +353,10 @@ async def test_a_value_no_held_root_opens_while_the_key_manager_is_down_has_no_r
     """While the key manager has not unwrapped the sealing root, a value no other root opens
     may be under it: it is listed with no root, never as one that does not open, which would
     ask an admin to enter it again during an outage."""
-    _as(world, "platform")
+    _as(world, "org_admin")
     monkeypatch.setattr(handler, "sealed_root", lambda purpose, enc, keys=None: opens)
     monkeypatch.setattr(handler, "sealing_state", lambda: state)
-    out = await _list(platform=True)
+    out = await _list()
     sealed = [
         c for c in out.credentials if c.kind in ("source", "tracker_source") and c.held_by == "loom"
     ]

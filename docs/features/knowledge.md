@@ -319,8 +319,8 @@ operation.
   ([catalogue](#catalogue)).
 - `knowledge.access.explain` ([reference](../reference/operations/knowledge.md#knowledgeaccessexplain)):
   a namespace admin asks why a person can or cannot read one item of the namespace's
-  shared sources, and a platform admin of any item: in the dashboard, Library → Sources →
-  a source's details → Access → **Explain access**; with
+  shared sources: in the dashboard, Library → Sources → a source's details → Access →
+  **Explain access**; with
   `loom call knowledge.access.explain item=<address> principal=<email>`; over MCP, through
   `loom_op`. The answer is reason codes only, and the dashboard shows nothing else of it
   ([explaining access](../architecture/access-lists.md#explaining-access)). An item that
@@ -612,13 +612,13 @@ under **File types**, and a filter item's `kinds`, as these patterns.
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
 
-| Worker source                         | Caller                                                              | Items                                                                                                                                   |
-| ------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| A source worker's registration        | Its owner with the writer role, or a namespace admin                | Pause or Resume, Sync now unless the registration is `live`, Retire                                                                     |
-| A source assigned to a worker subject | The subject that assigned it                                        | Edit assignment with the admin role, Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire    |
-| A source assigned to a worker subject | Any other writer of the namespace                                   | Sync now                                                                                                                                |
-| A source assigned to a worker subject | A platform admin                                                    | Retire                                                                                                                                  |
-| A source assigned to a worker subject | Every reader, while the source holds a retirement ([turns](#turns)) | Accept the loss…, which the subject that assigned the source or a platform admin can choose; anyone else sees it listed with the reason |
+| Worker source                         | Caller                                                              | Items                                                                                                                                |
+| ------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| A source worker's registration        | Its owner with the writer role, or a namespace admin                | Pause or Resume, Sync now unless the registration is `live`, Retire                                                                  |
+| A source assigned to a worker subject | The subject that assigned it                                        | Edit assignment with the admin role, Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire |
+| A source assigned to a worker subject | Any other writer of the namespace                                   | Sync now                                                                                                                             |
+| A source assigned to a worker subject | An org admin of the org                                             | Retire                                                                                                                               |
+| A source assigned to a worker subject | Every reader, while the source holds a retirement ([turns](#turns)) | Accept the loss…, which the subject that assigned the source or an org admin can choose; anyone else sees it listed with the reason  |
 
 The owner of a source worker's registration, with the writer role, also gets **Edit
 selection**, first in the menu, when the list entry carries `worker.source_id`
@@ -887,14 +887,14 @@ MCP refuses `delete_documents`. A worker source's owner, with the writer role, o
 namespace's administrator removes it the same way; it keeps its stored registration, and
 its copies are queued for retirement either way, uncounted, as for any mirrored source,
 restorably without `delete_documents`. A source assigned to a worker subject is removed only by the
-subject that assigned it or a platform admin, and its answer counts the copies still to
-retire ([removing an assigned source](#removing-an-assigned-source)). Removing a repository
-(`code.repo.remove`) retires the sources registered on its namespace the same way and names them in `sources_deactivated`; the
-purge of the repository's code index that follows deletes their sync state (it lives in
-`loom.code_index_state`) and the namespace's documents, and leaves the inactive source
-rows. An `add` that probed while the repository was being removed answers
-`NAMESPACE_INACTIVE`, or, when it lands before the namespace is deleted, is retired with
-it.
+subject that assigned it or an org admin of the org, and its answer counts the copies still
+to retire ([removing an assigned source](#removing-an-assigned-source)). Removing a
+repository (`code.repo.remove`) retires the sources registered on its namespace the same way
+and names them in `sources_deactivated`; the purge of the repository's code index that
+follows deletes their sync state (it lives in `loom.code_index_state`) and the namespace's
+documents, and leaves the inactive source rows. An `add` that probed while the repository
+was being removed answers `NAMESPACE_INACTIVE`, or, when it lands before the namespace is
+deleted, is retired with it.
 
 A source ends with its namespace: `namespace.delete`, `collection.delete` and a
 namespace erasure (`knowledge_sources.retire`, its first step) retire its sources the
@@ -1459,7 +1459,7 @@ subject that assigned it), its `sync` and its `uri_prefix`
 ([the start of its copies' addresses](#searching-one-source-and-reading-a-copy-by-its-id)).
 The dashboard lists it with "Synced by",
 "Managed by" and its status, and offers a writer of the namespace Sync now, the subject
-that assigned it Edit assignment, Pause or Resume and Retire, and a platform admin Retire
+that assigned it Edit assignment, Pause or Resume and Retire, and an org admin Retire
 ([a worker source's row menu](#document-sources)). `knowledge.source.sync_now` records a
 request, and the worker subject's next turn runs at once. The subject that assigned the
 source pauses and resumes it with `knowledge.source.update` (`paused`), and every reader
@@ -1893,11 +1893,9 @@ copies to the bound within the last seven days.
 #### Removing an assigned source
 
 `knowledge.source.remove` (`loom knowledge source remove`) takes an assigned source and
-its copies out of the namespace. Only the subject that assigned it, or a token that
-wields `platform_admin`
-([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)),
-removes it; anyone else, the namespace's administrator
-included, is answered `SOURCE_MANAGED_BY_REGISTRANT` (403).
+its copies out of the namespace. Only the subject that assigned it, or an org admin of the
+org, removes it; anyone else, the namespace's administrator included, is answered
+`SOURCE_MANAGED_BY_REGISTRANT` (403).
 
 ```bash
 loom knowledge source remove --namespace fleet-scout --name notes --confirm notes
@@ -2361,8 +2359,8 @@ it to choose where to search.
   `extraction_usd`, the model calls' share, each summed from the
   [ledger rows booked to the source](observability/cost-and-usage.md#spend-per-source).
   `includes_mirrors` is false when a mirrored source's spend on its copies is left out:
-  those rows follow items a namespace admin may not be admitted to, so only a platform
-  admin's figure counts them. Anyone else's card holds null for both, as does a card
+  those rows follow items a namespace admin may not be admitted to, so no card counts
+  them. Anyone else's card holds null for both, as does a card
   whose budget store or ledger did not answer; the answer's `degraded` list then names
   `rate_unread` or `cost_unread`. A word's `reason`, why it is unproven, is shown to a
   namespace admin and is `''` for any other reader.
@@ -2389,8 +2387,8 @@ it to choose where to search.
   `pending_notice`, never among its items, with `pending_since`, when it began to wait,
   and `age_s`. A waiting channel of a source shown to every reader of its namespace shows
   to each of them, unless the source reads private channels; one of a mirrored source,
-  or of a source that reads private channels (`private`), shows to a platform admin, and
-  to a namespace admin only where it is shown the source's items by name (below).
+  or of a source that reads private channels (`private`), shows only to a namespace admin
+  where it is shown the source's items by name (below).
   It leaves the list at the first catalogue refresh after its notice is confirmed.
 - A follow-mode chat source lists its own channel items and the followed channels a
   description names, and counts every channel it follows that the reader may see, listed
@@ -2461,17 +2459,16 @@ An item of a mirrored source shows as its copies' access lists allow:
 | Reader                                   | What it sees of the item                                    |
 | ---------------------------------------- | ----------------------------------------------------------- |
 | One a copy's access list admits          | the item, counted from the copies that reader may read      |
-| A platform admin                         | the item, every copy counted                                |
 | A namespace admin the lists do not admit | its name, confirmation, follow state and listing state      |
 | Anyone else                              | nothing: the item is not listed, nor counted in `documents` |
 
 A reader is admitted to a mirrored item through the copies counted under it, so an item
-whose copies no address names, such as a folder, admits no reader: it shows in full to a
-platform admin and by name to a namespace admin, and to nobody else, while the copies a
-reader may read still count toward the source's `documents`. A namespace admin's view by
-name holds codes of the source's listing, so for a connected source, whose codes are its
-owner's, and for a worker's source, a namespace admin sees what any reader sees. So does
-every caller on a deployment that does not require sign-in.
+whose copies no address names, such as a folder, admits no reader: it shows by name to a
+namespace admin and to nobody else, while the copies a reader may read still count toward
+the source's `documents`. A namespace admin's view by name holds codes of the source's
+listing, so for a connected source, whose codes are its owner's, and for a worker's source,
+a namespace admin sees what any reader sees. So does every caller on a deployment that does
+not require sign-in.
 
 | Clock             | Its evidence                                                              | Past its bound                                                                                  |
 | ----------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -2485,8 +2482,8 @@ a worker source's copy withhold bound when that is lower. A source shown to ever
 of its namespace, not a worker's, with no complete listing within twice its deletion bound
 is an `ops.incidents` incident of kind `source_contract` with reason `deletion_lag`; a new
 source is judged from when it was added. A mirrored source's clocks go to its admins as
-codes, with their times to a platform admin alone; anyone else sees its content clock,
-from the last sync its entry shows.
+codes, with no time; anyone else sees its content clock, from the last sync its entry
+shows.
 
 The counts and clocks come from the governance worker's catalogue leg, which refreshes a
 source shown to every reader of its namespace every 15 minutes, and a mirrored source at
@@ -2856,7 +2853,7 @@ which names it, and nothing is written.
   reason `rollout_incomplete`). A source worker's registration answers
   `SOURCE_WORKER_OWNED`.
 - **Who.** Whoever may remove the source: for an assigned source the subject that
-  assigned it or a token that wields `platform_admin`, anyone else being answered
+  assigned it or an org admin of the org, anyone else being answered
   `SOURCE_MANAGED_BY_REGISTRANT` (403); for a connected source its owner or a namespace
   administrator; for a crawl source a current operator; for a source added with a shared
   credential a namespace administrator.
@@ -3074,8 +3071,8 @@ loom call knowledge.source.update --namespace team-docs name=drive discover_org_
 `worker_assign` keeps the held value when a call leaves it out. An update sends it with
 no other change (`reason` `discovery_alone`), and a value the source holds writes
 nothing. A writer is refused 403 `AUTH_INSUFFICIENT` with "discover_org_wide is set by a
-namespace administrator", a crawl source changes only for an admin who also holds
-`org_admin` or `platform_admin`, as every change of one does (`CREDENTIAL_REFUSED`), a
+namespace administrator", a crawl source changes only for an admin who is also an org
+admin of the org, as every change of one does (`CREDENTIAL_REFUSED`), a
 source assigned to a worker changes only for the subject that assigned it
 (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own registration answers
 `SOURCE_WORKER_OWNED`. Turning it on answers 503 `OVERLOADED`
@@ -3502,8 +3499,8 @@ legal hold keeps back, as `listing` with no count or digest.
 `retirements`: the source's documents removed, purged or held back by a legal hold over
 the last 30 days, counted by mechanism and cause, each with its newest time, and its
 newest listing decision (when, the pass, the listing's item count and digest, the profile
-digest, how many documents it retired). For a source whose copies live in a mirror, only
-a platform admin is answered them. `loom knowledge source inspect` prints them as a
+digest, how many documents it retired). For a source whose copies live in a mirror, no
+caller is answered them. `loom knowledge source inspect` prints them as a
 block, each digest cut to its first 8 characters, and the dashboard's source details show
 them under **Retirements**:
 
@@ -4030,7 +4027,7 @@ of an outage again at its next pass on the interval.
 
 ### Every source's health
 
-An org or platform admin reads the state of every source of the org in one place:
+An org admin reads the state of every source of the org in one place:
 `knowledge.source.list_org` answers a page of the document sources (`rows: "synced"`) or
 of the live registrations (`rows: "live"`), by namespace and name. It reads the namespaces
 the caller's org-wide reach admits: a restricted namespace only with a grant on it, no
@@ -4576,7 +4573,6 @@ copies allow ([a private container in listings](../architecture/document-sources
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | A member one of the channel's copies admits | The channel and its item in full, with `documents`, the copies that admit it                                                               |
 | A namespace admin no copy admits            | Its `id`, `name`, `status`, `follow`, `pending_since`, `confirmed_at` and `listing_state`, and the item's type and id; `documents` is null |
-| A platform admin                            | Everything, with every copy counted                                                                                                        |
 | Anyone else                                 | Nothing: neither the channel nor its id                                                                                                    |
 
 A source with member access (`members`) shows each channel this way; one whose copies
@@ -4660,8 +4656,8 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   public team of the source reaches. A team that drops out of what the key's account
   sees, and none of whose issues the key can open any more, is taken as private too:
   that is how a team made private to accounts the key's is not among looks.
-  The source's details list each team with its status; a private team is shown to a
-  platform admin, and by its name and withheld count to a namespace admin.
+  The source's details list each team with its status; a private team is shown by its
+  name and withheld count to a namespace admin, and to no one else.
 - **Syncs.** Each turn reads what changed, newest first, and a cut turn resumes where it
   stopped; a full sync lists every id and retires what is gone. During a rolling upgrade,
   an `add` or `update` with team or workspace items answers 503 `OVERLOADED`

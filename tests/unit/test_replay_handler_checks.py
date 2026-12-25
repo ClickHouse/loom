@@ -800,16 +800,10 @@ _NOTES_NOTHING = {
     "restricted_verdict": "the listing filter built on it would keep every restricted name",
     "claims_reach": "judges claims no request carries",
     "org_reach": "reads the token's own flat role, which a stored answer does not record",
-    "holds_org_admin": "reads the token's own flat role, which a stored answer does not record",
     "org_admin_of": "reads the token's own flat role, which a stored answer does not record",
     "names_namespace": "reads the token's claim alone and admits nobody",
-    "scope_refusal": "words a refusal",
     "unwielded_note": "words a refusal",
     "holds_unwielded": "words a refusal",
-    "check_org_step": (
-        "the gate's org step of a call in another org that names no namespace, whose "
-        "handler asks the gate for each namespace it reads"
-    ),
     "claim_cap": "a grant reader",
     "live_claims": "a grant reader",
     "grant_role_for": "a grant reader",
@@ -834,7 +828,6 @@ _DECIDES_UNNOTED = {
     "restricted_verdict",
     "claims_reach",
     "org_reach",
-    "holds_org_admin",
     "org_admin_of",
     "grant_role_for",
     "read_grant_role",

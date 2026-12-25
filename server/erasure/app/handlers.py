@@ -803,15 +803,16 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     id exists and name its org. With auth disabled (LOOM_AUTH_REQUIRED=false) a namespace or
     a session saga goes through the same row check, which admits a call with no principal
     and notes the saga's namespace, so that namespace's history rules judge the read; any
-    other saga is True, but one whose scope names mirrors and code stores only, which only a
-    platform admin's token reads. A namespace or a session saga of a namespace past the
-    bound a call may send is read with auth off, and by an org-wide admin from whom an
-    org-wide read does not hide the namespace (`_reads_unnamed`).
+    other saga is True, but one whose scope names mirrors and code stores only, Loom's own,
+    which no caller reads (the host's `loom erasure-re-verify` lists a failed one). A
+    namespace or a session saga of a namespace past the bound a call may send is read with
+    auth off, and by an org-wide admin from whom an org-wide read does not hide the
+    namespace (`_reads_unnamed`).
     """
     auth = auth_context.current_auth()
     scope_type = str(row["scope_type"])
     if only_reserved(scope_type, str(row["scope_value"])):
-        return authz.is_platform_admin(auth)
+        return False
     row_org = str(row["org"])
     if scope_type in ("namespace", "session"):
         if scope_type == "namespace":
@@ -941,7 +942,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         )
     # `codes_only` keeps the sources: they are the organization's present collections,
     # name no mirror or code store, and are no part of the receipt.
-    if row.get("mirror_marked") and not authz.is_platform_admin(auth):
+    if row.get("mirror_marked"):
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
     fields = (
         await _hold_fields(
@@ -1104,7 +1105,7 @@ def _set_speaker_receipt(
 ) -> None:
     """A speaker erasure's receipt fields, from its stored scope (None: unreadable) and its
     saga's detail: the upstream ids matched, the listed documents the request left out,
-    its mirror lines (a count for a platform admin only), the source kinds whose upstream
+    its mirror lines (a count with auth off only), the source kinds whose upstream
     keeps an original, the copies no erasure reaches, and the fixed words for what it
     leaves inside a unit another author is credited with and for what it covered, worded
     for the kind of view its requester confirmed it from
@@ -1114,14 +1115,15 @@ def _set_speaker_receipt(
         out.left_out = sum(
             not labels for docs in scope.narrowed.values() for labels in docs.values()
         )
-    platform = auth is None or authz.is_platform_admin(auth)
+    # A mirror's count would tell its size to a reader its source does not admit.
+    counted = auth is None
     erased = detail.get("mirror_lines") or {}
     out.matched_ids = [SpeakerReceiptId.model_validate(i) for i in detail.get("matched_ids") or ()]
     out.mirror_lines = [
         SpeakerReceiptMirror(
             code=code,
             choice=choice,
-            count=int(erased.get(code, 0)) if platform and choice == "include" else None,
+            count=int(erased.get(code, 0)) if counted and choice == "include" else None,
         )
         for code, choice in sorted(chosen.items())
     ]
@@ -1232,8 +1234,8 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     the same restricted rule; everyone else sees the namespace sagas of the namespaces it
     may read (restricted ones only with the grant).
     Outside the org-wide view a caller sees only its own session sagas
-    (`session_owner`), in namespaces it may see. Only a platform admin sees a saga
-    whose scope names mirrors and code stores only. A speaker saga is listed exactly when
+    (`session_owner`), in namespaces it may see. No caller sees a saga whose scope names
+    mirrors and code stores only, Loom's own. A speaker saga is listed exactly when
     `speaker_authz.saga_visible` serves it: to an org-wide admin or an admin of one of its
     namespaces, whose view reaches all of them. One whose stored scope the parser refuses
     for the parts the list reads (its shape, version, keys, namespaces or identifier kinds:
@@ -1262,7 +1264,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             return None
         params: dict[str, object] = {}
         shares: list[str] | None = None
-        where = "" if authz.is_platform_admin(auth) else erasure_ledger.NOT_ONLY_RESERVED
+        where = erasure_ledger.NOT_ONLY_RESERVED
         # Only a `*` claim with the admin role lists speaker sagas through an admin term.
         admin_term = not admin_view and auth.has_role(Role.ADMIN)
         if not admin_view:
@@ -1452,8 +1454,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         next_cursor = encode_bound_cursor(
             cursor_scope, rows[-1]["requested_at"], str(rows[-1]["id"])
         )
-    if not authz.is_platform_admin(auth):
-        rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
+    rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
     # One read of the page's wait rows; a withheld mirror receipt carries no hold field.
     fields = await _hold_fields(
         "erasure.list",
@@ -1461,7 +1462,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         [
             (str(r["id"]), str(r["scope_type"]), str(r["scope_value"]))
             for r in rows
-            if not (r.get("mirror_marked") and not authz.is_platform_admin(auth))
+            if not r.get("mirror_marked")
         ],
     )
     out = ErasureListOutput(

@@ -127,9 +127,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             caller.org == org and namespace in caller.namespaces and max(caller.roles) >= role
         )
 
-    def scope_refusal(message: str) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     @asynccontextmanager
     async def holding(name: str, **kw: Any) -> Any:
         assert kw == {"ttl_s": 30.0, "wait_s": 5.0}
@@ -150,8 +147,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(repo_groups, "listing_gates", listing_gates)
     monkeypatch.setattr(repos, "listing_gates", listing_gates)
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    monkeypatch.setattr(repo_groups, "scope_refusal", scope_refusal)
-    monkeypatch.setattr(groups, "scope_refusal", scope_refusal)
     monkeypatch.setattr(repo_groups, "_indexed", indexed)
     monkeypatch.setattr(leases, "holding", holding)
     return state

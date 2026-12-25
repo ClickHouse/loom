@@ -1079,7 +1079,7 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   code_rows_stripped?: number | null;
   /** The upstream ids the preview matched, each as its hash. */
   matched_ids?: { kind: string; id_sha256: string; step: string }[] | null;
-  /** One line per mirror the request named; `count` for a platform admin only. */
+  /** One line per mirror the request named; `count` with auth off only. */
   mirror_lines?: { code: string; choice: "include" | "leave"; count?: number | null }[] | null;
   /** The source kinds whose upstream system keeps its own original. */
   upstream_holders?: string[] | null;

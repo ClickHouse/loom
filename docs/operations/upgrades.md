@@ -1289,7 +1289,7 @@ ORDER BY escaped DESC
 ## Platform admins and tenant content
 
 From this release `platform_admin` is the deployment's operations role and reaches no
-tenant's content ([operators and tenant
+tenant's content but through an instance transfer ([operators and tenant
 content](../architecture/security.md#operators-and-tenant-content)). Before upgrading, check
 what your operators rely on:
 
@@ -1309,12 +1309,19 @@ what your operators rely on:
 - `org.update` with `add_org_admin` answers 409 `org_not_open` in an org that has an admin
   or holds anyone else's namespace or grant, and an owner claim no longer redeems there, but
   the host's `loom org admin add --claim`. `remove_org_admin` never removes the last org
-  admin.
-- `erasure.request` refuses a mirror, a code store or a derived shadow to every caller.
+  admin. A platform admin no longer changes an org's admins, sign-in connection, issuers,
+  domains or SCIM tokens, even in an open org: the org admin it adds there signs in and
+  does.
+- `erasure.request` refuses a mirror, a code store or a derived shadow to every caller, and
+  an erasure receipt that touched a mirror answers every caller codes only, with no mirror
+  count.
 - Three reads moved: `audit.list` no longer takes `mirror_purges` (use
   `audit.mirror_purges`), `credentials.list` refuses `scope: deployment` (use
-  `POST /v1/admin/credentials.list`), and `org.set_model_calls` no longer takes `locked`
+  `POST /v1/admin/credentials.list`, which lists the deployment's own credentials and no
+  org's), and `org.set_model_calls` no longer takes `locked`
   (use `POST /v1/admin/model_calls.set`). A removed field is named in `ignored_args`.
+- The instance transfers (`instance.export`, `instance.import` and their bundle parts) stay
+  platform ops, and a bundle still carries the whole orgs it names, content included.
 
 ## Upgrade procedure
 

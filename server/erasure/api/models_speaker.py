@@ -261,7 +261,7 @@ class SpeakerMirrorLine(BaseModel):
     sources: list[str]  # the namespace's sources whose copies it holds
     # Of `sources`, those no longer at `mirrored` access, whose copies the switch is retiring.
     retiring: list[str] = Field(default_factory=list)
-    count: int | None = None  # the person's live documents there: for a platform admin only
+    count: int | None = None  # the person's live documents there: with auth off only
 
 
 class SpeakerResolved(BaseModel):

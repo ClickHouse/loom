@@ -38,7 +38,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.auth.authz import row_in_scope, scope_refusal
+from server.auth.authz import row_in_scope
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.auth.single_user import acting_subject, single_user_subject
@@ -220,7 +220,7 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
         )
     # The same answer whether the source exists or not.
     if not await row_in_scope(input.org, input.from_namespace, Role.VIEWER):
-        raise scope_refusal(
+        raise AuthInsufficientError(
             f"{quoted_name(owner)} cannot read "
             f"{quoted_scope(input.org, input.from_namespace)}; cannot copy from it"
         )
@@ -427,7 +427,7 @@ async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCop
         caller = current_auth()
         owns = caller is not None and caller.subject == stored["owner"]
         if not owns and not await row_in_scope(input.org, input.namespace, Role.ADMIN):
-            raise scope_refusal(
+            raise AuthInsufficientError(
                 "a copy rule is deleted by its owner or an administrator of the namespace"
             )
         version = await repo.next_rule_version(input.org, input.namespace, input.rule_id)
@@ -464,7 +464,9 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
     # caller need not be the owner.
     if not await row_in_scope(input.org, source, Role.VIEWER):
         # The source is named only to a reader of it.
-        raise scope_refusal(f"the caller cannot read the source of copy rule {input.rule_id!r}")
+        raise AuthInsufficientError(
+            f"the caller cannot read the source of copy rule {input.rule_id!r}"
+        )
     await note_restricted_access(
         caller, op="memory.copy_rule.run", org=input.org, namespace=source, transport="op"
     )

@@ -382,7 +382,7 @@ def _entry_form(error: str = "", status: int = 200) -> Response:
 def _not_live() -> Response:
     return _entry_form(
         "This claim does not match an org here: it may be mistyped, spent, expired or "
-        "reissued, or made for an email that was not entered with it. A platform admin can "
+        "reissued, or made for an email that was not entered with it. The operator can "
         "reissue it.",
         404,
     )
@@ -667,7 +667,7 @@ async def _redeem(
             await _ungrant(org, namespace)
         return _page(
             "<h2>The claim is spent, but your account was not made</h2>"
-            "<p>Ask a platform admin to reissue the org's claim.</p>",
+            "<p>Ask the operator to reissue the org's claim.</p>",
             503,
         )
     return await _claimed_by(org, namespace, password=bool(password_hash))
@@ -703,13 +703,15 @@ async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: st
             return _page(
                 "<h2>The claim is spent, and you may be the org's admin</h2>"
                 '<p><a href="/me?sign_in=sso">Sign in</a> with your identity provider to see. '
-                "If you are not its admin, ask a platform admin to reissue the org's claim.</p>",
+                "If you are not its admin, ask its org admins to make you one, or the operator "
+                "to reissue the org's claim.</p>",
                 503,
             )
         log.error("org claim of %r: spent, but %r was not made an org admin: %s", org, subject, e)
         return _page(
             "<h2>The claim is spent, but you were not made the org's admin</h2>"
-            "<p>Ask a platform admin to reissue the org's claim.</p>",
+            "<p>Ask its org admins, if it has any, to make you one, or the operator to "
+            "reissue the org's claim.</p>",
             503,
         )
     return await _claimed_by(org, subject, password=False)

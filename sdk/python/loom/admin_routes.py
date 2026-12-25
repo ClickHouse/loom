@@ -158,7 +158,7 @@ class AdminRoutes:
         )
 
     async def credentials_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/credentials.list` (platform_admin). `credentials.list` of the whole deployment (`scope` deployment), for a platform admin: the deployment's own credentials, and of every org's only those its view holds, as the op lists them."""
+        """`POST /v1/admin/credentials.list` (platform_admin). `credentials.list` of the deployment (`scope` deployment), for a platform admin: the deployment's own credentials, never an org's, which its org admins list with the op."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/credentials.list", json=body or {}
         )

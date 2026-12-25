@@ -64,7 +64,6 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo, AuthorizationClaims
     from server.auth.machines import Machine
-    from server.core.errors import AuthInsufficientError
     from server.core.grant_cache import GrantMap
     from server.operations.base import Operation
 
@@ -154,14 +153,6 @@ async def _reads(auth: AuthInfo | None, org: str, namespace: str) -> bool:
     return True
 
 
-def scope_refusal(message: str) -> AuthInsufficientError:
-    """A handler's 403 after a yes-or-no check (`row_in_scope`) refused the current
-    principal."""
-    from server.core.errors import AuthInsufficientError
-
-    return AuthInsufficientError(message)
-
-
 def require_platform_admin(refused: str) -> None:
     """Refuse (403, `refused`) anyone but a token that wields `platform_admin`, and every
     caller with auth off: the gate of a platform admin's ops that name no namespace."""
@@ -248,13 +239,6 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
         raise BackendUnavailableError("SCIM provisioning cannot be checked yet") from e
     if refused:
         raise ActedForRefused(_ACTED_FOR_REVOKED)
-
-
-async def check_org_step(auth: AuthorizationClaims, org: str) -> None:
-    """The gate's org step alone (`_check_provisioning`): `auth` may act in `org`, and SCIM
-    has not refused its subject there. The op gate of a call that names no namespace in
-    another org, whose handler asks the gate for each namespace (`gates.OTHER_ORG_OPS`)."""
-    await _check_provisioning(auth, org)
 
 
 async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> None:
@@ -1367,24 +1351,18 @@ def org_admin_of(auth: AuthorizationClaims, org: str) -> bool:
     )
 
 
-def holds_org_admin(auth: AuthorizationClaims, org: str) -> bool:
-    """Whether `auth` is an org admin's own token of `org` (`org_reach`): the authority that
-    administers access on every namespace of the org (`_administers_access`)."""
-    return org_reach(auth, org)
-
-
 async def _administers_access(
     auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
 ) -> bool:
     """Whether an op that administers access (`Operation.administers_access`) passes on
-    (org, namespace) for `auth` as an org admin's own token of `org` (`holds_org_admin`):
+    (org, namespace) for `auth` as an org admin's own token of `org` (`org_reach`):
     on every namespace of the org but a personal collection, which is its owner's alone,
     and a `col-` name no collection holds, and at writer or above only inside the token's
     `ns_write` claim where it has one. The namespace's classification is read first, as
     the restricted gate reads it: the access audit row of a restricted namespace is
     written from it (`is_restricted_cached`), so one that cannot be read admits nothing
     here and the restricted gate refuses the call."""
-    if not holds_org_admin(auth, org) or sharing.is_personal(namespace):
+    if not org_reach(auth, org) or sharing.is_personal(namespace):
         return False
     if not _reach_covers(auth, required_role, org, namespace, repository=False):
         return False
@@ -1593,7 +1571,7 @@ async def _check_restricted(
     a sign-in whose subject holds a grant there, in the generic "cannot access" line, which
     says nothing of why. The message tells the first kind of token nothing about whether the
     namespace exists; the second is admitted to a name that does not exist, so for it the
-    refusal itself does. An org admin's own token (`holds_org_admin`), which administers
+    refusal itself does. An org admin's own token (`org_reach`), which administers
     access here, is told the namespace is restricted and how to grant itself a role there
     (`ORG_ADMIN_GRANTS_ITSELF`), and where its sign-in holds a grant below the op's role,
     that the grant can be raised. `LOOM_RESTRICTED_SERVE=false` refuses everyone (kill
@@ -1616,7 +1594,7 @@ async def _check_restricted(
     except ClassificationUnavailable as e:
         note_unreadable()
         raise PermissionError(message) from e
-    if holds_org_admin(auth, org):
+    if org_reach(auth, org):
         # An org admin administers access here (`_administers_access`), so it may tell the
         # namespace exists, and is told the way in.
         message = f"{_denied_message(auth, org, namespace)}: {ORG_ADMIN_GRANTS_ITSELF}"
@@ -1636,7 +1614,7 @@ async def _check_restricted(
         # The grant tells the person the name, so the generic words say nothing new. An org
         # admin's own role always passes, so what refuses it is the grant's level.
         message = _denied_message(auth, org, namespace)
-        if holds_org_admin(auth, org):
+        if org_reach(auth, org):
             message = f"{message}. {_RAISE_GRANT}"
         refusal = PermissionError(message)
     elif required_role.value >= Role.WRITER.value and not auth.can_write(org, namespace):
@@ -2178,14 +2156,12 @@ __all__ = [
     "CachedGate",
     "Role",
     "check_authorized",
-    "check_org_step",
     "claim_cap",
     "claims_reach",
     "gate_flags",
     "grant_rank",
     "grant_role",
     "grant_role_for",
-    "holds_org_admin",
     "holds_unwielded",
     "live_claims",
     "may_be_restricted",
@@ -2200,6 +2176,5 @@ __all__ = [
     "restricted_verdict",
     "row_in_scope",
     "row_reach",
-    "scope_refusal",
     "unwielded_note",
 ]

@@ -67771,7 +67771,7 @@
        "nargs": "+",
        "type": null,
        "required": false,
-       "help": "Roles the token grants (default writer). org_admin is minted only for a subject that already is an org admin of --org (the dashboard's Users → Make org admin, or org.admin.add).",
+       "help": "Roles the token grants (default writer). org_admin is minted only for a subject that already is an org admin of --org (the dashboard's Users → Make org admin, or org.admin.add); with Postgres and no router, which keeps no org admin rows, for any subject, audited in the org.",
        "metavar": null
       },
       {
@@ -67786,7 +67786,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Mint the platform_admin role, which spans every org, instead of --roles: for a service account (--subject sa:<name>, never an agent's) and with --ttl-days (at most 90); each mint is audited. The token reads, writes and administers every standard namespace of every org whatever --namespaces names: that claim (default '*') adds only what a claim covers, such as its own org's repositories.",
+       "help": "Mint the platform_admin role, the deployment's operations role, instead of --roles: for a service account (--subject sa:<name>, never an agent's) and with --ttl-days (at most 90); each mint is audited. It runs the platform ops and admin routes in every org and holds no tenant role, so --namespaces (default '*') opens no namespace by itself: one of another org opens only through a platform grant there.",
        "metavar": null
       },
       {

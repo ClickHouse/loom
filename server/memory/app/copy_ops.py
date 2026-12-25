@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import pg, pg_lease
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ValidationError
+from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import WILDCARD_REFUSED
 from server.core.vectors import codes_state
@@ -319,7 +319,7 @@ async def handle_memory_cross_promote(
 
     import server.memory.store as memory_repo
     from server.auth.authz import Role as _Role
-    from server.auth.authz import row_in_scope, scope_refusal
+    from server.auth.authz import row_in_scope
     from server.core.ch import get_client as _get_client
     from server.core.errors import NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
@@ -335,7 +335,7 @@ async def handle_memory_cross_promote(
         if not await row_in_scope(
             input.from_org, ns, _Role.ADMIN, files_row=ns == input.to_namespace
         ):
-            raise scope_refusal(
+            raise AuthInsufficientError(
                 f"{quoted_name(caller)} is not an admin of "
                 f"{quoted_scope(input.from_org, ns)}; cannot cross-promote"
             )
@@ -437,7 +437,7 @@ async def handle_memory_copy_to(
 
     import server.memory.store as memory_repo
     from server.auth.authz import Role as _Role
-    from server.auth.authz import row_in_scope, scope_refusal
+    from server.auth.authz import row_in_scope
     from server.core.ch import get_client as _get_client
     from server.core.errors import NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
@@ -452,12 +452,12 @@ async def handle_memory_copy_to(
     # from injecting into a namespace they can't write), by the canonical
     # check: a scoped token's ns_roles entry is its ceiling there.
     if not await row_in_scope(input.from_org, input.from_namespace, _Role.VIEWER):
-        raise scope_refusal(
+        raise AuthInsufficientError(
             f"{quoted_name(caller)} cannot read "
             f"{quoted_scope(input.from_org, input.from_namespace)}; cannot copy from it"
         )
     if not await row_in_scope(input.from_org, input.to_namespace, _Role.WRITER, files_row=True):
-        raise scope_refusal(
+        raise AuthInsufficientError(
             f"{quoted_name(caller)} is not a writer of "
             f"{quoted_scope(input.from_org, input.to_namespace)}; cannot copy into it"
         )

@@ -102,7 +102,6 @@ def test_the_org_wide_authorities_admit_no_platform_admin() -> None:
     ):
         assert not authz.org_admin_of(token, ORG)
         assert not authz.org_reach(token, ORG)
-        assert not authz.holds_org_admin(token, ORG)
         assert not context.reads_every_namespace(token, ORG)
     installer = _token(Role.ORG_ADMIN, Role.PLATFORM_ADMIN)
     assert authz.org_admin_of(installer, ORG) and authz.org_reach(installer, ORG)

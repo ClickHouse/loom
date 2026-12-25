@@ -231,19 +231,18 @@ def _check_platform_subject(namespace: str, subject: str) -> None:
 
 async def _check_platform(input: GrantsCreateInput) -> None:
     """A grant to an operator (`platform:<subject>`, a platform grant) is the org's consent to
-    support access, so only an org admin of the org gives it, on its own token with
-    org_admin itself among its roles (`authz.holds_org_admin`: never a platform admin's
-    token of the org); at viewer or writer; never on a restricted namespace, which the org
-    keeps from support too; with a reason and an expiry at most `PLATFORM_GRANT_DAYS` out.
-    The subject's form and the namespace's kind are the grant target's rule
-    (`enforce_principal_target`)."""
+    support access, so only an org admin of the org gives it, on a token its principal uses
+    itself (`authz.org_reach`: platform_admin gives no one that reach); at viewer or writer;
+    never on a restricted namespace, which the org keeps from support too; with a reason and
+    an expiry at most `PLATFORM_GRANT_DAYS` out. The subject's form and the namespace's kind
+    are the grant target's rule (`enforce_principal_target`)."""
     from server.auth import authz
     from server.auth.directory import ClassificationUnavailable, directory
     from server.core.errors import AuthInsufficientError
     from server.core.grant_sql import PLATFORM_GRANT_DAYS, PLATFORM_GRANT_ROLES
 
     auth = current_auth()
-    if auth is None or not authz.holds_org_admin(auth, input.org):
+    if auth is None or not authz.org_reach(auth, input.org):
         raise AuthInsufficientError(
             f"only an org admin of {quoted_name(input.org)} gives a platform grant, on its own "
             "token"

@@ -1185,8 +1185,8 @@ left. An original a legal hold keeps stays: the script reads the scope's holds a
 census does, with the server's ClickHouse settings (and `LOOM_PG_DSN` under the Postgres
 authority), counts each held original as `held_left` and fails none of its versions. It
 exits 0 when none is left at or after the bound, 1 when one is, and 2 when it runs before
-the bound or the receipt names none (a mirror's receipt read without a platform admin
-token, or one whose saga a run of an older build ended):
+the bound or the receipt names none (a mirror's receipt, which withholds them from every
+caller, or one whose saga a run of an older build ended):
 
 ```bash
 LOOM_API_KEY=<admin token> python dev/check_erasure_bucket.py --org <org> --erasure-id <id>
@@ -1575,7 +1575,7 @@ version purged), those no stored version held any more (`already_removed`) and t
 request left out (`left_out`); the change-history rows written without their text
 (`code_rows_stripped`); each account matched, as its hash with its kind and step
 (`matched_ids`); one line per mirror, `include` or `leave`, with the person's documents
-erased there for a platform admin only (`mirror_lines`: each rewritten, removed, or
+erased there with auth off only (`mirror_lines`: each rewritten, removed, or
 purged of every version that named the person below a head that no longer does); the
 source kinds whose upstream system keeps its own original (`upstream_holders`); the copies
 Loom holds no record of, which no erasure reaches (`held_outside`: a table source owner's

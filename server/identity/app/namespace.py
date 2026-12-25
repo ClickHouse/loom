@@ -721,7 +721,7 @@ async def require_admin_of_existing(
     # A token with a role map that names no role here is refused first, in the words a
     # free or standard name gets: a restricted row's own refusal would tell it apart.
     if auth is not None and auth.has_ns_roles() and auth.effective_role(org, namespace) is None:
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
     # A restricted row is updated only by a principal who passes the two-factor ADMIN
     # check for it — a flat admin whose claim is `*`, the auto-registered owner and an
     # inherited grant do not qualify — and it never becomes public.
@@ -740,7 +740,7 @@ async def require_admin_of_existing(
             )
     completes = owner_may_complete and await owner_completes(existing, org, namespace, caller)
     if not completes and not await _is_admin(auth, org, namespace, caller):
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
 
 
 async def owner_completes(existing: dict[str, Any], org: str, namespace: str, caller: str) -> bool:
@@ -968,10 +968,10 @@ async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> N
     and gives the in-use answer, so it does not tell whether the name is in use, a
     reserved name included."""
     if not await scoped_token_reaches(org, namespace, Role.WRITER):
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
     refuse_sso_name(namespace)
     if await registration.refused_as_in_use(org, namespace, ch=ch):
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
     await refuse_new_name(org, namespace, ch=ch)
 
 

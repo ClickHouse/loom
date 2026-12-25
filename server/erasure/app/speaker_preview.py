@@ -510,7 +510,7 @@ class _Ctx:
     # a searched repository namespace whose history is read elsewhere -> (its repository,
     # where from): the logins given do not search it
     elsewhere: Mapping[str, tuple[str, str]]
-    counts_mirrors: bool  # a platform admin: a mirror line carries the person's count there
+    counts_mirrors: bool  # auth off: a mirror line carries the person's count there
 
     def sources_in(self, ns: str) -> _Sources:
         return self.by_namespace.get(ns, _NO_SOURCES)
@@ -582,7 +582,7 @@ async def speaker_preview(
         record=record,
         ids=ids,
         elsewhere={ns: h for ns, h in elsewhere.items() if ns in in_search},
-        counts_mirrors=caller is None or caller.has_role(Role.PLATFORM_ADMIN),
+        counts_mirrors=caller is None,
     )
 
     async def one(ns: str) -> SpeakerPreviewNamespace | None:
@@ -1324,8 +1324,8 @@ def _matched_ids(
 
 async def _mirror_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[SpeakerMirrorLine]:
     """One line per mirror of the namespace's per-item sources, whether or not the person
-    has items there: the person's count there for a platform admin only, so the line
-    itself tells nobody else anything."""
+    has items there: the person's count there with auth off only, so the line itself tells
+    no reader anything of a mirror its source may not admit it to."""
     out: list[SpeakerMirrorLine] = []
     for code, names in sorted(ctx.srcs.mirrors.get(ns, {}).items()):
         count = None

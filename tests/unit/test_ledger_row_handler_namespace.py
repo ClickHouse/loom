@@ -655,14 +655,10 @@ def test_a_copy_between_namespaces_is_filed_in_the_one_it_writes_to(
     async def _reach(_org: str, namespace: str, _role: Role) -> bool:
         return namespace == "source" or admitted_on_destination
 
-    def _refusal(message: str) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     async def _absent(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(authz, "row_reach", _reach)
-    monkeypatch.setattr(authz, "scope_refusal", _refusal)
     monkeypatch.setattr(memory_repo, "get_by_id", _absent)
     monkeypatch.setattr(memory_repo, "get_by_key", _absent)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())

@@ -50,7 +50,11 @@ def _reader(*, platform: bool = False, scoped: bool = False) -> AuthInfo:
         ("namespace_list", json.dumps({"namespaces": ["team", MIRROR], "external": True})),
     ],
 )
-@pytest.mark.parametrize("reader", [None, _reader(), _reader(platform=True, scoped=True)])
+# A platform admin too: the role counts at no tenant view, and a mirror's counts would tell
+# its size to a reader its source does not admit.
+@pytest.mark.parametrize(
+    "reader", [None, _reader(), _reader(platform=True), _reader(platform=True, scoped=True)]
+)
 async def test_a_mirrored_scope_s_status_keeps_codes_only(
     registry: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -79,19 +83,15 @@ async def test_a_mirrored_scope_s_status_keeps_codes_only(
     assert MIRROR not in out.model_dump_json()
 
 
-@pytest.mark.parametrize("namespace,platform", [("ordinary", False), ("team", True)])
-async def test_an_ordinary_scope_or_platform_reader_keeps_the_receipt(
-    registry: Any,
-    monkeypatch: pytest.MonkeyPatch,
-    namespace: str,
-    platform: bool,
+async def test_an_ordinary_scope_keeps_the_receipt(
+    registry: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(context, "current_auth", lambda: _reader(platform=platform))
+    monkeypatch.setattr(context, "current_auth", lambda: _reader())
     out = await _status(
         monkeypatch,
         _status_row(
-            scope_value=namespace,
-            mirror_marked=namespace == "team",
+            scope_value="ordinary",
+            mirror_marked=False,
             residue_count=47,
             residue='{"loom.documents": 47}',
             census='{"loom.documents": 47}',

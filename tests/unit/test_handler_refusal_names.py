@@ -420,7 +420,7 @@ def test_the_registration_refusal_names_the_scope_through_the_rule(name_id: str)
     writes the scope or the caller another way than the rule does."""
     name = _NAMES[name_id]
     with acting_as(ALICE):
-        message = str(asyncio.run(registration.not_admin_error(ORG, name, name)))
+        message = str(registration.not_admin_error(ORG, name, name))
     written = f"{quoted_name(name)} is not an admin of {quoted_scope(ORG, name)}; cannot update"
     _names_it(message, written, name)
 

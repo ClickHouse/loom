@@ -5982,7 +5982,7 @@ export interface CredentialsListOutput {
   next_cursor?: string | null;
   /** credential_max_age_days in force; 0 marks none. */
   max_age_days: number;
-  /** The line every view prints: “Uses are shown only within your view (for a platform admin, a bot key's as /v1/admin/bots.list lists its roles); a credential shown */
+  /** The line every view prints: “Uses are shown only within your view; a credential shown with no use may be used outside it.” */
   uses_note: string;
   /** When the list was read. */
   as_of: string; // date-time

@@ -571,16 +571,15 @@ def test_an_export_never_shows_a_mirror() -> None:
 
 
 @pytest.mark.parametrize("scope", [("namespace", MIRROR), ("namespace_list", f'["{MIRROR}"]')])
-async def test_a_saga_naming_only_mirrors_shows_only_to_a_platform_admin(
+async def test_a_saga_naming_only_mirrors_shows_to_no_caller(
     world: Any, monkeypatch: pytest.MonkeyPatch, scope: tuple[str, str]
 ) -> None:
+    """Loom's own saga: a platform admin is no exception, its role counting at no tenant
+    view; the host's `loom erasure-re-verify` lists a failed one."""
     monkeypatch.setitem(SCOPES, "mirror", scope)
-    for who, shown in ((None, "hidden"), ("org_admin", "hidden"), ("platform_admin", "ok")):
+    for who in (None, "org_admin", "platform_admin"):
         set_current_auth(PRINCIPALS[who] if who else None)
-        assert await _status("mirror", monkeypatch) == shown, who
-    # Its one reader gets the scope without the reserved names, as everyone does.
-    out = await handlers.handle_erasure_status(ErasureStatusInput(erasure_id="e1"))
-    assert out.scope_value == shown_scope(*scope)
+        assert await _status("mirror", monkeypatch) == "hidden", who
 
 
 async def test_an_org_admin_reads_a_mixed_saga_s_status_without_its_mirror(
@@ -650,26 +649,17 @@ async def test_a_listed_saga_is_answered_without_its_mirrors(
         assert json.loads(row.scope_value)["namespaces"] == ["A"], who
 
 
-@pytest.mark.parametrize(
-    ("who", "filtered"),
-    [
-        (None, True),
-        ("org_admin", True),
-        ("wildcard_viewer", True),
-        ("own_platform_admin", False),
-    ],
-)
-async def test_the_list_leaves_out_mirror_only_sagas_but_for_a_platform_admin_of_the_org(
-    world: Any, who: str | None, filtered: bool
+@pytest.mark.parametrize("who", [None, "org_admin", "wildcard_viewer", "own_platform_admin"])
+async def test_the_list_leaves_out_mirror_only_sagas_for_every_caller(
+    world: Any, who: str | None
 ) -> None:
-    """Loom's own sagas, of reserved names alone, list to a platform admin whose `*` claim
-    is of the saga's org; to no one else. A platform admin of another org lists its claim's
-    namespaces alone (`LIST`)."""
+    """Loom's own sagas, of reserved names alone, list to no one: a platform admin whose
+    `*` claim is of the saga's org included."""
     own = _flat(Role.PLATFORM_ADMIN, namespaces=("*",))
     set_current_auth(own if who == "own_platform_admin" else PRINCIPALS[who] if who else None)
     await handlers.handle_erasure_list(ErasureListInput(org="o"))
     sql, _ = world.calls[-1]
-    assert (erasure_ledger.NOT_ONLY_RESERVED in sql) is filtered
+    assert erasure_ledger.NOT_ONLY_RESERVED in sql
 
 
 # A platform-admin role on a scoped token: its authority is its namespaces, so it is no

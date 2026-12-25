@@ -76,11 +76,13 @@ def test_the_receipt_lists_what_the_saga_matched_left_and_reached() -> None:
     assert out.unattributed == UNATTRIBUTED_CLAUSE
 
 
-def test_a_mirror_lines_count_is_for_a_platform_admin_only() -> None:
-    org_admin = _receipt(_row(), _auth(Role.ORG_ADMIN))
-    assert [(m.code, m.count) for m in org_admin.mirror_lines] == [(MIRROR, None), (LEFT, None)]
-    platform = _receipt(_row(), _auth(Role.PLATFORM_ADMIN, org="other"))
-    assert platform.mirror_lines[0].count == 3
+def test_a_mirror_lines_count_is_shown_with_auth_off_alone() -> None:
+    """Fails when a reader is told a mirror's count, which would tell its size to one its
+    source does not admit: a platform admin is no exception."""
+    for auth in (_auth(Role.ORG_ADMIN), _auth(Role.PLATFORM_ADMIN, org="other")):
+        out = _receipt(_row(), auth)
+        assert [(m.code, m.count) for m in out.mirror_lines] == [(MIRROR, None), (LEFT, None)]
+    assert _receipt(_row(), None).mirror_lines[0].count == 3
 
 
 @pytest.mark.parametrize(

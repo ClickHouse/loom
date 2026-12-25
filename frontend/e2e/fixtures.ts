@@ -2350,8 +2350,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           credentials: [],
           next_cursor: null,
           max_age_days: 0,
-          uses_note:
-            "Uses are shown only within your view (for a platform admin, a bot key's as /v1/admin/bots.list lists its roles); a credential shown with no use may be used outside it.",
+          uses_note: "Uses are shown only within your view; a credential shown with no use may be used outside it.",
           as_of: "2026-11-01T10:00:00Z",
         });
       default:

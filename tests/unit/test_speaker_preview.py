@@ -723,8 +723,9 @@ async def test_nothing_matched_and_transcripts_without_emails_lead_with_the_gap(
 
 async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world: World) -> None:
     """Fails when a mirror's line is left out where the person has no items there, differs
-    with the count of their items, counts them for anyone but a platform admin, or does
-    not name the source whose copies its switch off `mirrored` is retiring."""
+    with the count of their items, counts them for any caller with auth on (a platform
+    admin included), or does not name the source whose copies its switch off `mirrored` is
+    retiring."""
     world.admin_of = {"eng"}
     world.sources = docs.SpeakerSources(
         ORG,
@@ -750,6 +751,8 @@ async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world
     }
     world.admin_of = {"eng"}
     out = await _preview(world, caller=PLATFORM_ADMIN)
+    assert out.namespaces[0].mirrors[0].count is None
+    out = await _preview(world, caller=None)  # auth off: the server's one user
     assert out.namespaces[0].mirrors[0].count == 37
 
 
@@ -764,7 +767,7 @@ async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_check
     )
     out = await _preview(world)
     assert (out.namespaces[0].unchecked, out.leads_with_unchecked) == ([], True)
-    out = await _preview(world, caller=PLATFORM_ADMIN)
+    out = await _preview(world, caller=None)
     assert (out.namespaces[0].mirrors[0].count, out.leads_with_unchecked) == (0, False)
 
 

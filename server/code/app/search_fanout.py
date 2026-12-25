@@ -285,7 +285,8 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
     is refused (403) — never trimmed to the readable subset. Shared with the presence
     mode of code.symbol / code.grep. Once admitted, each counts as one the reply serves
     from."""
-    from server.auth.authz import row_in_scope, scope_refusal
+    from server.auth.authz import row_in_scope
+    from server.core.errors import AuthInsufficientError
     from server.operations.base import Role
 
     verdicts = await asyncio.gather(*(row_in_scope(org, ns, Role.VIEWER) for ns in namespaces))
@@ -297,7 +298,9 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
             named = f"namespace(s) [{listed}]"
         else:
             named = f"{len(refused)} of the namespaces named"
-        raise scope_refusal(f"{op}: not authorized to read {named} in org {quoted_name(org)}")
+        raise AuthInsufficientError(
+            f"{op}: not authorized to read {named} in org {quoted_name(org)}"
+        )
     for ns in namespaces:
         request_work.note_served(ns)
 

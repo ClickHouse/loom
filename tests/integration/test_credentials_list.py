@@ -299,9 +299,8 @@ async def test_a_platform_admin_lists_the_deployment_on_the_admin_route(
     served: Any, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when the deployment list misses the signing key in force or the analysis
-    service's secret, lists a retired key, which no rotation would take off, or lists an
-    org's row the platform admin's view does not hold; or when the op answers a platform
-    admin's call."""
+    service's secret, lists a retired key, which no rotation would take off, or lists any
+    org's row; or when the op answers a platform admin's call."""
     org, ns, tag = unique_org("cred-platform"), "support", uuid.uuid4().hex[:8]
     await _source(org, ns, "chat")
     platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
@@ -337,9 +336,8 @@ async def test_a_platform_admin_lists_the_deployment_on_the_admin_route(
             r = await _post(served, platform, body)
             assert r.status_code == 403, (body, r.text[:300])
 
-        # The deployment list walks the deployment's values (the signing keys first, the
-        # analysis secret after every org's sealed sources), and of every org's rows only
-        # those the caller's view holds.
+        # The deployment list walks the deployment's own values alone: the signing keys
+        # first, the analysis secret after them.
         seen: list[dict[str, Any]] = []
         cursor = None
         while True:
@@ -356,7 +354,7 @@ async def test_a_platform_admin_lists_the_deployment_on_the_admin_route(
                 f"DELETE FROM {table} WHERE toString({key}) = {{v:String}}",
                 parameters={"v": value},
             )
-    assert [c for c in seen if c["org"] == org] == []
+    assert {c["owner_scope"] for c in seen} == {"deployment"}
     by_id = {c["credential_id"]: c for c in seen}
     key, secret = by_id[ids[live]], by_id[ids[str(analysis)]]
     assert (key["kind"], key["owner_scope"], key["org"]) == ("signing_key", "deployment", "")

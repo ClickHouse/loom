@@ -658,10 +658,9 @@ async def model_calls_set(input: ModelCallsLockInput, info: Admin) -> OrgModelCa
 
 @router.post("/v1/admin/credentials.list")
 async def credentials_list(input: CredentialsListInput, info: Admin) -> dict[str, Any]:
-    """`credentials.list` of the whole deployment (`scope` deployment), for a platform
-    admin: the deployment's own credentials, and of every org's only those its view holds,
-    as the op lists them. Answered as a plain object: the op's models are the op's schema
-    components already."""
+    """`credentials.list` of the deployment (`scope` deployment), for a platform admin: the
+    deployment's own credentials, never an org's, which its org admins list with the op.
+    Answered as a plain object: the op's models are the op's schema components already."""
     set_query_tag("admin.credentials_list")  # this route is not under the transports
     set_current_auth(info)
     listed = await handle_credentials_list(

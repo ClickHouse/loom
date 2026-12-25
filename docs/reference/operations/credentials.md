@@ -29,7 +29,7 @@ List the credentials the caller answers for, cut to its view, with each one's ag
 | `credentials` | `list[CredentialEntry]` | The page of credentials. |
 | `next_cursor` | `str \| None` | Send as cursor for the next page. |
 | `max_age_days` | `int` | credential_max_age_days in force; 0 marks none. |
-| `uses_note` | `str` | The line every view prints: “Uses are shown only within your view (for a platform admin, a bot key's as /v1/admin/bots.list lists its roles); a credential shown with no use may be used outside it.” |
+| `uses_note` | `str` | The line every view prints: “Uses are shown only within your view; a credential shown with no use may be used outside it.” |
 | `as_of` | `datetime` | When the list was read. |
 
 <!-- prettier-ignore-end -->

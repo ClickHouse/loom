@@ -71,11 +71,22 @@ describe("Users → Credentials", () => {
     expect(screen.queryByRole("button", { name: "Deployment" })).toBeNull();
     cleanup();
     list.mockClear();
-    render(<Credentials org="acme" whoami={who(["platform_admin"])} />);
+    render(<Credentials org="acme" whoami={who(["org_admin", "platform_admin"])} />);
     await screen.findByText(NOTE);
     await userEvent.click(screen.getByRole("button", { name: "Deployment" }));
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
     expect(list.mock.calls[1][1]).toMatchObject({ scope: "deployment" });
+  });
+
+  // Fails when a platform admin with no admin role first reads the org's list, which
+  // credentials.list refuses it (the operations role counts at no tenant check).
+  it("lists the deployment alone to a platform admin with no admin role", async () => {
+    list.mockResolvedValue(answer([row("a")]));
+    render(<Credentials org="acme" whoami={who(["writer", "platform_admin"])} />);
+    await screen.findByText(NOTE);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(list.mock.calls[0][1]).toMatchObject({ scope: "deployment" });
+    expect(screen.queryByRole("button", { name: "This org" })).toBeNull();
   });
 
   // Fails when the kind filter is not sent, or reads anything but page one.

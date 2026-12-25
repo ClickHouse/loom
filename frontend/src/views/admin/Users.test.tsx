@@ -119,17 +119,23 @@ describe("Users gate", () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "root@example.com", org: "root", roles: ["platform_admin"] },
     });
-    listCredentials.mockResolvedValue({
-      credentials: [],
-      next_cursor: null,
-      max_age_days: 0,
-      uses_note: "Uses are shown only within your view.",
-      as_of: "2026-01-03T00:00:00Z",
-    });
+    // As the server answers: credentials.list asks admin, which platform_admin is not.
+    listCredentials.mockImplementation((_org: string, query: { scope?: string }) =>
+      query.scope === "deployment"
+        ? Promise.resolve({
+            credentials: [],
+            next_cursor: null,
+            max_age_days: 0,
+            uses_note: "Uses are shown only within your view.",
+            as_of: "2026-01-03T00:00:00Z",
+          })
+        : Promise.reject(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "role ADMIN required" })),
+    );
     render(<Users />);
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Credentials", "Bots"]);
     expect(screen.getByRole("tab", { name: "Credentials" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText("No stored credentials")).toBeInTheDocument();
+    expect(listCredentials.mock.calls.map((c) => c[1].scope)).toEqual(["deployment"]);
     expect(adminListUsers).not.toHaveBeenCalled();
   });
 

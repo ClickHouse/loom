@@ -80,12 +80,13 @@ _GROUP_READS_ORG_BUSY = (
 
 
 def _org_admin(org: str) -> bool:
-    """Only an org admin of `org` (`authz.org_admin_of`) sees its private spend detail."""
+    """Only an org admin of `org` on a token its principal uses itself (`authz.org_reach`),
+    as every org-wide view asks, sees its private spend detail."""
     from server.auth import authz
     from server.auth.context import current_auth
 
     auth = current_auth()
-    return auth is not None and authz.org_admin_of(auth, org)
+    return auth is not None and authz.org_reach(auth, org)
 
 
 def _marked_costs_allowed(input: CostSummaryInput) -> bool:

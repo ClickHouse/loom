@@ -268,8 +268,8 @@ class ErasureRequestOutput(BaseModel):
     # `objects.code_scip_parts`, and a `loom authority migrate` pre-copy's tables
     # `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
-    # Census completion time (UTC), or `None` when incomplete, never run or withheld;
-    # only status/list to a flat platform admin expose marked evidence.
+    # Census completion time (UTC), or `None` when incomplete, never run or withheld, as a
+    # marked (mirror) receipt is from every caller.
     verified_at: datetime | None = None
     # Complete census counts including zeros, or `None` when unavailable or withheld.
     census: dict[str, int] | None = None
@@ -345,7 +345,7 @@ class SpeakerReceiptMirror(BaseModel):
     code: str  # the mirror's namespace
     choice: Literal["include", "leave"]
     # The person's documents erased there, each rewritten, removed, or purged of every
-    # version that named them below a head that no longer does: for a platform admin only.
+    # version that named them below a head that no longer does: with auth off only.
     count: int | None = None
 
 
@@ -359,8 +359,8 @@ class ErasureStatusOutput(BaseModel):
     # `speaker`); `None` when not found.
     scope_type: str | None = None
     # The saga's scope (user id, namespace, the JSON list, the session's JSON object, or a
-    # speaker scope's namespaces and identifier counts, never its hashes); a list shows a
-    # reserved name (`acl-`, `crs-`, `~derived`) only to a platform admin.
+    # speaker scope's namespaces and identifier counts, never its hashes); a list never
+    # shows a reserved name (`acl-`, `crs-`, `~derived`).
     scope_value: str | None = None
     # Who asked for the erasure, as given in the request.
     requester: str | None = None
@@ -382,8 +382,8 @@ class ErasureStatusOutput(BaseModel):
     # `objects.code_scip_parts`, and a `loom authority migrate` pre-copy's tables
     # `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
-    # Census completion time (UTC), or `None` when incomplete, never run or withheld;
-    # a flat platform admin retains marked evidence.
+    # Census completion time (UTC), or `None` when incomplete, never run or withheld, as a
+    # marked (mirror) receipt is from every caller.
     verified_at: datetime | None = None
     # Complete census counts including zeros, or `None` when unavailable or withheld.
     census: dict[str, int] | None = None
@@ -584,8 +584,8 @@ class ErasureListInput(ReplyResume):
 class ErasureListRow(BaseModel):
     erasure_id: str
     scope_type: str
-    # As `erasure.status` answers it: a list shows a reserved name (`acl-`, `crs-`,
-    # `~derived`) only to a platform admin.
+    # As `erasure.status` answers it: a list never shows a reserved name (`acl-`, `crs-`,
+    # `~derived`).
     scope_value: str
     requester: str
     status: ErasureStatus
@@ -599,7 +599,7 @@ class ErasureListRow(BaseModel):
     # "completed" is partially un-true, so the UI surfaces it alongside status.
     reversals_count: int = 0
     # Census residue on the terminal row; zero with `verified_at` None when the
-    # mirror receipt is withheld from a reader below flat platform admin.
+    # mirror receipt is withheld, as it is from every caller.
     residue_count: int = 0
     verified_at: datetime | None = None
     # Documents the erasure skipped because a legal hold covered them; namespace admins of

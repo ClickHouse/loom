@@ -845,7 +845,7 @@ async def require_source_admin(
     refused: str = "a namespace administrator is required for a shared source",
 ) -> None:
     if not await authz.row_in_scope(org, namespace, Role.ADMIN):
-        raise authz.scope_refusal(refused)
+        raise AuthInsufficientError(refused)
 
 
 def _require_native(src: KnowledgeSource) -> None:

@@ -636,12 +636,13 @@ def _wanted(
     holders: frozenset[tuple[HolderKind, str, str]],
     org_wide: bool,
 ) -> bool:
-    """Whether `source` is read for this call: of a kind asked for, holding no deployment
-    value unless the whole deployment's list is, no bot key for a caller with no org-wide
-    view (which is never shown one), and for a `holders` call, a row source whose rows can
-    name one of its holders."""
+    """Whether `source` is read for this call: of a kind asked for, holding deployment
+    values exactly when the deployment's list is asked for (a platform admin's, which reads
+    no org's own rows), no bot key for a caller with no org-wide view (which is never shown
+    one), and for a `holders` call, a row source whose rows can name one of its holders."""
     entry = source.registry.entry if source.registry is not None else None
-    if entry is not None and entry.owner_scope == "deployment" and input.scope != "deployment":
+    deployment = entry is not None and entry.owner_scope == "deployment"
+    if deployment != (input.scope == "deployment"):
         return False
     if input.kinds and source.kind not in input.kinds:
         return False
@@ -654,7 +655,7 @@ def _wanted(
 async def handle_credentials_list(
     input: CredentialsListInput, *, platform: bool = False
 ) -> CredentialsListOutput:
-    """The op's answer; with `platform`, the deployment's own rows too, for the caller
+    """The op's answer; with `platform`, the deployment's own rows alone, for the caller
     `/v1/admin/credentials.list` admitted (`require_admin`), which alone sends the
     deployment scope."""
     started = time.monotonic()

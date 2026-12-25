@@ -1,8 +1,7 @@
 """An org admin administers every standard namespace of its own org (`authz.org_reach`):
 not a repository, a restricted namespace, a collection or another org's namespace, and only
-on a token its principal uses itself. Only such a token, or a platform admin's while the org
-is open to it, changes who administers the org or how its people sign in
-(`org_admin.own_authority`)."""
+on a token its principal uses itself. Only such a token changes who administers the org or
+how its people sign in (`org_admin.own_authority`)."""
 
 from dataclasses import replace
 from unittest.mock import AsyncMock
@@ -593,31 +592,26 @@ async def test_an_admin_of_a_restricted_namespace_erases_it(erase, monkeypatch):
             await erase("namespace", SECRET)
 
 
-async def test_an_org_admin_signed_in_itself_has_the_authority_a_platform_admin_while_open(
-    monkeypatch,
-):
-    """A platform admin has it only while the org is open to it (`org_claims.open_to`): no
-    admin, and no one's namespace or grant but its own."""
-    from server.auth import org_claims
+def test_only_an_org_admin_signed_in_itself_has_the_authority():
+    """A platform admin has none of it, of another org or of this one beside a member role:
+    in an open org it makes an account org admin with `org.update` instead."""
     from server.core.errors import AuthInsufficientError
     from server.identity.app.org_admin import own_authority
     from tests.unit.principals import acting_as
 
     for auth in (_org_admin(), _org_admin(session_id="family-1", first_party=True)):
         with acting_as(auth):
-            await own_authority(ORG)
-    platform = principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)
-    for open_now in (True, False):
-        monkeypatch.setattr(org_claims, "open_to", AsyncMock(return_value=open_now))
-        with acting_as(platform):
-            if open_now:
-                await own_authority(ORG)
-            else:
-                with pytest.raises(AuthInsufficientError, match="only while the org has no"):
-                    await own_authority(ORG)
-    for auth in (_org_admin(org="other"), _org_admin(org="*"), _org_admin(roles=(Role.ADMIN,))):
+            own_authority(ORG)
+    refused = [
+        _org_admin(org="other"),
+        _org_admin(org="*"),
+        _org_admin(roles=(Role.ADMIN,)),
+        principal(Role.PLATFORM_ADMIN, org="ops", service_account=False),
+        _org_admin(roles=(Role.WRITER, Role.PLATFORM_ADMIN)),
+    ]
+    for auth in refused:
         with acting_as(auth), pytest.raises(AuthInsufficientError):
-            await own_authority(ORG)
+            own_authority(ORG)
 
 
 async def test_ops_health_reads_a_namespace_only_where_the_gate_admits_the_caller(org, monkeypatch):

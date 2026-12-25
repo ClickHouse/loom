@@ -507,14 +507,14 @@ Each op declares `required_role`.
 #### Operators and tenant content
 
 An org's content is the org's. `platform_admin` operates the deployment and reaches no
-tenant's content: a token's claim reaches its own org only, and an operator reads or writes
-a namespace of another org only through a grant that org's admins gave it, audited in the
-org.
+tenant's content but through an instance transfer (below): a token's claim reaches its own
+org only, and an operator reads or writes a namespace of another org only through a grant
+that org's admins gave it, audited in the org.
 
 - **The role reaches no tenant.** `has_role` counts `platform_admin` only where a check asks
   for it, so in its own org a platform admin's token reaches what its member role and grants
   reach, and no org-wide authority admits it: the org admin checks (`authz.org_admin_of`,
-  `org_reach`, `holds_org_admin`), the org-wide rollups (`context.reads_every_namespace`),
+  `org_reach`), the org-wide rollups (`context.reads_every_namespace`),
   the collection gate (`sharing.check`) and the repository reads. A bare operator token
   (`loom mint-token --platform-admin`, a platform-admin bot) reaches no namespace.
 - **A claim reaches its own org only.** A token's namespace claims (`namespaces`,
@@ -529,8 +529,8 @@ org.
   token's org with `*`.
 - **A platform grant** is a namespace grant whose subject is `platform:<subject>`, a
   reserved prefix that no account, sign-up or token takes (`principals.PLATFORM`). Only an
-  org admin of the org gives one, on its own token with org_admin itself among its roles
-  (`authz.holds_org_admin`), at `viewer` or `writer`, on a namespace that is neither
+  org admin of the org gives one, on a token its principal uses itself (`authz.org_reach`),
+  at `viewer` or `writer`, on a namespace that is neither
   restricted nor a collection, with an expiry at most 30 days out and a reason
   (`grants._check_platform`). On a repository it is `viewer`, and it is no membership
   (`member_writes.is_member`), so the operator writes no team rule there. `grants.invite`,
@@ -579,32 +579,45 @@ org.
   and no namespace row or live grant but the caller's own, a row with no owner counting as
   another's. There a platform admin adds an org admin (`org.update` `add_org_admin`);
   elsewhere it answers 409 `PRECONDITION_FAILED`, `reason: "org_not_open"`, naming the
-  host's `loom org admin add`, which adds one in any org. An owner claim redeems only in an
-  org open to the redeeming account, so a claim made while the org was open, `org.create`'s
-  included, adds nobody once the org has an admin or holds other people's rows. The host's
-  `loom org admin add --claim` is the exception: its claim opens the org whatever the org
-  holds (`owner_claim_opens_at`). `remove_org_admin` never removes the org's last admin
-  (409, `reason: "last_org_admin"`), which would open the org to these steps again.
+  host's `loom org admin add`, which adds one in any org. The org's other identity steps
+  (`org.admin.add` and `.remove`, its sign-in connection, issuers, domains and SCIM tokens)
+  are an org admin's alone (`org_admin.own_authority`, [what an org admin
+  reaches](#what-an-org-admin-reaches)), so the account a platform admin adds signs in to
+  take them. An owner claim redeems only in an org open to the redeeming account, so a
+  claim made while the org was open, `org.create`'s included, adds nobody once the org has
+  an admin or holds other people's rows. The host's `loom org admin add --claim` is the
+  exception: its claim opens the org whatever the org holds (`owner_claim_opens_at`).
+  `remove_org_admin` never removes the org's last admin (409, `reason: "last_org_admin"`),
+  which would open the org to these steps again.
 - **No caller erases a reserved name.** `erasure.request` naming a mirror, a code store or a
   derived shadow is refused for every caller, a platform admin included: such a store goes
   with what it derives from, by the org's own act. A saga Loom registered over such names
-  still shows to a platform admin in `erasure.status` and `erasure.list`.
+  shows to no caller in `erasure.status` and `erasure.list`; the host's
+  `loom erasure-re-verify` lists one that failed. An erasure receipt that touched a mirror
+  answers every caller codes only, and a speaker erasure's mirror lines carry no count, so
+  no receipt tells a mirror's size.
 - **The deployment's own reads are platform ops.** `audit.mirror_purges` lists a mirror's
   purge rows (`audit.list` no longer takes a `mirror_purges` field and names it in
-  `ignored_args`), `/v1/admin/credentials.list` lists the deployment's credentials, which
-  `credentials.list` no longer does, and `/v1/admin/model_calls.set` sets an org's
-  model-call lock, which `org.set_model_calls` no longer takes. `/v1/admin/bots.list` admits
-  an org admin of the org or a platform admin.
+  `ignored_args`), `/v1/admin/credentials.list` lists the deployment's own credentials and
+  no org's, which `credentials.list` no longer does, and `/v1/admin/model_calls.set` sets an
+  org's model-call lock, which `org.set_model_calls` no longer takes. `/v1/admin/bots.list`
+  admits an org admin of the org or a platform admin.
+- **Instance transfers still carry whole orgs.** `instance.export`, `instance.import`, their
+  parts (`instance.bundle.get_part` and `.put_part`) and `instance.transfer.get` and `.list`
+  are platform ops ([sensitivity](#sensitivity)): a bundle holds every row of the
+  orgs it names, content included, so a platform admin who exports an org reads it outside
+  the org's grants, and one who imports a bundle writes into the orgs it names.
 
 **Why.** An org admin can see which operator reads which namespace and until when, and end
 it, from the org's own audit log and grant list, and nothing else of the operator's reaches
-the org's content: the role that ran the deployment once read every namespace of every org,
-which no org could see or end. A member's grants are the member's: the operator who shares a
-handle with one is someone else, so it never acts under the member's name or grants. A `*`
-claim was the widest path from one org into another, and narrowing every match of it only
-refuses a token where it admitted one before. An operator who could make itself org admin of
-an org in use would read it by org reach, so its identity steps stop once the org has an
-admin or people, and the host, who holds the deployment's stores anyway, takes over.
+the org's content but an instance transfer: the role that ran the deployment once read every
+namespace of every org, which no org could see or end. A member's grants are the member's:
+the operator who shares a handle with one is someone else, so it never acts under the
+member's name or grants. A `*` claim was the widest path from one org into another, and
+narrowing every match of it only refuses a token where it admitted one before. An operator
+who could make itself org admin of an org in use would read it by org reach, so its identity
+steps stop once the org has an admin or people, and the host, who holds the deployment's
+stores anyway, takes over.
 
 #### Who wields platform_admin
 
@@ -750,7 +763,7 @@ out (`CachedGate.admits_without_reach`), so an org admin lands in a namespace of
 not the first of its org's.
 
 **Access administration** (`Operation.administers_access`, `authz._administers_access`). An
-org admin's own token (`authz.holds_org_admin`: one that holds org_admin itself) administers
+org admin's own token (`authz.org_reach`: one that holds org_admin itself) administers
 access on every namespace of its org but a personal collection, the three kinds the reach
 leaves out included, a shared collection only while the collection tree holds it. The ops
 that change or list who has access (`grants.create`, `grants.list`, `grants.resolve`,

@@ -116,8 +116,8 @@ kind of call (completion or embedding; see [unpriced models](#limits-and-failure
 Their tokens count, their price does not, so when `total_unpriced_ops` is above 0,
 `cost_usd` and `total_cost_usd` leave part of the spend out. Group by `model` to name the
 models. A marked request, one that touched a [mirror](../../architecture/document-sources.md),
-counts in `unpriced_ops` only for a verified platform admin without namespace-role
-restrictions, since its model is shown to nobody else.
+counts in `unpriced_ops` only for an org admin of the org on a token it uses itself,
+since its model is shown to nobody else.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
 `traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `idp_group`) switches
@@ -198,8 +198,8 @@ its turns. A search or another call that only names the source is not its spend.
 breakdown counts whole when it made no model call), and `extraction_usd` the rest, the
 model calls'. A mirrored source's turns and a rechunk run of its copies write their spend
 to its mirror's private ledger (`loom.agent_events_private`), booked to the source as
-well; only a platform admin's card counts those rows (`includes_mirrors`), since they
-follow items a namespace admin may not be admitted to.
+well; no card counts those rows (its `includes_mirrors` is false), since they follow
+items a namespace admin may not be admitted to.
 
 ### Storage, index memory and compute
 
@@ -307,8 +307,8 @@ window covers at most 31 days; anything else answers 422 `VALIDATION_FAILED`. Th
 those that made a call, the most recently started first, then those that hold worker rows
 alone. Without `namespace`, each group sums only the rows in the namespaces you read: a
 turn that also called a namespace you cannot read counts none of those calls. Marked
-requests count only for a platform admin, as on every grouping finer than a namespace's
-days.
+requests count only for an org admin of the org, as on every grouping finer than a
+namespace's days.
 
 Each row carries the summary's columns (`ops`, `errors`, `cost_usd`, `unpriced_ops`, the
 latencies, `response_tokens`, `cache_read_tokens`, `cache_write_tokens`) and these:
@@ -415,13 +415,13 @@ cap is spent, or when its spend cannot be read.
 
 `cost.budget_status` reports the same computation:
 
-| Output field              | Meaning                                                                                                                                                                                                            |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `spent_24h_usd`           | Spend in USD over the current hour and the 24 before it for a namespace or user, over the last 24 hours org-wide; user mode withholds it as `null` except for a platform admin without namespace-role restrictions |
-| `cap_usd`, `cap_source`   | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                                                                                                        |
-| `over_cap`, `pct_of_cap`  | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)                                                                                              |
-| `namespaces_with_spend`   | org-wide form only                                                                                                                                                                                                 |
-| `partial`, `unpriced_ops` | `partial` is true when an op in the same window called a model with no price, so `spent_24h_usd` and `over_cap` count priced spend only; `unpriced_ops` counts those ops (`null` when user spend is withheld)      |
+| Output field              | Meaning                                                                                                                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spent_24h_usd`           | Spend in USD over the current hour and the 24 before it for a namespace or user, over the last 24 hours org-wide; user mode withholds it as `null` except for an org admin of the org                         |
+| `cap_usd`, `cap_source`   | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                                                                                                   |
+| `over_cap`, `pct_of_cap`  | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)                                                                                         |
+| `namespaces_with_spend`   | org-wide form only                                                                                                                                                                                            |
+| `partial`, `unpriced_ops` | `partial` is true when an op in the same window called a model with no price, so `spent_24h_usd` and `over_cap` count priced spend only; `unpriced_ops` counts those ops (`null` when user spend is withheld) |
 
 Omit `namespace` for the org-wide form, which is always uncapped and sums the namespaces
 you can read. Supply both `namespace` and `user_id` for one user's allowance and verdict;
@@ -429,8 +429,8 @@ you can read. Supply both `namespace` and `user_id` for one user's allowance and
 `namespace_over_cap` separately reports whether the namespace ceiling blocks that user.
 A token pinned to one user cannot select another user's status. Caps and routing count
 recorded estimated cost even when the response withholds its amount. `partial` and
-`unpriced_ops` leave marked requests out except for a platform admin without
-namespace-role restrictions, since a marked request's model is shown to nobody else.
+`unpriced_ops` leave marked requests out except for an org admin of the org on a token
+it uses itself, since a marked request's model is shown to nobody else.
 
 Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog (for
 a collection, `collection.budget_set` or the Documents page's **Budget…**) to an existing task

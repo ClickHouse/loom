@@ -309,7 +309,7 @@ async def _mint_token(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | 
             "saves_to": saves_to,
         }
     else:
-        if args.platform_admin:  # a `*` claim: its own org's repositories, beside the role's reach
+        if args.platform_admin:  # a claim to mint with; the role opens none of it by itself
             namespaces = namespaces or ["*"]
         if not namespaces:
             print(
@@ -1043,8 +1043,9 @@ def _add_mint_token_parser(sub: Any) -> None:
         help="Mint the platform_admin role, the deployment's operations role, instead of "
         "--roles: for a service account (--subject sa:<name>, never an agent's) and with "
         "--ttl-days (at most 90); each mint is audited. It runs the platform ops and admin "
-        "routes in every org, and reaches a namespace of another org only through a "
-        "platform grant there; --namespaces (default '*') names its own org's.",
+        "routes in every org and holds no tenant role, so --namespaces (default '*') "
+        "opens no namespace by itself: one of another org opens only through a platform "
+        "grant there.",
     )
     p_mint.add_argument(
         "--namespace-role",

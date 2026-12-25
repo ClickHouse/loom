@@ -629,7 +629,7 @@ async def authorize(
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
             )
-    if await _admits_other_org(op, auth, target):
+    if _admits_other_org(op, auth, target):
         _note_admitted(target)
         return
     # A handler that splits the call's namespaces by the audience checks each one itself.
@@ -663,22 +663,18 @@ async def authorize(
     _note_admitted(target)
 
 
-async def _admits_other_org(op: Operation, auth: AuthInfo, target: Target) -> bool:
+def _admits_other_org(op: Operation, auth: AuthInfo, target: Target) -> bool:
     """Whether the op gate admits a call of an op in `OTHER_ORG_OPS` naming no namespace,
-    from a token of another org that acts for no subject, at the org step alone
-    (`authz.check_org_step`: it may act in the org, and SCIM has not refused it). Its
-    handler asks the gate for every namespace it reads or writes."""
-    from server.auth.authz import check_org_step
-
-    if (
-        op.name not in OTHER_ORG_OPS
-        or target.namespace is not None
-        or target.org in (None, auth.org)
-        or auth.impersonated_by
-    ):
-        return False
-    await check_org_step(auth, target.org)
-    return True
+    from a token of another org that acts for no subject, at the org step alone, which
+    `authorize` ran before this (`tenancy.acted_for_and_held`: it may act in the org, and
+    SCIM has not refused it). Its handler asks the gate for every namespace it reads or
+    writes."""
+    return (
+        op.name in OTHER_ORG_OPS
+        and target.namespace is None
+        and target.org not in (None, auth.org)
+        and not auth.impersonated_by
+    )
 
 
 def bot_flags_gate(op: Operation, auth: AuthInfo, target: Target, *, transport: str) -> None:

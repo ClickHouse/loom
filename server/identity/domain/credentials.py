@@ -159,8 +159,8 @@ def listed(row: Row, view: View) -> bool:
 
 
 def bot_roles_in_view(roles: Sequence[tuple[str, str]], view: View) -> list[tuple[str, str]]:
-    """A bot's (namespace, role) pairs a reader sees: every one for a platform admin, as
-    the bot registry lists them; for an org admin, those whose namespace its view holds."""
+    """A bot's (namespace, role) pairs a reader sees: every one with sign-in off, as the bot
+    registry lists them; for an org admin, those whose namespace its view holds."""
     if view.platform:
         return list(roles)
     if view.admits is None:
