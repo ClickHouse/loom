@@ -831,13 +831,15 @@ serves the decision's `confirmation`
 stays. Each one sent is stored with the basis `reviewed`, and the statement and its `content_sha256` change only when
 the outcome, reasoning or alternatives do. A correction confirms the decision as written, so a people field it leaves
 unchanged whose basis is `field` or `asserted` turns `reviewed` too, and a `stated` or `self` one keeps its basis. A
-confirm restamps an owner, decision maker or due date whose basis is `field` or `asserted` as `reviewed`, over the
-record version it read: a record another write changed meanwhile, such as an erasure's scrub, stays as that write left
-it. Such a confirm, or one made before every live server keeps the people fields, leaves them as they are; the same
-person's confirm sent again restamps them and answers `changed: true`. An accept writes the proposed version's `field`
-and `asserted` people fields as `reviewed` the same way. The answer's `people` holds the fields as stored, and
-`unlinked` names those stored as a name alone, linked to no person. Until every live server runs a build that keeps the
-people fields, a correction that sends one is refused with 503 `OVERLOADED`, reason `rollout_incomplete`.
+confirm names the owner, decision maker or due date whose basis is `field` or `asserted` in its record's `fields`, then
+restamps their bases as `reviewed` over the record version it read; the names, links, tags and `content_sha256` stay.
+A record another write changed meanwhile, such as an erasure's scrub, stays as that write left it, and a confirm made
+before every live server keeps the people fields names none. The same person's confirm sent again, where a new
+confirm would be offered to them, restamps the fields its record names that are still `field` or `asserted` and answers
+`changed: true`. An accept writes the proposed version's `field` and `asserted` people fields as `reviewed`. The
+answer's `people` holds the fields as stored, and `unlinked` names those stored as a name alone, linked to no person.
+Until every live server runs a build that keeps the people fields, a correction that sends one is refused with 503
+`OVERLOADED`, reason `rollout_incomplete`.
 
 **Proposed revisions.** When a later statement changes a decision a person confirmed, the extractor stores the change as
 a proposed revision instead of a new version
@@ -887,7 +889,8 @@ surface.
 ### Decisions that wait for review
 
 `decision.review_queue` lists the decisions of a namespace that wait for a reviewer, newest first. Each row names in
-`kinds` every one it waits for, and in `kind` the first:
+`kinds` every one it waits for, whichever `kind` listed it, as `memory.get`'s `review_kinds` does, and in `kind` the
+first:
 
 | Kind                | Waits for                                                                                                  |
 | ------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -896,9 +899,11 @@ surface.
 | `people_lead`       | a confirm or a correction of an owner or decision maker stored with the basis `field` or `asserted`        |
 | `owner_inactive`    | a correction of the owner of an open decision whose owner's account was deactivated or removed             |
 
-Without `kind` the list holds the first three; `kind` lists one, and `owner_inactive` only when asked, at every date. A
-recorded decision is listed for its people, an owner or decision maker sent with no support (`people_lead`) or an owner
-who left, with `origin` `recorded` and no item or quote; proposed revisions belong to mined decisions. A mined row holds
+Without `kind` the list holds the first three; `kind` lists one, and `owner_inactive` only when asked, at every date.
+A writer of the namespace, who settles it, is the one shown who left: `kind: owner_inactive` below writer answers 403
+`writer_required`, and a reader's `kinds` and `review_kinds` never name it. A recorded decision is listed for its
+people, an owner or decision maker sent with no support (`people_lead`) or an owner who left, with `origin` `recorded`
+and no item or quote; proposed revisions belong to mined decisions. A mined row holds
 the quote the decision was mined from, the turns before and after it, its check flags, its confirmation and the review
 actions the caller may take. A viewer reads it. `total` counts every page and `participant_items` the decisions from
 items the caller took part in, matched by their verified emails and verified aliases as for a confirm, and those the

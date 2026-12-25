@@ -440,8 +440,9 @@ class DecisionReviewQueueInput(ReplyChars, AudienceInput):
     # Only decisions that wait for this: proposed_revision (a change a later statement made
     # to a confirmed decision), unconfirmed (a mined decision no person confirmed),
     # people_lead (an owner or decision maker no person confirmed) or owner_inactive (an
-    # open decision whose owner's account was deactivated or removed, at any date). Unset
-    # lists the first three; a decision whose owner left is listed only under its own kind.
+    # open decision whose owner's account was deactivated or removed, at any date, listed
+    # to a writer of the namespace: below it 403 writer_required). Unset lists the first
+    # three; a decision that waits only for a new owner is listed only under its own kind.
     kind: ReviewKind | None = None
     # Only decisions mined from this source's documents (its name); '' lists every source.
     source: str = Field(default="", max_length=200)
@@ -558,8 +559,9 @@ class QueueRow(DecisionTrustOut):
     use_guidance: UseGuidance | None = None
     # What the decision waits for, the first of `kinds`; '' with marked_wrong.
     kind: str = ""
-    # Every kind the decision waits for, in the order proposed_revision, unconfirmed,
-    # people_lead, owner_inactive; [] with marked_wrong.
+    # Every kind the decision waits for, whatever `kind` listed it, in the order
+    # proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the
+    # namespace alone); [] with marked_wrong.
     kinds: list[str] = Field(default_factory=list)
     # The pending revision a later statement proposed, while `kinds` holds
     # proposed_revision. A decision whose sensitivity is high names the changed fields with

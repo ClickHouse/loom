@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Awaitable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Container, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Final, NamedTuple, TypeGuard, cast
 
@@ -264,10 +264,13 @@ def review_choice(
     row: RowFacts,
     records: Sequence[ReviewRecord],
     revision: ProposedRevisionOut | None = None,
+    source: str = "",
 ) -> ReviewChoice:
     """`review_offer`, with the sentence of each refusal naming only the caller's own
-    emails (`aliases`) and the item's own kind and source, and the action of the caller's
-    own standing review: their mark on a rejected decision, else their confirmation."""
+    emails (`aliases`), the item's kind and `source`, the name of the source it came from
+    ('' unless the caller may read its document: `CitedFacts.source`), and the action of
+    the caller's own standing review: their mark on a rejected decision, else their
+    confirmation."""
     offer = review_offer(
         caller=caller,
         aliases=aliases,
@@ -293,7 +296,7 @@ def review_choice(
                 origin=origin,
                 participant=offer.participant,
                 emails=aliases,
-                source=facts.source_name if facts is not None else "",
+                source=source,
             )
             for a, why in offer.refusals.items()
         },
@@ -342,6 +345,41 @@ def cited_facts(
         return None
     ns, candidates = cite
     return facts.get((ns, pick_cited(candidates, [uri for n, uri in facts if n == ns])))
+
+
+class CitedFacts(NamedTuple):
+    """The facts of the document a mined decision cites, and whether the caller may read
+    it. Its recorded participant emails decide whether the caller took part either way;
+    nothing else of a document the caller may not read is served."""
+
+    cited: ItemFacts | None
+    readable: bool
+
+    @property
+    def shown(self) -> ItemFacts | None:
+        """The facts a read shows: none of a document the caller may not read."""
+        return self.cited if self.readable else None
+
+    @property
+    def source(self) -> str:
+        """The name of the source the document came from, as a refusal's sentence names
+        it; '' for a document the caller may not read."""
+        return self.shown.source_name if self.shown is not None else ""
+
+
+def cited_doc(
+    edge: LineageEdge | None,
+    cite: tuple[str, list[str]] | None,
+    docs: CitedDocs,
+    readable: Container[str],
+) -> CitedFacts:
+    """`cited_facts` among `docs`, readable when the namespaces of the decision's edge
+    and of its citation, those it has, are all among `readable`."""
+    spaces = {cite[0]} if cite is not None else set()
+    if edge is not None:
+        spaces.add(edge.doc_namespace)
+    shown = bool(spaces) and all(ns in readable for ns in spaces)
+    return CitedFacts(cited_facts(edge, cite, docs.facts), shown)
 
 
 def wanted_trust_fields(fields: Iterable[str] | None) -> frozenset[str] | None:
@@ -680,6 +718,7 @@ async def trust_fields(
         if e is None and _field(mined[mid], "source_resource_id") is not None
     }
     fallback = await fallback_origins(org, edgeless) if edgeless and timeout_s is None else {}
+    readable = docs.readable | page
     out: dict[str, TrustFields] = {}
     for r in decisions:
         mid = str(_field(r, "memory_id"))
@@ -687,7 +726,7 @@ async def trust_fields(
         if mid not in mined:
             out[mid] = TrustFields(origin="recorded")
         elif edge is not None:
-            out[mid] = _edge_fields(edge, docs.facts, docs.readable | page)
+            out[mid] = _edge_fields(edge, docs.facts, readable)
             out[mid].lineage_folded = folded_count(edges.get(_key(mined[mid]), ()))
         elif mid in fallback:
             out[mid] = TrustFields(origin=fallback[mid])
@@ -699,7 +738,7 @@ async def trust_fields(
     # absent where they could not be read.
     row_docs = (
         {
-            mid: cited_facts(own.get(mid), cite, docs.facts)
+            mid: cited_doc(own.get(mid), cite, docs, readable)
             for mid, cite in cites.items()
             if cite is None or cite[0] not in docs.unread
         }
@@ -944,9 +983,12 @@ async def _set_kinds(
     org: str, out: Mapping[str, TrustFields], decisions: Sequence[Row], reviews: _Reviews
 ) -> None:
     """Each served decision's review kinds, where its records were read: a mined one no
-    person confirmed, a people lead, a pending proposed revision, and an open decision
-    whose owner left."""
-    left = await owners_left(org, decisions)
+    person confirmed, a people lead, a pending proposed revision, and to a writer of its
+    namespace, who settles it, an open decision whose owner left: a reader below it is
+    not shown who left."""
+    left = await owners_left(
+        org, [r for r in decisions if str(_field(r, "namespace")) in reviews.writable]
+    )
     for r in decisions:
         mid = str(_field(r, "memory_id"))
         t = out.get(mid)
@@ -1073,7 +1115,7 @@ async def _apply_reviews(
     reviews: _Reviews,
     *,
     with_reviews: bool,
-    row_docs: Mapping[str, ItemFacts | None] | None,
+    row_docs: Mapping[str, CitedFacts] | None,
 ) -> None:
     """Each served decision's confirmation, folded from its records and its attestation,
     with `with_reviews` the records themselves, and with `row_docs` (a read with actions:
@@ -1126,24 +1168,26 @@ def _offer(
     reviews: _Reviews,
     records: Sequence[ReviewRecord],
     row: RowFacts,
-    facts: ItemFacts | None,
+    doc: CitedFacts | None,
     *,
     can_write: bool,
     is_admin: bool,
 ) -> None:
     """Set the review actions `reviews.caller` may take on the decision `t` serves, with
-    the sentence of each refusal naming only the caller's own emails, and the caller's
-    own standing review; accept and decline while it holds a proposed revision."""
+    the sentence of each refusal naming only the caller's own emails and the source of a
+    document `doc` the caller may read, and the caller's own standing review; accept and
+    decline while it holds a proposed revision."""
     choice = review_choice(
         caller=reviews.caller,
         aliases=reviews.aliases,
         can_write=can_write,
         is_admin=is_admin,
         origin=t.origin,
-        facts=facts,
+        facts=doc.cited if doc is not None else None,
         row=row,
         records=records,
         revision=t.proposed_revision,
+        source=doc.source if doc is not None else "",
     )
     t.review_actions, t.review_refusals = choice.actions, choice.refusals
     t.review_refusal_text = choice.refusal_text
@@ -1508,6 +1552,7 @@ __all__ = [
     "ROW_GUIDANCE_TIMEOUT_S",
     "TRUST_WIRE",
     "CitedDocs",
+    "CitedFacts",
     "ReviewChoice",
     "ReviewOffer",
     "RowTrust",
@@ -1518,6 +1563,7 @@ __all__ = [
     "apply_trust",
     "caller_aliases",
     "check_flags_out",
+    "cited_doc",
     "cited_documents",
     "cited_facts",
     "decision_guidance",

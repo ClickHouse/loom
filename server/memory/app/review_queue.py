@@ -1,19 +1,21 @@
 """decision.review_queue: the decisions of a namespace that wait for a reviewer, newest
-first, each with the kinds it waits for (`review_state.REVIEW_KINDS`): a pending proposed
+first, each with every kind it waits for (`review_state.REVIEW_KINDS`): a pending proposed
 revision, a mined decision of any origin no person confirmed, an owner or decision maker
-no person confirmed, and with `kind` owner_inactive an open decision whose owner left; and
-with `marked_wrong` the decisions whose mark stands, newest mark first
-(docs/features/tasks-and-decisions.md, "Review queue").
+no person confirmed, and to a writer an open decision whose owner left, which only
+`kind` owner_inactive lists; and with `marked_wrong` the decisions whose mark stands,
+newest mark first (docs/features/tasks-and-decisions.md, "Review queue").
 
 A narrow key page orders, filters, counts and pages one row per decision
 (`server/memory/store/review_queue.py`): S-Q1 judges "waits for a person" by the
 attestation `verified_by` projects, S-Q2 lists the decisions with a reject record. Then one
 round of keyed reads fetches what the page's rows show, and the review records, decision
-records and proposals decide again: a row they leave none of its kinds, or whose head
-moved, is dropped, so a page can be short and `total` is an upper bound. The records and
-the heads are what a row's state and actions are judged on, so a failed read of either
-fails the request; a failed read of the items' facts, of the caller's roles or of the
-turns around a quote serves the rows without what it decides, named in `degraded`.
+records, proposals and owners decide again: a row they find waiting for none of the kinds
+the page listed it for, or whose head moved, is dropped, so a page can be short and
+`total` is an upper bound. A row's kinds are every one its reads find, whatever the
+filter. The records and the heads are what a row's state and actions are judged on, so a
+failed read of either fails the request; a failed read of the items' facts, of the
+caller's roles or of the turns around a quote serves the rows without what it decides,
+named in `degraded`.
 
 A document in another namespace than the decision's serves its facts, links and turns only
 to a caller who may read that namespace; its recorded participant emails decide only
@@ -30,10 +32,16 @@ from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple, cast
 
 from server.auth.authz import row_reach
+from server.auth.fail_closed import note_answered_unverified
 from server.core.cursor_envelope import filters_digest
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import as_aware_utc, utc_now
-from server.core.errors import CursorFiltersChangedError, OverloadedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    CursorFiltersChangedError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.hashing import served_content_sha256
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.app import discussion_reads
@@ -53,17 +61,19 @@ from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
     ActiveRecord,
     CitedDocs,
+    CitedFacts,
     ReviewChoice,
     RevisionDoc,
     TrustFields,
     caller_aliases,
     check_flags_out,
+    cited_doc,
     cited_documents,
-    cited_facts,
     decision_guidance,
     is_mined,
     masked_revision,
     own_edge,
+    owners_left,
     quote_out,
     review_choice,
     revision_docs,
@@ -88,13 +98,16 @@ from server.memory.domain.review_state import (
     HASHED_ACTIONS,
     MINED_ORIGINS,
     SENSITIVE,
+    WRITER_REQUIRED,
     Confirmation,
     ReviewRecord,
     RowFacts,
     adopted,
     derive_confirmation,
     people_lead,
+    row_kinds,
     standing_reject,
+    unconfirmed_kind,
 )
 from server.memory.domain.use_guidance import UseGuidance
 from server.memory.store import decision_proposals, decision_reviews, decision_sources
@@ -110,11 +123,13 @@ from server.operations.base import Role
 _OP: Final = "decision.review_queue"
 _ROLLOUT: Final = "not every replica reads decision reviews yet; retry once the rollout is done"
 _FILTERS: Final = "marked_wrong lists by the mark: filter it by origin or memory_key only"
+_OWNERS_LEFT: Final = (
+    "Decisions whose owner left are listed to a writer of the namespace, who settles them."
+)
 # The filters of the waiting view: the marked_wrong view lists by the mark, at every date.
 # Those None when unset filter when sent (`false` too), the others when set.
 _WAITING_SENT: Final = ("has_check_flags", "needs_evidence", "kind")
 _WAITING_SET: Final = ("source", "participant_mine", "source_uri")
-_CHECKED: Final = ("confirmed", "corrected")
 CONTEXT_CHARS: Final = 300  # not a setting: wire contract of turn_before and turn_after
 MORE_QUOTES: Final = 5  # not a setting: wire contract of more_quotes
 # not a setting: the most a page's guidance reads take, inside what the op's budget leaves
@@ -164,19 +179,6 @@ class _Grants(NamedTuple):
     admin: bool  # marks wrong what another person confirmed, reopens another's mark
 
 
-class _Facts(NamedTuple):
-    """The facts of the document a mined row cites, and whether the caller may read it."""
-
-    cited: ItemFacts | None
-    readable: bool
-
-    @property
-    def shown(self) -> ItemFacts | None:
-        """The facts the row's quote, item and check flags show: none of a document the
-        caller may not read."""
-        return self.cited if self.readable else None
-
-
 class _Context(NamedTuple):
     """What every row of a page is built from beside its own head and records."""
 
@@ -188,7 +190,7 @@ class _Context(NamedTuple):
     maps: Mapping[_DocRevision, TurnMap]
     texts: Mapping[_DocRevision, str]
     marked: bool  # the marked_wrong view: the outcome is the head's statement
-    facts: Mapping[str, _Facts]  # memory_id -> the facts of the document the row cites
+    facts: Mapping[str, CitedFacts]  # memory_id -> the facts of the document the row cites
     trust: Mapping[str, TrustFields]  # memory_id -> the row's trust fields
     guidance: Mapping[str, UseGuidance]  # memory_id -> its use guidance, where decided
     revisions: Mapping[tuple[str, str], RevisionDoc]  # a proposal's document, by address
@@ -296,12 +298,19 @@ def queue_filters(input: DecisionReviewQueueInput, *, since: datetime | None) ->
     )
 
 
-async def departed_owner_tags(org: str, kinds: Sequence[str]) -> tuple[str, ...]:
+async def departed_owner_tags(org: str, namespace: str, kinds: Sequence[str]) -> tuple[str, ...]:
     """The owner tags of the people whose account left, for a list of the owner_inactive
-    kind; () for any other. A directory read that fails fails the list: no answer then
-    claims that an owner left, or that none did."""
+    kind; () for any other. The kind is listed to a writer of the namespace, who settles
+    it, so a caller below it, or one whose grant could not be read, is refused
+    `writer_required` and is not shown who left. A directory read that fails fails the
+    list: no answer then claims that an owner left, or that none did."""
     if "owner_inactive" not in kinds:
         return ()
+    reach = await row_reach(org, namespace, Role.WRITER)
+    if not reach:
+        if reach is None:
+            note_answered_unverified()
+        raise AuthInsufficientError(_OWNERS_LEFT, reason=WRITER_REQUIRED)
     return tuple((await decision_owners.inactive_keys(org)).owner_tags)
 
 
@@ -314,7 +323,7 @@ async def _waiting(
     org, ns, limit = input.org, input.namespace, input.limit
     days = input.window_days
     f = queue_filters(input, since=utc_now() - timedelta(days=days) if days else None)
-    tags = await departed_owner_tags(org, f.kinds)
+    tags = await departed_owner_tags(org, ns, f.kinds)
     spellings = aliases or ()
     at = (after[0], after[2], after[1]) if after is not None else None
 
@@ -348,9 +357,9 @@ async def _waiting_rows(
     aliases: tuple[str, ...] | None,
     keys: Sequence[store.QueueKey],
 ) -> list[QueueRow]:
-    """The served rows of a waiting page: one round of keyed reads, the rows the records,
-    heads, records and proposals leave a kind of in, then the turns around their quotes
-    and the documents of their proposed revisions."""
+    """The served rows of a waiting page: one round of keyed reads, the rows whose reads
+    still find a kind the page listed them for, each with every kind they find, then the
+    turns around their quotes and the documents of their proposed revisions."""
     org, ns = input.org, input.namespace
     cited: dict[str, set[str]] = {}
     for k in keys:
@@ -371,6 +380,9 @@ async def _waiting_rows(
             decision_proposals.pending_of(org, ns, names),
         ),
     )
+    # An owner who left is named only to a writer, who settles it, as memory.get names it.
+    write = grants is not None and grants.write
+    left = await owners_left(org, list(heads.values())) if write else set()
     kept: list[_Kept] = []
     for k in keys:
         head = heads.get(k.memory_id)
@@ -390,11 +402,11 @@ async def _waiting_rows(
         row = _fold(head, read) if edge is not None or not is_mined(head) else None
         if row is None:
             continue
-        writer = parts.get((head.agent, head.user_id, head.session_id, head.memory_key))
+        held = parts.get((head.agent, head.user_id, head.session_id, head.memory_key))
         proposal = _proposal_of(head, pending)
-        row.kinds = _still_held(k.kinds, row, writer, proposal)
-        if not row.kinds:
-            continue
+        row.kinds = _row_kinds(row, k.origin, held, proposal, owner_left=k.memory_id in left)
+        if set(k.kinds).isdisjoint(row.kinds):
+            continue  # settled since the page was read
         if input.needs_evidence not in (None, row.confirmation.needs_evidence):
             continue
         row.origin, row.page_time, row.edge, row.proposal = k.origin, k.item_time, edge, proposal
@@ -410,19 +422,18 @@ def _proposal_of(head: MemoryRow, pending: Mapping[str, list[Proposal]]) -> Prop
     return next((p for p in pending.get(head.memory_key, []) if p.key == key), None)
 
 
-def _still_held(
-    kinds: Sequence[str], row: _Kept, parts: _Parts | None, proposal: Proposal | None
+def _row_kinds(
+    row: _Kept, origin: str, parts: _Parts | None, proposal: Proposal | None, *, owner_left: bool
 ) -> tuple[str, ...]:
-    """The kinds of `kinds` the reads still find on the decision: a pending proposal, a
-    mined decision its records read unconfirmed, a people lead on its active record. An
-    owner who left was read by the page's statement."""
-    held = {
-        "proposed_revision": proposal is not None,
-        "unconfirmed": is_mined(row.head) and row.confirmation.state not in _CHECKED,
-        "people_lead": parts is not None and people_lead(parts.people),
-        "owner_inactive": True,
-    }
-    return tuple(k for k in kinds if held.get(k, False))
+    """Every kind the reads find the decision waiting for, whatever kind the page asked
+    for, as memory.get names them: a pending proposal, a mined decision its records read
+    unconfirmed, a people lead on its active record, an owner who left (`owner_left`)."""
+    return row_kinds(
+        unconfirmed=unconfirmed_kind(origin, row.confirmation.state) != "",
+        lead=people_lead(parts.people if parts is not None else None),
+        proposed=proposal is not None,
+        owner_inactive=owner_left,
+    )
 
 
 async def _revision_docs(
@@ -615,7 +626,7 @@ async def _served(
         e = r.edge
         if e is not None and e.quotes and not r.high and e.doc_namespace in docs.readable:
             wanted.setdefault(e.doc_namespace, set()).add((e.source_uri, e.doc_revision))
-    facts: dict[str, _Facts] = {}
+    facts: dict[str, CitedFacts] = {}
     trusted: dict[str, TrustFields] = {}
     for r in kept:
         mid = str(r.head.memory_id)
@@ -644,10 +655,12 @@ async def _served(
     return [_queue_row(r, ctx, include_quotes=input.include_quotes) for r in kept]
 
 
-def _facts_of(r: _Kept, docs: CitedDocs) -> _Facts:
-    """The facts of the document a mined row cites, and whether the caller may read it."""
-    cited = cited_facts(r.edge, r.cite, docs.facts) if is_mined(r.head) else None
-    return _Facts(cited, r.edge is None or r.edge.doc_namespace in docs.readable)
+def _facts_of(r: _Kept, docs: CitedDocs) -> CitedFacts:
+    """The facts of the document a mined row cites, and whether the caller may read it;
+    none for a recorded row."""
+    if not is_mined(r.head):
+        return CitedFacts(None, readable=False)
+    return cited_doc(r.edge, r.cite, docs, docs.readable)
 
 
 def _trust(r: _Kept, shown: ItemFacts | None, people: People | None) -> TrustFields:
@@ -723,6 +736,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         row=r.facts,
         records=r.records,
         revision=row.proposed_revision,
+        source=cited.source,
     )
     if high:
         choice = _without_hash(choice)

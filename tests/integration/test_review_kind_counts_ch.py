@@ -105,8 +105,8 @@ async def test_the_owner_left_entries_count_the_rows_of_their_kind(
 ) -> None:
     """Fails when the sum of the worklist's `decision_owner_inactive` entries differs from
     the rows `kind=owner_inactive` lists, when a confirmed or a long-ago decision is left
-    out, when the kind is windowed, or when the default view lists a decision for its
-    owner alone."""
+    out, when the kind is windowed, when a row names only the kind its filter asked for,
+    or when the default view lists a decision for its owner alone."""
     from server.memory.store import lifecycle
 
     gone = "k-cy"
@@ -130,9 +130,13 @@ async def test_the_owner_left_entries_count_the_rows_of_their_kind(
     rows, counts = await rv.queue(org, NS, kind="owner_inactive")
     assert sorted(rv.ids(rows)) == sorted(owned)
     assert counts["total"] == len(rows) and counts["older_total"] == 0
-    assert {tuple(r.kinds) for r in rows} == {("owner_inactive",)}
+    by_id = {r.memory_id: r for r in rows}
+    assert by_id[waiting].kinds == ["unconfirmed", "owner_inactive"]
+    assert by_id[waiting].kind == "unconfirmed"
+    assert by_id[confirmed].kinds == by_id[long_ago].kinds == ["owner_inactive"]
     counted, entries = await rv.worklist(org, NS, "decision_owner_inactive")
     assert counted.total == len(entries) == 1
     assert sum(e.open_count or 0 for e in entries) == len(rows)
     default, _counts = await rv.queue(org, NS)
-    assert rv.ids(default) == [waiting] and default[0].kinds == ["unconfirmed"]
+    assert rv.ids(default) == [waiting]
+    assert default[0].kinds == ["unconfirmed", "owner_inactive"]

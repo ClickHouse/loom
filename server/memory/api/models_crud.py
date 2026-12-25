@@ -327,8 +327,8 @@ class MemoryGetOutput(
     # holds a proposed revision. Left out for a row that is no decision.
     review_actions: list[str] | None = None
     # What the decision waits in the review queue for, the first the one its row names:
-    # proposed_revision, unconfirmed, people_lead, owner_inactive; [] when nothing. Left
-    # out for a row that is no decision.
+    # proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the
+    # namespace alone); [] when nothing. Left out for a row that is no decision.
     review_kinds: list[str] | None = None
     # The decision's pending proposed revision, with its changes and quotes, which accept
     # takes beside this answer's content_sha256. Its words are served where the decision's
@@ -1457,8 +1457,8 @@ class MemoryGetByIdOutput(
     # holds a proposed revision. Left out for a row that is no decision.
     review_actions: list[str] | None = None
     # What the decision waits in the review queue for, the first the one its row names:
-    # proposed_revision, unconfirmed, people_lead, owner_inactive; [] when nothing. Left
-    # out for a row that is no decision.
+    # proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the
+    # namespace alone); [] when nothing. Left out for a row that is no decision.
     review_kinds: list[str] | None = None
     # The decision's pending proposed revision, with its changes and quotes, which accept
     # takes beside this answer's content_sha256. Its words are served where the decision's

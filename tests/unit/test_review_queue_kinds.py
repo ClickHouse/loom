@@ -1,8 +1,9 @@
 """decision.review_queue's review kinds (`server.memory.app.review_queue`): each row names
-what its decision waits for, a pending proposed revision with its changes and source, a
-mined decision no person confirmed, or an owner no person confirmed; a recorded decision
-is listed under no item; a row whose kinds the reads no longer find is dropped; and a
-`kind` asks the page for that kind alone."""
+every kind its decision waits for, whatever `kind` listed it, a pending proposed revision
+with its changes and source, a mined decision no person confirmed, or an owner no person
+confirmed, and to a writer alone an owner who left; a recorded decision is listed under no
+item; a row whose reads no longer find a kind it was listed for is dropped; a `kind` asks
+the page for that kind alone; and `owner_inactive` is refused below writer."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import AuthInsufficientError
 from server.core.hashing import served_content_sha256
 from server.core.label_scope import LabelScope
 from server.memory.app import decision_trust
@@ -173,8 +175,58 @@ async def test_a_kind_asks_the_page_for_that_kind_alone(
     await _list(kind="people_lead", origin="email")
     f = queue.queue_calls[-1][0]
     assert (f.kinds, f.origins) == (("people_lead",), ("email",)) and asked == []
+    queue.writer = True
     await _list(kind="owner_inactive")
     assert queue.queue_calls[-1][0].kinds == ("owner_inactive",) and asked == ["o"]
+
+
+@pytest.mark.parametrize("writer", [False, None])
+async def test_owners_who_left_are_listed_to_a_writer_alone(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, writer: bool | None
+) -> None:
+    """Fails when a reader below writer, or one whose grant could not be read, is listed
+    the decisions whose owner left, or when the directory is read for them."""
+    asked: list[str] = []
+
+    async def inactive_keys(org: str) -> Any:
+        asked.append(org)
+        return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    queue.writer = writer
+    with pytest.raises(AuthInsufficientError) as e:
+        await _list(kind="owner_inactive")
+    assert e.value.to_detail()["reason"] == "writer_required"
+    assert asked == [] and queue.queue_calls == []
+
+
+async def test_a_row_names_every_kind_whatever_kind_listed_it(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row's kinds are only those its filter asked for: a decision listed for
+    its people that also holds a proposed revision serves the revision with the kind that
+    offers its accept, and one whose owner left names it to a writer, never to a
+    reader."""
+
+    async def inactive_keys(org: str) -> Any:
+        return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    row = _confirmed(queue, 1, ("people_lead",), tags=["decision:owner:k1"])
+    queue.decisions.append(
+        _decision(row, {"outcome": "Ship on Friday", "owner": "Ann", "owner_basis": "field"})
+    )
+    queue.proposals[row.memory_key] = [_proposal(row)]
+    queue.writer = True
+    (served,) = (await _list(kind="people_lead")).rows
+    assert (served.kind, served.kinds) == (
+        "proposed_revision",
+        ["proposed_revision", "people_lead", "owner_inactive"],
+    )
+    assert served.proposed_revision is not None and "accept" in served.review_actions
+    queue.writer = False
+    (served,) = (await _list(kind="people_lead")).rows
+    assert served.kinds == ["proposed_revision", "people_lead"]
 
 
 async def test_an_item_filter_lists_no_recorded_decision(queue: _Queue) -> None:

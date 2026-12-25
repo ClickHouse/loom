@@ -403,6 +403,22 @@ async def test_another_namespaces_meeting_decides_only_whether_she_took_part(rea
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_names_no_source_of_a_meeting_she_cannot_read(reads, ana):
+    """A meeting in a namespace the caller cannot read is named by its kind alone: its
+    source's name is withheld from every sentence, as its title and link are."""
+    reads.readable = False
+    attended = await _one(_meeting(reads, "ana@acme.com", doc_ns="board"), with_actions=True)
+    absent = await _one(_meeting(reads, "dan@acme.com", doc_ns="board"), with_actions=True)
+    assert attended.review_refusal_text is not None and absent.review_refusal_text is not None
+    assert attended.review_refusal_text["correct"].startswith("You attended this meeting, but")
+    assert absent.review_refusal_text["confirm"].startswith(
+        "You aren't on the attendee list of this meeting as ana@acme.com."
+    )
+    texts = [*attended.review_refusal_text.values(), *absent.review_refusal_text.values()]
+    assert texts and not [t for t in texts if "zoom" in t]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_read_offers_nothing_and_says_so(reads, ana, monkeypatch):
     reads.facts_error = RuntimeError("documents unreachable")
     with degradations.scoped() as noted:
@@ -568,6 +584,27 @@ async def test_a_read_by_id_serves_the_people_a_whitelist_free_read_leaves_out(r
     assert by_id.fields is not None and by_id.fields.review_kinds == ["people_lead"]
     plain = await decision_trust.row_trust(ORG, head)
     assert plain.fields is not None and plain.fields.people is None
+
+
+@pytest.mark.asyncio
+async def test_an_owner_who_left_is_named_to_a_writer_alone(reads, ana, monkeypatch):
+    """A reader below writer is not shown who left: the kind is left out of their
+    `review_kinds`, and the directory is not read for them."""
+    from server.memory.app import decision_owners
+
+    asked: list[str] = []
+
+    async def inactive_keys(org):
+        asked.append(org)
+        return decision_owners.InactiveOwners(owner_tags={"decision:owner:k1": 1})
+
+    monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
+    row = _decision(tags=["decision:owner:k1"])
+    assert (await _one(row, with_actions=True)).review_kinds == ["owner_inactive"]
+    assert asked == [ORG]
+    reads.readable = False  # no writer grant on the namespace
+    assert (await _one(row, with_actions=True)).review_kinds == []
+    assert asked == [ORG]
 
 
 @pytest.mark.asyncio

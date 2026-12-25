@@ -4,14 +4,14 @@ confirmation and of a person's mark; the decision's status, its lineage edges an
 `loom.memory.verified_by` follow them. `verified_by` is written only here
 (`sync_projection`) or by memory.verify from `on_verify`'s plan.
 
-`decision.review` confirms (turning the people fields no person confirmed `reviewed`
-first); corrects (the reviewer's version first, its text or people fields, then a
-`correct` record that confirms it); marks wrong (a `reject` record, then the decision
-rejected at the content marked); withdraws the caller's own confirmation or mark, a
-withdrawn mark reopening the decision, as does a namespace admin's withdraw of another
-person's mark; or accepts a pending proposed revision (its version written as the
-current one, then a `correct` record that confirms it, then the proposal `accepted`) or
-declines it (the proposal `declined`; no record).
+`decision.review` confirms (a `confirm` record naming the people fields no person
+confirmed, then those fields turned `reviewed`); corrects (the reviewer's version first,
+its text or people fields, then a `correct` record that confirms it); marks wrong (a
+`reject` record, then the decision rejected at the content marked); withdraws the
+caller's own confirmation or mark, a withdrawn mark reopening the decision, as does a
+namespace admin's withdraw of another person's mark; or accepts a pending proposed
+revision (its version written as the current one, then a `correct` record that confirms
+it, then the proposal `accepted`) or declines it (the proposal `declined`; no record).
 Each runs under the decision's review lease, then `converge` writes what still differs:
 the status `review_state.expected_status` asks (a standing mark beats a later extractor
 write; any other write after the deciding record, such as another path's Contract after
@@ -777,9 +777,10 @@ def _check_offered(
 
 async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> DecisionReviewOutput:
     """The review under the lease: decide on the head and records read now, record the
-    action (none for a repeat; a repeated confirm restamps the people fields its first
-    one left), converge the status, edges and attestation, and answer: a correction whose
-    version's publication is pending answers that instead."""
+    action (none for a repeat: a person's repeated confirm restamps the people fields its
+    record names that are still unconfirmed, where a new confirm would be offered),
+    converge the status, edges and attestation, and answer: a correction whose version's
+    publication is pending answers that instead."""
     reads = await _review_reads(row)
     head = reads.head
     if head is None:
@@ -797,17 +798,22 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     origin = await _origin(head, reads)
     named = input.proposed_revision_id
     revision = await _revision_of(head, named) if named else None
-    offer = review_offer(
-        caller=actor,
-        aliases=reads.aliases,
-        can_write=bool(reads.may_write),
-        is_admin=bool(reads.may_admin),
-        origin=origin,
-        facts=reads.document,
-        row=facts,
-        records=records,
-        revision=revision.out if revision is not None and revision.pending else None,
-    )
+
+    def offer_over(held: Sequence[ReviewRecord]) -> ReviewOffer:
+        # A named revision in any state: accept and decline need a writer in each.
+        return review_offer(
+            caller=actor,
+            aliases=reads.aliases,
+            can_write=bool(reads.may_write),
+            is_admin=bool(reads.may_admin),
+            origin=origin,
+            facts=reads.document,
+            row=facts,
+            records=held,
+            revision=revision.out if revision is not None else None,
+        )
+
+    offer = offer_over(records)
     reason = offer.refusals.get(action)
     if reason == PERSON_REQUIRED:
         raise AuthInsufficientError(refusal_text(action, reason, origin=origin), reason=reason)
@@ -825,9 +831,10 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
         if action == "reject":
             after = await _reject_again(head, record, sha, may_write=reads.may_write, origin=origin)
         elif action == "confirm" and actor.startswith(trust.HUMAN_PREFIX):
-            # A confirm made before every server kept the people fields, or over a record
-            # that moved under it, restamps them now: its repeat settles what it left.
-            changed = bool(await _confirm_people(head))
+            # A restamp is a confirm's own effect: only where a new confirm would be offered,
+            # judged over the records without the caller's.
+            fresh = offer_over([r for r in records if r.actor != actor])
+            changed = "confirm" in fresh.actions and await _confirm_again(head, record)
     else:
         # After the repeats: a retry is not refused by what changed since.
         _check_offered(action, head, reads, offer, origin=origin)
@@ -954,13 +961,16 @@ async def _dispatch(
         await store.insert_records([_stored_row(head, record)])
         after = await _write_reject(head, [*records, record], record, sha, undo=True)
         return record, after, None
-    confirmed: tuple[str, ...] = ()
+    active: ActiveRecord | None = None
+    leads: tuple[str, ...] = ()
     if input.action == "confirm" and actor.startswith(trust.HUMAN_PREFIX):
-        confirmed = await _confirm_people(head)
+        active, leads = await _people_leads(head)
     record = _review_record(
-        input, head, records, actor, sha, participant=participant, confirmed=confirmed
+        input, head, records, actor, sha, participant=participant, confirmed=leads
     )
     await store.insert_records([_stored_row(head, record)])
+    # After the record that names them: a restamp left undone is its repeat's to finish.
+    await _restamp_people(head, active, leads)
     if record.action == "withdraw" and head.status == "rejected":
         # Written here, not left to `converge`: a mark's own status write may share the
         # withdraw's second, which `expected_status` cannot order by time alone.
@@ -978,10 +988,10 @@ def _review_record(
     participant: bool,
     confirmed: tuple[str, ...] = (),
 ) -> ReviewRecord:
-    """The record of a confirm (a process's check), naming the people fields it turned
-    `reviewed` (`confirmed`), or of a withdraw: of the caller's standing confirmation, or
-    on a rejected decision of the standing mark, the caller's own or, as a namespace
-    admin, another person's or one no record explains."""
+    """The record of a confirm (a process's check), naming the people fields it confirms
+    (`confirmed`), which are turned `reviewed` after it, or of a withdraw: of the caller's
+    standing confirmation, or on a rejected decision of the standing mark, the caller's
+    own or, as a namespace admin, another person's or one no record explains."""
     withdraws = ""
     fields: tuple[str, ...] = confirmed
     if input.action == "confirm":
@@ -1194,19 +1204,27 @@ async def _active_record(head: MemoryRow) -> ActiveRecord | None:
     return next((ActiveRecord.of(rec) for rec in found if rec.identity == writer), None)
 
 
-async def _confirm_people(head: MemoryRow) -> tuple[str, ...]:
-    """A person's confirm of the decision `head`, or its repeat, turns the people fields
-    no person confirmed (`decision_people.unconfirmed`) `reviewed`, its active record
-    rewritten in place over the version read: the fields rewritten, () when none was or
-    the record moved since the read (another rewrite, such as an erasure's scrub, landed
-    first and stands). Only once every live server keeps the people fields."""
+async def _people_leads(head: MemoryRow) -> tuple[ActiveRecord | None, tuple[str, ...]]:
+    """The active record of the decision `head` and its people fields no person confirmed
+    (`decision_people.unconfirmed`), which a person's confirm turns `reviewed`; none
+    before every live server keeps the people fields."""
     if not await decision_gates.people_ready():
-        return ()
+        return None, ()
     active = await _active_record(head)
-    leads = unconfirmed(active.people) if active is not None else ()
-    if active is None or not leads:
-        return ()
-    record = active.record | to_record(reviewed_people(active.people, {}))
+    return active, unconfirmed(active.people) if active is not None else ()
+
+
+async def _restamp_people(
+    head: MemoryRow, active: ActiveRecord | None, fields: Collection[str]
+) -> bool:
+    """Turn the people `fields` of the decision `head`'s active record `active` `reviewed`
+    in place, over the version read: only their basis keys change, so the names, the refs,
+    the people tags and the content hash stay and no memory version is written. False
+    when there is none to turn, or the record moved since the read (another rewrite, such
+    as an erasure's scrub, landed first and stands)."""
+    if active is None or not fields:
+        return False
+    record = active.record | {f"{f}_basis": "reviewed" for f in fields}
     written = await restamp_records(
         head.org,
         head.namespace,
@@ -1214,7 +1232,15 @@ async def _confirm_people(head: MemoryRow) -> tuple[str, ...]:
         head.memory_key,
         {active.record_id: RecordChange(record, read_version=active.version)},
     )
-    return leads if written else ()
+    return bool(written)
+
+
+async def _confirm_again(head: MemoryRow, record: ReviewRecord) -> bool:
+    """A repeat of the person's confirm `record` restamps the people fields it names
+    that are still unconfirmed, a restamp its first attempt left undone; whether it
+    restamped one."""
+    active, leads = await _people_leads(head)
+    return await _restamp_people(head, active, [f for f in leads if f in record.fields])
 
 
 async def _correction_refused(
@@ -1283,25 +1309,26 @@ async def _review_revision(
     correction's retry is. One otherwise no longer pending (a later statement replaced
     it, or it was decided the other way) refuses 409 `no_pending_revision`, and an accept
     of one whose base is no longer the current version 409 `proposed_revision_stale`. A
-    decision marked wrong takes neither. Who decided is not kept on the proposal: the
-    audit row names them, and an accept's review record."""
+    caller below writer is refused either action in every state, and a decision marked
+    wrong takes neither. Who decided is not kept on the proposal: the audit row names
+    them, and an accept's review record."""
     action = input.action
     decided = {"accept": "accepted", "decline": "declined"}[action]
     p = revision.proposal
-    if not revision.pending:
-        if p.state != decided:
-            raise _no_revision()
-        record = own_standing(records, actor) if action == "accept" else None
-        return await _answer(head, stored, record, changed=False, sha=sha, action=action)
     reason = offer.refusals.get(action)
-    if reason == PROPOSED_REVISION_STALE:
-        raise PreconditionFailedError(ERROR_COPY[reason], reason=reason)
-    if reason:
+    if reason and reason != PROPOSED_REVISION_STALE:
         _note_unread_grant(action, reason, reads)
         raise AuthInsufficientError(
             refusal_text(action, reason, origin=origin, participant=offer.participant),
             reason=reason,
         )
+    if not revision.pending:
+        if p.state != decided:
+            raise _no_revision()
+        record = own_standing(records, actor) if action == "accept" else None
+        return await _answer(head, stored, record, changed=False, sha=sha, action=action)
+    if reason == PROPOSED_REVISION_STALE:
+        raise PreconditionFailedError(ERROR_COPY[reason], reason=reason)
     if action not in offer.actions:
         raise ValidationError(ERROR_COPY[MARKED_WRONG], reason=MARKED_WRONG)
     if action == "decline":

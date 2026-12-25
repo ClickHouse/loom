@@ -1,10 +1,12 @@
 """decision.review's people fields and proposed revisions (`server.memory.app.decision_review`):
 a correction sets the owner, due date and decision maker as confirmed by the reviewer; a
-person's confirm turns the people fields no person confirmed `reviewed`, over the record
-version it read, and leaves a `stated` field as it is; a writer accepts a pending proposed
-revision (its version written as the current one, then a `correct` record, then the
-proposal `accepted`) or declines it (the proposal `declined`, no record), and a revision
-proposed over another version only declines. No proposal stores who decided it."""
+person's confirm records the people fields no person confirmed, then turns their basis
+alone `reviewed`, over the record version it read, and leaves a `stated` field as it is;
+its repeat finishes a restamp it left, where a new confirm would be offered; a writer
+accepts a pending proposed revision (its version written as the current one, then a
+`correct` record, then the proposal `accepted`) or declines it (the proposal `declined`,
+no record), a revision proposed over another version only declines, and a caller below
+writer is refused both in every state. No proposal stores who decided it."""
 
 from __future__ import annotations
 
@@ -26,12 +28,12 @@ from server.core.hashing import served_content_sha256
 from server.memory.api.models_decision import CorrectFields, DecisionReviewInput
 from server.memory.app import decision_review as dr
 from server.memory.app.decision import WrittenDecision
-from server.memory.domain.lineage import Quote
+from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord, WriterRecord
 from tests.unit.test_decision_review import MID, SHA, T0
-from tests.unit.test_decision_review_marks import RECORD, _Marks
-from tests.unit.test_decision_review_op import ANA, BEN, _Op, _review
+from tests.unit.test_decision_review_marks import RECORD, _mark, _Marks
+from tests.unit.test_decision_review_op import ANA, BEN, CARL, _Op, _review
 from tests.unit.test_decision_review_op import op as op  # the fixture
 
 SAID = T0 - timedelta(hours=3)
@@ -254,22 +256,60 @@ async def test_a_confirm_leaves_a_quoted_owner_as_quoted(people: _People) -> Non
     assert out.people is not None and out.people.owner_basis == "stated"
 
 
-async def test_a_confirm_leaves_a_record_that_moved_since_its_read(people: _People) -> None:
+async def test_a_confirm_changes_only_the_basis_keys(people: _People) -> None:
+    """Fails when a confirm rewrites a people key it does not confirm: a decision maker
+    naming the extractor, a due date in no ISO form, a ref, or a basis left unset."""
+    people.record = {
+        **RECORD,
+        "owner": "Priya",
+        "owner_basis": "asserted",
+        "owner_ref": '{"name": "Priya", "keys": ["k1"]}',
+        "decision_maker": EXTRACTOR_AGENT,
+        "due": "next Friday",
+    }
+    held = dict(people.record)
+    await _review(BEN)
+    (stamp,) = people.restamps
+    assert stamp["record"] == {**held, "owner_basis": "reviewed"}
+
+
+async def test_a_confirm_names_its_leads_and_leaves_a_record_that_moved(people: _People) -> None:
+    """The record names the fields the person confirmed; a rewrite that landed since the
+    read stands."""
     people.moves = True
     out = await _review(BEN)
     assert people.restamps == [] and people.record["owner_basis"] == "field"
     (record,) = people.m.op.world.records
-    assert (record.action, record.fields) == ("confirm", ())
+    assert (record.action, record.fields) == ("confirm", ("owner",))
     assert out.people is not None and out.people.owner_basis == "field"
 
 
-@pytest.mark.parametrize("left", ["before_the_mark", "record_moved"])
-async def test_a_repeated_confirm_restamps_what_the_first_left(people: _People, left: str) -> None:
-    people.ready = left != "before_the_mark"
-    people.moves = left == "record_moved"
+async def test_a_confirm_restamps_only_once_its_record_stands(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the people turn `reviewed` before the record that names them: a record
+    write that fails would leave them confirmed with no record, and the retry's record
+    would name none."""
+    inserted = dr.store.insert_records
+
+    async def failing(rows: Any, **kw: Any) -> None:
+        raise RuntimeError("records unreachable")
+
+    monkeypatch.setattr(dr.store, "insert_records", failing)
+    with pytest.raises(RuntimeError):
+        await _review(BEN)
+    assert people.restamps == [] and people.m.op.world.records == []
+    monkeypatch.setattr(dr.store, "insert_records", inserted)
+    await _review(BEN)
+    (record,) = people.m.op.world.records
+    assert record.fields == ("owner",) and len(people.restamps) == 1
+
+
+async def test_a_repeated_confirm_finishes_the_restamp_its_record_names(people: _People) -> None:
+    people.moves = True
     first = await _review(BEN)
     assert first.changed and people.restamps == []
-    people.ready, people.moves = True, False
+    people.moves = False
     again = await _review(BEN)
     (stamp,) = people.restamps
     assert stamp["record"]["owner_basis"] == "reviewed"
@@ -277,6 +317,32 @@ async def test_a_repeated_confirm_restamps_what_the_first_left(people: _People, 
     assert again.changed and again.review_id == record.review_id
     assert again.people is not None and again.people.owner_basis == "reviewed"
     assert not (await _review(BEN)).changed
+
+
+async def test_a_repeated_confirm_restamps_no_field_its_record_leaves_out(
+    people: _People,
+) -> None:
+    """A confirm made before every server kept the people fields names none, so its
+    repeat restamps none."""
+    people.ready = False
+    await _review(BEN)
+    people.ready = True
+    assert not (await _review(BEN)).changed
+    assert people.restamps == [] and people.m.op.world.records[0].fields == ()
+
+
+async def test_a_repeated_confirm_restamps_nothing_where_a_confirm_is_closed(
+    people: _People,
+) -> None:
+    """Fails when a repeat restamps the people of a decision a confirm is refused on: one
+    marked wrong since."""
+    people.moves = True
+    await _review(BEN)
+    people.moves = False
+    await _mark(CARL)  # a namespace admin marks it wrong
+    assert people.m.op.head.status == "rejected"
+    assert not (await _review(BEN)).changed
+    assert people.restamps == [] and people.record["owner_basis"] == "field"
 
 
 # accept and decline
@@ -333,8 +399,11 @@ async def test_a_revision_of_an_earlier_version_is_only_declined(people: _People
     assert people.m.op.world.records == []
 
 
-async def test_a_reader_neither_accepts_nor_declines(people: _People) -> None:
-    people.propose()
+@pytest.mark.parametrize("state", ["pending", "accepted", "declined"])
+async def test_a_reader_neither_accepts_nor_declines(people: _People, state: str) -> None:
+    """Fails when a caller below writer is answered a decided revision's repeat rather
+    than refused."""
+    people.propose(state=state)
     people.m.op.writers.clear()
     for action in ("accept", "decline"):
         with pytest.raises(AuthInsufficientError) as e:

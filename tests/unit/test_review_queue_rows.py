@@ -7,8 +7,8 @@ refused in words that name another's email, when a sensitive decision offers a r
 its row has no hash for or serves the words of its quotes or check flags, when a
 marked-wrong row is kept after its mark is withdrawn or its head reopened, or offers no
 reopen to its marker or a namespace admin, when a recorded decision is given an item,
-when another meeting's title or link reaches a caller who cannot read it, or when a
-decision past the record limit takes its page with it."""
+when another meeting's title, link or source name reaches a caller who cannot read it,
+or when a decision past the record limit takes its page with it."""
 
 from __future__ import annotations
 
@@ -365,6 +365,8 @@ async def test_another_namespaces_meeting_serves_its_facts_only_to_its_readers(
     assert "facts x" in queue.calls  # the emails decide the participant, never served
     assert row.caller_participant is True and row.review_actions == ["confirm"]
     assert not [c for c in queue.calls if c.startswith(("turn_maps x", "turn_texts x"))]
+    # Nor does a refusal's sentence name the source the item withholds.
+    assert row.review_refusal_text["reject"].startswith("You attended this meeting, but")
 
     queue.readable.add("x")
     queue.calls.clear()
@@ -372,6 +374,7 @@ async def test_another_namespaces_meeting_serves_its_facts_only_to_its_readers(
     assert (row.item.title, row.item.link) == ("Weekly planning", "https://zoom.us/rec/share/x")
     assert row.quote is not None and row.quote.turn_after == ANA_LINE
     assert "turn_maps x" in queue.calls and "turn_texts x" in queue.calls
+    assert row.review_refusal_text["reject"].startswith("You attended this meeting in zoom")
 
 
 async def test_a_decision_past_the_record_limit_is_dropped_alone(queue: _Queue) -> None:
