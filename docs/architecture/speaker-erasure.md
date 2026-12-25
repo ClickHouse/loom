@@ -633,6 +633,15 @@ participants leaves the text unchanged, and a guarded write of the same text sto
 nothing; `read_version` still refuses a write over a newer one. An answer that stored
 nothing is taken as a moved head: the head is read again and planned anew, once.
 
+Under the Postgres authority a removal the privacy removal funnel refuses over a head at
+a version ClickHouse does not hold fails its step with `SpeakerHeadsUnpublished`, as
+`speaker.rewrite` fails before it records a listed document: `speaker.derived` and
+`speaker.added` for a document they erase whole, `speaker.purge_versions` for a deleted
+document it removes for good and for a restored head it deletes again. The ledger's
+`failure_reason` and the `erasure.failed` audit row name the step and that kind, and the
+server log counts the documents and names their namespace. The same reconcile publishes
+or deletes the head, and the erasure completes when the recovery worker runs it again.
+
 `speaker.suppress` first copies the preview record under the erasure's id, so the ledger
 row covers it under either authority and every step reads it as the saga's own. It reads
 the record a page at a time, one kind of row after another (the run hashes 20 rows a
@@ -1510,6 +1519,10 @@ purge themselves, so a release asks for no index rebuild of its own, which would
 the vectors of a document it keeps and leave its row waiting. One a writer revised during
 the hold loses only the revisions up to the judged one, since the release cannot judge
 the newer text, and its row is marked `kept`.
+Under the Postgres authority a release whose removal the privacy removal funnel refuses
+over a head at a version ClickHouse does not hold fails that call of the runner with
+`SpeakerHeadsUnpublished` ([steps](#steps)), and the rows of the call stay waiting for
+the next pass; the same holds for the release of a row added from the identifier search.
 These rows count in no `held_skipped` or `waiting_on_holds` figure of the receipt; the
 hold's own view lists them among the erasures waiting on it, and its release's dry run
 counts them, since the release runs them. The receipt counts a released document in
