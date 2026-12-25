@@ -1142,7 +1142,7 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
     if not recorded:
         metrics.record_answer_record_failure()
         return False
-    _offer_to_judge(ticket, answer, event, answered_at)
+    _offer_to_judge(ticket, ticket.asker_labeler, answer, event, answered_at)
     return True
 
 
@@ -1176,12 +1176,12 @@ def _not_checked(state: agent.State) -> list[AssistantNotChecked]:
 
 
 def _offer_to_judge(
-    ticket: Ticket, answer: Answer, event: FinishedAnswer, answered_at: datetime
+    ticket: Ticket, asker: Labeler, answer: Answer, event: FinishedAnswer, answered_at: datetime
 ) -> None:
-    """Queue a recorded answer for the online judge when it samples the run. The text is
-    joined and the receipts walked only then: at the default rate 0 the answer does no
-    judge work. Never raises."""
-    if ticket.asker_labeler is None or not answer_judge.wants(answer.run_id):
+    """Queue a recorded answer of `asker` for the online judge when it samples the run.
+    The text is joined and the receipts walked only then: at the default rate 0 the answer
+    does no judge work. Never raises."""
+    if not answer_judge.wants(answer.run_id):
         return
     text = "".join(answer.text)
     state = answer.state
@@ -1194,7 +1194,7 @@ def _offer_to_judge(
             run_id=answer.run_id,
             answered_at=answered_at,
             answer_sha256=event.answer_sha256,
-            user_id=ticket.asker_labeler.user_id,
+            user_id=asker.user_id,
             question=answer.question,
             answer=text,
             evidence=answer_judge.evidence_for(text, state.receipts if state else []),

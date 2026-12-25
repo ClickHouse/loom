@@ -1,4 +1,5 @@
-"""The online answer judge's inputs and the fingerprint over them.
+"""The online answer judge: its inputs and fingerprint, the one grading path, readiness,
+and the in-process queue and worker that grade sampled answers.
 
 The judge grades a finished assistant answer one criterion at a time, blind to who
 asked and to which model answered. Every text, bound and rule a judge call uses is

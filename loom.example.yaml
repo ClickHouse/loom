@@ -1586,15 +1586,14 @@ settings:
   # starts no new judgment once the settings refresh adopts it. [live]
   # answer_judge_sample_rate: 0.0
 
-  # The online answer judge's calibration: the trust-snapshot JSON that
-  # bench/judge_calibration.py --mode snapshot writes for the judge fingerprint in
-  # force. Empty, unparsable, another fingerprint's or failing judges nothing, and
-  # Health says why. [live]
+  # The online answer judge's calibration, as bench/judge_calibration.py --mode snapshot
+  # writes it; empty, unparsable, another fingerprint's or failing judges nothing.
+  # [live]
   # answer_judge_calibration: ""
 
   # Share of a namespace's daily model cost cap the online answer judge may spend there,
-  # 0 to 1; a spend that cannot be read judges nothing, and a namespace with no daily
-  # cap leaves the judge bounded by answer_judge_sample_rate alone. [live]
+  # 0 to 1; an unreadable spend judges nothing; with no cap, the sample rate alone
+  # bounds the judge. [live]
   # answer_judge_cap_share: 0.05
 
   # Characters one answer-feedback note may hold; a longer note is refused (422), never

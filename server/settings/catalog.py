@@ -157,13 +157,11 @@ class AssistantSettings(BaseModel):
     # Share of finished, recorded answers the online answer judge grades, 0 to 1; 0 (off)
     # starts no new judgment once the settings refresh adopts it.
     answer_judge_sample_rate: Annotated[float, LIVE] = Field(default=0.0, ge=0, le=1)
-    # The online answer judge's calibration: the trust-snapshot JSON that
-    # bench/judge_calibration.py --mode snapshot writes for the judge fingerprint in force.
-    # Empty, unparsable, another fingerprint's or failing judges nothing, and Health says why.
+    # The online answer judge's calibration, as bench/judge_calibration.py --mode snapshot
+    # writes it; empty, unparsable, another fingerprint's or failing judges nothing.
     answer_judge_calibration: Annotated[str, LIVE] = Field(default="", max_length=16_384)
-    # Share of a namespace's daily model cost cap the online answer judge may spend there,
-    # 0 to 1; a spend that cannot be read judges nothing, and a namespace with no daily cap
-    # leaves the judge bounded by answer_judge_sample_rate alone.
+    # Share of a namespace's daily model cost cap the online answer judge may spend there, 0 to 1;
+    # an unreadable spend judges nothing; with no cap, the sample rate alone bounds the judge.
     answer_judge_cap_share: Annotated[float, LIVE] = Field(default=0.05, ge=0, le=1)
     # Characters one answer-feedback note may hold; a longer note is refused (422), never
     # cut, and 0 refuses every note.

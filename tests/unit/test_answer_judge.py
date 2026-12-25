@@ -37,7 +37,7 @@ from server.llm import client as llm_client
 from server.llm import customer, endpoint_posture
 from server.llm.fallback import FallbackLLMClient
 from server.memory.domain.provenance import PIPELINE_ACTORS
-from server.observability import budget, capture_consent, metrics
+from server.observability import budget, capture_consent, genai, metrics
 from server.observability.judge_trust import SNAPSHOT_MAX_CHARS, parse_snapshot, snapshot_json
 from server.observability.worker_queue import LoopBoundQueue
 from server.settings import settings
@@ -69,17 +69,19 @@ class _Reply:
 
 class FakeJudge:
     """A judge client answering each criterion's call with its verdict in `verdicts`,
-    recording every call; `raises` fails every call."""
+    recording every call and the span identity it ran under; `raises` fails every call."""
 
     def __init__(self, order: list[str]) -> None:
         self.order = order
         self.verdicts = dict(YES)
         self.raises: Exception | None = None
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.identities: list[dict[str, str]] = []
 
     async def complete(self, system: str, user: str, **kw: Any) -> _Reply:
         self.order.append("call")
         self.calls.append((system, user, kw))
+        self.identities.append(dict(genai._identity.get() or {}))
         if self.raises is not None:
             raise self.raises
         criterion = next(c for c in aj.CRITERIA if system == aj.judge_files().system_for(c))
@@ -584,22 +586,19 @@ async def test_shutdown_drops_the_backlog_and_counts_it(
 
 
 async def test_a_judged_answer_writes_one_judge_row_with_its_answer_rows_ts(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World,
 ) -> None:
-    identities: list[dict[str, str]] = []
-    monkeypatch.setattr(aj, "set_identity", lambda **kw: identities.append(kw))
     fp = aj.fingerprint_in_force()
     await aj._judge_one(_item())
     # The calls' spans name the asker, so the asker's erasure finds them.
-    assert identities == [
-        {
-            "org": ORG,
-            "namespace": HOME,
-            "user_id": ASKER,
-            "operation": "worker.answer_judge",
-            "capture_level": "all",
-        }
-    ]
+    asker = {
+        "org": ORG,
+        "namespace": HOME,
+        "user_id": ASKER,
+        "operation": "worker.answer_judge",
+        "capture_level": "all",
+    }
+    assert world.judge.identities == [asker] * len(aj.CRITERIA)
     assert world.models == [JUDGE_MODEL]
     assert [system for system, _, _ in world.judge.calls] == _systems()
     for _, _, kw in world.judge.calls:
@@ -668,15 +667,15 @@ async def test_the_row_carries_the_scoring_tables_label(
 
 async def test_the_bench_and_the_worker_send_the_same_calls(world: World) -> None:
     item = _item()
-    sent: list[tuple[str, str]] = []
+    calls: list[tuple[str, str]] = []
 
     async def complete(system: str, user: str) -> str:
-        sent.append((system, user))
+        calls.append((system, user))
         return json.dumps({"verdict": "yes"})
 
     await aj.grade(complete, item.question, item.answer, item.evidence, max_input_tokens=32_000)
     await aj._judge_one(item)
-    assert sent == [(system, user) for system, user, _ in world.judge.calls]
+    assert calls == [(system, user) for system, user, _ in world.judge.calls]
 
 
 # ----- The blind message and the reply ----------------------------------------------
