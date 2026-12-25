@@ -139,7 +139,9 @@ Commands fall into three kinds:
     `knowledge query-history` commands, answered 404 `UNKNOWN_OP`, or 404 or 405 with no
     Loom refusal, by a server that does not serve their op, print
     `this server does not serve <op>; try again after the upgrade` after the refusal line
-    and exit 1. `ingest-transcript`, `import-native-memory`,
+    and exit 1, except `knowledge source assign --dry-run`, which prints
+    `This server cannot preview; nothing was written.` alone and exits 2.
+    `ingest-transcript`, `import-native-memory`,
     `export`, `import` and `reextract`, and `import-recall` and `import-brain` with
     `--base-url`, send many calls and print counts, so each prints, on standard error
     after its own output, one line for each distinct note its answers carried and the

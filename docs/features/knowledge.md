@@ -2742,6 +2742,7 @@ loom knowledge source sync-now --namespace docs --name decks --qualify
 source: decks
 sync enabled on the server: yes
 starts: at the sync worker's next pass (an assigned source: at its worker subject's next claim)
+Stored copies are kept.
 waiting up to 10 min for the qualification report, checking every 10 s; Ctrl-C stops waiting and keeps the request
 qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)
 listing: proven 2026-12-01

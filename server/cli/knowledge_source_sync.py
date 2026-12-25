@@ -193,7 +193,7 @@ def qualify(args: argparse.Namespace) -> int:
         print(requested, file=sys.stderr if args.json else sys.stdout)
         return 0
     if revision:
-        return _wait(args, asked, first, _report_of(digest), _pending_lines)
+        return _wait(args, asked, first, _report_of(digest), _revision_lines)
     return _wait(args, asked, first, _ran_at, _report_lines)
 
 
@@ -243,7 +243,9 @@ def _wait(
     return _gave_up(args, asked, last, ended)
 
 
-def _gave_up(args: argparse.Namespace, asked: Any, last: Any, line: str) -> int:
+def _gave_up(
+    args: argparse.Namespace, asked: Mapping[str, Any], last: Mapping[str, Any], line: str
+) -> int:
     if args.json:
         _print_json({SYNC_NOW: asked, INSPECT: last})
     print(line, file=sys.stderr)
@@ -290,13 +292,11 @@ def _report_lines(contract: Mapping[str, Any]) -> list[str]:
     return lines + _word_lines(_words(contract)) + _link_pattern_lines(contract)
 
 
-def _pending_lines(contract: Mapping[str, Any]) -> list[str]:
-    return _revision_lines(contract["revision"])
-
-
-def _revision_lines(revision: Mapping[str, Any]) -> list[str]:
-    """A revision's digest and request, its report, word lines and link pattern check,
-    then whether `knowledge.source.worker_assign` would approve it now."""
+def _revision_lines(contract: Mapping[str, Any]) -> list[str]:
+    """The contract's pending revision: its digest and request, its report, word lines
+    and link pattern check, then whether `knowledge.source.worker_assign` would approve
+    it now."""
+    revision = contract["revision"]
     digest = _shown(revision.get("spec_digest") or "")
     lines = [f"revision {digest}: requested {_utc_minute(revision.get('requested_at'))}"]
     held = revision.get("qualification")

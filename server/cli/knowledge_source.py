@@ -22,11 +22,11 @@ the SDK CLI's `loom sources retention` and `loom sources rules` change them late
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
 call. `sync-now` records a sync request and prints when its sync pass starts; with
-`--qualify` it waits for the source's qualification report and with `--retry` it re-queues
-the items given up by failure class (`server.cli.knowledge_source_sync`). `list` names
+`--qualify` it waits for the source's qualification report and with `--retry` it
+re-queues the items given up by failure class. Those flags, and the contract and sync
+health lines `list` prints, are in `server.cli.knowledge_source_sync`. `list` names
 on stderr each source archived, or to be archived, with its date and the replacements the
-caller reaches, each source's contract words and sync health, each source whose sync
-pass held a retirement, which `sync-now
+caller reaches, each source whose sync pass held a retirement, which `sync-now
 --accept-absent` accepts, and for a Slack source how far it follows Slack's deletions and
 edits, until when Slack limited it, each channel it stopped reading with the command that
 reads it again or removes it, and a token refused as revoked with when its copies are

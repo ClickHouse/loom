@@ -21,7 +21,18 @@ INSPECT, SYNC, LIST = (f"knowledge.source.{op}" for op in ("inspect", "sync_now"
 SYNC_NOW = ["sync-now", "--namespace", "docs", "--org", "acme", "--name", "decks"]
 QUALIFY = [*SYNC_NOW, "--qualify"]
 ASSIGNED, REVISION = "a" * 64, "b" * 64
-RECORDED = {"name": "decks", "enabled": True, "starts_after": ""}
+# The answer to a plain or `--retry` request for a source the server syncs, and to a
+# qualification request, which only an assigned source takes and which keeps its copies.
+REQUESTED = {"name": "decks", "enabled": True, "starts_after": ""}
+RECORDED = {**REQUESTED, "copies": "kept"}
+# What the command prints of a recorded qualification request, before the report.
+RECORDED_LINES = [
+    "source: decks",
+    "sync enabled on the server: yes",
+    "starts: at the sync worker's next pass (an assigned source: at its worker subject's "
+    "next claim)",
+    "Stored copies are kept.",
+]
 INSPECT_COMMAND = (
     "loom knowledge source inspect --namespace docs --name decks --server-url http://x --org acme"
 )
@@ -135,8 +146,8 @@ def test_qualify_prints_each_claimed_word_with_its_date_or_reason(
     assert _run(QUALIFY) == 0
     assert _ops(seen) == ["inspect", "sync_now", "inspect"]
     assert seen[1][1] == {"org": "acme", "namespace": "docs", "name": "decks", "qualify": True}
-    out = capsys.readouterr().out.splitlines()
-    assert out[3:] == [
+    assert capsys.readouterr().out.splitlines() == [
+        *RECORDED_LINES,
         "qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)",
         "listing: proven 2026-12-01 (partial)",
         "removal_evidence: proven 2026-12-01",
@@ -144,7 +155,6 @@ def test_qualify_prints_each_claimed_word_with_its_date_or_reason(
         "live_ops: not proven: live_pending",
         "facets: declared, not proven yet",
     ]
-    assert out[0] == "source: decks"
 
 
 def test_qualify_wait_zero_records_and_returns(
@@ -412,8 +422,8 @@ def test_qualify_a_revision_prints_its_words_and_whether_it_can_be_approved(
     )
     assert _run([*QUALIFY, "--profile-digest", REVISION]) == 0
     assert seen[1][1] | {"qualify": True, "profile_digest": REVISION} == seen[1][1]
-    out = capsys.readouterr().out.splitlines()
-    assert out[3:] == [
+    assert capsys.readouterr().out.splitlines() == [
+        *RECORDED_LINES,
         f"revision {REVISION}: requested 2026-12-01 09:00 UTC",
         "qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)",
         "listing: proven 2026-12-01",
@@ -484,7 +494,8 @@ def test_qualify_with_the_assigned_digest_is_a_plain_qualification(
     )
     assert _run([*QUALIFY, "--profile-digest", ASSIGNED]) == 0
     assert seen[1][1]["profile_digest"] == ASSIGNED
-    assert capsys.readouterr().out.splitlines()[3:] == [
+    assert capsys.readouterr().out.splitlines() == [
+        *RECORDED_LINES,
         "qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)",
         "listing: proven 2026-11-30",
     ]
@@ -567,7 +578,7 @@ def test_assign_prints_each_revision_refusal_as_served(
 def test_retry_sends_the_classes_and_prints_requeued(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    seen = _serve(monkeypatch, {SYNC: [(200, {**RECORDED, **REQUEUED})]})
+    seen = _serve(monkeypatch, {SYNC: [(200, {**REQUESTED, **REQUEUED})]})
     assert _run([*SYNC_NOW, "--retry", "dependency"]) == 0
     assert seen == [
         (
@@ -586,7 +597,7 @@ def test_retry_sends_the_classes_and_prints_requeued(
     assert seen[-1][1]["retry"] == ["dependency", "item"]
     assert capsys.readouterr().out.splitlines()[-1] == "requeued: 0 item, 12 dependency"
     # A mirrored source's answer counts nothing.
-    _serve(monkeypatch, {SYNC: [(200, {**RECORDED, "requeued": None})]})
+    _serve(monkeypatch, {SYNC: [(200, {**REQUESTED, "requeued": None})]})
     assert _run([*SYNC_NOW, "--retry", "item"]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "requeued: not counted for this source"
 
@@ -635,7 +646,7 @@ def test_retry_not_applied_exits_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A server a release behind records a plain sync request; the line is printed once."""
-    _serve(monkeypatch, {SYNC: [(200, {**RECORDED, "ignored_args": ["retry"]})]})
+    _serve(monkeypatch, {SYNC: [(200, {**REQUESTED, "ignored_args": ["retry"]})]})
     assert _run([*SYNC_NOW, "--retry", "dependency"]) == 1
     captured = capsys.readouterr()
     assert "requeued" not in captured.out
@@ -647,12 +658,12 @@ def test_retry_not_applied_exits_1(
 def test_sync_now_json_prints_the_answer(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _serve(monkeypatch, {SYNC: [(200, {**RECORDED, **REQUEUED})]})
+    _serve(monkeypatch, {SYNC: [(200, {**REQUESTED, **REQUEUED})]})
     assert _run([*SYNC_NOW, "--retry", "dependency", "--json"]) == 0
     captured = capsys.readouterr()
-    assert json.loads(captured.out) == {**RECORDED, **REQUEUED} and captured.err == ""
+    assert json.loads(captured.out) == {**REQUESTED, **REQUEUED} and captured.err == ""
     # Not applied: the answer whole, then the line, and 1.
-    _serve(monkeypatch, {SYNC: [(200, {**RECORDED, "ignored_args": ["retry"]})]})
+    _serve(monkeypatch, {SYNC: [(200, {**REQUESTED, "ignored_args": ["retry"]})]})
     assert _run([*SYNC_NOW, "--retry", "dependency", "--json"]) == 1
     captured = capsys.readouterr()
     assert json.loads(captured.out)["ignored_args"] == ["retry"]
