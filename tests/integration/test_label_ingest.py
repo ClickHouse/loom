@@ -7,7 +7,7 @@ the implicit declaration, and a child run carries its parent's reads. The cases 
 compute the label in this process write the run records to ClickHouse, so they skip under
 the Postgres authority; the worker's put through a running server stores its copy in the
 source's namespace with no label and audits the implicit declaration, and so does each
-entry of its batch, under the batch's one audit row. A source whose stored options say
+entry of its batch, under the batch's one audit row. A table source whose card says
 `derived` refuses an item that declares nothing and goes on with its turn: an item that
 declares `labels: []` is stored, and one whose label names a namespace is refused, since
 a copy is kept in its home alone; in a batch that refusal ends the batch at its entry."""
@@ -31,7 +31,6 @@ from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.observability import run_context
 from tests.integration._resources import unique_org
-from tests.integration._sources import put_source
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     _assigned,
@@ -154,24 +153,10 @@ def _page(document_id: str, **declared: Any) -> dict[str, Any]:
     return _upload(document_id, text, **declared)
 
 
-def _derive(ch_client: Any, org: str) -> None:
-    """Store the options of the org's source `notes` as saying `derived`, over its
-    registry row's other columns. No registration op sets the option yet."""
-    (row,) = ch_client.query(
-        "SELECT * FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND "
-        "namespace = {ns:String} AND name = 'notes'",
-        parameters={"org": org, "ns": HOME},
-    ).named_results()
-    put_source(
-        ch_client,
-        {**row, "options_json": json.dumps({"derived": True}), "version": row["version"] + 1},
-    )
-
-
 def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implicit(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a worker's upload of a source whose options do not say `derived`, under
+    """Fails when a worker's upload of a source whose card does not say `derived`, under
     a token no run of which recorded a read, is stored outside the source's namespace or
     with a label, or leaves no audit row declaring the implicit `labels: []`. The counter
     of implicit declarations lives in the server's process; the put's unit tests count
@@ -200,13 +185,10 @@ def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implic
 def test_a_derived_sources_turn_refuses_an_undeclared_item_and_goes_on(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a source whose stored options say `derived` stores an item that sends
-    neither `labels` nor `derived_from_run`, when that refusal ends the turn, when an item
-    that declares `labels: []` is not stored unlabelled in the source's home and audited
-    `external`, or when an item whose label names a namespace is stored. The registry row
-    is seeded in ClickHouse, so the case skips under the Postgres authority."""
-    if pg.enabled():
-        pytest.skip("the case seeds the source's registry row in ClickHouse")
+    """Fails when a table source assigned as `derived` stores an item that sends neither
+    `labels` nor `derived_from_run`, when that refusal ends the turn, when an item that
+    declares `labels: []` is not stored unlabelled in the source's home and audited
+    `external`, or when an item whose label names a namespace is stored."""
     pages = [{"id": f"page-{n}"} for n in (1, 2, 3)]
     org, worker = _assigned(
         control_plane_url,
@@ -214,10 +196,11 @@ def test_a_derived_sources_turn_refuses_an_undeclared_item_and_goes_on(
         ch_client,
         worker_source_org,
         "ingest-derived",
+        reader="table",
         items=pages,
+        derived=True,
     )
-    _derive(ch_client, org)
-    turn = _claimed(control_plane_url, worker, org)
+    turn = _claimed(control_plane_url, worker, org, reader="table")
     mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
 
     def put(document_id: str, **declared: Any) -> Any:
@@ -290,13 +273,10 @@ def test_a_plain_sources_batch_is_stored_unlabelled_and_audited_implicit_by_entr
 def test_a_derived_sources_batch_ends_at_its_undeclared_entry(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a source whose stored options say `derived` stores a batch's entry that
-    sends neither `labels` nor `derived_from_run`, answers it otherwise than its put is
-    refused (VALIDATION_FAILED, `derivation_required`), writes an entry after it, or does
-    not store the entry before it, which declares `labels: []`. The registry row is
-    seeded in ClickHouse, so the case skips under the Postgres authority."""
-    if pg.enabled():
-        pytest.skip("the case seeds the source's registry row in ClickHouse")
+    """Fails when a table source assigned as `derived` stores a batch's entry that sends
+    neither `labels` nor `derived_from_run`, answers it otherwise than its put is refused
+    (VALIDATION_FAILED, `derivation_required`), writes an entry after it, or does not
+    store the entry before it, which declares `labels: []`."""
     pages = [{"id": f"page-{n}"} for n in (1, 2, 3)]
     org, worker = _assigned(
         control_plane_url,
@@ -304,10 +284,11 @@ def test_a_derived_sources_batch_ends_at_its_undeclared_entry(
         ch_client,
         worker_source_org,
         "ingest-batch-derived",
+        reader="table",
         items=pages,
+        derived=True,
     )
-    _derive(ch_client, org)
-    turn = _claimed(control_plane_url, worker, org)
+    turn = _claimed(control_plane_url, worker, org, reader="table")
     mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
     entries = [_page("page-1", labels=[]), _page("page-2"), _page("page-3", labels=[])]
     batch = _batch(control_plane_url, worker, {**mine, "entries": entries})

@@ -20337,7 +20337,67 @@ in ClickHouse as before.
      `tests/unit/test_memory_stack.py` and `tests/unit/test_context_pack_copied.py` check
      N's side; the mixed-version gate does not check this rule.
 
-842. **The parties a call runs through are part of its caller on N** (`Idempotency-Key`,
+842. **A source card's owner webhook and `derived` flag, and push sources**
+     (`418_knowledge_source_card_owner.sql`, which adds `owner_webhook` and `derived` to
+     `loom.knowledge_source_cards`; `OWNER_WEBHOOK_MIGRATION` in
+     `server/knowledge/domain/assigned_source.py`; the reader `push` and the fields
+     `owner_webhook` and `derived` of `knowledge.source.worker_assign` and its preview;
+     the `knowledge.source.worker.claim` fields `name` and `namespace`, and `push_contract`
+     in its `server_features`; the webhook event `source.erasure_notice`). The columns
+     default to `''` and false, and N-1 carries them through its own card writes
+     (`rmt_carry`), so an N-1 edit of a card's description keeps the owner fields N
+     stored. N assigns a source with reader `push`, writes an owner field other than its
+     default and registers a webhook for `source.erasure_notice` only once
+     `machines.fleet_at` says every live process runs migration 418: until then the
+     assignment, its preview and `webhook.register` answer 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and write nothing
+     (`machines.require_fleet`). N-1 makes a push source's turn full by the age of the
+     source's last full listing, where N makes it full only on the owner's full request
+     (`source_push_turns.periodic`), so an incremental session's last commit that N-1
+     answered would be recorded as the source's whole listing; and N-1's `webhook.list`
+     cannot read the new event type back. N-1 names `owner_webhook` and `derived` in an
+     assignment's `ignored_args` and stores nothing of them. It names a claim's `name`
+     and `namespace` in `ignored_args` and offers any source assigned to the caller, and
+     its claim answers list no `push_contract`: a `PushSession` ends a turn it claimed
+     there partial, raises `NotAppliedError` and pushes nothing. N-1's
+     `knowledge.source.sync_now` with `full` leaves a waiting plain request in place,
+     where N replaces it with a full one; a full session whose claimed turn is not full
+     ends it with an empty complete listing, which retires nothing, and raises
+     `PushError`, so the owner runs it again. N-1's put and put_batch read no card flag,
+     so after a rollback an entry of a `derived` source that declares nothing is stored
+     with the implicit `labels: []`, as content from outside Loom, until N serves again.
+     A rollback leaves the columns, which N-1 carries and never reads; before it, remove
+     each webhook registered for `source.erasure_notice` with `webhook.remove`, since
+     N-1's `webhook.list` cannot list it. `tests/unit/test_push_registration.py` checks
+     the gates and `tests/unit/test_card_columns.py` that every card write carries the
+     columns; the mixed-version gate does not check this rule.
+
+843. **The version of the head a privacy removal read** (`419_document_removal_version.sql`,
+     the column `removed_version` of `loom.document_removals` with a default of 0):
+     nothing is gated. N writes, on a record its privacy removal leaves `removed` with a
+     head, the version of that head, and 0 on every other record, and carries the column
+     on every rewrite. N-1 writes its records with the default, and a rewrite N-1 makes
+     of a record N wrote (the purge's `purged`, a release's `removed`) carries only the
+     columns N-1 knows, so the newest version of that record holds 0. After a restore,
+     N's `loom reconcile` judges a `purged` record that holds 0 by the time it entered
+     the state, a head committed before it being the purged document's when ClickHouse
+     holds no row of the address at or above its version, with the line it prints for
+     each head matched that way; it judges a record that holds a version by that
+     version, among the heads committed before the record entered the state: a head at
+     or below it is the purged document's, one above it is kept. N's delivery worker and
+     the publication of N's reconcile judge a claimed delivery the same way. N-1's
+     reconcile and publication judge every record by its time; a delivery N-1 parked
+     above the version a record holds stays parked under N, which parks again whatever
+     carries the text it was parked with
+     ([parked deliveries](../operations/postgres.md#what-the-boot-checks)). The restore
+     procedure runs `loom migrate` before `loom reconcile`
+     ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)).
+     A rollback leaves the column, which N-1 ignores.
+     `tests/unit/test_document_removals_sql.py`, `tests/unit/test_restore_reconcile.py`
+     and `tests/unit/test_knowledge_removals_domain.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+844. **The parties a call runs through are part of its caller on N** (`Idempotency-Key`,
      `_idempotency_key`; no migration, no stored form, no wire field): a stored answer
      belongs to the caller that caused it, and a party a call runs through is part of
      that caller. N keeps each stored idempotent answer for the caller, and the caller

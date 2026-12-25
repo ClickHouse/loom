@@ -15,6 +15,9 @@ them, and the page is stuck there with the tries it had.
 Every try goes through the caller's `fetch`, so it draws from the upstream budget as any
 request does; a budget that refuses one raises the client's rate-limit error, which no
 client counts as transient.
+
+The source worker keeps a copy (`source_worker/loom_source_worker/page_step.py`), and
+`tests/unit/test_page_step_copies.py` holds the two to the same sizes and pauses.
 """
 
 from __future__ import annotations

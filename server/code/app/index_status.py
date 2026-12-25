@@ -48,6 +48,7 @@ from server.code.domain.index import repo_documents
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.repos import externally_indexed
 from server.code.domain.index.state import (
+    DEPENDENTS_SCANS_KEY,
     SHIPMENT_KEY,
     IndexState,
     shipment_unfinished,
@@ -757,6 +758,18 @@ async def _index_quality(
         return _s((state.get(key) or {}).get("value"))
 
     warnings: list[str] = []
+    if any(
+        value(key) not in ("", "0")
+        for key in (
+            "dependents_owed",
+            "dependents_pending",
+            DEPENDENTS_SCANS_KEY,
+        )
+    ):
+        warnings.append(
+            "Dependent files still need repair. Caller and impact results can contain "
+            "stale links or miss callers."
+        )
     if not git_head:
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:

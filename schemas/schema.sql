@@ -2984,6 +2984,7 @@ CREATE TABLE IF NOT EXISTS loom.document_removals
     `listing_count` UInt64 DEFAULT 0,
     `listing_digest` String DEFAULT '',
     `profile_digest` String DEFAULT '',
+    `removed_version` UInt64 DEFAULT 0,
     INDEX state_set state TYPE set(8) GRANULARITY 4,
     INDEX changed_minmax changed_at TYPE minmax GRANULARITY 4
 )
@@ -4286,7 +4287,9 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `mode_choices` String DEFAULT '{}',
     `lag_bounds` String DEFAULT '{}',
     `terms_override` String DEFAULT '',
-    `deletion_lag_action` LowCardinality(String) DEFAULT 'flag'
+    `deletion_lag_action` LowCardinality(String) DEFAULT 'flag',
+    `owner_webhook` String DEFAULT '',
+    `derived` Bool DEFAULT false
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)

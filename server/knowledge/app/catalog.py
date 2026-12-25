@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, ClassVar, Literal, Protocol, cast
 
-from server.auth import authz, sharing
+from server.auth import authz, reach, sharing
 from server.auth.context import current_auth, principal_of
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
@@ -369,7 +369,10 @@ def may_count(
 
 
 async def _viewer(auth: AuthInfo | None, org: str, namespace: str) -> Viewer:
-    """The caller's admin roles on `namespace`: an unverifiable grant is no grant."""
+    """The caller's admin roles on `namespace`: an unverifiable grant is no grant, and a
+    request narrowed to an audience holds neither role."""
+    if reach.narrowed():
+        return Viewer(namespace_admin=False, platform_admin=False)
     return Viewer(
         namespace_admin=await authz.row_reach(org, namespace, Role.ADMIN) is True,
         platform_admin=authz.is_platform_admin(auth),
@@ -1310,12 +1313,12 @@ async def _namespaces(input: KnowledgeCatalogInput) -> list[str]:
     does not exist; one whose grant could not be read is left out too, and marks the
     answer unverified."""
     extra = [ns for ns in dict.fromkeys(input.namespaces) if ns != input.namespace]
-    reach = await bounded_gather(
+    reached = await bounded_gather(
         NAMESPACES_AT_ONCE, [authz.row_reach(input.org, ns, Role.VIEWER) for ns in extra]
     )
-    if None in reach:
+    if None in reached:
         note_answered_unverified()
-    return [input.namespace, *(ns for ns, r in zip(extra, reach, strict=True) if r is True)]
+    return [input.namespace, *(ns for ns, r in zip(extra, reached, strict=True) if r is True)]
 
 
 async def _repository_cards(
