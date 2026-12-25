@@ -307,6 +307,11 @@ OLD, OWN = "pr:github.com/Org/App#4", "pr:github.com/fork/app#4"
 AT = datetime(2026, 9, 1, 12)  # when org/app's 4 merged
 
 
+def _pr(key: str, uri: str, **over: Any) -> LineageEdge:
+    """An edge as the extractor writes one of a PR's description."""
+    return _edge(key, uri, **{"item_type": "pr_description", "doc_revision": 0, **over})
+
+
 async def _keys(ch: Any) -> dict[str, list[str]]:
     rows = await ch.query_all(
         "SELECT memory_key, speaker_keys FROM loom.decision_sources FINAL ORDER BY memory_key"
@@ -333,18 +338,24 @@ async def test_a_decision_is_the_named_authors_or_else_the_citations(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when two authors of one number are taken for each other, when an address is
-    compared by case, or when a page past the first is not read."""
+    compared by case, when a page past the first is not read, or when a document stored at a
+    PR's address is taken for the PR."""
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     monkeypatch.setattr(speaker_decisions, "PR_EDGES_PAGE", 2)
     for e in (
-        _edge("own", OWN),
-        _edge("old", OLD, item_time=AT),
-        _edge("old_refused", OLD, state="refused", item_time=AT),
-        _edge("other", "pr:github.com/team/lib#4", item_time=AT),
+        _pr("own", OWN),
+        _pr("old", OLD, item_time=AT),
+        _pr("old_refused", OLD, state="refused", item_time=AT),
+        _pr("other", "pr:github.com/team/lib#4", item_time=AT),
         # org/app's 4 as another row of the number would not name it.
-        _edge("old_unread", OLD, item_time=datetime(2026, 9, 2)),
-        _edge("own_refused", OWN, state="refused"),
+        _pr("old_unread", OLD, item_time=datetime(2026, 9, 2)),
+        _pr("own_refused", OWN, state="refused"),
         _edge("page", "doc.md"),
+        # A document may be stored at a PR's address, and its edge name whoever spoke there.
+        _edge("document", OLD),
+        _edge("document_4", OLD, doc_revision=0, item_time=AT),
+        _edge("document_spoken", OLD, speaker_keys=("uid:github:Org",)),
+        _edge("page_named", "doc.md", doc_namespace="x", speaker_keys=("uid:github:Org",)),
     ):
         await _put(ch, e)
 
@@ -353,7 +364,12 @@ async def test_a_decision_is_the_named_authors_or_else_the_citations(
 
     assert await speaker_decisions.name_authors("o", "docs", {"github.com/org/app"}, authors)
     held = await _keys(ch)
-    assert {k for k, v in held.items() if v == ["uid:github:Org"]} == {"old", "old_refused"}
+    assert {k for k, v in held.items() if v == ["uid:github:Org"]} == {
+        "old",
+        "old_refused",
+        "document_spoken",
+        "page_named",
+    }
 
     async def found(login: str, *cited: str) -> list[str]:
         keys = await speaker_decisions.read_back(
@@ -376,7 +392,7 @@ async def test_an_author_is_found_whichever_side_names_the_zone(
 ) -> None:
     """Fails when a merge time read with its zone and one read without are two changes: the
     author would not be kept, and the row that names them is deleted next."""
-    edge = _edge("old", OLD, item_time=AT.replace(microsecond=5000, tzinfo=edge_zone))
+    edge = _pr("old", OLD, item_time=AT.replace(microsecond=5000, tzinfo=edge_zone))
     kept: list[tuple[LineageEdge, str]] = []
 
     async def pages(*a: Any, **kw: Any) -> list[LineageEdge]:

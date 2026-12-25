@@ -295,6 +295,11 @@ async def edges_of_documents(
 
 PrEdgeKey = tuple[str, str, str, str, str, str]
 FIRST_PR_EDGE: Final[PrEdgeKey] = ("", "", "", "", "", "")
+# An edge read back from a PR's description, as the extractor writes it (`extract_pr`). Its
+# address alone does not say so: a document may be stored at one of the same shape.
+_READ_FROM_PR: Final = (
+    "item_type = 'pr_description' AND doc_revision = 0 AND match(source_uri, {pr:String})"
+)
 
 
 async def pr_edges(
@@ -305,13 +310,13 @@ async def pr_edges(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[LineageEdge]:
-    """The edges citing a PR's description in `doc_namespace`, of decisions in any
-    namespace and in any state but `deleted`, in (decision key, address) order past
-    `after`, at most `limit`: one keyset page."""
+    """The edges read back from a PR's description in `doc_namespace`, no document's at such
+    an address, of decisions in any namespace and in any state but `deleted`, in (decision
+    key, address) order past `after`, at most `limit`: one keyset page."""
     rows = await (ch or _default_client()).query_all(
         f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
         WHERE org = {{org:String}} AND doc_namespace = {{dns:String}}
-          AND match(source_uri, {{pr:String}}) AND state != 'deleted'
+          AND {_READ_FROM_PR} AND state != 'deleted'
           AND (namespace, agent, user_id, session_id, memory_key, source_uri)
               > {{after:Tuple(String, String, String, String, String, String)}}
         ORDER BY namespace, agent, user_id, session_id, memory_key, source_uri
@@ -337,7 +342,7 @@ async def keyed_namespaces(
     params: Mapping[str, Any] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, list[str]]:
-    """Each of `doc_namespaces` an edge cites a document of under one of the person keys
+    """Each of `doc_namespaces` an edge read back from a PR names under one of the person keys
     `keys`, compared case-insensitively -> those keys as the edges hold them, by name, at
     most `limit`; `where` and `params`, a caller's org-wide view
     (`auth_context.every_namespace_scope`), keep only the namespaces it reads."""
@@ -349,7 +354,8 @@ async def keyed_namespaces(
             SELECT doc_namespace AS namespace, held FROM loom.decision_sources FINAL
             ARRAY JOIN speaker_keys AS held
             WHERE org = {{org:String}} AND doc_namespace IN {{nss:Array(String)}}
-              AND state != 'deleted' AND lower(held) IN {{keys:Array(String)}}
+              AND {_READ_FROM_PR} AND state != 'deleted'
+              AND lower(held) IN {{keys:Array(String)}}
         )
         WHERE 1{where} GROUP BY namespace ORDER BY namespace LIMIT {{lim:UInt32}}""",
         {
@@ -357,6 +363,7 @@ async def keyed_namespaces(
             "org": org,
             "nss": sorted(set(doc_namespaces)),
             "keys": sorted({k.lower() for k in keys}),
+            "pr": PR_ADDRESS_PATTERN,
             "lim": limit,
         },
     )
