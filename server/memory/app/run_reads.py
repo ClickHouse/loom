@@ -1058,7 +1058,8 @@ async def chain_of(org: str, key: str, *, parent: str = "") -> tuple[str, ...]:
 DERIVATION_UNKNOWN_TEXT: Final = (
     "derived_from_run names no run this writer may cite: none recorded in this org within "
     "run_reads_retention_days, a run of another writer that has not registered this one "
-    "as its companion writer, or another writer's run that recorded no read."
+    "as its companion writer, or another writer's run when neither it nor a run it "
+    "continues recorded a read."
 )
 
 

@@ -20024,14 +20024,15 @@ in ClickHouse as before.
      fetches next; and neither `identifier_chase_added`, `facet_memories_added`, the
      request ledger's injected-row counts nor the window a completion widens counts it.
      The bridge follow by meaning runs when the follow by key read only rows probation
-     holds, and bridge completion's text fallback runs for a prefix only such rows match. N-1's `memory.ask` holds the hits of the
-     question's own search alone, and at another time holds none. N's `memory.ask` at
-     another time holds out of synthesis a hit whose version is `external` and covered by
-     no attestation of that version, and keeps it in `results`; a shared copy there names
-     `imported` (`search/past_time._shared_hit`) and is never held. So while both builds
-     serve, the same question can be answered from an unattested `external` row another
-     leg reached on N-1 and without it on N, whose `results` and counters also leave it
-     out, and a later leg can fetch other rows on N.
+     holds, and bridge completion's text fallback runs for a prefix only such rows
+     match. N-1's `memory.ask` holds the hits of the question's own search alone, and at
+     another time holds none. N's `memory.ask` at another time holds out of synthesis a
+     hit whose version is `external` and covered by no attestation of that version, and
+     keeps it in `results`; a shared copy there names `imported`
+     (`search/past_time._shared_hit`) and is never held. So while both builds serve, the
+     same question can be answered from an unattested `external` row another leg reached
+     on N-1 and without it on N, whose `results` and counters also leave it out, and a
+     later leg can fetch other rows on N.
      N's identifier injection, its chase, option completion, bridge completion and its
      text fallback, and facet completion select `source_class` and `verified` of
      `loom.memory_embeddings`, and its bridge follow by key the class and the attestation
