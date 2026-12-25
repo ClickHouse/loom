@@ -139,11 +139,16 @@ async def test_failed_receipt_reports_committed_memory_and_retry_recovers(
                 )
                 == []
             )
-        params = {"org": org, "sha": sha256_value(value)}
+        # A `high` write's receipt keeps no hash of its value; the seed's carries its own.
+        params = {"org": org} if high else {"org": org, "sha": sha256_value(value)}
+        receipt = (
+            "NOT JSONHas(subject,'content_sha256')"
+            if high
+            else "JSONExtractString(subject,'content_sha256')={sha:String}"
+        )
         count_sql = (
             "SELECT count() AS n FROM loom.audit_log WHERE org={org:String} "
-            "AND namespace='facts' AND event_type='memory.set' "
-            "AND JSONExtractString(subject,'content_sha256')={sha:String}"
+            f"AND namespace='facts' AND event_type='memory.set' AND {receipt}"
         )
         assert (await connected.query_one(count_sql, params=params))["n"] == 0
         monkeypatch.setattr(audit, "emit_strict", original)
