@@ -11,7 +11,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { locateLinks } from "../api/knowledgeSources";
-import { N1_REMOVE_WORDS, REMOVE_DIALOG, removeSuppression } from "../api/speakerErasure";
+import { CONFIRM_IS_ENTRY_ID, N1_REMOVE_WORDS, REMOVE_DIALOG, removeSuppression } from "../api/speakerErasure";
 import { toast } from "../components/Toast";
 import { Loading } from "../components/ui";
 import { errorLine, refusalLine } from "../lib/errorWords";
@@ -93,8 +93,14 @@ export function LetDocumentBackDialog({
   const typedLink = text.trim();
   // From Check a link the address is known and typed again; from the list the typed link is it.
   const sendAddress = address ?? typedLink;
+  // Sent as the confirmation too, the entry id would remove the whole entry on a server a
+  // release behind: it is never sent.
+  const isEntryId = sendAddress === entryId;
   const ready =
-    lookup.kind === "answered" && (address === undefined ? typedLink.length > 0 : typedLink === address) && !busy;
+    lookup.kind === "answered" &&
+    !isEntryId &&
+    (address === undefined ? typedLink.length > 0 : typedLink === address) &&
+    !busy;
 
   const edit = (value: string) => {
     setText(value);
@@ -187,6 +193,7 @@ export function LetDocumentBackDialog({
         {address !== undefined && (
           <TextField id={`${id}confirm`} label={TYPE_ADDRESS} value={text} onChange={edit} readOnly={busy} />
         )}
+        {isEntryId && <ErrorNote>{CONFIRM_IS_ENTRY_ID}</ErrorNote>}
         {error && <ErrorNote>{error}</ErrorNote>}
         <ModalFooter>
           <Button type="secondary" htmlType="button" onClick={onClose} disabled={busy}>

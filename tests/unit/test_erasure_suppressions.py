@@ -19,6 +19,7 @@ import pytest
 from server.auth import context as auth_context
 from server.auth import sharing
 from server.auth.jwt import AuthInfo
+from server.core import ch as ch_core
 from server.core.errors import NotFoundError, ValidationError
 from server.erasure.api.models_speaker import (
     ErasureSuppressionsListInput,
@@ -29,9 +30,10 @@ from server.erasure.domain import keep_out
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import ledger
 from server.erasure.store import speaker_suppressions as store
-from server.knowledge.app import source_locate, suppression
+from server.knowledge.app import document_state, source_locate, suppression
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.suppression import SUPPRESSED_EVENT
+from server.observability import degradations
 from server.observability.audit import audit_row
 from server.operations.base import Role
 from tests.unit import speaker_world as sw
@@ -537,6 +539,29 @@ async def test_the_list_counts_the_documents_an_entry_keeps_out_whole(kept: Kept
     assert {e.documents_held_out for e in answered.entries} == {0}
     assert address_sha256("gdrive://f/5") not in answered.model_dump_json()
     assert "gdrive://f/5" not in answered.model_dump_json()
+
+
+async def test_a_held_out_count_that_cannot_be_read_leaves_the_entries_listed(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The count runs under its own short bound; one that fails or runs past it answers the
+    page without the count, noted in `degraded`, so the entries and their Remove stay."""
+    bounds: list[float] = []
+
+    async def stored_at(org: str, namespace: str, hashes: Any) -> frozenset[str]:
+        bounds.append(ch_core.class_timeout_s("read"))
+        raise TimeoutError
+
+    monkeypatch.setattr(document_state, "stored_at", stored_at)
+    degradations.begin()
+    out = await _list()
+    assert {e.entry_id: e.documents_held_out for e in out.entries} == {
+        ANA_ENTRY: None,
+        BEN_ENTRY: None,
+    }
+    assert bounds == [suppressions._HELD_OUT_READ_S]
+    [note] = degradations.current()
+    assert note.startswith("erasure.suppressions_list: held_out_unread")
 
 
 async def test_letting_one_document_back_drops_its_hash_and_keeps_the_entry(

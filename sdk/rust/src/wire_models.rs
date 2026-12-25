@@ -51614,7 +51614,7 @@ pub struct SuppressionEntryOut {
     pub last_dropped_at: Option<String>,
     pub retitle_later: bool,
     #[serde(default = "default_suppression_entry_out_documents_held_out")]
-    pub documents_held_out: Integer,
+    pub documents_held_out: Option<Integer>,
     #[serde(default = "default_suppression_entry_out_limited_to_added_rows")]
     pub limited_to_added_rows: bool,
     #[serde(default = "default_suppression_entry_out_limited_line")]
@@ -167820,7 +167820,7 @@ fn default_suppression_entry_out_comments_dropped() -> Integer {
 fn default_suppression_entry_out_last_dropped_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_suppression_entry_out_documents_held_out() -> Integer {
+fn default_suppression_entry_out_documents_held_out() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_suppression_entry_out_limited_to_added_rows() -> bool {

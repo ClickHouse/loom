@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { axeViolations } from "../test/axe";
 import { act, cleanup, render, screen, within } from "../test/rtl";
-import { N1_REMOVE_WORDS, REMOVE_DIALOG } from "../api/speakerErasure";
+import { CONFIRM_IS_ENTRY_ID, N1_REMOVE_WORDS, REMOVE_DIALOG } from "../api/speakerErasure";
 import {
   LET_IT_BACK,
   LINK_LABEL,
@@ -143,6 +143,23 @@ describe("Let a document back in", () => {
     expect(within(dialog).queryByRole("alert")).toBeNull();
     expect(within(dialog).queryByText(OTHERS_HEADING)).toBeNull();
     expect(within(dialog).getByRole("button", { name: LET_IT_BACK })).toBeEnabled();
+  });
+
+  // Fails when the entry id typed as the link is sent: a server a release behind, which has
+  // no locate op and so lets Check answer, would take it as a whole-entry Remove.
+  it("from the list, never sends the entry id typed as the link", async () => {
+    render(<LetDocumentBackDialog place={PLACE} entryId={MINE.entry_id} onClose={() => {}} onDone={() => {}} />);
+    const dialog = screen.getByRole("dialog");
+    const user = userEvent.setup();
+    await user.type(within(dialog).getByRole("textbox", { name: LINK_LABEL }), MINE.entry_id);
+    await user.click(within(dialog).getByRole("button", { name: LOOK_UP }));
+    await settle();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(CONFIRM_IS_ENTRY_ID);
+    const go = within(dialog).getByRole("button", { name: LET_IT_BACK });
+    expect(go).toBeDisabled();
+    await user.click(go);
+    await settle();
+    expect(sent(REMOVE)).toEqual([]);
   });
 
   // Fails when an older server's refusal is shown as a prompt to confirm with the entry id,

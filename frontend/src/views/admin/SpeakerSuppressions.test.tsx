@@ -56,6 +56,7 @@ beforeEach(() => signIn("admin"));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("SpeakerSuppressions", () => {
@@ -166,7 +167,6 @@ describe("SpeakerSuppressions", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(listSuppressions).toHaveBeenCalledTimes(2);
-    vi.unstubAllGlobals();
   });
 
   it("finds one person's entry by email, and says when none matches", async () => {

@@ -216,4 +216,5 @@ def test_the_words_are_the_dashboards_and_the_servers() -> None:
     api = "frontend/src/api/speakerErasure.ts"
     assert _ts_constant(api, "REMOVE_DIALOG") == REMOVE_DIALOG
     assert _ts_constant(api, "N1_REMOVE_WORDS") == N1_REMOVE_WORDS
+    assert _ts_constant(api, "CONFIRM_IS_ENTRY_ID") == CONFIRM_IS_ENTRY_ID
     assert CONFIRM_IS_ENTRY_ID == keep_out.CONFIRM_IS_ENTRY_ID

@@ -484,16 +484,12 @@ async def uris_at_address_sha256(
     org: str, namespace: str, address_sha256s: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[str]:
     """The addresses of the namespace's documents, deleted ones included, whose sha256
-    (`removal_audit.address_sha256`) is among `address_sha256s`: how a reader that holds
-    an address's hash alone finds it, since no table keys a live document by that hash.
-    One statement binds every hash, in as many parameters as they take, and hashes the
-    `source_uri` of every row of the namespace, each version, unless it finds an address
-    for every hash first, which a hash of a document Loom does not store prevents: for 1.9
-    million rows (1 million addresses) it reads 200 MiB in about 0.6 s, growing with the
-    namespace. `hex` is compared with the hashes upper-cased, which saves a `lower` a row."""
+    (`removal_audit.address_sha256`) is among `address_sha256s`, in one statement: no table
+    keys a document by its address hash, so it hashes every row of the namespace."""
     at = sorted(set(address_sha256s))
     if not at:
         return []
+    # `hex` answers upper case: the hashes are upper-cased once, not each row lowered.
     among, params = ch_params.one_of("hex(SHA256(source_uri))", [h.upper() for h in at], "at")
     rows = await (ch or _default_client()).query_all(
         "SELECT DISTINCT source_uri FROM loom.documents"

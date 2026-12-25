@@ -637,9 +637,9 @@ operation.
   `not_seen`), why, and the person erasures that keep it out, each that keeps the
   document out whole with **Let a document back in…**
   ([let one document back in](memory/retention-and-erasure.md#words-kept-out-after-erasures)):
-  in the dashboard, a source's details → Coverage → **Check a link**; `loom knowledge source locate`;
-  `loom call knowledge.source.locate`; over MCP, through `loom_op`. It reads stored state
-  only and calls no upstream
+  in the dashboard, a source's details → Coverage → **Check a link**;
+  `loom knowledge source locate`; `loom call knowledge.source.locate`; over MCP, through
+  `loom_op`. It reads stored state only and calls no upstream
   ([check a link](../architecture/document-sources.md#check-a-link)).
 - `knowledge.source.remove` ([reference](../reference/operations/knowledge.md#knowledgesourceremove)):
   in the dashboard, a source's Retire… with **Remove its documents for good**;

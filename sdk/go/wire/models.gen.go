@@ -29695,7 +29695,7 @@ type SuppressionEntryOut struct {
 	DocumentsDropped   int64                       `json:"documents_dropped"`
 	LastDroppedAt      Optional[string]            `json:"last_dropped_at,omitempty"`
 	RetitleLater       bool                        `json:"retitle_later"`
-	DocumentsHeldOut   *int64                      `json:"documents_held_out,omitempty"`
+	DocumentsHeldOut   Optional[int64]             `json:"documents_held_out,omitempty"`
 	LimitedToAddedRows *bool                       `json:"limited_to_added_rows,omitempty"`
 	LimitedLine        *string                     `json:"limited_line,omitempty"`
 }

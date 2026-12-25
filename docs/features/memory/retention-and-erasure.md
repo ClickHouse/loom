@@ -2074,11 +2074,13 @@ whole (synced documents its erasure deleted as added rows) counts those Loom doe
 store, as "2 documents kept out whole" (`documents_held_out`); a document stored again
 once its source's version held none of the person's identifiers is not counted, and a
 copy in the namespace's mirror is counted while the entry holds it, whether or not the
-mirror stores it again. An entry written in a namespace its erasure's preview did not
-search (`limited_to_added_rows`) keeps the person out only of the documents added from
-that namespace, and says so on its own line (`limited_line`). A page holds up to 200
-entries, and `next_cursor` reads the next: the CLI's last line is the command for the
-next page, with its `--cursor`, and the dashboard has **Load more**.
+mirror stores it again. A count that cannot be read within a few seconds is left out
+(`documents_held_out` null, `degraded` naming `held_out_unread`), and the entries are
+listed without it. An entry written in a namespace its erasure's preview did not search
+(`limited_to_added_rows`) keeps the person out only of the documents added from that
+namespace, and says so on its own line (`limited_line`). A page holds up to 200 entries,
+and `next_cursor` reads the next: the CLI's last line is the command for the next page,
+with its `--cursor`, and the dashboard has **Load more**.
 
 Removing an entry (`erasure.suppressions_remove`, with `confirm` equal to the entry id)
 lets later syncs write that person's turns again: a meeting or thread that Zoom, Google
@@ -2143,14 +2145,14 @@ removed." Resending there with the entry id as `confirm` would remove the whole 
 sx_41a2c9e0b7d1 --namespace eng --address <link>` prints the same words and asks for
    the address.
 
-| Surface    | List the words kept out                                         | Remove an entry                                                               | Let one document back in                                                           |
-| ---------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| API        | `POST /v1/erasure.suppressions_list`                            | `POST /v1/erasure.suppressions_remove`                                        | `POST /v1/erasure.suppressions_remove` with `address`                              |
-| MCP        | `loom_op`                                                       | not listed: a namespace admin removes it on the dashboard or the CLI          | not listed                                                                         |
-| Python     | `agent.erasure.suppressions_list(namespace="eng")`              | `agent.erasure.suppressions_remove(namespace="eng", entry_id=ID, confirm=ID)` | `agent.erasure.suppressions_remove(namespace="eng", entry_id=ID, address=ADDRESS)` |
-| TypeScript | `client.call("erasure.suppressions_list", ...)`                 | `client.call("erasure.suppressions_remove", ...)`                             | `client.call("erasure.suppressions_remove", ...)`                                  |
-| CLI        | `loom erasure suppressions list --namespace eng`                | `loom erasure suppressions remove ID --namespace eng --confirm ID`            | `loom erasure suppressions remove ID --namespace eng --address LINK`               |
-| Dashboard  | Holds and erasures, Erasures, **Words kept out after erasures** | **Remove…** on the entry                                                      | **Let a document back in…** on the entry, or beside it in **Check a link**         |
+| Surface    | List the words kept out                                         | Remove an entry                                                               | Let one document back in                                                                            |
+| ---------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| API        | `POST /v1/erasure.suppressions_list`                            | `POST /v1/erasure.suppressions_remove`                                        | `POST /v1/erasure.suppressions_remove` with `address`                                               |
+| MCP        | `loom_op`                                                       | not listed: a namespace admin removes it on the dashboard or the CLI          | not listed                                                                                          |
+| Python     | `agent.erasure.suppressions_list(namespace="eng")`              | `agent.erasure.suppressions_remove(namespace="eng", entry_id=ID, confirm=ID)` | `agent.erasure.suppressions_remove(namespace="eng", entry_id=ID, confirm=ADDRESS, address=ADDRESS)` |
+| TypeScript | `client.call("erasure.suppressions_list", ...)`                 | `client.call("erasure.suppressions_remove", ...)`                             | `client.call("erasure.suppressions_remove", ...)`                                                   |
+| CLI        | `loom erasure suppressions list --namespace eng`                | `loom erasure suppressions remove ID --namespace eng --confirm ID`            | `loom erasure suppressions remove ID --namespace eng --address LINK`                                |
+| Dashboard  | Holds and erasures, Erasures, **Words kept out after erasures** | **Remove…** on the entry                                                      | **Let a document back in…** on the entry, or beside it in **Check a link**                          |
 
 A speaker erasure's **Details** links to the panel (**Words kept out**) when the erasure
 reached the selected namespace. How an entry is read and removed: [speaker erasure](../../architecture/speaker-erasure.md#words-kept-out).

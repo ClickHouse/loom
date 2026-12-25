@@ -664,7 +664,7 @@ class ErasureClient:
         return await self._agent.transport.post("/v1/erasure.suppressions_list", payload)
 
     async def suppressions_remove(
-        self, *, namespace: str, entry_id: str, confirm: str = "", address: str | None = None
+        self, *, namespace: str, entry_id: str, confirm: str, address: str | None = None
     ) -> dict[str, Any]:
         """Stop keeping one erased person's words out of `namespace`'s later syncs.
         `confirm` is the entry id again. Documents already rewritten stay as they are;
@@ -672,23 +672,25 @@ class ErasureClient:
         already removed.
 
         With `address` (a link or a stored address), let only that document back in at
-        its next sync: the address is sent as the confirmation unless `confirm` gives one
-        (a typed confirmation, which the server compares with the address). The entry id
-        as `confirm` raises ValueError (`CONFIRM_IS_ENTRY_ID`) before any request, since a
-        server a release behind would remove the whole entry; that server's refusal of
-        the address (`CONFIRM_REQUIRED`) raises `NotAppliedError` in `N1_REMOVE_WORDS`,
-        nothing removed: resending with the entry id would remove the whole entry."""
-        body = {"org": self._agent.org, "namespace": namespace, "entry_id": entry_id}
+        its next sync: `confirm` is the address again, which the server compares with
+        it. The entry id as `confirm` raises ValueError (`CONFIRM_IS_ENTRY_ID`) before
+        any request, since a server a release behind would remove the whole entry; that
+        server's refusal of the address (`CONFIRM_REQUIRED`) raises `NotAppliedError` in
+        `N1_REMOVE_WORDS`, nothing removed: resending with the entry id would remove the
+        whole entry."""
+        body = {
+            "org": self._agent.org,
+            "namespace": namespace,
+            "entry_id": entry_id,
+            "confirm": confirm,
+        }
         if address is None:
-            return await self._agent.transport.post(
-                "/v1/erasure.suppressions_remove", {**body, "confirm": confirm}
-            )
+            return await self._agent.transport.post("/v1/erasure.suppressions_remove", body)
         if confirm == entry_id:
             raise ValueError(CONFIRM_IS_ENTRY_ID)
         try:
             return await self._agent.transport.post(
-                "/v1/erasure.suppressions_remove",
-                {**body, "confirm": confirm or address, "address": address},
+                "/v1/erasure.suppressions_remove", {**body, "address": address}
             )
         except LoomError as e:
             if e.code == "CONFIRM_REQUIRED":

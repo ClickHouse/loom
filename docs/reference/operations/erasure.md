@@ -281,7 +281,7 @@ Stop keeping one erased person's words out of later syncs, or, with `address`, l
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entry_id` | `str` | required | The entry id from erasure.suppressions_list. |
 | `address` | `str \| None` | `None` | A link or a stored address: let only this document back, resolved as Check a link resolves it; omitted, the whole entry is removed. |
-| `confirm` | `str` | `''` | The entry id again; with address, the address again, never the entry id. |
+| `confirm` | `str` | `''` | The entry id again; with address, the address again, never the entry id: a server a release behind ignores address and would remove the whole entry. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

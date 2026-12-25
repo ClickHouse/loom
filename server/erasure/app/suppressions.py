@@ -13,6 +13,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from server.auth import context as auth_context
+from server.core.ch import class_timeout_s, statement_timeout
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
 from server.erasure.api.models_speaker import (
@@ -33,6 +34,7 @@ from server.knowledge.app import document_state, source_locate
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.source_locate import UNRECOGNISED_WORDS
 from server.memory.app.provenance import writer_actor
+from server.observability import degradations
 
 RETURNS = (
     "Documents already rewritten stay as they are. Later syncs of meetings and threads "
@@ -47,6 +49,9 @@ LET_BACK = (
 # More entries hold the address than one read answers: nothing partial is decided.
 _HOLDERS_PAST = "more keep-out entries hold this address than one read answers; nothing was removed"
 _NO_DROPS = store.Dropped(0, 0, 0, None)
+# The longest the held-out count beside a page may run: it hashes every address of the
+# namespace, and the page answers without it rather than fail.
+_HELD_OUT_READ_S = 5.0  # not a setting: a count that must not hold the page it is beside
 
 
 async def handle_erasure_suppressions_list(
@@ -78,15 +83,25 @@ async def handle_erasure_suppressions_list(
     )
 
 
-async def _held_out(org: str, namespace: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+async def _held_out(
+    org: str, namespace: str, rows: Sequence[Mapping[str, Any]]
+) -> dict[str, int | None]:
     """Per entry of the page that keeps documents out whole, how many of them the namespace
-    does not store, from one read of the documents at all their hashes."""
+    does not store, from one read of the documents at all their hashes. A read that fails
+    or runs past `_HELD_OUT_READ_S` leaves each such count None, noted in `degraded`, so
+    the entries and their Remove stay listed."""
     added = {str(r["entry_id"]): r["added_sha256"] for r in rows if r["added_sha256"]}
     if not added:
         return {}
-    stored = await document_state.stored_at(
-        org, namespace, {h for hs in added.values() for h in hs}
-    )
+    read_s = class_timeout_s("read")
+    try:
+        with statement_timeout(min(read_s, _HELD_OUT_READ_S) if read_s > 0 else _HELD_OUT_READ_S):
+            stored = await document_state.stored_at(
+                org, namespace, {h for hs in added.values() for h in hs}
+            )
+    except Exception as e:  # noqa: BLE001 — the count must not fail the entries' list
+        degradations.partial("erasure.suppressions_list", "held_out_unread", e)
+        return dict.fromkeys(added)
     return {e: sum(h not in stored for h in hs) for e, hs in added.items()}
 
 
@@ -117,7 +132,7 @@ async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
 def _entry_out(
     row: Mapping[str, Any],
     dropped: store.Dropped,
-    held_out: int,
+    held_out: int | None,
     requesters: Mapping[str, str],
 ) -> SuppressionEntryOut:
     counts = SuppressionIdentifierCounts.model_validate_json(row["counts"])

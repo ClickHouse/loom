@@ -654,8 +654,9 @@ export interface SuppressionEntry {
   documents_dropped: number;
   last_dropped_at: string | null;
   retitle_later: boolean;
-  /** The documents it keeps out whole that Loom does not store. */
-  documents_held_out?: number;
+  /** The documents it keeps out whole that Loom does not store; null when the count could
+   *  not be read (noted in `degraded`). */
+  documents_held_out?: number | null;
   /** Written in a namespace its erasure's preview did not search; `limited_line` says what
    *  that means. */
   limited_to_added_rows?: boolean;
@@ -695,6 +696,11 @@ export const REMOVE_DIALOG =
 /** A server a release behind refuses the address as the confirmation, removing nothing; the
  *  dialog never resends with the entry id, which there would remove the whole entry. */
 export const N1_REMOVE_WORDS = "This server cannot remove one document yet; nothing was removed.";
+
+/** The entry id given as the address, refused before any request: a server a release behind
+ *  would take it as the confirmation of a whole-entry Remove. The server's words. */
+export const CONFIRM_IS_ENTRY_ID =
+  "A one-document Remove is confirmed with the document's address, not the entry id: send the address as confirm. Nothing was removed.";
 
 /** Let later syncs of `namespace` write this person's turns again; `confirm` is the entry id.
  *  With `address`, let only that document back in at its next sync: `confirm` is the

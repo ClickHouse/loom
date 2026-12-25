@@ -20962,7 +20962,7 @@ class SuppressionEntryOut(TypedDict, total=False):
     documents_dropped: Required[int]
     last_dropped_at: NotRequired[Optional[str]]
     retitle_later: Required[bool]
-    documents_held_out: NotRequired[int]
+    documents_held_out: NotRequired[Optional[int]]
     limited_to_added_rows: NotRequired[bool]
     limited_line: NotRequired[str]
 
