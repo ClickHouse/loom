@@ -22340,6 +22340,24 @@ in ClickHouse as before.
      both builds. A rollback needs no step. `tests/unit/test_knowledge_get_turns.py`
      checks N's side; the mixed-version gate does not check this rule.
 
+916. **`context.pack`'s advice is computed once for the deployment** (migration
+     `456_stored_advice.sql`; no wire field added or removed). N reads a namespace's health
+     summary, and an agent's mentor read under a plain label scope (the one every reader of
+     the namespace reads the same rows under), from `loom.stored_advice`; a mentor read
+     under any other scope stays with the process that made it. A process of N that finds
+     the row past its TTL computes it again under the key's deployment lease while the
+     others serve it, and one that finds no row it may serve computes its own; each stores
+     what it computed, when no part of it is missing. A row's `kind` carries the version of
+     its body (`namespace_health/1`, `mentor_read/1`): a later build that changes what a
+     body holds raises it, and a test per kind pins the shape to the number, so no build
+     reads a body that lacks a check or a fact it knows, and during that upgrade each build
+     computes and stores its own. N-1 neither reads nor writes the table and computes its
+     own in each process, so during the upgrade an N-1 process repeats what N stored. A
+     rollback needs no step: N-1 ignores the table, whose rows expire 7 days after they were
+     computed. `tests/unit/test_stored_advice.py`, `tests/unit/test_namespace_health.py` and
+     `tests/unit/test_mentor.py` check N's side; the mixed-version gate does not check this
+     rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

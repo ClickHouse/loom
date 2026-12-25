@@ -86724,7 +86724,7 @@
     },
     {
      "dest": "mentor",
-     "help": "The store's advice to one agent (mentor.brief): what it called, the planes its namespace offers, the hints with their evidence, and how often past hints were followed. Read-only; prints a table or --json. Exit 1 when a warning-level hint fires.",
+     "help": "The store's advice to one agent (mentor.brief): what it called, the planes its namespace offers, the hints with their evidence, and how often past hints were followed. Serves the agent's stored read until it is LOOM_MENTOR_TTL_SECONDS old (up to twice that while another process reads the agent again), or reads the agent and stores the read for every server; prints a table headed by when the read was made, or --json. Exit 1 when a warning-level hint fires.",
      "metavar": "mentor"
     },
     {
