@@ -536,12 +536,58 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
     assert repo_key("git.example.com:8443/t", "/srv/m.git") == "git.example.com:8443/t"
     # a port is ASCII decimal digits, as a URL's is: superscript two is a digit and none
     assert repo_key("git.example.com:²/t", "/srv/m.git") == "git.example.com/t"
+    # a name that starts with an IPv6 address in brackets is the key as written, with
+    # the port that follows the brackets; a dotted host name drops a default port
+    assert repo_key("[2001:db8::1]/acme/api", "/srv/m.git") == "[2001:db8::1]/acme/api"
+    assert repo_key("[2001:db8::1]:8443/acme/api", "/srv/m.git") == "[2001:db8::1]:8443/acme/api"
+    assert repo_key("git.example:8443/acme/api", "/srv/m.git") == "git.example:8443/acme/api"
+    assert repo_key("git.example:443/acme/api", "/srv/m.git") == "git.example/acme/api"
+    # brackets around a host name hold no address: the name is read as a dotted host
+    assert repo_key("[git.example]:443/acme/api", "/srv/m.git") == "[git.example]/acme/api"
+    # so is a name with text after the brackets of an address
+    assert repo_key("[2001:db8::0.0.0.1]x/acme/api", "/srv/m.git") == "[2001/acme/api"
+    assert repo_key("[2001:db8::0.0.0.1]:x/acme/api", "/srv/m.git") == "[2001/acme/api"
+    # a name is the key as written where the key keeps its first part: one with a `..`
+    # segment after the address, or an `@`, `?` or `#` in its first part, each written
+    # or percent-encoded, is read as a dotted host
+    assert repo_key("[2001:db8::0.0.0.1]/../acme/team", "/srv/m.git") == "[2001/acme/team"
+    assert repo_key("[2001:db8::0.0.0.1]/%2E%2E/acme/team", "/srv/m.git") == "[2001/acme/team"
+    assert repo_key("[2001:db8::0.0.0.1]/acme/../../team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0@team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0?team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0#team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0%40team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0%23team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%25eth0%3Fteam]/team/api", "/srv/m.git") == "[2001/team/api"
     # the other hosts' ssh-over-443 names and any port
     assert repo_key("", "ssh://git@altssh.gitlab.com:443/g/t.git") == "gitlab.com/g/t"
     assert repo_key("", "ssh://git@altssh.bitbucket.org:443/a/w") == "bitbucket.org/a/w"
     assert repo_key("", "https://www.gitlab.com/g/t") == "gitlab.com/g/t"
     assert repo_key("", "https://www.bitbucket.org/a/w.git") == "bitbucket.org/a/w"
     assert repo_key("", "https://bitbucket.org:8443/a/w") == "bitbucket.org/a/w"
+
+
+@pytest.mark.parametrize(
+    "remote", ["/srv/git/acme/api.git", "file:///srv/git/acme/api.git", "../acme/api.git"]
+)
+@pytest.mark.parametrize(
+    ("name", "key"),
+    [
+        ("[2001:db8::0.0.0.1]/acme/api", "[2001:db8::0.0.0.1]/acme/api"),
+        ("[2001:DB8::0.0.0.1]/Acme/Api.git", "[2001:db8::0.0.0.1]/acme/api"),
+        ("%5B2001:db8::0.0.0.1%5D/acme/api", "[2001:db8::0.0.0.1]/acme/api"),
+        ("[2001:db8::0.0.0.1]:8443/acme/api", "[2001:db8::0.0.0.1]:8443/acme/api"),
+    ],
+)
+def test_a_name_that_starts_with_an_address_in_brackets_is_keyed_by_the_whole_address(
+    name: str, key: str, remote: str
+) -> None:
+    """Fails when `repo_key`, beside a remote that names no host, does not key a name
+    whose first part is an IPv6 address in brackets written with a dotted quad as it
+    keys one written without: the name as written, percent-decoded, lower-cased,
+    without `.git`, with the port that follows the brackets. For these rows that is the
+    key of a URL remote on that host, spelled the same way, and on that port."""
+    assert repo_key(name, remote) == key == repo_key("", f"https://{key}.git")
 
 
 @pytest.mark.parametrize(
@@ -1037,6 +1083,33 @@ def test_entries_over_paths_under_the_same_folders_resolve_each_to_its_own(
             assert found is not None, ref
             assert (found.name, found.code_namespace) == (cfg.repo, cfg.namespace), ref
     assert repo_scope.resolve_repository("acme", repo_tag(api.git_remote)) is None
+
+
+def test_entries_over_paths_named_by_two_addresses_in_brackets_resolve_each_to_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when two entries over paths whose names start with two IPv6 addresses in
+    brackets, each written with a dotted quad, are not two repositories: each has the id
+    a checkout of its address names, its name, its code namespace, its id and its URL
+    resolve to its own code namespace, its name is shown for its id, and a branch row of
+    each has a mirror name of its own."""
+    api = entry("code-api", "[2001:db8::0.0.0.1]/acme/api", "/srv/git/acme/api.git")
+    team = entry("code-team", "[2001:db8::0.0.0.2]/acme/api", "/srv/git/team/api.git")
+    urls = [f"https://{cfg.repo}.git" for cfg in (api, team)]
+    tags = _tags(monkeypatch, api, team)
+    assert tags == [reference_tag(url) for url in urls]
+    assert all(tags) and tags[0] != tags[1]
+    # a port after the brackets of a name is no part of the id
+    assert entry_tag(api.git_remote, "[2001:db8::0.0.0.1]:8443/acme/api") == tags[0]
+    assert set(repo_scope.repo_names("acme")) == set(tags)
+    for cfg, tag, url in zip((api, team), tags, urls, strict=True):
+        for ref in (cfg.repo, cfg.namespace, tag, url):
+            found = repo_scope.resolve_repository("acme", ref)
+            assert found is not None, ref
+            assert found.code_namespace == cfg.namespace, ref
+        assert repo_scope.shown_reference("acme", tag.removeprefix("repo:"), cfg.repo) == cfg.repo
+    mirrors = {repo_registry.git_dir_for("acme", c.repo, c.git_remote) for c in (api, team)}
+    assert len(mirrors) == 2
 
 
 def test_entries_over_paths_whose_first_folders_hold_an_at_sign_have_the_ids_of_their_names(

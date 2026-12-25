@@ -51,7 +51,10 @@ from server.code.app.spans import (
     start_stage_wall,
 )
 from server.code.app.symbol.edit_calls import edit_calls, merge_calls
-from server.code.app.symbol.edit_lessons import attach_verified_caller_lessons
+from server.code.app.symbol.edit_lessons import (
+    attach_current_lessons,
+    attach_verified_caller_lessons,
+)
 from server.code.app.symbol.edit_reads import read_sources_for_definitions
 from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.app.symbol.hierarchy import _symbol_hierarchy
@@ -1199,12 +1202,15 @@ async def _single_edit_context(
 ) -> CodeSymbolOutput:
     from server.code.app.symbol.edit_target import EditTarget, locate_edit_target
 
+    started = time.monotonic()
+    compact = bool(input.token_budget or input.source_mode == "local_read")
+    # Defer memory until the file read verifies the edit and identifies its revision.
+    lookup = input.model_copy(update={"include_lessons": False}) if compact else input
     if input.clues:
-        started = time.monotonic()
-        target = await locate_edit_target(input)
+        target = await locate_edit_target(lookup)
         if target.declarations:
             answer, _ = await _read_batch(
-                input.model_copy(update={"token_budget": 0}),
+                lookup.model_copy(update={"token_budget": 0}),
                 located=target,
                 started=started,
                 pending=pending,
@@ -1212,9 +1218,9 @@ async def _single_edit_context(
             return answer
     else:
         target = EditTarget(name=input.name)
-    answer = await _edit_context_for_target(input, target, pending=pending)
+    answer = await _edit_context_for_target(lookup, target, pending=pending)
     if (
-        (input.token_budget or input.source_mode == "local_read")
+        compact
         and len(answer.definitions) == 1
         and not answer.ambiguous
         and not answer.edit_targets
@@ -1224,6 +1230,14 @@ async def _single_edit_context(
         # The file revision is an index read. It must precede the shipment check.
         org, ns = resolve_code_identity(input.org, input.namespace)
         await pin_source(answer, CodeRepo(), org, ns)
+        await attach_current_lessons(
+            input,
+            org,
+            ns,
+            answer.definitions[0],
+            answer.edit_budget.get("indexed_commit", ""),
+            started=started,
+        )
     return answer
 
 

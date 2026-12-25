@@ -3549,8 +3549,9 @@ and so is an erasure that purged kept documents' older versions and deleted docu
 whole. The count is of the rows loaded, with "+" while **Load more** can add to it, and
 **Documents** under the line reads the pass back and lists each document by its item
 type, item time and cause, never by its title. **Show previews**, off by default, draws
-the rows of previews too (a retention dialog's Save, a legal hold's coverage check), whose
-number is shown beside it ("12 previews hidden"); they stay stored either way.
+the rows of previews too (a retention dialog's Save, a legal hold's coverage check, a
+namespace registration that wrote nothing), whose number is shown beside it ("12 previews
+hidden"); they stay stored either way.
 
 An admin of the picked namespace has **Check a document**: give a document's address, or
 a Google Drive or Slack link to it, and the dialog says whether and why it was deleted

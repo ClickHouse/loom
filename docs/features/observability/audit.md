@@ -111,6 +111,25 @@ keeps, with its reason. An op whose input carries a credential (a tracker source
 password, a repository's access token) declares an `audit_subject` that leaves it out.
 Grant `loom.audit_log` like the data it describes.
 
+`namespace.register` creates a namespace or writes the settings of a registered one, and
+its row says which. Its `audit_subject` keeps the input as above, each attribution opt-out
+list as how many people it names, and adds two values of the answer. `registered` is false
+when the call wrote nothing: a dry run, or a previewed change sent without
+`preview_sha256`, whose input holds `dry_run` false. `created` is true when the call
+created the namespace, and false when it wrote nothing or wrote a registered namespace's
+settings, whether or not any of them changed. The dashboard's Audit log words the row
+from the two: "Previewed a registration of namespace" for a call that wrote nothing, else
+"Created namespace" or "Changed the settings of namespace". A row an earlier build stored,
+during an upgrade or before it, holds neither key and reads "Created or changed
+namespace", or as a preview when its input holds `dry_run` true
+([rule 854](../../architecture/rolling-upgrades.md#the-rules)). A creation whose call
+fails after the registry row is written leaves no audit row, and its retry finds the
+namespace registered: the log then holds a change of that namespace's settings and no
+creation. A namespace a first write registered has no creation in the log either: that
+write leaves no `namespace.register` row, and the call that completes its registration
+writes a registered namespace's settings. A call that registers a deleted namespace again
+reads as a change too.
+
 The ops that change how an org's people and services sign in, its org admins, its identity
 source and its default retention, and a live source's removal, declare an `audit_subject`
 that names the configuration the call changed in clear and the call's outcome. The outcome

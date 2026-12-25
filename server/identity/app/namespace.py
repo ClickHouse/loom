@@ -1359,6 +1359,7 @@ async def handle_namespace_register(
 
     return NamespaceRegisterOutput(
         registered=True,
+        created=existing is None,
         namespace=input.namespace,
         updated_at=now,
         visibility=row["visibility"],
@@ -1378,6 +1379,19 @@ async def handle_namespace_register(
         ),
         label_person_writes=input.label_person_writes,
     )
+
+
+def registration_audit_subject(
+    input: NamespaceRegisterInput, response: dict[str, Any]
+) -> dict[str, Any]:
+    """A registration's audit subject: the shared one (`attribution_settings.audit_subject`)
+    with the answer's `registered` and `created`, which the input's `dry_run` does not
+    tell."""
+    return {
+        **attribution_settings.audit_subject(input, response),
+        "registered": response["registered"],
+        "created": response["created"],
+    }
 
 
 async def _after_registered(

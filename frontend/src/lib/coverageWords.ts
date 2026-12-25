@@ -42,6 +42,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   audience: "not readable by the audience",
   not_permitted: "not permitted",
   deadline: "ran out of time",
+  not_ready: "not ready yet",
   timeout: "timed out",
   hits: "result cap reached",
   bytes: "size cap reached",
