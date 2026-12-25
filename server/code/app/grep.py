@@ -1794,6 +1794,9 @@ async def _unit_spans(
         else:
             budget.drop("symbol spans timed out")
         return spans
+    except Exception as exc:  # noqa: BLE001 — a failed optional read must preserve exact hits
+        degradations.partial("code_index", "declaration_extents_unread", exc)
+        return spans
     by_id = {str(r.get("symbol_id")): r for r in rows}
     for key in windowed:
         for sid in dict.fromkeys(sym_ids.get(key, [])):

@@ -522,6 +522,86 @@ async def test_split_unit_lookup_keeps_other_results_at_the_deadline(expired: bo
     assert "symbol spans" in grep._line_coverage_fields(pool, budget)["partial_reason"]
 
 
+async def test_a_symbol_read_failure_keeps_the_hits_already_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import grep
+    from server.core.errors import BackendTimeoutError
+
+    failed = BackendTimeoutError("the statement ran past its deadline")
+    recorded = []
+    monkeypatch.setattr(grep.degradations, "partial", lambda *args: recorded.append(args))
+
+    async def spans(org, ns, ids):
+        raise failed
+
+    chunk = {
+        "path": "commands.py",
+        "start_line": 1,
+        "end_line": 1,
+        "content": "@command('needle # … line continues\n",
+        "scope": "flags",
+        "symbol_ids": ["s"],
+        "kind": "function",
+    }
+    ordinary = dict(chunk, path="z.py", scope="ok", symbol_ids=[], content="needle = 1\n")
+    pool, hits, _, _ = await grep._read_line_matches(
+        cast(CodeRepo, SimpleNamespace(symbol_spans_by_ids=spans)),
+        "org",
+        "ns",
+        [chunk, ordinary],
+        CodeGrepInput(pattern="needle"),
+        None,
+        10,
+        None,
+    )
+    assert [hit["path"] for hit in hits] == ["z.py"]
+    assert recorded == [("code_index", "declaration_extents_unread", failed)]
+    assert grep._line_coverage_fields(pool, None)["partial"]
+
+
+@pytest.mark.parametrize(
+    "ending", ["\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
+)
+async def test_verified_last_line_keeps_a_non_lf_separator(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    from server.code.app import grep, grep_source, read
+    from server.code.domain.extract.chunker import _cut_line
+
+    text = "needle" + "a" * 7200 + "needle" + ending
+    chunks = [
+        {
+            "path": "raw.txt",
+            "scope": "",
+            "start_line": 1,
+            "end_line": 1,
+            "kind": "other",
+            "content": piece,
+            "indexed_commit": "a" * 40,
+        }
+        for piece in _cut_line(text, 6000, "…")
+    ]
+
+    async def fill(repo, org, ns, ranges, **kwargs):
+        read._fill_ranges(text.encode(), ranges, len(text.encode()))
+
+    monkeypatch.setattr(grep_source, "fill_verified_ranges", fill)
+    pool, hits, _, _ = await grep._read_line_matches(
+        cast(CodeRepo, object()),
+        "org",
+        "ns",
+        chunks,
+        CodeGrepInput(pattern="needle"),
+        None,
+        10,
+        None,
+    )
+    assert len(pool) == 1 and pool[0]["content"] == text
+    assert [(hit["line"], hit["text"]) for hit in hits] == [(1, text[: grep.GREP_MATCH_TEXT_CHARS])]
+    assert not grep._line_coverage_fields(pool, None).get("partial")
+
+
 async def test_cursor_does_not_recover_across_mixed_source_revisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

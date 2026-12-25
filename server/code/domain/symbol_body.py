@@ -22,7 +22,7 @@ def retained_source_lines(row: dict[str, Any]) -> list[str] | None:
         return None
     text = str(row.get("content") or "")
     # A trailing non-LF separator can be a truncated physical line.
-    if text.endswith(UNMAPPABLE_SOURCE_ENDINGS):
+    if not row.get("source_from_git") and text.endswith(UNMAPPABLE_SOURCE_ENDINGS):
         return None
     # Index spans count LF boundaries; Unicode separators inside strings are text.
     parts = text.split("\n")
