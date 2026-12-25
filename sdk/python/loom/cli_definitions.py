@@ -107,8 +107,8 @@ _RECORDS = {
     "allowed": ("exceptions", "allowed_by", "allowed_at"),
     "confirmed": ("confirmations", "confirmed_by", "confirmed_at"),
 }
-# The states a current record holds a name in (`dispute_state`): in any other state the
-# name reads the same once the record is gone.
+# The states a current record holds a name in; in any other the name reads the same once
+# the record is gone (`dispute_state`, server/memory/domain/definition_disputes.py).
 _HELD_BY_A_RECORD = ("allowed", "confirmed")
 
 # A recorded decision with its kind, and the two definitions a decision is about.

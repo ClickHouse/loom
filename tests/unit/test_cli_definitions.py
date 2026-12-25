@@ -832,14 +832,14 @@ def test_withdraw_is_a_dry_run_that_names_the_record(
     code, out, err = _run(capsys, "withdraw", "RW", "--reason", "The EU text changed.", "--json")
     assert (code, err) == (0, HINT + "\n")
     assert json.loads(out)["disputes"][0]["exceptions"] == [_allowed()]
-    # A record that no longer counts changes nothing of the name's state when it goes,
-    # whatever holds the name: here another pair's allow.
+    # From here the fake serves each `state` as given, and each dispute holds only the
+    # record being withdrawn. A record that no longer counts changes nothing of the
+    # name's state when it goes, whatever state the name reads.
     server.disputes = [_dispute(exceptions=[_allowed(current=False)], state="allowed")]
     code, out, err = _run(capsys, "withdraw", "RW", "--reason", "The EU text changed.")
     assert (code, err) == (0, "") and "needs review" not in out and "not current" in out
-    # A record that holds for a name that needs review already (another pair of it still
-    # differs), or for one whose definitions apply to different things, sends the name
-    # nowhere: the line is left out.
+    # A record that holds for a name that needs review already, or for one whose
+    # definitions apply to different things, sends the name nowhere: the line is left out.
     for state in ("suspected", "alternatives"):
         server.disputes = [_dispute(exceptions=[_allowed()], state=state)]
         code, out, err = _run(capsys, "withdraw", "RW", "--reason", "The EU text changed.")
@@ -851,8 +851,8 @@ def test_withdraw_is_a_dry_run_that_names_the_record(
             "",
         ]
     # A current confirmation holds its name's state as an allow does: the name reads
-    # `suspected` once it is withdrawn. So does an allow of a name another pair's
-    # confirmation makes `confirmed`.
+    # `suspected` once it is withdrawn. So does a current allow of a name that reads
+    # `confirmed`.
     for records in ({"confirmations": [_confirmed(EU, US)]}, {"exceptions": [_allowed()]}):
         server.disputes = [_dispute(**records, state="confirmed")]
         code, out, err = _run(capsys, "withdraw", "RW", "--reason", "The EU text changed.")
