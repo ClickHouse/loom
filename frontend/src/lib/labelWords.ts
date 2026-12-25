@@ -54,5 +54,5 @@ export const QUESTION_KEPT = "Kept in your own scope: only you and the agent tha
 /** A question panel's line for an answer kept with the question rather than as a decision. */
 export const answerKeptLine = (inOwnScope: boolean): string =>
   inOwnScope
-    ? "Kept in your own scope: the question's other readers see that it was answered privately."
+    ? "Kept in your own scope: readers of the question who do not act for you see that it was answered privately."
     : "Kept with the question, for its readers; no decision was recorded.";

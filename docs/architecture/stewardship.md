@@ -536,14 +536,16 @@ transition, and no brief.
 
 **Erasure.** A namespace erasure deletes a reminder with the namespace's other tasks
 (`tasks.delete`). A user erasure deletes every row version of each reminder whose
-`brief.accounts` lists the user under any spelling the directory ties to them
-(`tasks.person_delete`, which also deletes the questions addressed to the user, posted
-by their token, kept for them or holding an answer kept for them), in every namespace of
-the org, as one mutation under the lease the namespace step holds. The reminder is
-deleted whole, with the other accounts it names. Its events stay: they hold no brief. An event of a transition a person made
-holds that person's principal, reason and note, as any task's event does. A transition
-a person makes after the step can write a row version that still holds the brief: the
-census counts it, and a resumed saga runs the step again.
+`brief.accounts` lists the user under any spelling the directory ties to them, in every
+namespace of the org, under the lease the namespace step holds (`tasks.person_delete`).
+The reminders and the questions addressed to the user, posted by their token or kept for
+them go in one mutation. A question holding an answer kept for them is read first and
+deleted by id, before that mutation, since only its answered version names them. The
+reminder is deleted whole, with the other accounts it names. Its events stay: they hold
+no brief. An event of a transition a person made holds that person's principal, reason
+and note, as any task's event does. A transition a person makes after the step can write
+a row version that still holds the brief: the census counts it, and a resumed saga runs
+the step again.
 
 An erasure in flight wins over a post. The pass posts and cancels inside the lease both
 task steps hold. It posts nothing while an erasure of the namespace, or of a spelling of

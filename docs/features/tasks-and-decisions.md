@@ -1831,9 +1831,10 @@ answer `withheld`, `withheld_from_readers` and `applied`.
   the asking agent included, still reads it, and reads its answer as `answered_privately`. The outcome names the
   answer's documents' set in `answer_set` when the question's own line does not carry them.
 - **An answer kept in your own scope**: when some reader of the question is not on a list of what you read, the answer
-  is kept for you. The asker's poll, `task.get` and the Tasks page show `answered_privately` and nothing of the answer:
-  no choice, text, note or time. The poll's `next` says to decide without it. You read it whole, and the Tasks page and
-  `loom questions` say once that it is kept in your own scope.
+  is kept for you. You, and every agent that acts for you, read it whole, and the Tasks page and `loom questions` say
+  once that it is kept in your own scope. Every other reader, the asking agent among them unless it acts for you, reads
+  `answered_privately` in its poll, `task.get` and the Tasks page, and nothing of the answer: no choice, text, note or
+  time. The poll's `next` says to decide without it.
 - **Before you answer**: the answer dialog on the Tasks page sends one `question.answer` with `dry_run: true` when it
   opens, for the choice it starts on, and shows a notice when the answer would be kept; a later pick, an edit and the
   submit send no other dry run. A dry run records nothing. It is hidden on MCP: an agent reads how its answer was

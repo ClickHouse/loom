@@ -1212,9 +1212,12 @@ async def _answer_line(input: QuestionAnswerInput, task: TaskRow, *, dry_run: bo
 
 def _answered_next(line: Line, stored: Mapping[str, Any]) -> str:
     if stored.get(KEPT_FOR):
+        # A question stores its asker's token subject, not the identities it holds lines
+        # by: an asking agent that acts for the answerer holds the line, and reads it whole.
         return (
-            "The answer is kept in your own scope: the question's asker and its other "
-            "readers read that it was answered privately, and no decision is recorded."
+            "The answer is kept in your own scope, and no decision is recorded. Every reader "
+            "of the question that does not act for you, the asking agent among them unless "
+            "it does, reads that it was answered privately."
         )
     if stored.get(ANSWER_SET):
         return (
