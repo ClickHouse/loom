@@ -337,6 +337,7 @@ server/knowledge/app/source_notices.py::namespace_title::1                      
 server/knowledge/app/source_passages.py::CheckedPassages._fallback::1                  noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
 server/knowledge/app/source_passages.py::CheckedPassages.current::1                    fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_passages.py::collect::1                                    noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
+server/knowledge/app/source_passes.py::record::1                                       write  # a turn's pass records, after its state write: a failed insert is counted and logged, and the sync turn or the worker's commit answers as it would
 server/knowledge/app/source_profile.py::known_numbers::1                               write  # a link derive's or a write's key outputs' read of the highest number stored under a container prefix: unread, the range check of its items abstains (range_unchecked), the links or chunks are stored, and the failure is logged once a call
 server/knowledge/app/source_push.py::_stop_channels::1                                 write  # provider channel cleanup on renewal; expiry and polling recover a failed stop
 server/knowledge/app/source_retirements.py::_expire_unverified::1                      logged_only_nonanswer  # the source-retirement worker's copy age scan; a failed read is counted and expires nothing
@@ -398,6 +399,7 @@ server/knowledge/app/source_sync_slack.py::_screen_refuses::1                   
 server/knowledge/app/source_sync_slack.py::_stored_ts::1                               logged_only_nonanswer  # the sync worker's Slack turn; an unread turn map decides nothing, the day is asked again at its next listing
 server/knowledge/app/source_sync_slack.py::_write::1                                   logged_only_nonanswer  # the sync worker's thread or channel-day write; it waits for a later pass
 server/knowledge/app/source_titles.py::collect::1                                      fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_worker_turns.py::_fold_lapsed::1                           write  # a claim's fold of a lapsed worker turn into the listing, and its failed pass record: the claim answers as it would, and the listing or the records miss that turn
 server/knowledge/app/source_worker_turns.py::_record::1                                write  # the source's record of a put a required suite holds; the put answers its refusal or its status either way
 server/knowledge/app/source_worker_turns.py::_probe_retired::1                         write  # the last commit's retirement of the access probe after its state write; a probe left behind admits no reader and the source's next claim retires it
 server/knowledge/app/source_worker_turns.py::_release::1                               write  # release of a turn lease after the commit's write or a lost claim; a failed one expires by its TTL
@@ -804,6 +806,7 @@ server/memory/app/served_reads.py::records_served.wrap.handle::1                
 server/memory/app/served_reads.py::schedule_served._write::1                           telemetry
 server/memory/app/session_outcomes.py::distil_contrasts::1                             logged_only_nonanswer
 server/memory/app/session_outcomes.py::label_sessions::1                               logged_only_nonanswer
+server/memory/app/set_after_answer.py::judge_after_answer::1                           write  # the step after the answer: a failure is logged and recorded as a drop
 server/memory/app/set_chunks.py::_embed_chunks::1                                      full_answer_fallback
 server/memory/app/set_chunks.py::_embed_chunks::2                                      write
 server/memory/app/set_chunks.py::tombstone_set_chunks_fail_open::1                     write

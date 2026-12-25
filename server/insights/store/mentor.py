@@ -271,6 +271,27 @@ class ProfileReads:
         )
         return {k: int(r.get(k) or 0) for k in keys}
 
+    async def late_duplicates(self) -> int:
+        """The agent's writes in the window answered `pending` whose rows their check then
+        marked a duplicate, matched by session and key. A key a write answered `duplicate`
+        on the request is left to the ledger's `duplicate_of` count."""
+        r = await self._one(
+            f"""
+            SELECT count() AS late_dup_sets
+            FROM loom.memory FINAL
+            WHERE {_SCOPE} AND agent = {{agent:String}} AND status = 'duplicate'
+              AND tombstoned_at IS NULL
+              AND created_at >= now() - INTERVAL {{win:UInt32}} SECOND
+              AND (session_id, memory_key) IN (SELECT session_id, memory_key {_LEDGER_AGENT}
+                                               AND operation = 'memory.set'
+                                               AND args['out_conflict_verdict'] = 'pending')
+              AND memory_key NOT IN (SELECT memory_key {_LEDGER_AGENT}
+                                     AND operation = 'memory.set'
+                                     AND args['out_duplicate_of'] != '')
+            """
+        )
+        return int(r.get("late_dup_sets") or 0)
+
     async def credited_keys(self) -> dict[str, int]:
         """The keys the agent's runs said they relied on (`agent_runs.memories_used`):
         how many, how many chunk ids, how many no live row answers."""

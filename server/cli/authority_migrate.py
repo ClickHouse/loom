@@ -36,8 +36,9 @@ def add_parser(sub: Any) -> None:
     mode.add_argument(
         "--abort",
         action="store_true",
-        help="undo the pre-copy: empty its Postgres copy, then delete its ClickHouse "
-        "marker; repeatable after a stop",
+        help="undo the pre-copy, and --apply's freeze and fence before the switch: empty "
+        "its Postgres copy, give Loom's ClickHouse user back the hosts it could connect "
+        "from, record clickhouse again, delete its ClickHouse marker; repeatable after a stop",
     )
     mode.add_argument(
         "--status",
@@ -98,6 +99,7 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
             return run_connected(
                 lambda ch: _closing_pg(_abort(ch)),
                 org_free=writes("empties the pre-copy of every org's memory"),
+                migrating=True,
             )
         missing = [
             flag
@@ -133,6 +135,7 @@ async def _closing_pg(work: Awaitable[int]) -> int:
 
 async def _precopy(ch: Any, args: argparse.Namespace) -> int:
     from server.cli import authority_mover as mover
+    from server.core import authority_copy
 
     mover.check_settings()
     ch_authority = await mover.ch_record(ch)
@@ -142,6 +145,7 @@ async def _precopy(ch: Any, args: argparse.Namespace) -> int:
         ch, args.loom_user, args.next_user, os.environ.get(NEXT_PASSWORD_ENV, "")
     )
     await mover.check_live_builds(ch)
+    await mover.check_quorum(ch, "loom.storage_authority")
     estimate = await mover.check_capacity(ch, args.pg_capacity_gb)
     try:
         await mover.check_ingestions_drained(ch)
@@ -151,6 +155,8 @@ async def _precopy(ch: Any, args: argparse.Namespace) -> int:
     # could empty a copy this pass then marks.
     async with mover.pass_lock():
         marked = await mover.one_marker(ch)
+        if marked is None:
+            await mover.check_quorum(ch, authority_copy.MARKER)
         copy = await mover.bind_postgres(ch_authority, marked)
         if marked is None:
             # Before the copy holds any memory: erasures, redactions, privacy purges and org
@@ -191,16 +197,20 @@ async def _abort(ch: Any) -> int:
     from server.cli import authority_mover as mover
 
     mover.check_postgres_settings()
-    ch_authority = await mover.ch_record(ch)
+    ch_authority = await mover.ch_record(ch, migrating=True)
     async with mover.pass_lock():
         undone = await mover.abort(ch, ch_authority)
     if undone is None:
         print("abort: no pre-copy to undo: this Postgres holds none and ClickHouse marks none")
-    else:
-        print(
-            f"abort: the pre-copy {undone} undone: this Postgres holds none of it, and "
-            "ClickHouse marks it no more"
-        )
+        return 0
+    print(
+        f"abort: the pre-copy {undone.copy_id} undone: this Postgres holds none of it, and "
+        "ClickHouse marks it no more"
+    )
+    if undone.lifted is not None:
+        print(f"abort: {undone.lifted} may connect from the hosts it could before the fence")
+    if undone.thawed_at is not None:
+        print(f"abort: ClickHouse records clickhouse again, at epoch {undone.thawed_at}")
     return 0
 
 

@@ -17016,6 +17016,7 @@ class ContextPackInput(TypedDict, total=False):
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
+    startup_pins_only: NotRequired[bool]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
     history_cue: NotRequired[bool]
@@ -17077,6 +17078,7 @@ class ContextPackBody(TypedDict, total=False):
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
+    startup_pins_only: NotRequired[bool]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
     history_cue: NotRequired[bool]
@@ -29312,6 +29314,10 @@ class OrgSourceRow(TypedDict, total=False):
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
     probe: NotRequired[Optional["ProbeOut"]]
     last_success_age_s: NotRequired[Optional[int]]
+    first_full_at: NotRequired[str]
+    last_full_at: NotRequired[str]
+    progress: NotRequired[Optional["KnowledgeSourceProgress"]]
+    last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
 
 
 class OrgLiveRow(TypedDict, total=False):
@@ -37684,6 +37690,7 @@ class MemorySetInput(TypedDict, total=False):
     char_limit: NotRequired[Optional[int]]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
     dry_run: NotRequired[bool]
+    wait_for_verdict: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
     derived_from: NotRequired[Optional[list[str]]]
@@ -37728,6 +37735,7 @@ class MemorySetBody(TypedDict, total=False):
     char_limit: NotRequired[Optional[int]]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
     dry_run: NotRequired[bool]
+    wait_for_verdict: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
     derived_from: NotRequired[Optional[list[str]]]

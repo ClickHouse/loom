@@ -2775,8 +2775,11 @@ The guide reaches agents without being asked for:
   A save shows in answers within a minute
   ([corpus context](../architecture/assistant.md#corpus-context)).
 
-The MCP primer (the `initialize` instructions and `loom_activate`) holds no guide: an MCP
-session reads it in a pack or with `namespace.guide_get`.
+The MCP `initialize` instructions omit the guide. An explicit `loom_activate` call
+can add the guides and pins for the caller’s home and up to three joined namespaces
+when the connection lists `loom_context_pack` and there is room. See
+[how activation works](integrations/mcp-clients.md). To read a guide directly,
+use `namespace.guide_get`.
 
 Reading a guide takes read access to its namespace, since a public row's visibility
 widens no read: `namespace.browse` shows the org each public namespace's summary, and

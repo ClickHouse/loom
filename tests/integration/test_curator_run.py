@@ -323,6 +323,64 @@ async def test_curator_recovers_rejected_structured_proposals(team: tuple[Agent,
     assert (await admin.call("memory.proposals"))["total"] == 2
 
 
+async def test_review_prefix_limits_the_preview_writes_and_recovery(
+    team: tuple[Agent, Agent],
+) -> None:
+    admin, writer = team
+    for key in ("billing/date", "billing/rule", "outside/text", "outside/note"):
+        await writer.call(
+            "memory.set",
+            {
+                "memory_key": key,
+                "memory_type": "preference",
+                "value": "Preferred format for " + key,
+                "proposed": key in ("billing/rule", "outside/note"),
+            },
+        )
+    now = datetime.now(UTC)
+    preview = await run(admin, now=now, prefix="billing/")
+    expected = {"billing/date": "expire", "billing/rule": "reject"}
+    assert {i["memory_key"]: i["action"] for i in preview["items"]} == expected
+    for item in preview["items"]:
+        item["selected"] = True
+    receipt = await run(admin, now=now, plan=preview, apply=True)
+    assert receipt["prefix"] == preview["prefix"] == "billing/"
+    assert len(receipt["items"]) == 2 and all(i["result"] == "applied" for i in receipt["items"])
+    assert (await admin.call("memory.get", {"memory_key": "billing/date"}))["expires_at"]
+    assert not (await admin.call("memory.get", {"memory_key": "outside/text"}))["expires_at"]
+    pending = await admin.call("memory.proposals")
+    assert [r["memory_key"] for r in pending["proposals"]] == ["outside/note"]
+    undo = await run(admin, now=now, plan=receipt, recover=True, apply=True)
+    assert undo["prefix"] == "billing/" and len(undo["items"]) == 2
+    assert all(i["result"] == "applied" for i in undo["items"])
+    assert not (await admin.call("memory.get", {"memory_key": "billing/date"}))["expires_at"]
+    assert (await admin.call("memory.proposals"))["total"] == 2
+
+
+async def test_merges_only_leaves_unrelated_proposals_and_expiry_out(
+    team: tuple[Agent, Agent],
+) -> None:
+    admin, writer = team
+    for key in ("pending", "direct"):
+        await writer.call(
+            "memory.set",
+            {
+                "memory_key": key,
+                "value": "Show this sample in black and white " + key,
+                "memory_type": "preference",
+                "proposed": key == "pending",
+            },
+        )
+    now = datetime.now(UTC)
+    preview = await run(admin, now=now, merges_only="bot")
+    assert preview["weekly"]["examined"] == 0
+    assert preview["merges_only"] == "bot" and preview["items"] == []
+    receipt = await run(admin, now=now, plan=preview, apply=True)
+    assert receipt["items"] == [] and receipt["merges_only"] == "bot"
+    assert (await admin.call("memory.proposals"))["total"] == 1
+    assert not (await admin.call("memory.get", {"memory_key": "direct"}))["expires_at"]
+
+
 async def test_selected_changes_expire_on_edit(team: tuple[Agent, Agent]) -> None:
     admin, writer = team
     await writer.call("memory.set", {"memory_key": "retry", "value": "Try twice."})

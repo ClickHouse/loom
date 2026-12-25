@@ -1886,7 +1886,7 @@ async def _config_shown(
     return config
 
 
-def _mirror_figures_shown() -> bool:
+def mirror_figures_shown() -> bool:
     """Whether the caller is shown the figures of a source's copies that only some readers
     of its namespace may read, as a mirrored source's: a platform admin, unless the
     request is narrowed to an audience, which reads as that audience."""
@@ -1898,6 +1898,18 @@ def _sync_block_shown(src: KnowledgeSource, details: bool) -> bool:
     source's last good passes: a source whose details it is shown, or one assigned to a
     worker subject, whose block every reader of its namespace is shown."""
     return details or domain.is_assigned(src)
+
+
+async def sync_blocks_shown(srcs: Iterable[KnowledgeSource]) -> set[str]:
+    """The ids of `srcs` whose sync block, and with it their last good passes, the caller
+    is shown, as `knowledge.source.list` decides it for each (`_sync_block_shown`)."""
+    caller = _Caller()
+    shown: set[str] = set()
+    for src in srcs:
+        _owned, details = await _source_access(src, caller)
+        if _sync_block_shown(src, details):
+            shown.add(src.source_id)
+    return shown
 
 
 def _rate_shown(src: KnowledgeSource, details: bool) -> bool:
@@ -2051,7 +2063,7 @@ async def handle_knowledge_source_list(
         entries,
         sync_details,
         op="knowledge.source.list",
-        mirror_figures_shown=_mirror_figures_shown(),
+        mirror_figures_shown=mirror_figures_shown(),
         sync_block_shown=synced,
     )
     applied = await _fill_unresolved(input, found, entries)
@@ -2310,7 +2322,7 @@ async def _fill_coverage(
 ) -> None:
     """Each entry's `progress` and `last_good_pass` (`source_passes.coverage`), from the
     sources' sync states `details` by name, for a caller shown a mirrored source's
-    figures (`_mirror_figures_shown`) or not; the last good passes only of the sources
+    figures (`mirror_figures_shown`) or not; the last good passes only of the sources
     `sync_block_shown` names (`_sync_block_shown`)."""
     covered = await source_passes.coverage(
         org,
@@ -2744,7 +2756,7 @@ async def _fill_inspected_coverage(
     inspect right after a turn shows the pass it recorded and the listing it wrote. A
     state the handler did not read is read here, only for a caller shown the source's
     counts."""
-    figures_shown = _mirror_figures_shown()
+    figures_shown = mirror_figures_shown()
     with sequential_reads():
         if not _inspect_reads_state(src, details) and (figures_shown or counts_shown(src)):
             unread = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
@@ -2874,7 +2886,7 @@ async def _fill_retirements(
     from server.knowledge.app import mirrors  # it imports this module
 
     if src.access == domain.MIRRORED_ACCESS:
-        if not _mirror_figures_shown():
+        if not mirror_figures_shown():
             return
     elif not await viewer.admin(src):
         return
@@ -6847,6 +6859,8 @@ __all__ = [
     "sent_options",
     "sources_lease",
     "start_soon",
+    "mirror_figures_shown",
+    "sync_blocks_shown",
     "handle_knowledge_source_add",
     "handle_knowledge_source_check",
     "handle_knowledge_source_inspect",

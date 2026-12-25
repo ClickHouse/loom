@@ -230,8 +230,9 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # revisions in a row; the sustained rate keeps queued rewrites of the table apart.
     "skill.delete": Limit(capacity=10, rate=1 / 60),  # 1/min
     # One worker subject's polls: an agent's draw on its own namespace, any other
-    # subject's on a slot of its own. A claim names no namespace, so its handler draws
-    # these buckets, not the transport; a fleet shares the org's (`DEFAULT_ORG_LIMITS`).
+    # subject's on a slot of its own. A claim skips the gate's namespace check, so its
+    # handler draws these buckets, not the transport; a fleet shares the org's
+    # (`DEFAULT_ORG_LIMITS`).
     "source.worker.poll": Limit(capacity=20, rate=2),
     # A turn commits a checkpoint every few seconds at most and ends within its bound.
     "source.worker.write": Limit(capacity=40, rate=0.5),

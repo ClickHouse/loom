@@ -1079,7 +1079,7 @@ async def _transcribe_queue_age(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store.ingestions import Lane
 
     # The queue-age gauge's read: the transcribe lane's oldest job of each format and org,
-    # quota and spend waits in force left out.
+    # quota, spend and source_busy waits in force left out.
     await ingestions.oldest_open(Lane.TRANSCRIBE, ch=ch)
 
 

@@ -6213,6 +6213,7 @@ type ContextPackInput struct {
 	ReadScope            *string           `json:"read_scope,omitempty"`
 	NamespaceScope       Optional[string]  `json:"namespace_scope,omitempty"`
 	Mode                 *string           `json:"mode,omitempty"`
+	StartupPinsOnly      *bool             `json:"startup_pins_only,omitempty"`
 	IncludeKnowledge     *bool             `json:"include_knowledge,omitempty"`
 	IncludeConversations *bool             `json:"include_conversations,omitempty"`
 	HistoryCue           *bool             `json:"history_cue,omitempty"`
@@ -20564,6 +20565,7 @@ type MemorySetInput struct {
 	CharLimit           Optional[int64]    `json:"char_limit,omitempty"`
 	Sensitivity         *string            `json:"sensitivity,omitempty"`
 	DryRun              *bool              `json:"dry_run,omitempty"`
+	WaitForVerdict      *bool              `json:"wait_for_verdict,omitempty"`
 	Proposed            *bool              `json:"proposed,omitempty"`
 	Citations           *[]Citation        `json:"citations,omitempty"`
 	DerivedFrom         Optional[[]string] `json:"derived_from,omitempty"`
@@ -23480,6 +23482,10 @@ type OrgSourceRow struct {
 	DependencyHold  Optional[DependencyHoldOut]       `json:"dependency_hold,omitempty"`
 	Probe           Optional[ProbeOut]                `json:"probe,omitempty"`
 	LastSuccessAgeS Optional[int64]                   `json:"last_success_age_s,omitempty"`
+	FirstFullAt     *string                           `json:"first_full_at,omitempty"`
+	LastFullAt      *string                           `json:"last_full_at,omitempty"`
+	Progress        Optional[KnowledgeSourceProgress] `json:"progress,omitempty"`
+	LastGoodPass    *[]KnowledgeSourcePass            `json:"last_good_pass,omitempty"`
 }
 
 // OrgSourceTotals is a model used by Loom operations.

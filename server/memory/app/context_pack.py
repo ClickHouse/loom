@@ -1118,7 +1118,11 @@ async def _pack_startup_recall(st: _PackState) -> None:
     k = input.top_k
     try:
         pinned = await memory_repo.list_by_namespace(ident, pinned_only=True, limit=k, **shape)
-        recent = await memory_repo.list_by_namespace(ident, limit=k * 2, **shape)
+        recent = (
+            []
+            if input.startup_pins_only
+            else await memory_repo.list_by_namespace(ident, limit=k * 2, **shape)
+        )
     except Exception as e:  # noqa: BLE001 — recall is best-effort
         degradations.partial("context.pack", "startup_recall_dropped", e)
         log.warning("context.pack startup recall failed: %s", e)
@@ -1154,6 +1158,20 @@ async def _pack_startup_recall(st: _PackState) -> None:
     guidance, flags, upstream, trust = await _listed_guidance(
         input.org, [h.row for h in hits], input.namespace
     )
+    if input.startup_pins_only:
+        # A dispute warns the reader. Its other claims can include unpinned text.
+        guidance = [
+            g.model_copy(
+                update={
+                    "definition_dispute": detail.model_copy(
+                        update={"others": [], "incomplete": True}
+                    )
+                }
+            )
+            if (detail := g.definition_dispute) is not None and detail.others
+            else g
+            for g in guidance
+        ]
     labels = [
         # No undecided row is listed: a pinned idea prints the option alone, and only an
         # event, an upstream change, the row's scope or an unconfirmed meeting or chat
@@ -1222,7 +1240,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
         0 if _any_copied(evidence) else fence_room("memories"),
     )
     meta: dict[str, Any] = {
-        "recall_mode": "startup_pins_recency",
+        "recall_mode": "startup_pins" if input.startup_pins_only else "startup_pins_recency",
         "query_free": True,
         "evidence_groups": packed.groups,
         "evidence_truncated": packed.truncated,
@@ -1592,10 +1610,12 @@ async def _listed_private_notes(
         input, to.home, await current_serve_line(input.org, input.namespace)
     )
     shape |= {"private_tag": private_notes.tag(to.team), "limit": _PRIVATE_LISTED}
-    pinned, newest = await gather_or_cancel(
-        memory_repo.list_by_namespace(ident, pinned_only=True, **shape),
-        memory_repo.list_by_namespace(ident, **shape),
-    )
+    pins = memory_repo.list_by_namespace(ident, pinned_only=True, **shape)
+    newest: list[Any]
+    if input.startup_pins_only:
+        pinned, newest = await pins, []
+    else:
+        pinned, newest = await gather_or_cancel(pins, memory_repo.list_by_namespace(ident, **shape))
     by_key: dict[str, Any] = {}
     for r in [*pinned, *newest]:
         by_key.setdefault(r.memory_key, r)

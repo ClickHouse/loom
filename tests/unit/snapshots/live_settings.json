@@ -532,6 +532,7 @@
  "memory_search_top_k_ceiling_viewer",
  "memory_search_top_k_ceiling_writer",
  "memory_search_trust_weight",
+ "memory_set_verdict_steps_max",
  "memory_shared_definitions_max",
  "memory_summary_entity_ttl_s",
  "memory_term_leg_wait_ms",

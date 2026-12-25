@@ -62,7 +62,7 @@ from typing import Any
 from server.auth import org_host
 from server.auth.context import current_auth, org_quota_key
 from server.auth.jwt import AuthInfo
-from server.core import ch, cut_deadline
+from server.core import ch, cut_deadline, pg
 from server.core.background import create_deferred_task, outside_request
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError
@@ -364,6 +364,8 @@ class _Read:
 
     async def outcomes(self) -> None:
         self.facts.update(await self.store.outcomes())
+        # Under the Postgres authority no write answers `pending`.
+        self.facts["late_dup_sets"] = 0 if pg.enabled() else await self.store.late_duplicates()
 
     async def reliance(self) -> None:
         """What the agent said it relied on, and whether its reads answered: a

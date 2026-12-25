@@ -66,6 +66,7 @@ def test_add_is_content_addressed_and_carries_metadata_as_tags() -> None:
     )
     assert mem.sets[1][0] == k1  # same fact, same key — dedup by construction
     assert kw1["memory_type"] == "semantic"
+    assert kw1["wait_for_verdict"] is True  # a search right after the add finds the memory
     assert kw1["tags"] == ["customer", "kind:preference"]  # non-string metadata dropped
 
 

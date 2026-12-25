@@ -1844,6 +1844,8 @@
            "dests": [
             "help",
             "namespace",
+            "prefix",
+            "merges_only",
             "weekly",
             "questions",
             "post",
@@ -1860,6 +1862,14 @@
           }
          ],
          "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "prefix",
+            "merges_only",
+            "weekly"
+           ]
+          },
           {
            "required": false,
            "dests": [
@@ -1907,6 +1917,36 @@
            "required": true,
            "help": "a shared memory namespace",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--prefix"
+           ],
+           "dest": "prefix",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "review only proposals and expiry candidates whose keys start with KEY",
+           "metavar": "KEY"
+          },
+          {
+           "option_strings": [
+            "--merges-only"
+           ],
+           "dest": "merges_only",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "check this agent's merge groups only (may call the model)",
+           "metavar": "AGENT"
           },
           {
            "option_strings": [
@@ -75077,7 +75117,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "undo the pre-copy: empty its Postgres copy, then delete its ClickHouse marker; repeatable after a stop",
+           "help": "undo the pre-copy, and --apply's freeze and fence before the switch: empty its Postgres copy, give Loom's ClickHouse user back the hosts it could connect from, record clickhouse again, delete its ClickHouse marker; repeatable after a stop",
            "metavar": null
           },
           {

@@ -20,6 +20,7 @@ import type {
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceProgress,
   KnowledgeSourceRate,
   KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
@@ -302,6 +303,13 @@ export interface OrgSourceRow {
   /** Seconds since its last successful pass, or since it was registered when none has
    *  succeeded; null when no time is known; absent from an older server. */
   last_success_age_s?: number | null;
+  /** When its first complete listing ended, as `knowledge.source.list` shows the caller in
+   *  its `sync`; "" until then and for a source whose sync it is not shown; absent from an
+   *  older server. */
+  first_full_at?: string;
+  /** How far its current listing has come, as `knowledge.source.list` shows it to the
+   *  caller; null or absent from a server that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
 }
 
 /** The sources of every page of the caller's scope together, whatever the filters. */

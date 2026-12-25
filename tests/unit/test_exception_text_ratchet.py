@@ -194,6 +194,9 @@ BASELINE = {
     # fragment of that pattern
     "server/knowledge/domain/reference_rules.py": 1,
     "server/knowledge/domain/transcript_upload.py": 3,
+    # Unmapped.parameter: the name of a property in the caller's own spec, quoted in the
+    # refusal's `field` and `detail`.
+    "server/live/app/engines/mapped.py": 1,
     # PromqlUnreadable: Loom-written, fixed words with a bracket and a position in the
     # template's own query, or Loom's own length bound, and none of the query's other text.
     "server/live/domain/promql.py": 2,
