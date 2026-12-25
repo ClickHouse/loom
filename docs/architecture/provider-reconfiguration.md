@@ -56,7 +56,11 @@ native data-plane CLI command enrolls in `loom._provider_participants` before
 loading committed settings or admitting work. A transition requires each existing
 participant to acknowledge the same configuration ID after requests, worker
 passes, registered finite child tasks and buffered writes have drained. A newborn
-loads either the pending closed gate or the committed replacement before serving.
+loads either the pending closed gate or the committed replacement before serving. A
+process acknowledges no transition, and runs none of its steps, while a live replica of
+any deployment runs a build before migration 411 (`machines.fleet_at_cached`): such a
+build publishes the coded copy of document vectors empty, and this one reads every
+namespace's vectors from it. A transition saved during that rollout waits for its end.
 
 On [Loom Lite](loom-lite.md#process-model) chDB holds the data directory exclusively.
 Only the current process can write to its engine. The transition and the health
@@ -242,28 +246,28 @@ drained writers:
   remains untouched until its replacement is published.
 - The coded copy of document vectors (`chunk_ivf`) has the `derive_copy` action: its
   rows are the vectors of `chunks`, where most of them are stored alone, so it carries
-  no live row. Its snapshot is created empty from the live table's columns
-  (`EMPTY AS`), and its target from the snapshot (`AS`); the cache's snapshot is
-  created empty the same way. The copy's own step, before the `chunks` step in
-  `REBUILD_TABLES`, empties its target, and each page of the `chunks` rebuild then
-  writes the copy rows of the vectors it embedded into it, in the fresh tier, every
-  column the chunk's own but those that place the row in a cluster and the partition
-  key, which takes the live table's default (`provider_copy_twin.write_copy_page`). A
-  chunk with no vector and a derived shadow's chunk take none. Once every live replica
-  runs migration 411 (`chunk_writes.vectors_dropped`), the page then writes its chunks
-  again without the vectors its copy rows hold, each width kept, as a live write stores
-  them (`vector_copy.drops_vector`); an access mirror's and a derived shadow's chunks
-  keep theirs. The verification refuses until the copy's target holds a row for each
-  chunk of positive width the `chunks` target holds (`verify_copy_twin`), so a rebuild a
-  build before this one began is started again, and the `chunks` verification accepts
-  an empty vector beside its width only where the copy holds it. The table publication
-  swaps in is prepared from the live table's definition with the codec declared for the
-  new width (`provider_prepared_ddl`), filled from that target. Publication clears the
-  namespaces' `generation`, `copy/documents`, `maintenance` and `recentre` rows, so each
-  clustered namespace is read whole until its `ivf` build trains again
-  ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)), and last
-  counts the copy's rows of the new model (`vector_copy_state.recount`), for at most
-  `RECOUNT_SECONDS`, since writers stay drained until the rebuild ends; the index
+  no live row. Its snapshot is created empty from the live table's columns (`EMPTY AS`),
+  and its target from the snapshot (`AS`); the cache's snapshot is created empty the
+  same way. The copy's own step, before the `chunks` step in `REBUILD_TABLES`, empties
+  its target, and each page of the `chunks` rebuild then writes the copy rows of the
+  vectors it embedded into it, in the fresh tier, every column the chunk's own but those
+  that place the row in a cluster and the partition key, which takes the live table's
+  default (`provider_copy_twin.write_copy_page`). A chunk with no vector and a derived
+  shadow's chunk take none. Once every live replica runs migration 411
+  (`chunk_writes.vectors_dropped`), the page then writes its chunks again without the
+  vectors its copy rows hold, each width kept, as a live write stores them
+  (`vector_copy.drops_vector`); an access mirror's and a derived shadow's chunks keep
+  theirs. The verification refuses until the copy's target holds a row for each chunk of
+  positive width the `chunks` target holds (`verify_copy_twin`), so a rebuild whose
+  pages a build before this one staged is discarded and saved again, and the `chunks`
+  verification accepts an empty vector beside its width only where the copy holds it.
+  The table publication swaps in is prepared from the live table's definition with the
+  codec declared for the new width (`provider_prepared_ddl`), filled from that target.
+  Publication clears the namespaces' `generation`, `copy/documents`, `maintenance` and
+  `recentre` rows, so each clustered namespace is read whole until its `ivf` build
+  trains again ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)),
+  and last counts the copy's rows of the new model (`vector_copy_state.recount`), for at
+  most `RECOUNT_SECONDS`, since writers stay drained until the rebuild ends; the index
   worker's daily count writes any row it left.
 - Tracker pages hydrate title/body text through the namespace's existing source
   gate and normal indexing recipe. Matching includes tenant, kind, item number,

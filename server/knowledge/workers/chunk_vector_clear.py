@@ -16,8 +16,10 @@ written before keep theirs until this pass empties them. One pass:
 4. Returns until `yield_seconds()` have passed since this process first found the table
    free of mutations after its start or its last clear. The document purge and the
    retired-version purge end a pass that meets an unfinished mutation of the table and
-   run again a whole interval later (`YIELDS_TO`), so the gap between two clears is
-   longer than either interval and each runs a pass in it.
+   run again a whole interval later (`YIELDS_TO`), so a purge whose pass met a clear
+   runs its next one before the next clear. Another writer's mutation seen in the gap
+   does not start it again, so a busy purge or erasure does not hold the clear back; a
+   purge whose pass met that mutation may meet the next clear too.
 5. Sends the mutation of the oldest partition that still holds such a vector, not waited
    for, and returns.
 

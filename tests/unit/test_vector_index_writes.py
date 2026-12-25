@@ -151,6 +151,7 @@ def install(monkeypatch: pytest.MonkeyPatch):
     index_state.reset_cache()
 
 
+@pytest.mark.copy_rows
 async def test_the_index_row_is_inserted_before_the_chunk(install: Any) -> None:
     """A namespace whose method is `hnsw` gets the index row first, in an insert that
     leaves the graph to a merge; the row is the chunk's key, identity and vector."""

@@ -22,7 +22,6 @@ from server.core.schema import prechecks
 from server.core.vectors.index import pg_state
 from server.core.vectors.index.domain import COPY_NAMESPACES
 from server.knowledge.domain.vector_copy import VECTORS_IN_COPY_MIGRATION
-from server.settings import settings
 
 MIRROR = "acl-0123456789abcdef01234567"
 
@@ -61,11 +60,6 @@ class _CH:
         return SimpleNamespace(result_rows=rows)
 
 
-@pytest.fixture(autouse=True)
-def _model(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "embedding_model", "m-2")
-
-
 def test_the_precheck_is_the_migration_that_drops_the_vectors() -> None:
     [path] = MIGRATIONS_DIR.glob(f"{VECTORS_IN_COPY_MIGRATION:03d}_*.sql")
     name = path.name.split("_", 1)[1]
@@ -89,9 +83,9 @@ def test_every_ready_copy_passes() -> None:
     assert ch.models_asked == ["m-2"]
 
 
-def test_the_models_are_the_ready_rows_and_the_environments() -> None:
-    """A model no `ready` row names and the environment does not serve is not asked
-    about: its chunks are the leftover of an earlier model."""
+def test_the_models_are_those_the_ready_rows_name() -> None:
+    """A model no `ready` row names is not asked about: its chunks are the leftover of an
+    earlier model."""
     held = {"m-1": [("acme", "old")], "m-2": [("acme", "docs")], "m-3": [("acme", "new")]}
     ch = _CH(held, [("acme", "docs", "m-2"), ("acme", "gone", "m-3")])
     with pytest.raises(RuntimeError, match="the copies of 1 of 2 namespaces"):
@@ -166,9 +160,9 @@ async def test_under_the_postgres_authority_the_ready_copies_are_postgres_rows(
 
 
 async def test_a_namespace_postgres_holds_no_ready_copy_of_refuses(conn: _Conn) -> None:
-    conn.rows = [{"org": "acme", "namespace": "docs", "model": "m-1"}]
-    ch = _CH({"m-1": [("acme", "other")], "m-2": [("acme", "docs")]}, [])
-    with pytest.raises(RuntimeError, match="the copies of 2 of 2 namespaces"):
+    conn.rows = [{"org": "acme", "namespace": "docs", "model": "m-2"}]
+    ch = _CH({"m-2": [("acme", "docs"), ("acme", "other")]}, [])
+    with pytest.raises(RuntimeError, match="the copies of 1 of 2 namespaces"):
         prechecks.copy_backfill_complete(ch)  # type: ignore[arg-type]
 
 

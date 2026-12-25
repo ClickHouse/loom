@@ -1273,20 +1273,28 @@ and the index and cluster builds read it.
 - **After the rollout.** The `chunk_vector_clear` worker empties the vectors that older
   rows still hold, one partition a pass, with an `ALTER TABLE … UPDATE` mutation that it
   does not wait for. It sends one only while the table has no other unfinished
-  mutation, so an erasure's delete never waits behind more than one partition, and an
-  hour after the last one finished at the soonest, so the document purges run between
-  two. The freed space is about the size of the copy's vector column.
+  mutation, so an erasure's delete never waits behind more than one partition, and not
+  until an hour after it first finds the last one finished, so a document purge whose
+  pass met a clear runs again before the next one. The freed space is about the size of
+  the copy's vector column.
 - **A coded `chunks.embedding`.** An install whose `chunks.embedding` was created with
   the Quantized codec cannot store an empty array there: its writes keep a placeholder
   as wide as a vector, and the worker clears nothing. Rebuild the column plain in a
   maintenance window
   ([moving `chunks` off the codec](maintenance.md#moving-chunks-off-the-codec)).
-- **An embedding rebuild started before the upgrade** stops at its verification, with
-  `the chunk_ivf twin holds N rows for M chunk vectors`: start it again on this release,
-  whose pages write the copy's twin as they go.
+- **Model changes.** The migrations refuse while a model change is pending: finish or
+  discard it on the previous release first. Then save none until every replica runs
+  this release, since the previous release's embedding rebuild publishes the copy
+  empty, and this release reads every namespace's vectors there. A replica of this
+  release takes no part in a model change while an older one serves: it neither drains
+  for it nor runs its steps, so a change saved during the rollout waits, its model work
+  held, until the last older replica stops. A change the previous release began after
+  `loom migrate` applied the migration, before a replica of this release started, stops
+  at its verification with `the chunk_ivf twin holds N rows for M chunk vectors`:
+  discard it in Admin > Models and save it again.
 
 `loom doctor`'s `vector_copy` line reads `complete` once the ledger records the
-migration. The `loom.vector_index.copy_namespaces` gauge is gone.
+migration.
 
 ## Run reads
 

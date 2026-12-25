@@ -250,19 +250,18 @@ def copy_backfill_complete(ch: Client) -> None:
     """Once a document chunk stores no vector of its own in loom.chunks, its coded copy is
     the one place a search reads it: refuse while a namespace that holds live chunk vectors
     of a model the copies are for (`COPY_NAMESPACES`) has no `ready` copy of that model.
-    The copies are for the models their `ready` rows name, which a saved model
-    configuration's back-fill wrote, and the environment's embedding model; with no `ready`
-    copy at all, for every model the chunks hold. An access mirror keeps its chunks'
+    The copies are for the models their `ready` rows name: the previous build's back-fill
+    writes them for the model that serves, and an embedding rebuild's publication clears
+    every one, so they name the model the chunks were last embedded with. With no `ready`
+    copy at all, every model the chunks hold is checked. An access mirror keeps its chunks'
     vectors but is listed all the same: from this migration on, every read and copy of a
     namespace's vectors but a derived shadow's reads its copy, which nothing fills again.
     A shadow has no copy and is not listed."""
-    from server.settings import settings
-
     if len(_present(ch, ["chunks", "chunk_vector_state"])) < 2:
         return  # a dry run against a new server
     ready = _ready_copies(ch)
     if ready:
-        models = {m for _, _, m in ready} | {str(settings.embedding_model)}
+        models = {m for _, _, m in ready}
     else:
         models = {str(m) for (m,) in ch.query(_CHUNK_MODELS).result_rows}
     listed: set[tuple[str, str]] = set()

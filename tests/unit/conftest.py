@@ -287,24 +287,23 @@ def _vectors_kept_in_chunks() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _copy_rows_need_a_client() -> Iterator[None]:
-    """Every chunk write inserts its copy rows first (`chunk_writes.insert_chunks`). A unit
-    test that passes no ClickHouse client and installs none (`server.core.ch.get_client`,
-    or the store's `vector_copy._default_client`) has nowhere to insert them: here they
-    are dropped, with no statement; one that passes or installs a client gets them. A
-    test of the copy rows' insert replaces `vector_copy.insert_copy_rows`. (Not
-    `monkeypatch`, as `_no_usage_meter_state` says.)"""
-    from server.core import ch as ch_mod
+def _copy_rows_need_a_client(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every chunk write inserts its copy rows first (`chunk_writes.insert_chunks`), on the
+    store's default client. A unit test has no ClickHouse there, so here that insert is
+    dropped, with no statement, unless the test is marked `copy_rows` and installs the
+    client it reads them from. An insert on a client its caller passes always runs. A test
+    of the insert itself replaces `vector_copy.insert_copy_rows`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
     from server.knowledge.store import vector_copy
 
     real = vector_copy.insert_copy_rows
-    unset = ch_mod.get_client()
+    if not request.node.get_closest_marker("copy_rows"):
 
-    async def insert(rows: list[dict[str, Any]], *, ch: Any = None) -> None:
-        if ch is not None or vector_copy._default_client() is not unset:
-            await real(rows, ch=ch)
+        async def insert(rows: list[dict[str, Any]], *, ch: Any = None) -> None:
+            if ch is not None:
+                await real(rows, ch=ch)
 
-    vector_copy.insert_copy_rows = insert  # type: ignore[assignment]
+        vector_copy.insert_copy_rows = insert  # type: ignore[assignment]
     yield
     vector_copy.insert_copy_rows = real  # type: ignore[assignment]
 
@@ -318,9 +317,10 @@ def _copy_count_not_due() -> Iterator[None]:
     `_no_usage_meter_state` says.)"""
     from server.knowledge.app import vector_copy_state
 
+    due = vector_copy_state._due
     vector_copy_state._due = math.inf
     yield
-    vector_copy_state._due = math.inf
+    vector_copy_state._due = due
 
 
 @pytest.fixture(autouse=True)

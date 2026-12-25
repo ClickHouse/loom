@@ -138,7 +138,7 @@ async def verify_copy_twin(
     """The copy twin's rows, once it holds one for each vector the copied table's target
     holds; refuses (`COPY_TWIN_SHORT`) otherwise, as for a row still waiting for its
     vector. A rebuild whose pages a build that wrote no copy rows staged is refused here,
-    and is started again."""
+    and is discarded and saved again."""
     client = ch or _default_client()
     await _owned(names, schema, snapshot_uuid, target_uuid, fingerprint, client)
     source = StagingNames(names.job_id, COPY_TWINS[names.table])

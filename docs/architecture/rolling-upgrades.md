@@ -21372,33 +21372,44 @@ in ClickHouse as before.
      back-fill writes, in Postgres under the Postgres authority), and otherwise refuses,
      naming the first ones, while N-1 serves on. N reads the vectors of every namespace
      but a derived shadow from the copy, whatever its row says, as N-1 reads every
-     `ready` one (rule 780), and writes every copy row with no gate: N-1 writes and erases
-     the copy too. N stores a chunk of a namespace whose vector is in the copy
+     `ready` one (rule 780), and writes every copy row with no gate: N-1 writes and
+     erases the copy too. N stores a chunk of a namespace whose vector is in the copy
      (`vector_copy.drops_vector`: every namespace but an access mirror and a derived
      shadow) with an empty `embedding` beside its width only once
      `machines.fleet_at_cached` says every live replica of every deployment runs
      migration 411 (`chunk_writes.vectors_dropped`), and the `chunk_vector_clear` worker
-     empties the vectors older rows hold only behind the same gate (`machines.fleet_at`):
-     a build before it, N-1 or one before that, reads `chunks.embedding` for an access
-     mirror's read and its index fill. Until then N-1's and N's writes store the vector
-     in both tables; on a coded `chunks.embedding`, N pads an empty one to the coded
-     width (`placeholders.PAD_WHEN_CODED`). A copy of chunks N sends past the gate reads
-     the vectors from the copy rows of the chunks it copies (`vector_copy.keyed_copy_sql`),
-     which N-1 wrote too. An embedding rebuild N-1 began stages no copy rows, so N's
-     verification refuses it (`provider_copy_twin.COPY_TWIN_SHORT`) and it is started
-     again on N; past the same gate, N's rebuild stages its chunks without the vectors
-     its copy holds. A rollback to N-1 before every replica ran N leaves only the
-     migration's ledger row. Once a chunk was stored without its vector or a partition
-     was cleared, N-1 loses those chunks at its next revision copy (a move, a re-flag
-     or a tag rewrite), which takes the vector from `chunks.embedding` and writes no
-     copy or index row for a chunk that holds none, and its `hnsw` index fill skips
-     them: a rollback past that point needs an embedding rebuild of the affected
-     namespaces, and a rollback to a build before N-1, which ranks `chunks.embedding`,
-     is not supported. `tests/unit/test_copy_backfill_precheck.py` checks the precheck,
+     empties the vectors older rows hold only behind the same gate
+     (`machines.fleet_at`): a build before it, N-1 or one before that, reads
+     `chunks.embedding` for an access mirror's read and its index fill. Until then N-1's
+     and N's writes store the vector in both tables; on a coded `chunks.embedding`, N
+     pads an empty one to the coded width (`placeholders.PAD_WHEN_CODED`). A copy of
+     chunks N sends past the gate reads the vectors from the copy rows of the chunks it
+     copies (`vector_copy.keyed_copy_sql`), which N-1 wrote too. An embedding rebuild
+     N-1 publishes leaves the copy empty, and N reads every namespace's vectors there,
+     so the upgrade keeps N-1 from running one past migration 411: the runner refuses
+     every migration while a model change is pending (`boot.migrations_fence`), and N
+     neither acknowledges a model change nor runs its steps until
+     `machines.fleet_at_cached` says every live replica runs migration 411
+     (`provider_coordinator.coordinate_once`), so N-1's coordinator, whose barrier waits
+     for every participant, runs none once an N process enrolled, which it does before
+     it migrates (`provider_barrier.enroll_before_migrations`). A change N-1 began after
+     the command line applied the migration, before any N process enrolled, stages no
+     copy rows, and N's verification refuses it (`provider_copy_twin.COPY_TWIN_SHORT`);
+     the upgrade notes say to save no model change until every replica runs N. Past the
+     fleet gate, N's rebuild stages its chunks without the vectors its copy holds. A
+     rollback to N-1 before every replica ran N leaves only the migration's ledger row.
+     Once a chunk was stored without its vector or a partition was cleared, N-1 loses
+     those chunks at its next revision copy (a move, a re-flag or a tag rewrite), which
+     takes the vector from `chunks.embedding` and writes no copy or index row for a
+     chunk that holds none, and its `hnsw` index fill skips them: a rollback past that
+     point needs an embedding rebuild of the affected namespaces, and a rollback to a
+     build before N-1, which ranks `chunks.embedding`, is not supported.
+     `tests/unit/test_copy_backfill_precheck.py` checks the precheck,
      `tests/unit/test_chunk_copy_writes.py` the write gate,
      `tests/unit/test_chunk_vector_clear.py` the clear pass,
-     `tests/integration/test_chunk_vector_writes.py` the precheck under the Postgres
-     authority and the clear on a plain column, and
+     `tests/unit/test_provider_coordinator.py` that N takes no part in a model change
+     while N-1 serves, `tests/integration/test_chunk_vector_writes.py` the precheck
+     under the Postgres authority and the clear on a plain column, and
      `tests/integration/test_provider_copy_twin_live_ch.py` the rebuild's copy twin and
      its chunks without the copied vectors; the mixed-version gate checks that N stores
      the vector in both tables while N-1 serves and in the copy alone once it stops.

@@ -3167,14 +3167,15 @@ longer ago than `knowledge_entity_catalog_history_days`.
   `mutations_sync = 0`, and none while the table has an unfinished mutation, so an
   erasure's delete, which queues, waits behind at most one partition. The document purge
   and the retired-version purge do not queue: a pass of theirs that meets an unfinished
-  mutation of the table ends, and the next runs a whole interval later. So the clear
-  waits, after the last one finished, longer than the longer of those intervals
-  (`chunk_vector_clear.yield_seconds`, an hour), and each purge runs a pass between two
-  clears: a privacy purge waits behind at most one partition's clear and one interval.
-  A statement ClickHouse cannot answer is sent again within half the pass deadline;
-  the mutation empties only the vectors left, so a second one changes nothing. The
-  partition id,
-  `toYYYYMM(created_at)`, is checked to be six digits before it is written into the
+  mutation of the table ends, and the next runs a whole interval later. So the next
+  clear waits the longer of those intervals (`chunk_vector_clear.yield_seconds`, an
+  hour) from the first pass that finds the last one finished, and a purge whose pass met
+  a clear runs its next pass before the next clear. Another writer's mutation in that
+  hour does not start the wait again, so a busy purge or erasure does not hold the clear
+  back, and a purge whose pass met that mutation may meet the next clear too. A
+  statement ClickHouse cannot answer is sent again within half the pass deadline; the
+  mutation empties only the vectors left, so a second one changes nothing. The partition
+  id, `toYYYYMM(created_at)`, is checked to be six digits before it is written into the
   statement. The mutation rewrites only the `embedding` files of the parts it touches:
   no skip index names the column.
 

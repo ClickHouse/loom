@@ -205,8 +205,7 @@ async def copy_revision(
     index rows when that namespace's method is `hnsw`, then the chunks, without their
     vectors once the fleet stores none (`vectors_dropped`). Whether every chunk landed."""
     stamp = await _target_stamp(org, to_namespace)
-    copied = vector_copy.holds(to_namespace)
-    if copied:
+    if vector_copy.holds(to_namespace):
         async with _copy_write([to_namespace]):
             await vector_copy_repo.copy_revision_rows(
                 org,
@@ -250,7 +249,7 @@ async def copy_revision(
         to_revision=to_revision,
         stamp=stamp,
         flags=flags,
-        drop_vector=copied and await _drops(to_namespace),
+        drop_vector=await _drops(to_namespace),
     )
 
 
@@ -264,8 +263,7 @@ async def copy_revisions(
     if not moves:
         return True
     stamp = await _target_stamp(org, namespace)
-    copied = vector_copy.holds(namespace)
-    if copied:
+    if vector_copy.holds(namespace):
         async with _copy_write([namespace]):
             await vector_copy_repo.copy_revisions_rows(org, namespace, moves, stamp=stamp)
     width = await _width_of_index(org, namespace)
@@ -275,7 +273,7 @@ async def copy_revisions(
                 org, namespace, moves, model=get_embedder().model_name, dim=width
             )
     return await chunks_repo.copy_revisions(
-        org, namespace, moves, stamp=stamp, drop_vector=copied and await _drops(namespace)
+        org, namespace, moves, stamp=stamp, drop_vector=await _drops(namespace)
     )
 
 

@@ -33,6 +33,9 @@ from server.knowledge.domain import vector_copy
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import vector_copy as vector_copy_repo
 
+# Each test's chunk writes insert their copy rows on the client it installs.
+pytestmark = pytest.mark.copy_rows
+
 # Taken at collection, before tests/unit/conftest.py replaces it for each test.
 _REAL_VECTORS_DROPPED = chunk_writes.vectors_dropped
 

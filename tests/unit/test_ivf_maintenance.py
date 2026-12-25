@@ -1014,6 +1014,7 @@ async def test_the_means_leave_out_the_erased_rows_and_the_fresh_tier_is_never_t
 
 
 @local
+@pytest.mark.copy_rows
 async def test_a_fresh_tier_row_assigned_keeps_its_set_and_labels(ch: KeptCH) -> None:
     await ch.insert(
         "loom.chunk_ivf",
@@ -1070,6 +1071,7 @@ def _chunk(namespace: str, uri: str) -> dict[str, Any]:
 
 
 @local
+@pytest.mark.copy_rows
 async def test_small_namespaces_share_the_64_buckets_and_a_band_keeps_its_8_partitions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
