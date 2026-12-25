@@ -1387,6 +1387,17 @@ def graph_room(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> item_lin
     )
 
 
+def room_left(output: KnowledgeGetOutput) -> int | None:
+    """What the reply budget leaves beside `output`, measured as the reply sends it
+    (`_sent_chars`), keeping the room a page leaves (`read_envelope.PAGE_MARGIN_CHARS`),
+    which also holds what an item of a read of several adds to its answer; negative when
+    `output` does not fit, None with no budget."""
+    budget = current_budget()
+    if budget.chars is None:
+        return None
+    return budget.chars - _sent_chars(output, budget) - PAGE_MARGIN_CHARS
+
+
 async def _fetched(
     input: KnowledgeGetInput, plan: ReadPlan, own: DocumentRow | None
 ) -> tuple[DocumentRow | None, KnowledgeGetOutput, bool]:

@@ -1439,12 +1439,17 @@ def _deferred_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "deferred": str(deferred)}
 
 
+# The scheme of an entity address, whose fresh reads `out_fresh` counts apart.
+_ENTITY_SCHEME: Final = "entity:"
+
+
 def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
     """`out_fresh`: how many documents a `knowledge.get` with `fresh` served each outcome
     of a source's read now counts, as `unchanged=2,changed=1,no_binding=1`: labelled as
     `loom.fetch.fresh_total` labels them (`server.core.fresh.outcome`), or by why the
-    source was not read. Counts only, never a value the source sent; nothing for a read
-    without `fresh`."""
+    source was not read; an entity address's as `entity:ok` when its live call read rows,
+    else `entity:` and why it did not. Counts only, never a value the source sent; nothing
+    for a read without `fresh`."""
     items = result.get("items")
     answers = items if isinstance(items, list) else [result]
     counts: dict[str, int] = {}
@@ -1452,12 +1457,16 @@ def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
         if not isinstance(answer, dict):
             continue
         live, reason = answer.get("fresh"), answer.get("fresh_unavailable")
+        entity = str(answer.get("source_uri") or "").lower().startswith(_ENTITY_SCHEME)
         if isinstance(live, dict):
-            outcome = fresh_outcome(str(live.get("state") or ""), bool(live.get("changed")))
+            state, changed = str(live.get("state") or ""), bool(live.get("changed"))
+            outcome = "ok" if entity else fresh_outcome(state, changed)
         elif isinstance(reason, str):
             outcome = reason
         else:
             continue
+        if entity:
+            outcome = _ENTITY_SCHEME + outcome
         counts[outcome] = counts.get(outcome, 0) + 1
     rendered = _numeric_map(counts)
     return {RESULT_PREFIX + "fresh": rendered} if rendered else {}

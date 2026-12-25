@@ -7028,6 +7028,10 @@ pub struct Fresh {
     pub title: Option<String>,
     #[serde(default = "default_fresh_permalink")]
     pub permalink: Option<String>,
+    #[serde(default = "default_fresh_rows")]
+    pub rows: Option<Vec<std::collections::HashMap<String, Value>>>,
+    #[serde(default = "default_fresh_rows_cut")]
+    pub rows_cut: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154287,6 +154291,12 @@ fn default_fresh_title() -> Option<String> {
 }
 fn default_fresh_permalink() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_fresh_rows() -> Option<Vec<std::collections::HashMap<String, Value>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fresh_rows_cut() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_get_output_fresh() -> Option<Fresh> {
     serde_json::from_str("null").expect("schema default")

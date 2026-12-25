@@ -543,9 +543,38 @@ documents.
 the registration, the operation and, as its only parameter, the record's key under the binding's
 `key_param`, so no other value of the record reaches a query log upstream. A links read sets the
 same `live` on an entity node one record answers strongly, from one `live_calls` call per 500
-records. No read runs it: search, `expand`, a walk and a fetch only carry it as a
-value, and the caller's own `live.query` runs it under the caller's reach. A fetch with `fresh`
-answers the stored record with `fresh_unavailable: "unavailable"`.
+records. Search, `expand`, a walk and a fetch without `fresh` only carry it as a value, and the
+caller's own `live.query` runs it under the caller's reach.
+
+### Fresh reads of an entity
+
+A fetch of an entity address with `fresh` runs the record's `live` call once, in the same call
+(`server/knowledge/app/entity_fresh.py`), after `describe` served the record and its namespace
+passed the call's gate: an address no readable record answers runs nothing, writes no audit row
+and answers as an unknown one does. The
+call is one leg of the [live broker](live-broker.md), built from the binding's registration and
+operation in the record's namespace with the record's key as its one parameter, read from the
+upstream rather than the broker's cache, and cut at the fetch's fresh deadline:
+`knowledge_live_search_timeout_s`, or what is left of the request's latency budget when that ends
+first. It runs under the request's live reach: the caller's role on the record's namespace, read
+before the registry, and the operation's audience, both under the effective reach of a delegated
+or audience-bound request, and the registration's own credential mode. A caller who may read the
+record but not run the call reads `not_permitted`, beside the record, whose `live` already names
+the call.
+
+The answer's `fresh` holds the rows the operation read, one object per row keyed by column, as
+the broker served them to the caller (field classes masked, within the registration's byte bound),
+cut to what the reply budget leaves beside the record with `rows_cut` set, before the mentions take
+the rest. `state` is `present` when there are rows and `unknown` when there are none, and `changed`
+is false: there is no stored copy to compare. Rows make the answer's `source_class` `external`, so
+its label says the answer holds upstream text and MCP fences every value. A call that does not read
+answers `fresh_unavailable`, never an error: `no_binding` for a kind with no binding, a binding
+whose registration or operation is gone, or an operation that refuses the key; `not_permitted`;
+`rate_limited`; `deadline`; or `unavailable` (a breaker open, an upstream error, a reach or registry
+that cannot be read). The rows are stored nowhere: the leg's `live.leg` audit row, which names the
+source, its credential mode and the entity's address in `locators`, holds counts and digests only,
+and the ledger's `out_fresh` counts the outcome as `entity:<outcome>`. Each entity item of a read of
+several counts against `knowledge_fetch_fresh_max_items` as a document does.
 
 ## Decisions on entity addresses
 
@@ -835,9 +864,10 @@ the rollout. One that refuses entity addresses answers `entity.decide` and `enti
 nothing; the call succeeds on a replica of this build. A build that reads no entity record answers
 `knowledge.get` of an entity address as a missing document, which confirms nothing, serves
 entity nodes without `live`, and stores a new document at an entity address, which this build
-lists, searches and writes as one an earlier release stored. What an older build does with decisions, and
-what an erasure it runs leaves, while it serves beside this one is in
-[rolling upgrades](rolling-upgrades.md).
+lists, searches and writes as one an earlier release stored. One that does not run an entity's
+live call answers a fetch with `fresh` with `fresh_unavailable` and never with `fresh.rows`, so it
+claims no current state. What an older build does with decisions, and what an erasure it runs
+leaves, while it serves beside this one is in [rolling upgrades](rolling-upgrades.md).
 
 ## Related
 

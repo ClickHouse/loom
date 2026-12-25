@@ -353,7 +353,8 @@ rows of one run go in one fail-open insert per namespace, answered once ClickHou
 them, and awaited through a shield so a late cancel never drops one.
 
 A [fresh read](#fresh-reads)'s `verify` leg also names the one item it read, as
-`locators`: the copy's address, whether or not the upstream answered. A search leg's hits
+`locators`: the copy's address, whether or not the upstream answered; so does the leg of
+an entity's fresh read, with the entity's address (`Leg.locator`). A search leg's hits
 are named by its receipts instead.
 
 A leg run under [private work](#private-work) leaves the same row with only the fields
@@ -739,6 +740,16 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   source is active under the same id, at most once a source every `FRESH_SYNC_SPACING_S`
   (60 s) in a process. The request stamps no delivery time, and retiring the copy stays
   with the sync's own evidence.
+
+`knowledge.get` with `fresh` on an entity address reads no copy: it runs the live call
+the entity's kind binds (`server/knowledge/app/entity_fresh.py`,
+[fresh reads of an entity](entity-identity.md#fresh-reads-of-an-entity)). The leg is the
+`op` leg `broker.operation_leg` builds for the binding's registration and operation, with
+the entity's key as its parameter, `max_age_s` 0 so the cache never answers it, and the
+entity's address as its locator. It runs through `run` under the request's reach, as a
+`live.query` call does, cut at the same fresh deadline, and leaves one `live.leg` row. Its
+outcome maps onto the same reasons (`fresh.unavailable_of`), and an operation that refuses
+the key reads `no_binding`.
 
 ## Registrations
 

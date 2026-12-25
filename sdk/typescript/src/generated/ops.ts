@@ -10500,6 +10500,8 @@ export interface Fresh {
   status?: string | null;
   title?: string | null;
   permalink?: string | null;
+  rows?: Array<Record<string, unknown>> | null;
+  rows_cut?: boolean;
 }
 
 export interface SyncedFrom {
