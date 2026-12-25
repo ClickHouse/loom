@@ -8490,15 +8490,21 @@ type DelegationListInput struct {
 
 // DelegationListOutput is the response from delegation.list.
 type DelegationListOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	Org           string             `json:"org"`
-	Scope         string             `json:"scope"`
-	Delegations   []DelegationRow    `json:"delegations"`
-	NextCursor    *string            `json:"next_cursor,omitempty"`
-	LastUseUnread *bool              `json:"last_use_unread,omitempty"`
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	Org                   string             `json:"org"`
+	Scope                 string             `json:"scope"`
+	Delegations           []DelegationRow    `json:"delegations"`
+	NextCursor            *string            `json:"next_cursor,omitempty"`
+	LastUseUnread         *bool              `json:"last_use_unread,omitempty"`
 }
 
 // DelegationRevokeInput is the request to delegation.revoke.
@@ -10997,12 +11003,18 @@ type IdentityMembersInInput struct {
 
 // IdentityMembersInOutput is the response from identity.members_in.
 type IdentityMembersInOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	AllMembers  bool               `json:"all_members"`
-	Unresolved  int64              `json:"unresolved"`
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	AllMembers            bool               `json:"all_members"`
+	Unresolved            int64              `json:"unresolved"`
 }
 
 // IfcLabel is a model used by Loom operations.

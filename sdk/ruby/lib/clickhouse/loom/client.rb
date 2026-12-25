@@ -16,6 +16,7 @@ require_relative "retry_policy"
 require_relative "operations"
 require_relative "pagination"
 require_relative "generated/errors"
+require_relative "refusals"
 require_relative "generated/ops"
 require_relative "not_applied"
 
@@ -533,6 +534,8 @@ module ClickHouse
       def reauthenticate?(response, error, state)
         return false unless @token_provider && response.code.to_i == 401
         return false if state[:bearer].to_s.empty? || state[:reauthed]
+        # A consent only the person gives: no fresh token passes it.
+        return false if error.is_a?(DelegationRequired)
 
         state[:reauthed] = true
         state[:refused] = state[:bearer]

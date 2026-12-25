@@ -74,10 +74,17 @@ def server_failure(e: BaseException) -> dict[str, Any] | None:
 
 
 def refusal_text(body: dict[str, Any]) -> str:
-    """One line for the text block: code, message, and the next step, a sentence or the
+    """One line for the text block: code, reason, message, and the next step: the body's
+    `next_step`, else its reason's row (`server.core.refusals`), else a sentence or the
     tool call a rendered `next` names."""
-    line = f"{body.get('code')}: {body.get('message') or ''}".strip()
-    nxt = body.get("next") or body.get("instead")
+    from server.core.refusals import next_step_for
+
+    reason = body.get("reason")
+    head = (
+        f"{body.get('code')} ({reason})" if isinstance(reason, str) and reason else body.get("code")
+    )
+    line = f"{head}: {body.get('message') or ''}".strip()
+    nxt = body.get("next_step") or next_step_for(body) or body.get("next") or body.get("instead")
     if isinstance(nxt, str) and nxt and nxt not in line:
         line += f" Next: {nxt}"
     elif isinstance(nxt, dict) and isinstance(tool := nxt.get("tool"), str):

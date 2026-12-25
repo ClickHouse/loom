@@ -24,7 +24,9 @@ pub trait CredentialProvider: Send + Sync + 'static {
     fn token(&self) -> CredentialFuture<'_>;
 
     /// Record a rejected token without acquiring a replacement. Transports call
-    /// this for every HTTP 401, including when the request cannot be retried.
+    /// this for every HTTP 401, including when the request cannot be retried, except
+    /// one whose reason is `delegation_required`: that refusal is the person's consent,
+    /// not the token, so the token is kept and neither renewed nor resent.
     fn invalidate(&self, _rejected: &str) {}
 
     fn refresh<'a>(&'a self, _rejected: &'a str) -> CredentialFuture<'a> {

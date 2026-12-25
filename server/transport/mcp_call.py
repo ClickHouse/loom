@@ -52,6 +52,7 @@ from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
 from server.core.read_envelope import Applied
+from server.core.refusals import next_step_for
 from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import first_home, home_namespace, search_home
@@ -761,14 +762,11 @@ def gate_unavailable(req_id: Any, op_name: str, error: LoomServerError) -> dict[
     gets. No handler ran, so it stays retryable on an op that is not idempotent."""
     failure = server_failure(error)
     assert failure is not None  # a 5xx that carries its code
-    wait = failure.get("retry_after_s")
-    return _err(
-        req_id,
-        TOOL_EXEC_FAILED,
-        f"{op_name} did not run. {refusal_text(failure)}"
-        + (f" (retry after {wait} s)" if wait else ""),
-        data={**failure, "op": op_name},
-    )
+    text = f"{op_name} did not run. {refusal_text(failure)}"
+    # A reason whose row names the wait says it in its step already.
+    if (wait := failure.get("retry_after_s")) and next_step_for(failure) is None:
+        text += f" (retry after {wait} s)"
+    return _err(req_id, TOOL_EXEC_FAILED, text, data={**failure, "op": op_name})
 
 
 async def _address_private(

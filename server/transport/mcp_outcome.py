@@ -681,7 +681,9 @@ def _handler_failed(
         message = f"Loom hit an internal error while running {op.name}. {guidance}"
     else:
         message = f"{op.name} failed. {refusal_text(failure)}"
-        if failure["retryable"] and not (failure.get("next") or failure.get("instead")):
+        if failure["retryable"] and not any(
+            failure.get(k) for k in ("next_step", "next", "instead")
+        ):
             wait = failure.get("retry_after_s")
             message += " (retry later)" if wait is None else f" (retry after {wait} s)"
     return flag_response(

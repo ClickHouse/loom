@@ -26,6 +26,10 @@ table it carries. A region's name picks its renderer:
   listing `server.transport.mcp_tools` builds for it
 - `deprecations`: the wire fields an op is retiring or changing at a contract, from
   `server.operations.deprecations.DEPRECATIONS`
+- `stable_routes`: the routes outside `/v1/{op}` that carry a contract number, from
+  `server.operations.route_contracts.ROUTE_CONTRACTS`
+- `refusals`: each refusal reason a client acts on, its code, status, next step and SDK
+  class, from `server.core.refusals.REFUSALS`
 
 It also writes one fully generated page per op group, `docs/reference/operations/<group>.md`,
 with every op's input and output fields (type, default, and the comment written above the
@@ -922,6 +926,48 @@ def render_deprecations() -> str:
     )
 
 
+def render_stable_routes() -> str:
+    """Each route with a contract number, by key, and the sides its contract pins."""
+    from server.operations.route_contracts import ROUTE_CONTRACTS
+
+    rows = []
+    for route in sorted(ROUTE_CONTRACTS, key=lambda r: r.key):
+        sides = [
+            side
+            for side, model in (
+                ("request", route.request),
+                ("response", route.response),
+                ("error", route.error),
+            )
+            if model is not None
+        ] + [f"event `{name}`" for name in sorted(route.events)]
+        rows.append(f"| `{route.key}` | {route.contract} | {', '.join(sides)} |")
+    return "\n".join(["| Route | Contract | Pinned |", "| --- | --- | --- |", *rows])
+
+
+def render_refusals() -> str:
+    """Each refusal reason, from `REFUSALS`, in the table's order."""
+    from server.core.refusals import REFUSALS, RETRY_AFTER
+
+    def step(text: str) -> str:
+        if text == RETRY_AFTER:
+            return "Retry after `retry_after_s` seconds, or shortly when the body names none."
+        return _cell(text) or "None: the deployment's configuration refuses it."
+
+    rows = [
+        f"| `{row.reason}` | {row.status} | `{row.code}` | {'yes' if row.retryable else 'no'} "
+        f"| {step(row.next_step)} | {_code(row.sdk_class) or '-'} |"
+        for row in REFUSALS
+    ]
+    return "\n".join(
+        [
+            "| Reason | Status | Code | Retry | Next step | SDK class |",
+            "| --- | --- | --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
 def render_journalled_fields() -> str:
     """Every governed field, from `governance_fields.GOVERNED_FIELDS`, `ROW_KINDS`,
     `OVERRIDE_LIMITS`, `QUOTA_UNIT_RULES` and `GOVERNED_SETTINGS` (less the settings this
@@ -1235,6 +1281,8 @@ RENDERERS: dict[str, Callable[[], str]] = {
     "widening_redo": render_widening_redo,
     "mcp_footprint": render_mcp_footprint,
     "deprecations": render_deprecations,
+    "stable_routes": render_stable_routes,
+    "refusals": render_refusals,
 }
 
 

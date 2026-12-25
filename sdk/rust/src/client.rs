@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 use crate::{
     capabilities::supports_namespace_hint,
+    error::delegation_required,
     session_protection::{decode_answer, Unchecked},
     ApiError, CallFailure, CallMetadata, CallOptions, CallResult, Capabilities, DeleteResponse,
     Error, GetResponse, RetryPolicy, SearchRequest, SearchResponse, SetRequest, SetResponse,
@@ -779,9 +780,6 @@ impl Client {
                 let (status, headers, response) = send(request, &mut metadata).await?;
                 // From the head until the body is in hand, a dropped call marks the store.
                 let mut unchecked = Unchecked::armed(self.protection.as_ref());
-                if status == StatusCode::UNAUTHORIZED {
-                    self.auth.reject(&token);
-                }
                 // Completion admission refusals are known before reading the body.
                 if matches!(status.as_u16(), 401 | 408 | 429) {
                     if let Some(submission) = &submission {
@@ -790,6 +788,12 @@ impl Client {
                 }
                 let bytes = response.bytes().await;
                 unchecked.disarm();
+                // A consent only the person can give: a renewed token cannot pass it.
+                if status == StatusCode::UNAUTHORIZED
+                    && !bytes.as_deref().is_ok_and(delegation_required)
+                {
+                    self.auth.reject(&token);
+                }
                 Ok::<_, reqwest::Error>((status, headers, bytes?))
             }
             .await;
@@ -840,7 +844,10 @@ impl Client {
                         }
                     }
                     self.record_rate_state(op, &headers).await;
-                    if status == StatusCode::UNAUTHORIZED && !refreshed {
+                    if status == StatusCode::UNAUTHORIZED
+                        && !refreshed
+                        && !delegation_required(&bytes)
+                    {
                         refreshed = true;
                         match self.auth.refresh(&token).await {
                             Ok(Some(replacement)) => {

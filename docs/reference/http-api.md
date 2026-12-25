@@ -92,6 +92,9 @@ does not return it.
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
 
+The whoami answer is a [stable route](./operations.md#stable-contracts) at contract 1: a
+field it answers is neither removed nor retyped without a new contract number.
+
 ### Health and keys
 
 | Method and path                            | Auth | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -167,6 +170,13 @@ where auth is required or `LOOM_OAUTH_ENABLED` is on; elsewhere they answer 404.
 | `GET`/`POST /org/find`                                                                                                              | none   | A form that takes an email and mails it a sign-in link for each org where it has an account; the answer is the same page for every address. Served by the first cell's own host under `LOOM_OIDC_JIT_ORG_MODE=personal` where Loom sends mail, 404 elsewhere; 429 past the hourly limits of an address or a mailbox ([platform sign-in](../architecture/cells.md#platform-sign-in)).                                                                                                  |
 | `POST /v1/auth/security-events`                                                                                                     | none   | Security events an identity provider pushes (RFC 8417, push delivery RFC 8935): a verified OpenID CAEP `session-revoked` event revokes the person's earlier tokens. 202 when taken, 400 with an RFC 8935 `err`, 404 without `LOOM_AUTH_SECURITY_EVENT_TRANSMITTERS_JSON` ([session revocation events](../operations/sso.md#session-revocation-events)).                                                                                                                               |
 | `GET /.well-known/oauth-protected-resource`, `POST /oauth/register`, `GET`/`POST /oauth/authorize`, `POST /oauth/authorize/approve` | none   | MCP one-click connect (the last is its consent under SSO), served only with `LOOM_OAUTH_ENABLED=true`; see [MCP](./mcp.md#oauth).                                                                                                                                                                                                                                                                                                                                                     |
+
+A token exchange (`grant_type` `urn:ietf:params:oauth:grant-type:token-exchange`) at
+`POST /oauth/token` answers a [stable route](./operations.md#stable-contracts) at contract 1:
+the token and the consent fields beside it, and the OAuth error body. An exchange the person
+the bot reads as must approve (again) is refused 400 `invalid_grant` with `reason`
+`delegation_required` and, when the server can sign one, `consent_link`, the page to show
+that person alone ([refusal reasons](./errors.md#refusal-reasons)).
 
 ### SCIM
 
