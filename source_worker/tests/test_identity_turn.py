@@ -513,7 +513,8 @@ class _Refusing(IdentityLoom):
         self.pages, self.last = pages, last
 
     async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        if self.last if arguments["done"] else self.pages:
+        refused = self.last if arguments["done"] else self.pages
+        if refused:
             raise LoomError("BACKEND_UNAVAILABLE")
         return await super().put_identities(arguments)
 
@@ -533,13 +534,36 @@ def test_an_identity_turn_loom_refuses_names_its_code_in_the_log(
     )
     assert (report.outcome, report.error) == ("done", "internal")
     assert lines() == ["identity turn failed: source='team/directory' code=BACKEND_UNAVAILABLE"]
-    # The last put is refused: no status in Loom records the turn.
+    # The last put is refused: the identity status stays `failed`, as its claim left it.
     caplog.clear()
     report = _turn(_Refusing(last=True), Directory([IdentityPage(users=_users(0, 1))]))
     assert report.outcome == "stopped"
     assert lines() == [
         "identity turn not committed: source='team/directory' code=BACKEND_UNAVAILABLE"
     ]
+
+
+class _NoSource(IdentityLoom):
+    """An identity server whose claim answer leaves its source out."""
+
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Any = ("documents",)
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
+        del answer["source"]
+        return answer
+
+
+def test_an_identity_claim_answer_the_engine_does_not_read_is_logged(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(sync, "_claim_failed_logged_at", {})
+    loom = _NoSource()
+    report = _turn(loom, Directory([]))
+    assert report.outcome == "stopped" and loom.sent("put_identities") == []
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+    assert lines == ["source claim failed: code=UNREADABLE"]
 
 
 def test_each_page_waits_for_the_share_and_a_renewal_rides_the_put_of_held_pages() -> None:

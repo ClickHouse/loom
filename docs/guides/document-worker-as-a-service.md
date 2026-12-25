@@ -240,7 +240,7 @@ most.
   paced a second,
   `budget: rps=<r> renewals=<n> paused=<s>s`. A turn that an error from Loom ended has
   one more, `source turn failed: source='<namespace>/<name>' code=<CODE>`, and one
-  whose last commit Loom did not take
+  whose last commit failed has
   `source turn not committed: source='<namespace>/<name>' code=<CODE>`, each with the
   code as for a claim that fails (below). No claim, title, text or header value is
   logged, and the process has no health endpoint.

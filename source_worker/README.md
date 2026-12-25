@@ -1499,7 +1499,7 @@ sent again after `poll_seconds` at most and logged as
 `source claim failed: code=<CODE>`, once a day for each code. A turn that an
 error from Loom ended is logged as
 `source turn failed: source='<namespace>/<name>' code=<CODE>`, and one whose
-last commit Loom did not take as
+last commit failed as
 `source turn not committed: source='<namespace>/<name>' code=<CODE>`; a turn
 that reads users and groups logs `identity turn failed` and
 `identity turn not committed` the same way. With no profile the worker sends no

@@ -1820,8 +1820,12 @@ async def test_a_turn_whose_last_commit_loom_refuses_names_its_code_in_the_log(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     upstream, server = _four(), _Server()
-    server.scripted["commit"] = [_ok({"status": "ok"}), _ok({"status": "ok"})]
-    server.scripted["commit"].append(_refused("BACKEND_UNAVAILABLE", message="the store is down"))
+    # The two pages' commits land; the last commit does not.
+    server.scripted["commit"] = [
+        _ok({"status": "ok"}),
+        _ok({"status": "ok"}),
+        _refused("BACKEND_UNAVAILABLE", message="the store is down"),
+    ]
 
     report = await _turn(server, upstream)
 
