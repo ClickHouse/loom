@@ -137,8 +137,8 @@ def _audit_rows(ch_client: Any, namespace: str, event_type: str) -> list[tuple[A
 async def test_a_duplicate_found_after_the_answer_points_at_the_row_it_repeats(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
-    """The verdict lands on the row after the answer, and its hash-only audit row names it,
-    by the writer of the write's receipt."""
+    """The verdict lands on the row after the answer, and its hash-only audit row records it
+    under the receipt's actor."""
     async with _agent(control_plane_url, mint_test_token) as a:
         first = await a.memory.set("style", FIRST, memory_type="semantic")
         await _searchable(a, "style")

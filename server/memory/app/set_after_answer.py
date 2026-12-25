@@ -329,7 +329,8 @@ async def _land_duplicate(
     end passed since the check included), is the row itself, or is an idea nobody decided
     that the row restates as decided (`restates_open_idea`). A merge also reinforces the
     canonical when the input allows it (`_reinforce`) and the writer may read it, as the
-    merge of a write that waits does. It counts as a duplicate, since its row is stored."""
+    merge of a write that waits does. A late merge counts as a duplicate, since its row is
+    stored."""
     input = w.input
     canonical_row = await _stored(w, canonical)
     if canonical_row is not None and canonical_row.status == "duplicate":
@@ -363,8 +364,24 @@ async def _audit_verdict(
 ) -> None:
     """The hash-only audit row of a verdict the step landed on the row holding the hash
     `judged`: the `status` it left and the `peers` it was reached against (the canonical row
-    of a duplicate)."""
+    of a duplicate). It carries the label of each row it names, so a reader the label scope
+    keeps from one of them is kept from the row, and leaves out a peer no longer stored,
+    whose label it cannot read. Never raises, as `audit.emit`: a failed read of the peers
+    drops the row."""
     input = w.input
+    try:
+        heads = await memory_repo.heads_by_ids_for_write(
+            input.org, input.namespace, peers, strong=True
+        )
+    except Exception as e:  # noqa: BLE001 — the verdict is landed; only its audit row is lost
+        audit.count_dropped(VERDICT_EVENT, 1)
+        log.warning(
+            "memory.set %s: its verdict's audit row was not written: %s",
+            w.memory_id,
+            error_summary(e),
+        )
+        return
+    named = [peer for peer in peers if peer in heads]
     await audit.emit(
         VERDICT_EVENT,
         org=input.org,
@@ -376,8 +393,8 @@ async def _audit_verdict(
             "content_sha256": judged,
             "verdict": verdict,
             "status": status,
-            "peers": peers,
-            **audit_label.subject_field(w.memory_row),
+            "peers": named,
+            **audit_label.subject_field(w.memory_row, *(heads[peer] for peer in named)),
         },
     )
 

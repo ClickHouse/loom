@@ -53,8 +53,9 @@ async def _steps_ran() -> None:
 
 
 def _heads(monkeypatch, ch: Any, *stored: MemoryRow) -> None:
-    """`get_by_id`, which reads a duplicate's canonical row, finds the rows the fake stored
-    and the rows `stored` before the test."""
+    """`get_by_id`, which reads a duplicate's canonical row, and `heads_by_ids_for_write`,
+    which reads the peers a verdict's audit row names, find the rows the fake stored and the
+    rows `stored` before the test."""
 
     async def by_id(memory_id: str, **_: Any) -> MemoryRow | None:
         rows = [row for row in ch.heads.values() if row["memory_id"] == memory_id]
@@ -65,7 +66,11 @@ def _heads(monkeypatch, ch: Any, *stored: MemoryRow) -> None:
         kept = {k: v for k, v in rows[-1].items() if v is not None or fields[k].is_required()}
         return MemoryRow.model_validate(kept)
 
+    async def by_ids(_org: str, _ns: str, ids: list[str], **_: Any) -> dict[str, MemoryRow]:
+        return {mid: row for mid in ids if (row := await by_id(mid)) is not None}
+
     monkeypatch.setattr("server.memory.store.get_by_id", by_id)
+    monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", by_ids)
 
 
 def _judged(monkeypatch, *, landed: bool = True) -> list[dict[str, Any]]:
@@ -108,10 +113,15 @@ def _verdict_rows(calls: Any) -> list[dict[str, Any]]:
 
 
 def _assert_verdict_row(
-    calls: Any, out: Any, verdict: str, status: str, peers: list[str] | None = None
+    calls: Any,
+    out: Any,
+    verdict: str,
+    status: str,
+    peers: list[str] | None = None,
+    labels: list[dict[str, Any]] | None = None,
 ) -> None:
     """The one audit row of a verdict the step landed: the receipt's scope and actor, and a
-    subject of ids and hashes, no value."""
+    subject of ids and hashes, no value, with the `labels` of the rows it names."""
     [receipt] = [row for row in calls.audit if row["event_type"] == "memory.set"]
     [row] = _verdict_rows(calls)
     assert (row["org"], row["namespace"]) == ("test", "personal")
@@ -123,7 +133,7 @@ def _assert_verdict_row(
         "verdict": verdict,
         "status": status,
         "peers": [_PEER_ID] if peers is None else peers,
-        audit_label.FIELD: [],
+        audit_label.FIELD: labels or [],
     }
 
 
@@ -235,6 +245,7 @@ async def test_a_conflict_found_after_the_answer_flags_the_row_and_its_peers(
     """The flag and its audit row land while the row holds the content judged; a row that
     changed since keeps its status and gets no audit row."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="conflict", peers=[_peer()]))
+    _heads(monkeypatch, ch, _existing_row())
     outcomes = _counted(monkeypatch)
 
     async def mark(**kw: Any) -> str:
@@ -311,7 +322,7 @@ async def test_a_refinement_found_after_the_answer_retires_its_peers(
     assert (kw["new_memory_id"], kw["expected_sha256"]) == (out.memory_id, out.content_sha256)
     assert [p.memory_id for p in kw["refined_peers"]] == [_PEER_ID]
     assert outcomes == ["conflicted" if outranked else "created"]
-    assert _verdict_rows(calls) == [], "a refinement's rows are its retirements' own"
+    assert _verdict_rows(calls) == [], "`memory.auto_supersede` records a refinement"
 
 
 @pytest.mark.asyncio
@@ -602,6 +613,7 @@ async def test_a_close_pinned_row_found_after_the_answer_flags_the_row_conflicte
     peers = [_peer(pinned=True)] if named else []
     verdict = ConflictResult(verdict="rejected", peers=peers, pinned_blocker_id=_PEER_ID)
     ch, calls = _wire(monkeypatch, verdict)
+    _heads(monkeypatch, ch, _existing_row())
     marks = _judged(monkeypatch, landed=landed)
     outcomes = _counted(monkeypatch)
     monkeypatch.setattr(set_after_answer, "_peer_in_read_scope", lambda _row: named)
@@ -616,6 +628,76 @@ async def test_a_close_pinned_row_found_after_the_answer_flags_the_row_conflicte
         _assert_verdict_row(calls, out, "rejected", "conflicted")
     else:
         assert outcomes == ["created"] and _verdict_rows(calls) == []
+
+
+def _landing(monkeypatch, verdict: str) -> tuple[Any, Any]:
+    """The step lands `verdict` against the one peer `_PEER_ID`: a conflict, a duplicate or
+    a close pinned row."""
+    if verdict == "conflict":
+        ch, calls = _wire(monkeypatch, ConflictResult(verdict="conflict", peers=[_peer()]))
+
+        async def mark(**_: Any) -> str:
+            return "conflict"
+
+        monkeypatch.setattr(cf, "mark_peers_conflicted", mark)
+        return ch, calls
+    if verdict == "rejected":
+        pinned = [_peer(pinned=True)]
+        result = ConflictResult(verdict="rejected", peers=pinned, pinned_blocker_id=_PEER_ID)
+    else:
+        result = _duplicate(verdict)
+    ch, calls = _wire(monkeypatch, result)
+    _judged(monkeypatch)
+    return ch, calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("verdict", "status"),
+    [("conflict", "conflicted"), ("duplicate", "duplicate"), ("rejected", "conflicted")],
+)
+async def test_a_verdict_row_carries_the_label_of_each_row_it_names(
+    monkeypatch, verdict: str, status: str
+) -> None:
+    """A peer the writer reads through a removal it holds is named by its id, so the row
+    carries the peer's label: a reader the removal keeps from the peer is kept from it."""
+    ch, calls = _landing(monkeypatch, verdict)
+    removed = _existing_row().model_copy(update={"reach_removed": ["personal:removal"]})
+    _heads(monkeypatch, ch, removed)
+    out = await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    _assert_verdict_row(calls, out, verdict, status, labels=[audit_label.label_of(removed)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["peer_gone", "read_fails"])
+async def test_a_verdict_row_names_no_peer_whose_label_it_cannot_read(
+    monkeypatch, read: str
+) -> None:
+    """A peer deleted since the verdict is left out of the row, which cannot read its label.
+    A read of the peers that fails drops the row, counted, and leaves the landed verdict as
+    it is."""
+    ch, calls = _landing(monkeypatch, "conflict")
+    outcomes = _counted(monkeypatch)
+    dropped: list[tuple[str, int]] = []
+    monkeypatch.setattr(set_after_answer.audit, "count_dropped", lambda *a: dropped.append(a))
+    if read == "read_fails":
+
+        async def fails(*_: Any, **__: Any) -> dict[str, MemoryRow]:
+            raise RuntimeError("the store is unreachable")
+
+        monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", fails)
+    else:
+        _heads(monkeypatch, ch)
+    out = await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert outcomes == ["conflicted"]
+    if read == "peer_gone":
+        _assert_verdict_row(calls, out, "conflict", "conflicted", peers=[])
+        assert dropped == []
+    else:
+        assert _verdict_rows(calls) == []
+        assert dropped == [(set_after_answer.VERDICT_EVENT, 1)]
 
 
 def _documents(ch: Any) -> list[dict[str, Any]]:

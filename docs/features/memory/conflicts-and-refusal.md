@@ -289,7 +289,10 @@ is. The answer of such a write names no row a refinement retired;
 lists it, and `memory.restore` brings it back. When the canonical row was itself marked a
 duplicate since the check, the row it duplicates takes its place. A canonical row deleted or
 ended since the check, or an idea nobody decided that the row restates as decided, leaves
-the row as it is.
+the row as it is. A conflict, a close pinned row or a duplicate the step lands leaves a
+hash-only `memory.set.verdict` audit row, and a refinement its `memory.auto_supersede` row,
+or `memory.auto_supersede_refused` when a peer of higher standing stays live
+([audit](../observability/audit.md)).
 
 The search document follows the row as it is when the document is stored: an attestation, an
 amended field, a lock or a status that another call wrote meanwhile is on it. A row that
@@ -305,11 +308,7 @@ hard stop, or while ClickHouse is down, nothing queues the row, so the worker ta
 it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then
 `memory.get` reads it and `memory.search` does not find it. A step that fails records a
 `set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
-(`cancelled`) ([ingest drops](../../operations/maintenance.md#memory-ingest-drops)). A
-conflict, a close pinned row or a duplicate the step lands leaves a hash-only
-`memory.set.verdict` audit row, and a refinement its `memory.auto_supersede` row, or
-`memory.auto_supersede_refused` when a peer of higher standing stays live
-([audit](../observability/audit.md)).
+(`cancelled`) ([ingest drops](../../operations/maintenance.md#memory-ingest-drops)).
 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close
 writes that both answer before their verdict, on any Loom process, the later is judged
