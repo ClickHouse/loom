@@ -28,7 +28,7 @@ from server.knowledge.domain import suite_pins, suites
 from server.knowledge.domain.suite_pins import Current, PinRef
 
 # Items one statement names.
-_BATCH = 200  # not a setting: a statement's bound, as `file_rows_for_paths` cuts paths
+_BATCH = 200  # not a setting: a statement's bound
 # Items by the name their store knows them by, each with the digest its pins stored at
 # each revision they pinned: empty for a publish's resolution, which stores them.
 Stored = Mapping[str, Mapping[str, str]]
