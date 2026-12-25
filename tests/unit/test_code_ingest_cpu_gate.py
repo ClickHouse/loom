@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import ingest_edges
+from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.app.index.round_reads import RoundReads
 from server.settings import settings
 
@@ -368,7 +369,7 @@ def test_java_heritage_gates_its_name_table_off_the_loop(monkeypatch: pytest.Mon
     repo: Any = _TableRepo({"Base": [("id:Base", "com.acme.a::Base", "class")]})
 
     async def main() -> None:
-        await ingest_edges._java_heritage_edges(repo, "o", "n", pf)
+        await ingest_edges._java_heritage_edges(repo, "o", "n", pf, FileIngestStats(path=pf.path))
 
     asyncio.run(main())
     assert on_loop == [False]

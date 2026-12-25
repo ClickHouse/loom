@@ -327,7 +327,7 @@ async def _derive_edges(
         if pf.lang in LANE_UNIT_LANGS:
             edges.extend(await _lane_site_edges(repo, org, ns, pf))
         if pf.lang == "java":
-            edges.extend(await _java_heritage_edges(repo, org, ns, pf))
+            edges.extend(await _java_heritage_edges(repo, org, ns, pf, stats))
         if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
             edges.extend(await _simple_lane_edges(repo, org, ns, pf))
         return edges, misses
@@ -924,12 +924,16 @@ async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
     return bind_lane_sites(pf, lane, sites, table, present)
 
 
-async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
+async def _java_heritage_edges(
+    repo: CodeRepo, org: str, ns: str, pf: ParsedFile, stats: FileIngestStats
+) -> list[Any]:
     """A Java type's `extends` / `implements` names as `inherits` edges: same file 1.0,
     0.6 for the one candidate declared in a file the name can come from (F1), nothing for a
     library or `java.lang` name or an ambiguous one. `pf.inherits` stays empty: the stamped
     walker would bind it again. Fails open: the file's stamped call edges are bound in the
-    same `_run`, which a failure here would drop with it."""
+    same `_run`, which a failure here would drop with it. An edges-only pass fails the
+    file instead: its content did not change, so its live rows, `inherits` among them,
+    stay until the pass tries it again."""
     from server.code.domain.extract.lang_java import heritage_edges, heritage_sites
 
     try:
@@ -946,7 +950,9 @@ async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile
         # a fake without the live set: fewer edges, never a wrong one
         present = live if live is not None else set(pf.includes)
         return heritage_edges(pf, heritage, table, present)
-    except Exception as e:  # noqa: BLE001 — a heritage edge is never worth the file's call edges
+    except Exception as e:  # a heritage edge is never worth the file's call edges
+        if stats.edges_only:
+            raise
         logger.warning("code ingest: Java heritage failed for %s: %s", pf.path, e)
         return []
 
