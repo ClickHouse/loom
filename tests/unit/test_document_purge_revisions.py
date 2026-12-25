@@ -155,3 +155,43 @@ def test_the_revision_purge_names_each_table_by_the_pairs_its_predicate_binds() 
     known = {f"loom.{t}" for t in tables()}
     assert {t for t, _p, _w in document_purge._NAMED} <= known
     assert all(f"{{{pairs}:" in where for _t, pairs, where in document_purge._NAMED)
+
+
+async def test_under_postgres_the_named_revisions_deliveries_and_copies_go_first(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revision purge under the Postgres authority leaves a named revision's
+    published copy, whose text would stay for the restore horizon, or its residue does not
+    count one."""
+    pg_documents = document_purge.pg_documents
+    sent: list[tuple[str, list[tuple[str, int]]]] = []
+
+    async def deliveries(org: str, ns: str, pairs: list[tuple[str, int]]) -> list[float]:
+        sent.append(("deliveries", list(pairs)))
+        return [0.5]
+
+    async def waited(leases: list[float]) -> None:
+        sent.append(("wait_out", []))
+
+    async def copies(org: str, ns: str, pairs: list[tuple[str, int]]) -> None:
+        sent.append(("copies", list(pairs)))
+
+    async def left(org: str, ns: str, pairs: list[tuple[str, int]]) -> int:
+        return len(pairs)
+
+    monkeypatch.setattr(document_purge.pg, "enabled", lambda: True)
+    monkeypatch.setattr(document_purge.pg, "wait_out", waited)
+    monkeypatch.setattr(pg_documents, "delete_revision_deliveries", deliveries)
+    monkeypatch.setattr(pg_documents, "delete_revision_copies", copies)
+    monkeypatch.setattr(pg_documents, "revision_deliveries_left", left)
+    monkeypatch.setattr(pg_documents, "revision_copies_left", left)
+    ch = _client()
+    plan = await document_purge.purge_revisions(ORG, NS, {URI: [1, 3]}, ch=ch)
+    assert sent == [("deliveries", [(URI, 1)]), ("wait_out", []), ("copies", [(URI, 1)])]
+
+    ch = RecordingCH()
+    ch.on("SELECT count() AS n FROM", [{"n": 0}])
+    assert await document_purge.revision_residue(ORG, NS, plan, ch=ch) == {
+        "pg:loom.knowledge_deliveries": 1,
+        "pg:loom.knowledge_published": 1,
+    }

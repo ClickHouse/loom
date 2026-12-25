@@ -8814,8 +8814,9 @@ class StorageSettings(BaseModel):
     # Minutes between the starts of scheduled ClickHouse backups. The journal's horizon is
     # never under it plus 60.
     ch_backup_interval_minutes: Annotated[int, LIVE] = Field(default=1440, ge=1)
-    # Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60;
-    # under the interval plus 60 or the insert bound plus 60, it is raised to the larger.
+    # Minutes the memory journal keeps a revision and a published document's text is kept:
+    # 0 is twice the backup interval plus 60; under the interval plus 60 or the insert
+    # bound plus 60, it is raised to the larger.
     pg_payload_restore_horizon_minutes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Memories one Postgres commit of a `namespace.restore` writes; each batch commits
     # within a writer's lease (`pg_publish_lease_seconds`).

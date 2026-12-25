@@ -121,7 +121,10 @@ func TestRequireWriteLabelsReadsNothingWithoutTheOptionOrForAnotherOp(t *testing
 		t.Fatalf("got %v", got)
 	}
 	want := map[string]bool{
+		"knowledge.bulk_add":     true,
 		"knowledge.upsert":       true,
+		"memory.bulk_set":        true,
+		"memory.import":          true,
 		"memory.pin":             true,
 		"memory.set":             true,
 		"working_memory.append":  true,

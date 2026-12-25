@@ -806,9 +806,10 @@ A bot's write carries what its run read. When the run read nothing, or the conte
 from elsewhere, the write says so:
 
 - `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
-  `memory.pin`, `knowledge.upsert`, `working_memory.append` or `working_memory.replace`
-  that declares nothing after reading nothing is refused 422 `derivation_required`; a
-  `memory.set` or `working_memory.set` is stored with `label_checked: false`.
+  `memory.pin`, `knowledge.upsert`, `working_memory.append` or `working_memory.replace`,
+  or a `memory.import` entry, that declares nothing after reading nothing is refused 422
+  `derivation_required`; a `memory.set` or `working_memory.set`, or an entry of
+  `memory.bulk_set` or `knowledge.bulk_add`, is stored with `label_checked: false`.
 - `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
 - `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
   read-only companion bot's.
@@ -829,20 +830,53 @@ names the label fields in `ignored_args`. A bot whose derived writes must never 
 unlabelled builds its client with `require_write_labels` (`requireWriteLabels` in
 TypeScript, `RequireWriteLabels` in Go): until `ops.capabilities` reads `write_labels:
 enforced`, which it does once every live replica runs migration 408 and so labels each of
-these writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert` and the
-working-memory writes with its not-applied error, naming `write_labels` with nothing
+these writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert`, the
+working-memory writes and the [bulk writes](#bulk-writes) with its not-applied error, naming `write_labels` with nothing
 stored, and sends nothing. The client keeps `enforced` for its life and reads `pending`
 again after 30 s. During an upgrade from a release at migrations 394 to 405, a replica of
 that release answers `enforced` but stores a working-memory block unlabelled: finish the
 upgrade before relying on the option for working-memory writes, or send a label field
 (`labels: []` for content from outside Loom), which such a replica names in
-`ignored_args`, so the client raises its not-applied error with the block stored. The
-option guards only those ops, the writes that compute a label: every other write of
-content, such as `knowledge.add`, `memory.bulk_set`, `memory.update` and
-`memory.update_by_id`, is stored unlabelled whatever the option, so a bot writes derived
+`ignored_args`, so the client raises its not-applied error with the block stored. A
+replica of a release whose bulk writes compute no label answers `enforced` too and
+stores their entries unlabelled: during an upgrade from it, send a label field on each
+entry, so the client raises its not-applied error with the entries stored. The option
+guards only those ops, the writes that compute a label: every other write of content,
+such as `knowledge.add`, `memory.update` and `memory.update_by_id`, is stored unlabelled
+whatever the option, so a bot writes derived
 content through them. [Run reads](../features/runs.md#labelling-a-write-from-its-run) has
 the full rules, and [labels](../architecture/labels.md#storing-a-labelled-write) how the
 row is stored.
+
+### Bulk writes
+
+`memory.bulk_set`, `memory.import` and `knowledge.bulk_add` take the same fields on each
+entry, and label each entry on its own: an entry whose label is refused answers that
+refusal on its own result, and the other entries are stored. Each result carries
+`label_checked` and `input_namespaces`, and each op answers in `labels_applied` how many
+entries sent `labels` and had their label computed from them; a server a release behind
+answers none, and the SDKs then raise `NotAppliedError` for a call whose entries sent any
+label field. An entry whose label names a namespace is stored as a single write, four
+keys at once, so a call of `memory.bulk_set` or `knowledge.bulk_add` writes the first 200
+of them and refuses each one past them `labelled_entries_over_limit` on its own result:
+send those again in another call.
+
+### Ingest writes and derived sources
+
+A source worker's upload (`knowledge.source.worker.put`) is an ingest write: it stores
+what the upstream holds, so it declares `labels: []` for itself while neither its run nor
+its token recorded a read, and is stored unlabelled with the declaration `implicit`,
+which its audit row records. Once the worker's run or token read a namespace, that read
+labels the upload, and an upload whose label names a namespace is refused (422
+`label_too_wide` with `cause: source_copy`, or `derived_from_mirror` on a mirrored
+source): a copy is stored in the source's namespace, never apart. An upload is labelled
+only where its copy is about to be written: one answered `unchanged` or `over_cap` reads
+no run record, and one whose write is then refused (`over_budget`, a required suite)
+counts no declaration. A source whose stored options mark it `derived` carries
+content built from Loom reads: each of its uploads sends `labels` (`[]` for one from
+outside Loom) or `derived_from_run`, and one that sends neither is refused 422
+`derivation_required` with `cause: derived_source`, while the turn goes on. No
+registration op sets that option yet.
 
 ## 5. Read mirrored documents
 

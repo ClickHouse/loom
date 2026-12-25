@@ -167,6 +167,7 @@ async def purge_page(
 PURGED_TABLES: Final = (
     "pg:loom.knowledge_heads",
     "pg:loom.knowledge_deliveries",
+    "pg:loom.knowledge_published",
     "pg:loom.knowledge_jobs",
     "pg:loom.knowledge_datasets",
     "loom.chunks",
@@ -1103,18 +1104,19 @@ async def purge_revisions(
     `MAX_ADDRESSES` addresses) with every row that holds them (`_NAMED`, their postings,
     vectors, extractor audit samples and the originals only they name), the head and every
     other revision untouched: a revision at or above the head is never named. Their index
-    rows leave at the rebuild the purge asks for at the next audit. Under the
-    Postgres authority their undelivered deliveries go first and their publishers are
-    waited out. A released or purged held value of a named revision is stored again at
-    the head's revision without its text first (`held_items.carry_decisions`). Each delete
-    names literal keys read before the first, so a repeat is a no-op. Answers the plan it
-    purged."""
+    rows leave at the rebuild the purge asks for at the next audit. Under the Postgres
+    authority their undelivered deliveries go first and their publishers are waited out,
+    then their published copies go. A released or purged held value of a named revision is
+    stored again at the head's revision without its text first
+    (`held_items.carry_decisions`). Each delete names literal keys read before the first,
+    so a repeat is a no-op. Answers the plan it purged."""
     client = ch or _default_client()
     plan = await revision_plan(org, namespace, revisions, ch=client)
     if not plan.pairs:
         return plan
     if pg.enabled():
         await pg.wait_out(await pg_documents.delete_revision_deliveries(org, namespace, plan.pairs))
+        await pg_documents.delete_revision_copies(org, namespace, plan.pairs)
     bound = plan.bind(org, namespace)
     for part in ch_params.chunks(plan.vpairs):
         await chunks.delete_versions(org, namespace, part, ch=client)
@@ -1142,7 +1144,8 @@ async def revision_residue(
 ) -> dict[str, int]:
     """The rows of `plan`'s revisions still stored, per table: what `purge_revisions`
     left. Read with sequential consistency; under the Postgres authority the deliveries
-    count too. The vector copies leave at a rebuild and are not counted."""
+    and published copies count too. The vector copies leave at a rebuild and are not
+    counted."""
     if not plan.pairs:
         return {}
     client = ch or _default_client()
@@ -1162,6 +1165,9 @@ async def revision_residue(
         out[AUDIT_TABLE] = int((row or {}).get("n") or 0)
     if pg.enabled():
         out["pg:loom.knowledge_deliveries"] = await pg_documents.revision_deliveries_left(
+            org, namespace, plan.pairs
+        )
+        out["pg:loom.knowledge_published"] = await pg_documents.revision_copies_left(
             org, namespace, plan.pairs
         )
     return {t: n for t, n in out.items() if n}

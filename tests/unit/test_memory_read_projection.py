@@ -402,6 +402,8 @@ def _row(key: str, **kw: Any) -> MemoryRow:
         sensitivity="",
         recall_count=2,
         last_recalled_at=None,
+        # written in Loom: a projected read keeps the class each row stores
+        source_class="asserted",
     )
     base.update(kw)
     return MemoryRow(org="o", namespace="ns", user_id="-", session_id="-", **base)
@@ -431,7 +433,7 @@ async def test_handle_memory_get_projects_and_validates_before_the_read(monkeypa
     assert dumped == {
         "found": True,
         "unchanged": False,
-        "source_class": "",
+        "source_class": "asserted",
         "value": {"v": "finding_1"},
         "tags": ["plane:finding", "subsystem:Types"],
         "status": "active",
@@ -528,8 +530,8 @@ async def test_handle_memory_bulk_get_projects_every_entry(monkeypatch) -> None:
     dumped = out.model_dump(mode="json")
     assert dumped["missing"] == ["missing"]
     assert dumped["results"] == {
-        "a": {"found": True, "unchanged": False, "source_class": "", "value": {"v": "a"}},
-        "b": {"found": True, "unchanged": False, "source_class": "", "value": {"v": "b"}},
+        "a": {"found": True, "unchanged": False, "source_class": "asserted", "value": {"v": "a"}},
+        "b": {"found": True, "unchanged": False, "source_class": "asserted", "value": {"v": "b"}},
     }
 
 
@@ -574,7 +576,7 @@ class _CH:
                     "verified_sha256": "",
                     "content_sha256": "",
                     "actor": "",
-                    "source_class": "",
+                    "source_class": "asserted",
                     "evidence_count": 1,
                     "recall_count": 4,
                     "last_recalled_at": None,

@@ -67,6 +67,8 @@ def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
         # its first write: the day a line prints beside a code state
         "created_at": datetime(2026, 3, 2, 9, 0),
         "matched_files": ["src/a.cpp"],
+        # written in Loom: a row that stores no class prints fenced as copied text
+        "source_class": "asserted",
     }
     base.update(over)
     return base
@@ -279,7 +281,17 @@ def test_render_block_singular_and_empty() -> None:
     text, tokens, truncated = mff.render_block("x.py", [], 300)
     assert (text, tokens, truncated) == ("", 0, False)
     text, tokens, truncated = mff.render_block(
-        "x.py", [{"memory_key": "k", "value": "v", "tags": [], "pinned": False}], 300
+        "x.py",
+        [
+            {
+                "memory_key": "k",
+                "value": "v",
+                "tags": [],
+                "pinned": False,
+                "source_class": "asserted",
+            }
+        ],
+        300,
     )
     assert text == "Loom: 1 memory anchored to x.py — read before editing:\n- k: v"
     assert truncated is False and tokens == (len(text) + 3) // 4
@@ -711,7 +723,7 @@ def test_a_fenced_block_stays_inside_the_budget() -> None:
         _row(
             f"k{i}",
             json.dumps("r" * (20 + 37 * i % 200)),
-            source_class="imported" if i % 3 == 0 else "",
+            source_class="imported" if i % 3 == 0 else "asserted",
         )
         for i in range(12)
     ]
