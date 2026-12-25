@@ -20,6 +20,7 @@ from harbor.models.verifier.result import VerifierResult
 
 from examples.software_factory.harbor import one_shot, study
 from examples.software_factory.harbor.native_metrics import measurements
+from examples.software_factory.harbor.native_trace import summarize
 
 ROOT = Path(__file__).resolve().parents[4]
 # The result event the pinned Claude Code printed when `--max-budget-usd` stopped it.
@@ -173,16 +174,12 @@ class AttemptBudget(TestCase):
                 "arguments": {},
             }
 
+        # Harbor leaves out the observation of a call with empty output, so the main
+        # stream's results decide which requests ran.
         trajectory = {
             "agent": {"name": "claude-code", "version": "2.1.326"},
             "steps": [
-                {
-                    "step_id": 1,
-                    "source": "agent",
-                    "tool_calls": [call("ran")],
-                    "observation": {"results": [{"source_call_id": "ran", "content": "{}"}]},
-                },
-                {"step_id": 2, "source": "agent", "tool_calls": [call("asked")]},
+                {"step_id": 1, "source": "agent", "tool_calls": [call("ran"), call("asked")]}
             ],
         }
         # The main CLI stream holds the same two requests and the one reply.
@@ -218,6 +215,10 @@ class AttemptBudget(TestCase):
                 (trial / "agent/trajectory.json").write_text(json.dumps(trajectory))
                 (trial / "agent/claude-code.txt").write_text(events + "\n" + result)
                 row = measurements({}, trial)
+                recorded = summarize(trial)["calls"]
+            # Both requests stay in the per-call diagnostics and request metrics.
+            self.assertEqual([entry["tool_call_id"] for entry in recorded], ["ran", "asked"])
+            self.assertEqual(row["parallel_tool_groups_main"], 1)
             self.assertEqual(row["tool_total_requests"], calls)
             self.assertEqual(row["loom_tool_calls"], calls)
             self.assertEqual(row["tool_calls_main"], calls)

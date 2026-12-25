@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from .native_trace import BUDGET_STOP
 from .runtime import write
 
 LOOM_TOOL_PREFIXES = (
@@ -142,7 +143,7 @@ def reported_usage(trial: Path):
             if event.get("type") == "result":
                 usage = event.get("usage")
                 # A budget stop writes zero top-level usage, so its token counts stay unknown.
-                stopped = event.get("subtype") == "error_max_budget_usd"
+                stopped = event.get("subtype") == BUDGET_STOP
                 totals = usage if isinstance(usage, dict) and not stopped else {}
             if (
                 event.get("type") == "assistant"
@@ -217,24 +218,26 @@ def measurements(raw: dict, trial: Path) -> dict:
     if trajectory is not None and trajectory.get("agent", {}).get("name") != "claude-code":
         raise ValueError("Expected the native Harbor Claude Code trajectory")
     metrics = (trajectory or {}).get("final_metrics") or {}
+    trace = summarize(trial)
     provider, first_provider, budget_stopped = reported_usage(trial)
+    # After a budget stop, a request the main stream shows no result for is not a call.
+    unrun = {
+        call["tool_call_id"]
+        for call in trace["calls"]
+        if budget_stopped and not call["result_observed"]
+    }
     calls = None
     if trajectory is not None:
-        calls, answered = {}, set()
+        calls = {}
         for step in trajectory.get("steps", []):
             if step.get("is_copied_context"):
                 continue
-            for result in (step.get("observation") or {}).get("results") or []:
-                answered.add(result.get("source_call_id"))
             for call in step.get("tool_calls") or []:
                 key = call["tool_call_id"]
                 if key in calls and calls[key] != call:
                     raise ValueError("Native trajectory has conflicting tool call identifiers")
                 calls[key] = call
-        if budget_stopped:
-            # Claude Code can stop before it runs a tool its last response asked for, so
-            # after a budget stop a call with no recorded result is not counted.
-            calls = {key: call for key, call in calls.items() if key in answered}
+        calls = {key: call for key, call in calls.items() if key not in unrun}
     counts = (
         Counter(call["function_name"] for call in calls.values()) if calls is not None else None
     )
@@ -260,7 +263,7 @@ def measurements(raw: dict, trial: Path) -> dict:
     cost = number(metrics.get("total_cost_usd")) if cost_source == "claude-code-reported" else None
     return {
         **initialization(trial),
-        **summarize(trial)["metrics"],
+        **trace["metrics"],
         "measurement_source": "native Harbor Claude Code trajectory and trial timing",
         "solver": "claude-code",
         "solver_version": ((trajectory or {}).get("agent") or {}).get("version"),

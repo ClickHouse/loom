@@ -7,6 +7,9 @@ import json
 import math
 from collections import Counter
 
+# The result subtype Claude Code writes when --max-budget-usd ends a session.
+BUDGET_STOP = "error_max_budget_usd"
+
 SOURCE_COUNTERS = (
     ("source_chars", "loom_source_chars_main"),
     ("match_chars", "loom_match_chars_main"),
@@ -169,10 +172,10 @@ def summarize(trial):
                 )
             elif block.get("type") == "tool_result":
                 replies.setdefault(block["tool_use_id"], (event_index, block))
-    if (final or {}).get("subtype") == "error_max_budget_usd":
-        # Claude Code can stop before it runs a tool its last response asked for, so
-        # after a budget stop a call with no recorded result is not counted.
-        calls = {key: call for key, call in calls.items() if key in replies}
+    # Claude Code can stop before it runs a tool its last response asked for. After a
+    # budget stop, a request with no result stays in the calls and request events but
+    # is not counted as a call.
+    unrun = set(calls) - set(replies) if (final or {}).get("subtype") == BUDGET_STOP else set()
     summary.update(dict.fromkeys(COUNTERS, 0))
     summary["model_turns_main"] = len(responses)
     groups, seen, fresh_events, source_events = Counter(), set(), [], []
@@ -208,8 +211,8 @@ def summarize(trial):
         }
         groups[call["model_response_id"]] += 1
         summary["tool_result_chars_main"] += chars or 0
-        summary["tool_discovery_calls_main"] += name == "ToolSearch"
-        if loom:
+        summary["tool_discovery_calls_main"] += name == "ToolSearch" and identifier not in unrun
+        if loom and identifier not in unrun:
             summary["loom_calls_main"] += 1
             summary["loom_errors_main"] += observed["is_error"] is True
             summary["loom_result_chars_main"] += chars or 0
@@ -235,7 +238,7 @@ def summarize(trial):
     else:
         summary["first_fresh_linked_lesson_result_event_main"] = min(fresh_events, default=None)
     summary["first_loom_source_result_event_main"] = min(source_events, default=None)
-    summary["tool_calls_main"] = len(calls)
+    summary["tool_calls_main"] = len(calls) - len(unrun)
     summary["parallel_tool_groups_main"] = sum(size > 1 for size in groups.values())
     for source, target in (
         ("duration_ms", "claude_cli_time_s"),
