@@ -878,9 +878,9 @@ async def shadow_rows_withheld(org: str, namespace: str) -> int:
         return 0
     held = (await namespace_labels.shadow_sets(org, [shadow])).get(shadow)
     sets = [
-        (i, {label_scope.entry_namespace(e) for e in entries})
-        for i, entries in (held.sets if held else ())
-        if i in admitted
+        (s.label_set_id, {label_scope.entry_namespace(e) for e in s.entries})
+        for s in (held.sets if held else ())
+        if s.label_set_id in admitted
     ]
     named = set().union(*(names for _, names in sets))
     public = label_scope.public_reach(

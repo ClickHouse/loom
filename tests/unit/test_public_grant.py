@@ -16,7 +16,7 @@ import pytest
 from pydantic import ValidationError as ModelInvalid
 
 from server.auth import authz, machines, namespace_labels
-from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
 from server.core import grant_cache
 from server.core.ch import decision_reads_var, sequential_reads_active
 from server.core.errors import (
@@ -760,11 +760,11 @@ async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
         return {
             shadow: ShadowSets(
                 (
-                    (1, (f"{COL}#0", "wiki#0")),
-                    (2, (f"{COL}#0",)),
-                    (3, (f"{COL}#0", "user:ana@example.com")),
-                    (4, ("team#0",)),
-                    (5, (f"{COL}#0", "team#0")),
+                    ShadowSet(1, (f"{COL}#0", "wiki#0")),
+                    ShadowSet(2, (f"{COL}#0",)),
+                    ShadowSet(3, (f"{COL}#0", "user:ana@example.com")),
+                    ShadowSet(4, ("team#0",)),
+                    ShadowSet(5, (f"{COL}#0", "team#0")),
                 )
             )
         }
@@ -804,7 +804,7 @@ async def test_shadow_rows_withheld_reads_the_shadow_once(
         return label_scope.LabelScope(targets=(COL,), shadows={shadow: tuple(ids)})
 
     async def shadow_sets(org: str, shadows: Sequence[str]) -> dict[str, ShadowSets]:
-        return {shadow: ShadowSets(tuple((i, tuple(named)) for i in ids))}
+        return {shadow: ShadowSets(tuple(ShadowSet(i, tuple(named)) for i in ids))}
 
     async def primitives(org: str, names: Any) -> label_scope.Primitives:
         return label_scope.Primitives(public_direct=frozenset({"wiki"}))

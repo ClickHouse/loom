@@ -15189,7 +15189,7 @@ in ClickHouse as before.
      `public` as the public principal every caller holds, and such a row, the grant of an
      older account whose handle is `public`, would open its collection to every caller.
      N-1 reads such a row as that account's own grant (rule 598); none is live once the
-     statement ran, and neither build writes one (rule 859 writes the first). A keyed
+     statement ran, and neither build writes one (rule 863 writes the first). A keyed
      content write sent with no audience hashes its body without the `audience` key, as
      N-1 does, so its key replays on either build; one sent with an audience is a
      different request on N than on N-1, which drops the field, so a resend to the other
@@ -21031,7 +21031,7 @@ in ClickHouse as before.
      `tests/unit/test_memory_chain_walk.py` and `tests/unit/test_decision_ops.py` check
      N's side; the mixed-version gate does not check this rule.
 
-859. **A collection is granted to `public` only once every process reads public grants**
+867. **A collection is granted to `public` only once every process reads public grants**
      (no migration; `reach.AUDIENCE_MIGRATION`). N writes the first grant rows under
      `public`: `grants.create` of `public` answers a dry run, and grants on a confirm
      that sends back the dry run's `preview_sha256`
@@ -21299,7 +21299,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   collection after its dry run, which the base build serves, and never its child, to a
   read for the audience `public`, and the base build's `audit.list` answers the dry run's
   record with no field the caller's reach, read scope or removal entries decide and not
-  the hash this build answered (`public_grant_across`, rule 859; a base build that
+  the hash this build answered (`public_grant_across`, rule 863; a base build that
   answers the dry run itself is printed and not judged);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build

@@ -398,7 +398,7 @@ Then it writes from each build and reads from the other, and checks:
   N grants the collection after its dry run, and the base build serves it, and never its
   child, to a read for the audience `public`, and answers the dry run's record in
   `audit.list` with no place and no count the caller's reach, read scope or removal
-  entries decide, and not the hash N answered (rule 859);
+  entries decide, and not the hash N answered (rule 863);
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -7136,7 +7136,7 @@ class Scenario:
         `c`. The base build answers every reader of `p` the dry run's record as stored, so
         its `audit.list` of it holds no place and no count the caller's reach, read scope
         or removal entries decide, and not the hash N answered, which covers the removal
-        entries of the caller's places (rule 859 of `docs/architecture/rolling-upgrades.md`)."""
+        entries of the caller's places (rule 863 of `docs/architecture/rolling-upgrades.md`)."""
         tag = uuid.uuid4().hex[:6]
         p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
         owner = mint(
