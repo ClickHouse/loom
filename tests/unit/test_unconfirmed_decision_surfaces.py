@@ -21,7 +21,7 @@ from server.memory.api.models_lifecycle import MemoryStackOutput, _StackEntry
 from server.memory.app import context_pack, decision_trust, path_lessons, stack
 from server.memory.app import for_file as mff
 from server.memory.app.decision_trust import TrustFields, row_trust
-from server.memory.domain import served_label
+from server.memory.domain import prompt_fence, served_label
 from server.memory.domain.evidence_pack import pack_evidence
 from server.memory.domain.review_state import Confirmation
 from server.memory.domain.use_guidance import DiscussionFacts, UseGuidance, guidance_for_row
@@ -101,6 +101,13 @@ _CHECKS = [
     "Check the number 18% at 12:34 into the recording",
     "Check the name Russia at 12:34 into the recording, it may be Rusk",
 ]
+# A block pasted into a prompt fences the flag's words and suggested term on a row of any
+# class: the flag keeps no class of them (`check_flags.check_line`).
+_FENCED_CHECKS = [
+    f"Check the number {prompt_fence.fenced_line('text', '18%')} at 12:34 into the recording",
+    f"Check the name {prompt_fence.fenced_line('text', 'Russia')} at 12:34 into the recording,"
+    f" it may be {prompt_fence.fenced_line('suggestion', 'Rusk')}",
+]
 
 
 def test_a_loom_search_hit_line_prints_its_open_check_flags_under_it() -> None:
@@ -124,7 +131,7 @@ def test_the_reader_block_prints_a_decisions_open_check_flags_under_its_paragrap
     assert (
         head == "[2026-11-03] [store] (decision) (unconfirmed meeting) pick a store => ClickHouse"
     )
-    assert checks == [f"  {c}" for c in _CHECKS]
+    assert checks == [f"  {c}" for c in _FENCED_CHECKS]
     # loom_search's first page prints the block, check lines and all.
     lines = _memory_section_lines({"reader_block": block}, [hit], 10)
     assert lines[-1] == block
@@ -245,7 +252,7 @@ async def test_a_file_block_prints_a_decisions_open_check_flags_under_its_line(
     )
     lines = out.rendered.splitlines()
     at = lines.index("- store [decision]: (unconfirmed meeting) store => ClickHouse")
-    assert lines[at + 1 : at + 3] == [f"  {c}" for c in _CHECKS], out.rendered
+    assert lines[at + 1 : at + 3] == [f"  {c}" for c in _FENCED_CHECKS], out.rendered
 
 
 async def test_a_listed_lesson_is_guided_with_its_decisions_trust(
