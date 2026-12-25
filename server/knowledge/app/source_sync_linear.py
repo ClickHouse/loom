@@ -30,12 +30,12 @@ from __future__ import annotations
 
 import functools
 import logging
-from datetime import UTC, datetime
 from typing import Any
 
 from server.clients import linear
 from server.clients._checked_access import Credential
 from server.core.ch import sequential_reads
+from server.core.datetimes import utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
@@ -88,7 +88,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         return result
     projects = item_ids(src.items, "project")
     result.container_ids = frozenset(projects)
-    listed_at = datetime.now(UTC)
+    listed_at = utc_now()
     found = await _list_projects(src, key, projects, result)
     if found is None:
         return result

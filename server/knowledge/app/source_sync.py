@@ -522,6 +522,8 @@ class TurnResult:
     containers: dict[str, source_containers.Seen] = field(default_factory=dict)
     container_ids: frozenset[str] | None = None
     listed_in: dict[str, str] = field(default_factory=dict)
+    # The malformed stored container entries the record dropped (`_record_containers`).
+    containers_dropped: int = 0
 
     def container(
         self,
@@ -1310,12 +1312,19 @@ async def _end_turn(
     *,
     wait_s: float,
 ) -> None:
-    """What a turn records once it ran: what its gate learned and its sync state. Its read
+    """What a turn records once it ran: what its gate learned and its sync state, with a
+    line naming the source when its record dropped malformed container entries. Its read
     of every copy is dropped then, since only the turn reads it and a pass keeps the
     turn's result through the next turn."""
     await _close_gate(gate, turn)
     await _write_state(src, state, turn, wait_s=wait_s)
     turn.copies = None
+    if turn.containers_dropped:
+        log.info(
+            "knowledge_source_sync: %s: dropped %d malformed container entries",
+            _cursor_of(src),
+            turn.containers_dropped,
+        )
 
 
 async def _close_gate(gate: source_gate.Gate | None, turn: TurnResult) -> None:
@@ -3110,14 +3119,13 @@ def _record_containers(detail: dict[str, Any], turn: TurnResult, now: str) -> No
     """The turn's container records merged into the sync state's `containers`: a
     container with an item that waited this turn keeps its synced-through time, and each
     container the turn read whole counts its items given up after `_WAIT_PASSES`. A
-    malformed stored entry is dropped and logged, never raised on."""
+    malformed stored entry is dropped, never raised on, and counted on the turn
+    (`containers_dropped`) for `_end_turn` to log with its source."""
     key = source_containers.CONTAINERS
     held = {cid for item in turn.waited if (cid := turn.listed_in.get(item)) is not None}
-    containers, dropped = source_containers.merge(
+    containers, turn.containers_dropped = source_containers.merge(
         detail.get(key), turn.containers, turn.container_ids, now=now, held=held
     )
-    if dropped:
-        log.info("knowledge_source_sync: dropped %d malformed container entries", dropped)
     if turn.waits_read:
         source_containers.count_failing(
             containers, turn.containers, turn.waits, turn.listed_in, passes=_WAIT_PASSES

@@ -138,13 +138,10 @@ def bounds_for(src: KnowledgeSource) -> LagBounds:
 
 
 def synced_at(src: KnowledgeSource, detail: Mapping[str, Any]) -> datetime | None:
-    """When the source last synced: a worker's last verified turn, else its last turn or,
-    when earlier, its live containers' earliest synced-through time, as its health reads
-    it (`source_containers.synced_at`)."""
+    """When the source last synced: a worker's last verified turn, else its last turn."""
     if is_worker_source(src):
         return schedule.parsed_time(schedule.turn_state(dict(detail)).verified_at)
-    last = schedule.parsed_time(sync_of_state(dict(detail)).get("last_synced_at"))
-    return source_containers.synced_at(last, detail.get(source_containers.CONTAINERS))
+    return schedule.parsed_time(sync_of_state(dict(detail)).get("last_synced_at"))
 
 
 def clocks_of(
@@ -154,8 +151,8 @@ def clocks_of(
     listed_at: datetime | None,
     now: datetime,
 ) -> modes.Clocks:
-    """The four clocks: content from the last complete turn, or a live container's
-    synced-through time when earlier (else the last sync, a worker's last verified turn),
+    """The four clocks: content from the last complete turn (else the last sync, a
+    worker's last verified turn), or a live container's synced-through time when earlier,
     so the card reads a lagging container as the source's coverage does; permissions,
     for a mirrored source, from its mirror's listing start (`listed_at`);
     discoverability, which no source has yet; deletion from the last complete listing (a
@@ -164,10 +161,13 @@ def clocks_of(
     mirrored = src.access != NAMESPACE_ACCESS
     bounds = bounds_for(src)
     written = synced_at(src, detail)
-    complete_at = parse_iso_aware(detail.get("last_complete_at"))
-    containers = detail.get(source_containers.CONTAINERS)
     content_at = (
-        written if worker else source_containers.synced_at(complete_at, containers) or written
+        written
+        if worker
+        else source_containers.synced_at(
+            parse_iso_aware(detail.get("last_complete_at")) or written,
+            detail.get(source_containers.CONTAINERS),
+        )
     )
     deletion_at = written if worker else parse_iso_aware(detail.get("full_listed_at"))
     evidence: dict[ClockName, tuple[datetime | None, int, bool]] = {

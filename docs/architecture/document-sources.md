@@ -282,12 +282,15 @@ containers keeps its own entry under the `containers` key of the source's sync-s
 
 - **A failing container.** A Slack channel or Linear project whose read fails is recorded
   `failing` with the client's error code. Its position (a channel's `since` and
-  `read_from`) and its `synced_through` stay where they were, and the other containers go
-  on. The turn ends `ok`, with `sync.error` saying a container could not be read. It
-  counts as incomplete, so it retires nothing and leaves the stamp where it was. It
-  still settles the sync request it served, since the other containers were read: a
-  container that keeps failing holds no request. The turn fails only when every
-  container it could read failed, and then it keeps the first one's error.
+  `read_from`) and its `synced_through` stay where they were before the read that
+  failed, and the other containers go on: a channel whose recent leg reached the present
+  before a later leg of the same turn failed keeps that leg's time. The turn ends `ok`,
+  with `sync.error` saying a container could not be read. It counts as incomplete, so it
+  retires nothing and leaves the stamp where it was. It still settles the sync request
+  it served, a full one included, since the other containers were read: a container that
+  keeps failing holds no request, and a channel a full request found failing is walked
+  again on its own schedule. The turn fails only when every container it could read
+  failed, and then it keeps the first one's error and settles no request.
   `cut_reason` does not count a failing container: the turn was not cut, one of its
   readers failed.
 - **Synced through.** A Slack channel's time is the start of the leg that reached the

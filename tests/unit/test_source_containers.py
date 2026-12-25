@@ -195,12 +195,14 @@ def test_shown_lists_the_failing_first_then_the_oldest_and_counts_every_one() ->
         "failing-late": _entry("failing", since=_at(5)),
         "ok-old": _entry(synced=_at(50)),
         "failing-long": _entry("no_access", since=_at(500)),
+        # Never read whole: dated from when it was first seen, as `behind` dates it.
+        "first-seen": _entry(since=_at(1)),
         "bad": "x",
     }
     block = containers.shown(stored)
     order = [c["id"] for c in block["containers"]]
-    assert order == ["failing-long", "failing-late", "ok-old", "ok-new", "stopped"]
-    assert block["containers_total"] == 5
+    assert order == ["failing-long", "failing-late", "ok-old", "ok-new", "first-seen", "stopped"]
+    assert block["containers_total"] == 6
     many = {f"C{n:03d}": _entry(synced=_at(n)) for n in range(73)}
     block = containers.shown(many)
     assert len(block["containers"]) == containers.CONTAINERS_SHOWN_MAX

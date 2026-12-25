@@ -52,9 +52,10 @@ was shared or was deleted still has every copy removed. A channel-day whose ever
 message became a thread parent is retired, not removed. A rewrite that lost content
 queues a purge of the older versions within the hour. The turn's Slack calls use at
 most `SLACK_TURN_SHARE` of the pass's start window; one channel's failure ends only its
-legs and is that channel's alone (`source_containers`): it keeps its position and
-synced-through time while the others advance, and the turn fails only when every
-readable channel failed. The turn's state is written however it ends.
+legs and is that channel's alone (`source_containers`): it keeps the position and
+synced-through time it had before the leg that failed while the others advance, and the
+turn fails only when every readable channel failed. The turn's state is written however
+it ends.
 """
 
 from __future__ import annotations
@@ -439,11 +440,13 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> 
             len(t.beyond),
         )
     readable = [c for c in t.items if t.entries[c]["status"] == "ok"]
-    if readable and t.unreadable.issuperset(readable):
+    every_failed = bool(readable) and t.unreadable.issuperset(readable)
+    if every_failed:
         result.fail("failed", t.failed_with)
     # A turn not stopped short settles the request it served, though a channel failed:
-    # the others were read. The failed channel still holds the stamp and retirements.
-    result.unserved = _stop_now(t) or not _request_served(t)
+    # the others were read. The failed channel still holds the stamp and retirements. A
+    # turn that read no channel served nothing.
+    result.unserved = every_failed or _stop_now(t) or not _request_served(t)
     result.complete = not result.unserved and sync.TurnMark.CONTAINER_FAILED not in result.marks
     return result
 
@@ -688,10 +691,16 @@ def _stop_now(t: _Turn) -> bool:
 
 
 def _request_served(t: _Turn) -> bool:
-    """A full request is served once every readable channel's walk started after it."""
+    """A full request is served once every readable channel's walk started after it. A
+    channel that failed this turn is left out, as a plain request leaves it, so one that
+    keeps failing holds no request: its walk then waits for its own schedule."""
     if t.full_asked is None:
         return True
-    ok = [e for cid, e in t.entries.items() if cid in t.items and e["status"] == "ok"]
+    ok = [
+        e
+        for cid, e in t.entries.items()
+        if cid in t.items and e["status"] == "ok" and cid not in t.unreadable
+    ]
     asked = t.full_asked
     return all((at := parse_iso_aware(e["walked_at"])) is not None and at >= asked for e in ok)
 
@@ -747,7 +756,8 @@ def _channel_error(e: BaseException) -> bool:
 
 def _channel_failed(t: _Turn, cid: str, e: BaseException) -> None:
     """One channel's Slack error: its legs end this turn, the others go on; the channel is
-    recorded failing and keeps its position and synced-through time."""
+    recorded failing and keeps the position and synced-through time it had before the leg
+    that failed, so a recent leg that reached the present earlier in the turn stands."""
     error = sync.client_error(e)
     _unreadable(t, cid, error, error)
 

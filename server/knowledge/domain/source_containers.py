@@ -20,7 +20,7 @@ longest is the one the listings name (`lagging`).
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final, Literal, TypedDict, TypeGuard, get_args
 
 from server.core.datetimes import parse_iso_aware
@@ -36,6 +36,8 @@ CONTAINERS_SHOWN_MAX = 50  # not a setting: entries a status shows; the rest are
 FAILING_IDS_SHOWN = 5  # not a setting: item ids kept per container
 ERROR_MAX = 64  # not a setting: an error is a fixed code, never an upstream's text
 _TIME_MAX = 40  # not a setting: characters of a stored ISO UTC time kept
+# An entry with no readable time sorts as the oldest.
+_UNDATED: Final = datetime.min.replace(tzinfo=UTC)
 
 
 class ContainerEntry(TypedDict):
@@ -238,19 +240,21 @@ def _name(cid: str, entry: Mapping[str, Any]) -> str:
 
 def shown(containers: Any) -> dict[str, Any]:
     """`containers`, at most CONTAINERS_SHOWN_MAX entries each with its `id` and a name (the
-    id for one never named; the failing ones first, longest failing first, then by
-    synced-through time, never read first, and the stopped ones last), and
+    id for one never named; the failing ones first, longest failing first, then the one
+    read longest ago first, as `behind` dates it, and the stopped ones last), and
     `containers_total`, every well-formed entry; {} when the state holds none."""
     stored = containers if isinstance(containers, Mapping) else {}
     entries = [(cid, e) for cid, raw in stored.items() if (e := _entry(raw)) is not None]
     if not entries:
         return {}
 
-    def order(item: tuple[str, ContainerEntry]) -> tuple[int, str, str]:
+    def order(item: tuple[str, ContainerEntry]) -> tuple[int, datetime, str]:
         cid, e = item
         if e["health"] in TROUBLED:
-            return 0, e["health_since"], cid
-        return (2 if e["health"] == "stopped" else 1), e["synced_through"], cid
+            rank, at = 0, parse_iso_aware(e["health_since"])
+        else:
+            rank, at = (2 if e["health"] == "stopped" else 1), _read_at(e)
+        return rank, at or _UNDATED, cid
 
     entries.sort(key=order)
     return {
