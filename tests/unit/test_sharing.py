@@ -1250,7 +1250,7 @@ def test_a_scoped_token_may_list_and_create_collections(op_name: str) -> None:
     scoped = _person(namespaces=("col-q3",), ns_roles=(("col-q3", "viewer"),))
     asyncio.run(
         authz.check_authorized(
-            scoped, op.required_role, org=ORG, namespace=None, **authz.scope_flags(op)
+            scoped, op.required_role, org=ORG, namespace=None, **authz.gate_flags(op)
         )
     )
 

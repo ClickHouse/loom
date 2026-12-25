@@ -2333,6 +2333,7 @@ jobs:
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
+          tests/integration/test_org_admin_administers_access.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py

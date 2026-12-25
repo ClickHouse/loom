@@ -1236,9 +1236,7 @@ class PreconditionFailedError(LoomServerError):
     correction that is not open, a closed one's `result` beside it: open the same inputs
     again for the next attempt. A checkpoint also answers it with `reason:
     "stage_differs"` when the stage's name is stored with other content: record the
-    stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
-    a request on a restricted namespace with no admin, which nobody could approve: ask
-    again once the namespace has an admin. `knowledge.vector_search_set` answers it with
+    stage under another name. `knowledge.vector_search_set` answers it with
     `reason: "not_eligible"` when the namespace cannot take `hnsw` or `ivf` now (a
     deployment state, or for `ivf` a graph still in place): the message is the sentence
     a namespace admin's `knowledge.vector_search_status` answers for the method in the

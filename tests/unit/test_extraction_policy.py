@@ -594,7 +594,7 @@ async def test_set_and_clear_are_the_org_admins_and_get_is_decided_by_its_handle
     """Fails when set or clear opens below the org's admin, when get's gate refuses a
     caller its handler would admit (or stops authorizing the namespace in the handler),
     or when a token of another org passes any of the three gates."""
-    from server.auth.authz import check_authorized, scope_flags
+    from server.auth.authz import check_authorized, gate_flags
     from server.auth.jwt import AuthInfo
     from server.memory.api import ops_extraction_policy as ops
     from server.operations.base import Role
@@ -620,17 +620,17 @@ async def test_set_and_clear_are_the_org_admins_and_get_is_decided_by_its_handle
         assert not op.row_scoped
         for auth in below:
             with pytest.raises(PermissionError):
-                await check_authorized(auth, op.required_role, "acme", None, **scope_flags(op))
+                await check_authorized(auth, op.required_role, "acme", None, **gate_flags(op))
     get = ops.extraction_policy_get
     assert get.required_role is Role.VIEWER and get.skip_namespace_authz and get.row_scoped
     # The gate lets a caller of the org through, a scoped token on its best role: the
     # handler decides.
     for auth in (*below, scoped_admin):
-        await check_authorized(auth, get.required_role, "acme", None, **scope_flags(get))
+        await check_authorized(auth, get.required_role, "acme", None, **gate_flags(get))
     for op in ops.OPERATIONS:
         for other in (who("beta", Role.ORG_ADMIN), who("beta", Role.VIEWER)):
             with pytest.raises(PermissionError):
-                await check_authorized(other, op.required_role, "acme", None, **scope_flags(op))
+                await check_authorized(other, op.required_role, "acme", None, **gate_flags(op))
     await check_authorized(who("acme", Role.ORG_ADMIN), Role.ORG_ADMIN, "acme", None)
     assert [op.audit for op in ops.OPERATIONS] == [True, False, True]
 

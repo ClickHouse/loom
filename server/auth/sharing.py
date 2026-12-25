@@ -5,11 +5,12 @@ A request's principals are its subject, the groups that list it, the agent an
 end-user token signs in, everyone in the org and the public principal. On a
 collection, the best role any of them holds on the collection or on one of its
 ancestors decides, but the public principal's: its grant opens only the collection
-it names, at most to read; nothing else does. A token's
-namespace claim or an org admin role reaches no collection, and a scoped or
-delegated token reaches one no further than its own claim (and its creator's
-role, read as the creator's own requests read it) there. A child only adds to
-what its parents grant: to narrow, it is detached.
+it names, at most to read; nothing else does. A token's namespace claim or an org
+admin role opens no collection, though an org admin's own token administers access
+(the grant ops, `authz._administers_access`) on every shared collection the tree
+holds. A scoped or delegated token reaches one no further than its own claim (and
+its creator's role, read as the creator's own requests read it) there. A child
+only adds to what its parents grant: to narrow, it is detached.
 
 A personal collection belongs to the one end user its name is derived from;
 it takes no grant and sits in no tree. A `col-` name that is in no tree (deleted,

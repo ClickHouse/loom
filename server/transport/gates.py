@@ -583,7 +583,7 @@ async def authorize(
         return
     bot_flags_gate(op, auth, target, transport=transport)
     from server.auth.answer_tokens import is_answer_token
-    from server.auth.authz import scope_flags
+    from server.auth.authz import gate_flags
     from server.auth.gateway import is_end_user
     from server.auth.personal_namespace import ensure_personal_namespace_cached
     from server.code.app.member_writes import authorize_op
@@ -620,7 +620,7 @@ async def authorize(
     try:
         with cut:
             await authorize_op(
-                auth, op, org=target.org, namespace=target.namespace, **scope_flags(op)
+                auth, op, org=target.org, namespace=target.namespace, **gate_flags(op)
             )
     except IdentityIncompleteError as e:
         # The gate had no namespace to check because the default was refused: answer
