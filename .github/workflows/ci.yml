@@ -1473,6 +1473,7 @@ jobs:
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
+          tests/integration/test_label_shadow_reads.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
@@ -1496,8 +1497,6 @@ jobs:
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
           tests/integration/test_parked_pages.py::test_a_hit_changed_or_no_longer_readable_is_counted_and_the_rest_served
-          tests/integration/test_label_shadow_reads.py::test_a_search_that_serves_a_labelled_row_labels_its_runs_next_write
-          tests/integration/test_label_shadow_reads.py::test_a_parked_memory_page_serves_a_labelled_row_only_to_a_reader_of_its_label
           tests/integration/test_slack_private_mirror_http.py
           tests/integration/test_recording_attendee_read.py
           tests/integration/test_per_item_reads.py
@@ -1926,7 +1925,6 @@ jobs:
           tests/integration/test_bot_flags.py
           tests/integration/test_run_reads_pg.py
           tests/integration/test_label_sets_pg.py
-          tests/integration/test_label_shadow_reads.py::test_a_write_from_a_restricted_read_is_served_only_to_readers_of_both
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
@@ -2549,10 +2547,10 @@ jobs:
       # only under auth, and only this authority counts an org's documents against its limit.
       # A completed answer's turn key marker is a sealed row of this authority's idempotency
       # table, so the turn key file runs here too. A plugin session on the read listing writes
-      # memory with a person's agent token, so its file runs here as well. A run records what
-      # it read only under auth, and a parked memory page reads its rows' label columns from
-      # the Postgres heads: the label shadow cases that serve a labelled row through a search,
-      # memory.ask or a parked page run here.
+      # memory with a person's agent token, so its file runs here as well. Only a server
+      # that enforces auth labels a write, and a parked memory page reads its rows' label
+      # columns from the Postgres heads, so the label shadow file runs here and in the
+      # ClickHouse job's auth-on step.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2590,8 +2588,7 @@ jobs:
           tests/integration/test_extraction_status_mine.py::test_only_the_queuing_principal_requeues_its_failed_job
           tests/integration/test_extraction_status_mine.py::test_a_held_job_is_reported_over_http_and_mcp
           tests/integration/test_assistant_turn_keys.py
-          tests/integration/test_label_shadow_reads.py::test_a_search_that_serves_a_labelled_row_labels_its_runs_next_write
-          tests/integration/test_label_shadow_reads.py::test_a_parked_memory_page_serves_a_labelled_row_only_to_a_reader_of_its_label
+          tests/integration/test_label_shadow_reads.py
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.

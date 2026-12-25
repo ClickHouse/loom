@@ -70,12 +70,11 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
     _class_option(p_status, None, "Print this class alone, whatever the namespace holds")
     p_status.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
     p_status.set_defaults(func=_cmd_status)
-    p_set = vsub.add_parser(
-        "set",
-        help="Set the method of one class and scope. It prints a dry run first, what the "
-        "change costs; only --apply changes it (knowledge.vector_search_set).",
-        description=f"Preview the cost of a method with {_OP_SET}. Pass --apply to set it.",
+    set_help = (
+        "Set the method of one class and scope. It prints a dry run first, what the "
+        f"change costs; only --apply changes it ({_OP_SET})."
     )
+    p_set = vsub.add_parser("set", help=set_help, description=set_help)
     _common(p_set, "The namespace whose method is set")
     p_set.add_argument(
         "method",

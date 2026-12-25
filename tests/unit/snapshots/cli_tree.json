@@ -60784,7 +60784,7 @@
             "set": {
              "prog": "loom knowledge vector-search set",
              "usage": null,
-             "description": "Preview the cost of a method with knowledge.vector_search_set. Pass --apply to set it.",
+             "description": "Set the method of one class and scope. It prints a dry run first, what the change costs; only --apply changes it (knowledge.vector_search_set).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
