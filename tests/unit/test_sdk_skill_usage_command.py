@@ -3,9 +3,9 @@
 The command prints the server's sentences and the numbers under them. These tests fail
 when it writes a sentence of its own for a count, sends a window or `by_subject` nobody
 asked for, names a principal in a report that did not ask who fetched, prints a refused
-`--by-subject` as a report, prints a look as a fetch or a fetch as a look, names a read
-with no subject in other words than the dashboard's, or exits 0 on a server that does
-not serve the op.
+`--by-subject` as a report, prints a look as a fetch or a fetch as a look, leaves out of
+its help that a look is listed with who fetched, names a read with no subject in other
+words than the dashboard's, or exits 0 on a server that does not serve the op.
 """
 
 from __future__ import annotations
@@ -25,7 +25,12 @@ from server.core.paths import REPO_ROOT
 from server.identity.api.models_skills import SkillUsageInput
 from server.identity.app import skill_usage
 from server.identity.app.skill_usage import handle_skill_usage
-from server.observability.consumer import CLI_CONSUMER, CLI_INSPECT_CONSUMER, UI_CONSUMER
+from server.observability.consumer import (
+    ASSISTANT_CONSUMER,
+    CLI_CONSUMER,
+    CLI_INSPECT_CONSUMER,
+    UI_CONSUMER,
+)
 from server.settings import settings
 from tests.unit import skill_store
 from tests.unit.cli_notes import NOTED, NOTES
@@ -203,8 +208,9 @@ def test_who_fetched_is_printed_for_an_administrator_alone(
 def test_a_look_is_printed_as_a_look_and_a_fetch_as_a_fetch(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a read the dashboard made is printed as a fetch, or when a read under
-    a consumer that is no inspector, the command line's own here, is printed as a look."""
+    """Fails when a read the dashboard or the assistant made is printed as a fetch, or
+    when a read under a consumer that is no inspector, the command line's own here, is
+    printed as a look."""
     over = "over HTTP (the command, an SDK or a job)"
     server.store.fetched(
         A,
@@ -220,6 +226,14 @@ def test_a_look_is_printed_as_a_look_and_a_fetch_as_a_fetch(
         consumer=CLI_CONSUMER,
         transport="http",
     )
+    # The assistant's toolset is served over MCP.
+    server.store.fetched(
+        A,
+        NOW - timedelta(hours=3),
+        subject="frank@example.com",
+        consumer=ASSISTANT_CONSUMER,
+        transport="mcp",
+    )
     server.caller = ADMIN
     assert _run(NAMESPACE, "--by-subject") == 0
     printed = capsys.readouterr().out
@@ -231,8 +245,26 @@ def test_a_look_is_printed_as_a_look_and_a_fetch_as_a_fetch(
         "    erin@example.com fetched revision 1 between 2030-03-01T08:00:00 and "
         f"2030-03-01T08:00:00, {over}, as loom-cli\n"
     ) in printed
+    assert (
+        "    frank@example.com looked at revision 1 between 2030-03-01T09:00:00 and "
+        "2030-03-01T09:00:00, over MCP, as loom-assistant\n"
+    ) in printed
     # The looks stay listed under the one heading, with the fetches.
     assert printed.count("  who fetched:\n") == 1
+
+
+def test_the_help_says_where_a_look_is_listed(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the help says `--by-subject` names who fetched and leaves out that a
+    look is listed there, under the words its line carries, or when asking for the help
+    calls the server."""
+    with pytest.raises(SystemExit) as asked:
+        _run("--help")
+    assert asked.value.code == 0
+    shown = " ".join(capsys.readouterr().out.split())
+    assert 'with a look listed there as "looked at"' in shown
+    assert server.calls == []
 
 
 def test_a_read_with_no_subject_is_named_as_the_dashboard_names_it(

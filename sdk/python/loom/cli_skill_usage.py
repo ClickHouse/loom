@@ -36,7 +36,8 @@ A fetch is a request for a published revision's text that the server's request l
 holds. Every count is a lower bound: the ledger can drop a row, and a copy pulled to a
 folder is read without a fetch. A look from the dashboard, the assistant or
 `loom skill show` is counted apart. The report lists the skills you can list in the
-namespace; --by-subject names who fetched each revision and needs admin on it.
+namespace; --by-subject names who fetched each revision, with a look listed there as
+"looked at", and needs admin on it.
 
 What the server did not apply or could not read is printed on standard error; with
 --json it is in ignored_args and degraded.

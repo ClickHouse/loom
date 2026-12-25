@@ -40,7 +40,8 @@ const OVER: Record<string, string> = {
 };
 
 /** The server's inspectors; tests/unit/test_inspector_consumers.py holds this copy to them.
- *  Each a string: a name imported from the boot module would add an export to the index chunk. */
+ *  Each a string: `UI_CONSUMER` is declared in the boot module `src/api.ts`, so importing it here would
+ *  add an export to the index chunk. */
 const INSPECTOR_CONSUMERS: ReadonlySet<string> = new Set(["loom-ui", "loom-assistant", "loom-cli-inspect"]);
 
 const WINDOWS = SKILL_USAGE_WINDOWS.map((days) => ({ value: String(days), label: windowLabel(days) }));
