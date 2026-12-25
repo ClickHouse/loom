@@ -85,6 +85,8 @@ OP_POINTERS: dict[str, tuple[tuple[str, str], ...]] = {
 # op: each is a field of the op's input model marked `MCP_HIDDEN`. A skill or guide that
 # tells an agent to pass a hidden argument adds it here.
 HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
+    "code.edit_context": ("source_mode",),
+    "code.symbol": ("source_mode",),
     "knowledge.get": ("known_as_of", "revision"),
     "knowledge.search": ("known_as_of",),
     "memory.ask": ("known_as_of",),
@@ -1455,12 +1457,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.proposal_decide": (
         "Accept, reject or reopen pending proposals by key, only with a decision the "
         "user gave in this conversation, never on your own judgement. "
-        "`approved_sha256` maps each key to the `content_sha256` of the text that "
-        "was read (memory.get_by_id to accept; that or memory.proposals to reject; "
-        "the rejected text's to reopen); a key without it stays undecided. In the "
-        "user's own namespace (namespace.get `own`) the user may keep or drop the "
-        "memories captured from their sessions; elsewhere only a human administrator "
-        "who did not propose a row accepts it, and an administrator rejects. A "
+        "Map each key in `approved_sha256` to the `content_sha256` read "
+        "(memory.get_by_id to accept or reopen, that or memory.proposals to reject). "
+        "Or send only `approved_rows`, mapping each key to the full read's memory_id, "
+        "content_sha256 and version (use the decimal version_text). Missing or changed "
+        "approvals leave the key undecided. In the user's own namespace "
+        "(namespace.get `own`) the user may keep or drop memories captured from their "
+        "sessions. Elsewhere, only a human admin who did not propose the row can "
+        "accept it through this tool. An admin can reject or reopen it. A "
         "required regression suite refuses an accept whose checks are not satisfied "
         "for that content. Each result has a `code` and the `memory_id` judged; each "
         "decision is a new version with an audit row."

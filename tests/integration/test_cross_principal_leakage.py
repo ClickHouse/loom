@@ -5232,6 +5232,7 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
                         "reason": "no memory holds this key",
                         "code": "not_found",
                         "memory_id": "",
+                        "version_text": "",
                         "self_accepted": False,
                         "citation_check": None,
                     }
@@ -9636,6 +9637,36 @@ async def _registered_sources(*found: Any) -> None:
             await sources.insert_source(src)
 
 
+async def _recorded_pass(org: str, namespace: str, source_id: str, name: str, nonce: str) -> None:
+    """A good pass of the source as its sync records one, the nonce in its id."""
+    from server.core.ch import set_query_tag
+    from server.knowledge.domain.source_passes import PassRecord
+    from server.knowledge.store import source_passes
+
+    set_query_tag("test.source_evidence")
+    now = datetime.now(UTC).replace(microsecond=0)
+    recorded = PassRecord(
+        org=org,
+        namespace=namespace,
+        source_id=source_id,
+        home_namespace=namespace,
+        source_name=name,
+        pass_id=f"pass-{nonce}",
+        actor="worker:knowledge-source-sync",
+        engine="native",
+        trigger="request",
+        full=True,
+        complete=True,
+        status="ok",
+        started_at=now - timedelta(minutes=2),
+        ended_at=now - timedelta(minutes=1),
+        listed=3,
+        written=3,
+    )
+    async with _in_process.stores():
+        await source_passes.insert([recorded])
+
+
 def _source_answers_at(
     base: str, token: str, at: dict[str, str], name: str
 ) -> list[dict[str, Any]]:
@@ -9653,38 +9684,63 @@ async def test_a_sources_owner_is_named_to_the_collections_administrators_only(
 ) -> None:
     """A source connected with one person's account names that person to the
     collection's administrators and to no other reader, and shows neither what it reads
-    nor how its sync went."""
+    nor how its sync went: no pass of it, and nothing of its progress but what the caller
+    may read. A shared source beside it, whose sync every reader is shown, answers its
+    pass to the same callers, so the passes were read."""
     from server.knowledge.domain.sources import KnowledgeSource
 
     org, ns = unique_org("source-owner"), f"team-{uuid.uuid4().hex[:6]}"
     nonce = _canary()
-    owner, item = f"owner-{nonce}", f"file-{nonce}"
+    owner, item, source_id = f"owner-{nonce}", f"file-{nonce}", str(uuid.uuid4())
+    shared_id = str(uuid.uuid4())
     await _registered_sources(
         KnowledgeSource(
             org=org,
             namespace=ns,
             name="handbook",
             kind="gdrive",
-            source_id=str(uuid.uuid4()),
+            source_id=source_id,
             items=[{"type": "file", "id": item}],
             access="mirrored",
             credential_mode="connected",
             owner_subject=owner,
             created_by=owner,
             active=True,
-        )
+        ),
+        KnowledgeSource(
+            org=org,
+            namespace=ns,
+            name="wiki",
+            kind="gdrive",
+            source_id=shared_id,
+            items=[{"type": "folder", "id": "synthetic-folder"}],
+            active=True,
+        ),
     )
+    await _recorded_pass(org, ns, source_id, "handbook", nonce)
+    await _recorded_pass(org, ns, shared_id, "wiki", f"wiki-{nonce}")
     at = {"org": org, "namespace": ns}
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="adele")
+    readers = [
+        mint_test_token(org=org, namespaces=[ns], roles=[role], subject="rita")
+        for role in ("viewer", "writer")
+    ]
+    for token in (admin, *readers):
+        for answer in _source_answers_at(control_plane_url, token, at, "wiki"):
+            [good] = answer["last_good_pass"]
+            assert (good["pass_id"], good["written"]) == (f"pass-wiki-{nonce}", 3), answer
     for answer in _source_answers_at(control_plane_url, admin, at, "handbook"):
         assert answer["owner_subject"] == owner, answer
         assert answer["owned_by_caller"] is False and answer["items"] == []
         assert answer["created_by"] == "" and answer["sync"]["status"] == ""
         assert item not in json.dumps(answer)
-    for role in ("viewer", "writer"):
-        reader = mint_test_token(org=org, namespaces=[ns], roles=[role], subject="rita")
+        assert answer["last_good_pass"] == [], answer
+        assert answer["progress"]["scope"] == "admitted", answer
+        assert answer["progress"]["documents_done"] is None, answer
+    for role, reader in zip(("viewer", "writer"), readers, strict=True):
         for answer in _source_answers_at(control_plane_url, reader, at, "handbook"):
             assert answer["owner_subject"] == "" and nonce not in json.dumps(answer), role
+            assert answer["last_good_pass"] == [], role
 
 
 async def test_an_administrator_reads_stale_on_a_shared_permission_checked_source_and_a_reader_reads_nothing(

@@ -418,8 +418,9 @@ def test_the_working_memory_step_deletes_in_pages_and_marks_its_last(
 def test_the_label_state_step_marks_once_its_label_sets_are_gone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The removal entries go first and mark nothing: a copy restored between the two
-    tables holds no mark, so its replay deletes the label sets too."""
+    """The removal entries and the label sets go first and mark nothing, the mirrors' item
+    sets last: a copy restored between the tables holds no mark, so its replay deletes the
+    rest too."""
     from server.core import pg
     from server.erasure.store import consent, steps_pg
 
@@ -432,7 +433,8 @@ def test_the_label_state_step_marks_once_its_label_sets_are_gone(
             events.append(("commit",))
 
         async def fetchval(self, sql: str, org: str, namespace: str, limit: int) -> int:
-            table = "removals" if "DELETE FROM loom.label_removals" in sql else "sets"
+            tables = {"label_removals": "removals", "label_item_sets": "items"}
+            table = next((t for name, t in tables.items() if f"FROM loom.{name}" in sql), "sets")
             events.append(("delete", table, namespace))
             return 1
 
@@ -452,12 +454,14 @@ def test_the_label_state_step_marks_once_its_label_sets_are_gone(
     monkeypatch.setattr(steps_pg, "_mark_step", mark)
     monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
 
-    assert asyncio.run(steps_pg.delete_pg_label_state_by_namespace("o", ["n~derived", "n"])) == 4
+    assert asyncio.run(steps_pg.delete_pg_label_state_by_namespace("o", ["n~derived", "n"])) == 6
     assert events == [
         ("delete", "removals", "n"), ("commit",),
         ("delete", "removals", "n~derived"), ("commit",),
         ("delete", "sets", "n"), ("commit",),
-        ("delete", "sets", "n~derived"), ("mark",), ("commit",),
+        ("delete", "sets", "n~derived"), ("commit",),
+        ("delete", "items", "n"), ("commit",),
+        ("delete", "items", "n~derived"), ("mark",), ("commit",),
     ]  # fmt: skip
 
 

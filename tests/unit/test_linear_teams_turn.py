@@ -40,6 +40,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import access_list
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import linear as kind
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
@@ -313,6 +314,48 @@ def test_a_rate_limit_keeps_the_stream_where_it_stopped(
     result = _sync()
     assert result.changed == 1 and set(world.docs) == {_uri(1), _uri(2)}
     assert set(_streams(world)) == {"teams"}
+
+
+def test_a_team_the_source_gains_after_its_listing_ended_goes_on_with_that_listing(
+    world: _World, tracker: FakeTracker
+) -> None:
+    """Fails when a team added after the source's listing ended leaves that listing shown
+    as complete while the team's own stream reads its issues, none of which it counts, or
+    when the team's issues begin a listing of their own in its place, which would end as
+    the source's last complete listing with that team's issues alone."""
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    tracker.issue(3, ops, updated=12)
+    tracker.issue(4, ops, updated=13)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    finished = passes.ListingProgress.of(_detail(world))
+    assert finished is not None and finished.ended_at and finished.base_done == 2
+    # The new team's own stream stops at a rate limit, its newest issue written.
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    limited = httpx.Response(429, json={"errors": [{"extensions": {"code": "RATELIMITED"}}]})
+
+    def comments(request: httpx.Request) -> httpx.Response:
+        if uid(3) in request.content.decode():
+            return limited
+        del tracker.answers["IssueComments"]
+        try:
+            return tracker.answer(request)
+        finally:
+            tracker.answers["IssueComments"] = comments
+
+    tracker.answers["IssueComments"] = comments
+    _sync()
+    grown = passes.ListingProgress.of(_detail(world))
+    assert grown is not None and (grown.started_at, grown.ended_at) == (finished.started_at, "")
+    assert grown.base_done > finished.base_done
+    assert passes.kind_progress(world.sources[0], _detail(world)) == passes.KindProgress(1, 2)
+    tracker.answers.clear()
+    _sync()
+    done = passes.ListingProgress.of(_detail(world))
+    assert done is not None and done.ended_at and done.started_at == finished.started_at
+    assert done.base_done > grown.base_done
 
 
 def test_a_workspace_source_reads_every_public_team(world: _World, tracker: FakeTracker) -> None:

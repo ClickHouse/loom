@@ -1,7 +1,7 @@
 """An entry named after another GitHub repository than its remote, across the upgrade to the
 build that reads by the remote, on a real store: what it holds of the other repository goes
 before its first read, once, and only once no older server is live; nothing else goes
-(`server.code.app.pr_history_source`, rule 860 of docs/architecture/rolling-upgrades.md).
+(`server.code.app.pr_history_source`, rule 863 of docs/architecture/rolling-upgrades.md).
 
 The pass runs in this process against a fake GitHub that holds two repositories, `org/app`
 and its fork `fork/app`, which share the number 7. The rows an older build left are written
@@ -753,7 +753,7 @@ async def test_the_step_keeps_the_author_of_a_cited_pr_and_no_other(
 
 
 async def _rolled_back(cfg: RepoConfig, fleet: dict[str, int]) -> None:
-    """The sequence of rule 860: this build stopped, the entry's history handed back, then the
+    """The sequence of rule 863: this build stopped, the entry's history handed back, then the
     older build started, which reads org/app from the window's start; and this build again."""
     this = dict(fleet)
     ready, why = await source_step.hand_back(cfg, CodeRepo())

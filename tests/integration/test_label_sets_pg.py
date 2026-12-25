@@ -24,6 +24,7 @@ import pytest
 
 from server import boot
 from server.auth import namespace_labels
+from server.auth.namespace_labels import ShadowSet
 from server.core import boot_copies, grant_cache, label_scope, mode_steps, pg, set_ids
 from server.erasure.domain.scopes import unfinished
 from server.erasure.store import steps_pg
@@ -107,7 +108,7 @@ async def test_a_labelled_write_stores_its_set_and_removal_once(
         count = "SELECT count(*) FROM loom.label_removals WHERE org = $1"
         assert await admin.fetchval(count, org) == 1
         loaded = await namespace_labels.shadow_sets(org, ["c~derived"])
-        assert loaded["c~derived"].sets == ((label.label_set_id, ("r1#0", "r2#0")),)
+        assert loaded["c~derived"].sets == (ShadowSet(label.label_set_id, ("r1#0", "r2#0")),)
 
 
 async def test_a_set_id_past_the_signed_range_reads_back_unsigned(
@@ -123,7 +124,7 @@ async def test_a_set_id_past_the_signed_range_reads_back_unsigned(
         )
         assert stored < 0 and set_ids.u64(stored) == label.label_set_id
         loaded = await namespace_labels.shadow_sets(org, ["c~derived"])
-        assert loaded["c~derived"].sets == ((label.label_set_id, entries),)
+        assert loaded["c~derived"].sets == (ShadowSet(label.label_set_id, entries),)
 
 
 async def test_an_entry_a_count_cleared_is_live_again_after_the_next_write(
@@ -216,19 +217,41 @@ def _ch_set(namespace: str, *entries: str, **fields: Any) -> dict[str, Any]:
         "first_at": AT,
         "actor": "bot",
         "removed": 0,
+        "item_set_id": 0,
+        "item_count": 0,
         **fields,
     }
 
 
+ITEMS = 2**63 + 7  # an item set id past the signed range
 # A page of one set of one entry, and a page of every shape a set takes: entry counts that
-# differ, no entry, person entries, removed, an id past the signed range.
+# differ, no entry, person entries, removed, an id past the signed range, an item set.
 ONE_ENTRY = [_ch_set("c~derived", "r1#0")]
 MIXED = [
     _ch_set("a~derived", "r1#0", "r2#0"),
     _ch_set("b~derived", "r3#0", removed=1, label_set_id=2**63 + 5),
     _ch_set("c~derived"),
     _ch_set("d~derived", "r1#0", PERSON, WIDE),
+    _ch_set(
+        "e~derived",
+        "r1#0",
+        label_set_id=label_scope.label_identity(("r1#0",), ITEMS),
+        item_set_id=ITEMS,
+        item_count=2,
+    ),
 ]
+# The rows of the item set the last set of MIXED carries, the retired marker among them.
+ITEM_ROWS = [
+    {"org": "acme", "item_set_id": ITEMS, "mirror": m, "source_uri": u, "first_at": AT}
+    for m, u in (("", ""), ("acl-" + "a" * 24, "https://docs.example.com/a"))
+]
+
+
+class _ItemSets:
+    """The ClickHouse read of the item sets a page's label sets carry, from ITEM_ROWS."""
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        return [r for r in ITEM_ROWS if (r["org"], r["item_set_id"]) in params["sets"]]
 
 
 def _ch_removal(namespace: str, **fields: Any) -> dict[str, Any]:
@@ -272,7 +295,7 @@ async def _copy(
         return (held, json.dumps(["last"])) if after is None else ([], None)
 
     monkeypatch.setattr(boot_copies, "walk", walk)
-    return await mode_steps.run_once(name, boot.MODE_STEPS[name](None, unfinished([])))
+    return await mode_steps.run_once(name, boot.MODE_STEPS[name](_ItemSets(), unfinished([])))
 
 
 async def _stored(admin: Any) -> list[dict[str, Any]]:
@@ -282,6 +305,7 @@ async def _stored(admin: Any) -> list[dict[str, Any]]:
             **dict(r),
             "label_set_id": set_ids.u64(r["label_set_id"]),
             "input_namespaces": list(r["input_namespaces"]),
+            "item_set_id": set_ids.u64(r["item_set_id"]),
         }
         for r in rows
     ]
@@ -295,12 +319,19 @@ def _as_copied(held: list[dict[str, Any]]) -> list[dict[str, Any]]:
 async def test_the_boot_copy_stores_each_set_as_clickhouse_holds_it(
     monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]]
 ) -> None:
-    """Each set reads back field by field as ClickHouse held it. A second copy of the same
-    keys with other fields, as a rerun after a Postgres restore sends, inserts nothing and
-    changes no stored set."""
+    """Each set reads back field by field as ClickHouse held it, with the rows of the item
+    set it carries. A second copy of the same keys with other fields, as a rerun after a
+    Postgres restore sends, inserts nothing and changes no stored set."""
+    items = "SELECT org, item_set_id, mirror, source_uri, first_at FROM loom.label_item_sets"
     async with _own_postgres(monkeypatch) as admin:
         assert await _copy(monkeypatch, held) == len(held)
         assert await _stored(admin) == _as_copied(held)
+        carried = [
+            {**dict(r), "item_set_id": set_ids.u64(r["item_set_id"])}
+            for r in await admin.fetch(items + " ORDER BY mirror")
+        ]
+        copied = [{**r, "first_at": AT.replace(tzinfo=UTC)} for r in ITEM_ROWS]
+        assert carried == (copied if held is MIXED else [])
 
         changed = [{**r, "actor": "other", "removed": 1 - r["removed"]} for r in held]
         async with pg.migration_session() as conn:

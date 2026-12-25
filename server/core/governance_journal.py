@@ -743,8 +743,8 @@ _PATHS: dict[str, PathRule] = {
     "knowledge.document_purge": PathRule(
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
-        # ingestions, drafts, marks, links and derivation records, and the decision
-        # proposals that quote it.
+        # ingestions, drafts, marks, links, derivation records and per-item labels'
+        # references, and the decision proposals that quote it.
         _DOCUMENT_PURGE
         | {
             "loom.knowledge_ingestions",
@@ -755,6 +755,8 @@ _PATHS: dict[str, PathRule] = {
             "loom.document_links",
             "loom.document_link_targets",
             "loom.item_derivations",
+            "loom.label_item_sets",
+            "pg:loom.label_item_sets",
             "loom.decision_proposals",
         },
         # The purge workers, and `loom reconcile` after a Postgres restore, which deletes

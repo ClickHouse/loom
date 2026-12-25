@@ -100,7 +100,7 @@ from its pull requests is read meanwhile. A review brief is then built for its c
 not stored, no backport verdict is written, `code.pr_check` answers that the history is
 unavailable, pull requests are listed without their runs, and `code.catch_up`, `code.blame_range` and the
 bisect candidates link a pull request at the repository its row was read from
-([rolling upgrades](../../architecture/rolling-upgrades.md), rule 860). A pass or a command
+([rolling upgrades](../../architecture/rolling-upgrades.md), rule 863). A pass or a command
 that was reading pull requests when the history was replaced stores none of them and moves
 no cursor; the next one reads again.
 

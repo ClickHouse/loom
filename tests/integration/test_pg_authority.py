@@ -5713,6 +5713,7 @@ async def test_a_label_or_a_demote_read_before_a_lock_answers_contended(
     from server.core import pg
     from server.memory.api.models_apply import ApplyDemote, ApplyLabel
     from server.memory.app import apply
+    from server.memory.app.expiry import FailedMirrors
     from server.memory.store import pg_memory, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -5723,11 +5724,12 @@ async def test_a_label_or_a_demote_read_before_a_lock_answers_contended(
         {"namespace": ns, "agent": "a", "memory_key": "k", "mode": "no_delete", "reason": "audit"},
     )
     assert locked.json()["locked"] is True, locked.text
+    failed = FailedMirrors("memory.apply")
     try:
         with pytest.raises(pg_memory.AdmissionContendedError):
-            await apply._label(read, ApplyLabel(tags=["reviewed"]), reason="")
+            await apply._label(read, ApplyLabel(tags=["reviewed"]), reason="", failed=failed)
         with pytest.raises(pg_memory.AdmissionContendedError):
-            await apply._demote(read, ApplyDemote(confidence_factor=0.5), reason="")
+            await apply._demote(read, ApplyDemote(confidence_factor=0.5), reason="", failed=failed)
     finally:
         await pg.close_pool()
     head = await _head_row(pg_conn, org, ns)
@@ -9775,6 +9777,220 @@ async def test_list_and_bulk_get_serve_what_the_authority_holds(
     body = {"namespace": ns, "agent": "*", "memory_keys": ["shared"]}
     got = (await call("memory.bulk_get", body)).json()
     assert got["results"]["shared"]["value"] == "b's note", got
+
+
+@pytest.mark.usefixtures("process_ch")
+@pytest.mark.parametrize("at_snapshot", [True, False])
+async def test_releasing_a_delivery_does_not_publish_it_to_the_queue(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch, at_snapshot: bool
+) -> None:
+    """An operator releases a delivery the queue saw parked, or one that parked
+    while the queue waited. No lane has published it in either case."""
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+    from server.observability import pg_pipeline
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    await _commit(_written(org, ns, "review", "The rotation is weekly"))
+    barrier = pg_memory.barrier
+    outcomes: list[str] = []
+    monkeypatch.setattr(
+        pg_pipeline, "record_search_wait", lambda outcome, ms: outcomes.append(outcome)
+    )
+
+    async def park() -> None:
+        assert (
+            await own_pg.execute(
+                "UPDATE loom.memory_deliveries SET lease_until = 'infinity', fenced_until = now() "
+                "WHERE org = $1 AND namespace = $2 AND NOT settled",
+                org,
+                ns,
+            )
+            == "UPDATE 1"
+        )
+
+    async def snapshot(*args: Any, **kwargs: Any) -> pg_memory.Barrier:
+        seen = await barrier(*args, **kwargs)
+        assert await pg_memory.release_parked(org, ns) == 1
+        return seen
+
+    async def wait(*args: Any, **kwargs: Any) -> None:
+        await park()
+        assert await pg_memory.release_parked(org, ns) == 1
+
+    async def read(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("queue read before the released delivery was published")
+
+    if at_snapshot:
+        await park()
+        monkeypatch.setattr(pg_memory, "barrier", snapshot)
+    else:
+        monkeypatch.setattr(pg_validation, "wait_searchable", wait)
+    monkeypatch.setattr(proposals_ops, "_read_proposals", read)
+    with pytest.raises(ProjectionBehindError):
+        await proposals_ops.handle_memory_proposals(
+            MemoryProposalsInput(org=org, namespace=ns, count_only=at_snapshot)
+        )
+    assert outcomes == ([] if at_snapshot else ["unpublished"])
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_the_proposal_queue_waits_only_for_the_generation_it_read(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import proposals_ops
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    await _commit(_written(org, ns, "review", "A rotation"))
+
+    async def publish(org: str, namespace: str, through: int, **kwargs: Any) -> None:
+        # Complete the first delivery. A different writer commits before the queue reads.
+        await own_pg.execute(
+            "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 AND seq <= $3",
+            org,
+            namespace,
+            through,
+        )
+        await _commit(_written(org, namespace, "next", "A later change"))
+
+    monkeypatch.setattr(pg_validation, "wait_searchable", publish)
+    assert await proposals_ops._admit_proposals(org, ns)
+    newest = await pg_memory.generation(org, ns)
+    assert await pg_memory.search_backlog(org, ns, newest, pg_memory.MEMORY_ROW)
+
+
+@pytest.mark.parametrize("in_shadow", [False, True])
+async def test_a_queue_confirms_the_marker_left_by_a_released_delivery(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch, in_shadow: bool
+) -> None:
+    """A delivery parks during the wait. Publication on one replica clears it before
+    the queue checks what is still due. Its marker must reach the replica check."""
+    from server.core import label_scope, naming, unconfirmed
+    from server.memory.app import proposals_ops
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory, visibility
+
+    target = f"pg-{uuid.uuid4().hex[:8]}"
+    ns = naming.shadow_of(target) if in_shadow else target
+    if in_shadow:
+
+        async def scope(org: str, targets: list[str]) -> label_scope.LabelScope:
+            assert targets == [target]
+            return label_scope.LabelScope(targets=(target,), shadows={ns: (7,)})
+
+        monkeypatch.setattr(label_scope, "scope", scope)
+    await _commit(_written(org, ns, "review", "A rotation", label_set_id=7 if in_shadow else 0))
+    monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("replicas", False, {}))
+    backlog = pg_memory.search_backlog
+    checked: list[str] = []
+
+    async def park(*args: Any, **kwargs: Any) -> None:
+        await own_pg.execute(
+            "UPDATE loom.memory_deliveries SET lease_until = 'infinity', fenced_until = now() "
+            "WHERE org = $1 AND namespace = $2 AND NOT settled",
+            org,
+            ns,
+        )
+
+    async def clear(*args: Any, **kwargs: Any) -> bool:
+        assert await pg_memory.release_parked(org, ns) == 1
+        (claim,) = await pg_memory.claim_due(1, scope=(org, ns), refused=[])
+        await pg_memory.complete(
+            [(org, ns, claim.seq)], pg_memory.MEMORY_ROW, tokens=claim.lease_token
+        )
+        return await backlog(*args, **kwargs)
+
+    async def confirm(stored: Any, listing: Any) -> list[Any]:
+        checked.extend(s.marker.namespace for s in stored)
+        await pg_memory.delete_markers(stored)
+        return []
+
+    monkeypatch.setattr(pg_validation, "wait_searchable", park)
+    monkeypatch.setattr(pg_memory, "search_backlog", clear)
+    monkeypatch.setattr(visibility, "settle", confirm)
+    assert await proposals_ops._admit_proposals(org, target)
+    assert checked == [ns]
+
+
+@pytest.mark.usefixtures("process_ch")
+@pytest.mark.parametrize("parked", [True, False])
+async def test_a_delayed_copy_holds_the_queue_only_for_readers_of_its_shadow(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch, parked: bool
+) -> None:
+    """A copy rule can propose into the destination's shadow. A caller who
+    cannot read that shadow must still be able to read the destination."""
+    from server.core import label_scope, naming
+    from server.memory.app import proposals_ops
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.settings import settings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    shadow = naming.shadow_of(ns)
+    await _commit(_written(org, shadow, "review", "A rotation", status="proposed", label_set_id=7))
+    await own_pg.execute(
+        "UPDATE loom.memory_deliveries SET lease_until = "
+        "CASE WHEN $3 THEN 'infinity'::timestamptz ELSE now() + interval '1 minute' END, "
+        "fenced_until = now() "
+        "WHERE org = $1 AND namespace = $2 AND NOT settled",
+        org,
+        shadow,
+        parked,
+    )
+    readable: dict[str, tuple[int, ...]] = {}
+
+    async def scope(org: str, targets: list[str]) -> label_scope.LabelScope:
+        assert targets == [ns]
+        return label_scope.LabelScope(targets=(ns,), shadows=readable)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    assert not await proposals_ops._admit_proposals(org, ns)
+    readable[shadow] = (7,)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 10)
+    with pytest.raises(ProjectionBehindError) as refused:
+        await proposals_ops._admit_proposals(org, ns)
+    assert shadow not in str(refused.value)
+    assert ("parked" if parked else repr(ns)) in str(refused.value)
+
+
+async def test_a_parked_memory_delivery_stops_only_its_proposal_queue(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    from server.memory.store.pg_memory import MEMORY_ROW
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    created = await call(
+        "memory.set", _set(ns, "review", "The support rotation is weekly", proposed=True)
+    )
+    assert created.status_code == 200 and created.json()["status"] == "proposed"
+    await _published(pg_conn, org, ns)
+    seq = await pg_conn.fetchval(
+        "SELECT max(seq) FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, ns
+    )
+    # Mark this row as still owed until the queue has checked its coverage.
+    delivery = (
+        "INSERT INTO loom.memory_deliveries AS d (org, namespace, seq, committed_at, targets, "
+        f"lease_until, fenced_until) VALUES ($1, $2, $3, {_POINTED}, $4, $5::text::timestamptz, "
+        "now()) ON CONFLICT (org, namespace, seq) DO UPDATE SET targets = EXCLUDED.targets, "
+        "lease_until = EXCLUDED.lease_until, fenced_until = EXCLUDED.fenced_until"
+    )
+    await pg_conn.execute(delivery, org, ns, seq, MEMORY_ROW, "infinity")
+    try:
+        for count_only in (True, False):
+            result = await call("memory.proposals", {"namespace": ns, "count_only": count_only})
+            assert result.status_code == 503, result.text
+            assert result.json()["detail"]["code"] == "PROJECTION_BEHIND", result.text
+        other = await call("memory.proposals", {"namespace": ns + "-other"})
+        assert other.status_code == 200 and not other.json()["proposals"]
+    finally:
+        await pg_conn.execute(delivery, org, ns, seq, 0, "-infinity")
+    for count_only in (True, False):
+        result = await call("memory.proposals", {"namespace": ns, "count_only": count_only})
+        assert result.status_code == 200 and result.json()["total"] == 1
 
 
 async def test_parked_heads_page_in_the_deliveries_key_order(

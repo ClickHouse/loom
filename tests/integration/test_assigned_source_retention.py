@@ -74,7 +74,7 @@ CLASSES: dict[str, dict[str, Any]] = {
     },
     "feed": {
         "reader": "table",
-        "ref": "feed_documents",
+        "ref": "feed-documents",
         "selection": "listed",
         "items": [{"id": "documents"}],
     },

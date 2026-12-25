@@ -25,10 +25,12 @@ from server.code.app import history, pr_decisions_state, run_links
 from server.code.app.repo_scope import ReadableRepository, readable_repository
 from server.code.domain.index.remote import remote_parts, repo_id_of
 from server.code.domain.index.repos import registry_unread
+from server.core import label_scope
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.errors import NotFoundError
 from server.core.logging_config import log_value
+from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.readable import readable_subset
@@ -139,6 +141,13 @@ async def _repository(org: str, inp: DecisionPrBlockInput, degraded: list[str]) 
 
 
 async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
+    # The block is published to whoever reads the pull request, whom no item's check ran
+    # for: it reads no row whose label carries items.
+    with label_scope.per_item_ceiling(Rows.NONE):
+        return await _pr_block(inp)
+
+
+async def _pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
     org, degraded, ignored = inp.org, list[str](), list[str]()
     ref_text, ref, readable, offers_off = await _repository(org, inp, degraded)
     if offers_off:

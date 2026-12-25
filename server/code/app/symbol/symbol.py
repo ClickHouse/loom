@@ -64,6 +64,7 @@ from server.code.app.symbol.neighbours import (
     _soft,
     documented_in_for,
 )
+from server.code.app.symbol.numbered import numbered_bundle, numbered_sources, numbered_unit
 from server.code.app.symbol.outline import _container_skeleton, _is_large_container, sent_unit
 from server.code.app.symbol.resolve import (
     _indexed_commit,
@@ -915,6 +916,7 @@ def _attach_calls(budgeted: list[Any], calls: dict[str, Any]) -> int:
 async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
     require_code_intel()
     local = input.source_mode == "local_read"
+    numbered = input.source_mode == "numbered"
     if local:
         if input.names or input.diff:
             raise ValidationError("local_read needs a single edit or a flow")
@@ -932,7 +934,7 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
         raise ValidationError("code.edit_context requires a name or literal clues")
     # File validation and packing can still change the cost or refuse the answer.
     pending: dict[str, Any] | None = (
-        {} if (local or input.token_budget) and not input.names else None
+        {} if (local or numbered or input.token_budget) and not input.names else None
     )
     if input.at_commit:
         answer = await _edit_context_at_commit(input, pending)
@@ -941,19 +943,27 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
     else:
         answer = await _single_edit_context(input, pending)
     if pending is not None:
-        from server.code.app.symbol.edit_budget import local_read, pack_edit
+        from server.code.app.symbol.edit_budget import _price, local_read, pack_edit
 
         if local:
             local_read(answer, input.name)
+        if numbered and answer.definitions and not answer.edit_targets:
+            # Source verification and clue matching require the unmodified text.
+            org, ns = resolve_code_identity(input.org, input.namespace)
+            answer.definitions = await numbered_bundle(CodeRepo(), org, ns, answer.definitions)
+            if answer.read_sources:
+                answer.read_sources = numbered_sources(answer.read_sources)
         budget = input.token_budget
-        if input.reply_chars:
+        if input.reply_chars and (local or input.token_budget):
             ceiling = max(1, (input.reply_chars - 3) // 4)
             budget = min(budget or ceiling, ceiling)
         packed = pack_edit(answer, input.name, budget)
+        if numbered and not budget:
+            _price(packed)
         if pending:
             pending["tokens_returned"] = packed.tokens_returned
-            if local:
-                pending["args"] = dict(pending.get("args") or {}, source_mode="local_read")
+            if local or numbered:
+                pending["args"] = dict(pending.get("args") or {}, source_mode=input.source_mode)
             schedule_code_trace(**pending)
         set_code_span_attributes(tokens_returned=packed.tokens_returned)
         return packed
@@ -1450,7 +1460,13 @@ async def _read_batch(
     by_name = near | await _read_edit_targets(input, rest, lookups, keys)
     if input.token_budget:
         read, unread, by_name = _cut_to_budget(
-            names, keys, read, unread, by_name, input.token_budget
+            names,
+            keys,
+            read,
+            unread,
+            by_name,
+            input.token_budget,
+            numbered=input.source_mode == "numbered",
         )
     definitions, targets = _placed_definitions(requested, by_name)
     deduplicate_indirect_caller_sources(definitions)
@@ -1464,17 +1480,22 @@ async def _read_batch(
         shape = "named_batch"
     note_budget_shape(shape)
     candidates = located.candidates if located else []
-    tokens = (
-        sum(estimate_unit_tokens(unit) for unit in definitions)
-        + estimate_json_tokens([target.model_dump() for target in targets])
-        + estimate_json_tokens(candidates)
-    )
     read_sources = (
         await batch_read_sources(org, ns, definitions, targets)
         if input.include_related_source
         else []
     )
-    tokens += estimate_json_tokens([source.model_dump() for source in read_sources])
+    if input.source_mode == "numbered":
+        definitions = await numbered_bundle(
+            CodeRepo(), org, ns, definitions, capped_batch=bool(input.token_budget)
+        )
+        read_sources = numbered_sources(read_sources)
+    tokens = (
+        sum(estimate_unit_tokens(unit) for unit in definitions)
+        + estimate_json_tokens([target.model_dump() for target in targets])
+        + estimate_json_tokens(candidates)
+        + estimate_json_tokens([source.model_dump() for source in read_sources])
+    )
     # only a diff's batch, or one with a token_budget, answers fewer names than it holds
     cut = (
         {"read_n": len(read), "unread_n": len(unread) + outside_left}
@@ -1497,6 +1518,7 @@ async def _read_batch(
             "names_n": len(names),
             "shape": shape,
             "placed_n": sum(bool(target.picked_by) for target in targets),
+            **({"source_mode": input.source_mode} if input.source_mode == "numbered" else {}),
             **cut,
         },
     )
@@ -1648,12 +1670,17 @@ def _cut_to_budget(
     unread: list[str],
     by_name: dict[str, CodeSymbolOutput],
     token_budget: int,
+    *,
+    numbered: bool = False,
 ) -> tuple[list[str], list[str], dict[str, CodeSymbolOutput]]:
     """The `read` names whose definitions and candidates fit in `token_budget`, each
     definition counted once. The first name is always kept, and so is a later name that
     shares a kept name's read (`_shared_read_key`) and has no candidates. Returns the names
     kept, `unread` with the cut names in `names` order, and the kept names' reads."""
     from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
+
+    def cost(unit: CodeUnit) -> int:
+        return estimate_unit_tokens(numbered_unit(unit) if numbered else unit)
 
     seen: dict[str, CodeUnit] = {}
     tokens = 0
@@ -1667,9 +1694,9 @@ def _cut_to_budget(
                 continue
             if prior is not None:
                 unit = _merge_edit_unit(prior, unit)
-                tokens -= estimate_unit_tokens(prior)
+                tokens -= cost(prior)
             seen[key] = unit
-            tokens += estimate_unit_tokens(unit)
+            tokens += cost(unit)
         tokens += estimate_json_tokens(result.candidates)
         if tokens > token_budget:
             fits = max(index, 1)
@@ -1962,6 +1989,8 @@ async def handle_code_symbol(
     brief_omitted = bool(input.token_budget and uses_tokens > input.token_budget)
     if brief_omitted:
         brief, uses_tokens = {}, 0
+    if input.source_mode == "numbered":
+        units = await numbered_bundle(repo, org, ns, units)
     with code_span("symbol.budget"):
         budgeted, tokens, lessons_left_out = _budget_definitions(
             units, remaining_token_budget(input.token_budget, uses_tokens)
@@ -2013,6 +2042,7 @@ async def handle_code_symbol(
                 (input.example_context_lines or None) if input.include_examples else None
             ),
             near_paths_n=len(input.near_paths) or None,
+            source_mode=input.source_mode if input.source_mode == "numbered" else None,
             picked_by=picked_by or None,
             shape=shape or None,
             lead=False if not input.lead else None,

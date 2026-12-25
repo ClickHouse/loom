@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple, cast
 
 from server.core import ch, label_scope
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.datetimes import naive_utc_now_ms
 from server.core.label_scope import SUMMARY_COLUMNS, RemovalRule, SummaryEntry
 
@@ -21,8 +22,6 @@ SETS: Final = "loom.label_sets"
 REMOVALS: Final = "loom.label_removals"
 # Every column of a summary row a write sets; `version` is its insert time.
 REMOVAL_COLUMNS: Final = ("org", *SUMMARY_COLUMNS)
-# A waited insert: a majority of the replicas hold it before the row that needs it is written.
-_WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
 # One removal entry of a target: (removed namespace, its incarnation, the rule).
 RemovalKey = tuple[str, int, str]
 # not a setting: the entries one write's label may carry is far below it
@@ -73,11 +72,17 @@ async def insert_set(
     *,
     actor: str,
     held: Mapping[str, Any] | None,
+    item_set_id: int = 0,
+    item_count: int = 0,
 ) -> None:
-    """Store one label set of `shadow`, live, with every column but the table's version. A
-    set made live again keeps the `first_at` and `actor` of the row it replaces (`held`),
-    as the Postgres authority keeps them. Two writers that store a new set at once each
-    stamp their own, and the newer row stays: the set is the same."""
+    """Store one label set of `shadow`, live, with every column but the table's version:
+    the entries `label_set_id` stands for and the item set it carries with its size (0 for
+    none, `label_item_sets`). A set made live again keeps the `first_at` and `actor` of the
+    row it replaces (`held`), as the Postgres authority keeps them. Two writers that store a
+    new set at once each stamp their own, and the newer row stays: the set is the same.
+    Raises ValueError for a set that carries items under another id than its label's
+    (`label_scope.refuse_misnamed_set`)."""
+    label_scope.refuse_misnamed_set(label_set_id, entries, item_set_id)
     row = {
         "org": org,
         "namespace": shadow,
@@ -86,8 +91,10 @@ async def insert_set(
         "first_at": held["first_at"] if held else naive_utc_now_ms(),
         "actor": held["actor"] if held else actor,
         "removed": 0,
+        "item_set_id": item_set_id,
+        "item_count": item_count,
     }
-    await ch.get_client().insert(SETS, [row], settings=dict(_WRITE_SETTINGS))
+    await ch.get_client().insert(SETS, [row], settings=sequential_quorum_insert_settings())
 
 
 async def removal_entries(
@@ -152,7 +159,7 @@ async def insert_removals(
         for (namespace, incarnation, rule), held in entries
     ]
     if rows:
-        await ch.get_client().insert(REMOVALS, rows, settings=dict(_WRITE_SETTINGS))
+        await ch.get_client().insert(REMOVALS, rows, settings=sequential_quorum_insert_settings())
 
 
 # Every table whose rows carry removal entries: the heads, their versions, the rows beside

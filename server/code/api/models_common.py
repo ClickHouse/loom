@@ -137,7 +137,8 @@ class _LessonsOut(BaseModel):
         return _drop_empty_lessons(handler(self))
 
     # The memories about the answer's top files, best first, capped at
-    # `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt,
+    # `code_result_lessons_tokens`, at what a code.search page left of its `token_budget`
+    # and at the room the reply leaves; each row {path, memory_key, namespace, excerpt,
     # code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`,
     # `dependencies_changed`, `dependencies_changed_more`, `dependencies_note` and
     # `supersedes_key` when set, and `source_class` (`imported` or `external`) for a memory
@@ -167,8 +168,9 @@ class _LessonsOut(BaseModel):
     # `dependencies_note` says both in a sentence;
     # `supersedes_key` the key of the older row it replaces.
     lessons: list[CodeLesson] = Field(default_factory=list)
-    # How many rows about those files the lessons' token cap or a cut left out, with
-    # the rows another row read for the answer supersedes.
+    # How many rows about those files the lessons' token cap, a cut or the reply's room left
+    # out (a task briefing's reply pages its lessons instead), with the rows another row
+    # read for the answer supersedes.
     lessons_left_out: int = 0
 
 

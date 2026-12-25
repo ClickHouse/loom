@@ -22,6 +22,7 @@ from server.knowledge.app import source_sync
 from server.knowledge.app import source_sync_notion_workspace as walk
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import failures
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.sources import KnowledgeSource, home
 from server.knowledge.store import sources as source_store
@@ -340,6 +341,31 @@ def test_a_generation_over_several_turns_reads_each_page_once_and_an_edit_once_m
     assert reads.pop(edited_page) == 2
     assert set(reads.values()) == {1}
     assert world.docs[world.uri(edited_page)]["input"].content.startswith("Edited.")
+
+
+def test_a_generation_s_listing_holds_each_page_it_handled_and_ends_with_it(
+    world: Workspace,
+) -> None:
+    """Fails when the listing a generation begins holds the most pages one of its turns
+    handled in place of their sum, or ends with a turn the generation goes on after, as
+    one that left a failed query of a data source for the next."""
+    kids = _children(world, 100)
+    world.add_database(DB1, ROOT, [DS1])
+    rows = [oid(1, "6"), oid(2, "6")]
+    for row in rows:
+        world.add_row(row, DS1)
+    world.unlisted.update(rows)
+    _fail_once(world, f"/data_sources/{DS1}/query")
+    listings: list[passes.ListingProgress | None] = []
+    while not listings or _traversal(world)["phase"] != "done":
+        assert len(listings) < 60, "the generation never finished"
+        _run()
+        listings.append(passes.ListingProgress.of(world.detail()))
+    *going, last = listings
+    assert going and all(g is not None and not g.ended_at for g in going)
+    assert len(world.queries(DS1)) == 2
+    assert last is not None and last.ended_at
+    assert last.base_done == len({ROOT, *kids, *rows}) == len(world.written())
 
 
 def test_a_copy_with_no_map_is_read_again_by_the_next_generation(world: Workspace) -> None:

@@ -220,7 +220,7 @@ async def test_no_deadline_room_and_permission_refusal() -> None:
         notes = degradations.current()
     assert result.pool[0].unit_id == "a" and not repo.reads
     assert result.retrieval_work["overlap_unavailable"] == 1
-    assert notes == [] and result.partial_reason.endswith(": visible ranges cut at the deadline")
+    assert notes == [] and result.partial_reason.endswith(": visible ranges skipped")
     repo.error = PermissionError()
     with pytest.raises(PermissionError):
         await _run(repo, _HINT)
@@ -264,8 +264,9 @@ async def test_a_slow_check_is_named_at_its_own_bound_and_cut_at_the_deadline(
     assert not result.partial
 
     monkeypatch.setattr(delivery, "_MAX_SECONDS", 10.0)
+    repo.reads.clear()
     with degradations.scoped():
-        result = await _run(repo, _HINT, budget=Budget(delivery._PAGE_RESERVE_MS + 30))
+        result = await _run(repo, _HINT, budget=Budget(delivery._PAGE_RESERVE_MS + 300))
         notes = degradations.current()
-    assert result.pool[0].unit_id == "a"
+    assert result.pool[0].unit_id == "a" and repo.reads
     assert notes == [] and result.partial_reason.endswith(": visible ranges cut at the deadline")
