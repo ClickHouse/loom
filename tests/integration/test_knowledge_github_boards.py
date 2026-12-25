@@ -5,13 +5,12 @@ deployment's stores: a board rule proposes an open board of the repository's own
 inspect answers to the namespace's admin; the admin approves it by sending the held
 repository item again with the board's number; the next turn lists the board and writes a
 `member_of` link from its issue to the board, which `knowledge.get` reads with the board's
-status and fields as attributes. A viewer of another namespace is answered as for a
-missing source, and reads no member link of the board.
+status and fields as attributes. `test_cross_principal_leakage` reads such a source from
+another namespace.
 
 A defect these fail on: a proposal inspect does not answer, an approval that drops the
-held item's other fields or answers no `boards_added`, a listing whose links a read does
-not serve or serves without the board's attributes, and a board or its links read across
-namespaces. Skips without LOOM_CH_HOST."""
+held item's other fields or answers no `boards_added`, and a listing whose links a read
+does not serve or serves without the board's attributes. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -45,7 +44,7 @@ FIELDS = (("PVTSSF_status", "Status", "SINGLE_SELECT"), ("PVTF_points", "Points"
 
 
 @pytest.fixture(scope="module")
-def key() -> tuple[str, Any]:
+def github_app_key() -> tuple[str, Any]:
     return pem()
 
 
@@ -64,9 +63,9 @@ def gate_open(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
-def hub(key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
+def hub(github_app_key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
     """The repository with one issue, on an open board of its owner that a rule matches."""
-    fake = FakeGitHub(key[1], permissions=dict(READS_BOARDS)).install(monkeypatch)
+    fake = FakeGitHub(github_app_key[1], permissions=dict(READS_BOARDS)).install(monkeypatch)
     fake.repo(REPO)
     fake.issue(REPO, 5, updated=10, title="The retry loop never ends", node_id="I_5")
     fake.board("acme", 7, title="Roadmap Q3", fields=FIELDS)
@@ -117,7 +116,7 @@ def _member_edges(answer: dict[str, Any]) -> list[dict[str, Any]]:
 
 async def test_an_approved_board_links_its_items_with_the_boards_fields(
     ch_client: Any,
-    key: tuple[str, Any],
+    github_app_key: tuple[str, Any],
     hub: FakeGitHub,
     gate_open: None,
     mint_test_token: Any,
@@ -125,14 +124,11 @@ async def test_an_approved_board_links_its_items_with_the_boards_fields(
 ) -> None:
     """Fails when the rule's proposal is not answered by inspect, the approval does not
     keep the held item or answer the board added, or the next turn's link is not read
-    with the board's status and field values; or when a viewer of another namespace
-    reads the source or the board's member link."""
+    with the board's status and field values."""
     org, ns = unique_org("github-boards"), f"gb-{uuid.uuid4().hex[:8]}"
-    other_ns = f"gb-other-{uuid.uuid4().hex[:8]}"
-    _seed(ch_client, key[0], org, ns)
+    _seed(ch_client, github_app_key[0], org, ns)
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ana")
     viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="vic")
-    outsider = mint_test_token(org=org, namespaces=[other_ns], roles=["viewer"], subject="bob")
     scope = {"org": org, "namespace": ns, "name": NAME}
     async with _in_process.served(monkeypatch) as client:
         await _ok(
@@ -179,21 +175,4 @@ async def test_an_approved_board_links_its_items_with_the_boards_fields(
         )
         [edge] = _member_edges(read)
         assert (edge["from"], edge["to"], edge["authority"]) == (ISSUE, BOARD, "strong")
-        assert edge["attributes"] == {
-            "status": "In progress",
-            "field.PVTSSF_status": "In progress",
-            "field.PVTF_points": "3",
-        }
-
-        for at in (ns, other_ns):
-            found = await _post(
-                client, outsider, "knowledge.source.inspect", {**scope, "namespace": at}
-            )
-            assert found.status_code in (403, 404), found.text[:300]
-            assert "Roadmap" not in found.text
-            body = {"org": org, "namespace": at, "source_uri": BOARD, "links": links}
-            got = await _post(client, outsider, "knowledge.get", body)
-            assert got.status_code in (200, 403, 404), got.text[:300]
-            assert ISSUE not in got.text
-            if got.status_code == 200:
-                assert _member_edges(got.json()) == []
+        assert edge["attributes"] == {"status": "In progress", "field.PVTF_points": "3"}

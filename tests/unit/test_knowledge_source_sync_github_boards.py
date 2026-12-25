@@ -3,17 +3,20 @@ GitHub API of `tests.unit.github_issues_fake`, the link writer's in-memory store
 `test_item_links_write` and a board state held in memory: each board item the source
 stores gets one strong `member_of` link to the board, as the board's own class, carrying
 its status and fields; a move rewrites that one row; an item gone from a complete listing
-is tombstoned, and a listing that fails, is cut or runs past its bound removes nothing; a
-board no item selects any more has its rows retracted, and no other board's; items the
-installation may not see are counted, never fetched; a rule proposes a board without
-reading its items; and without the projects permission nothing is read. The turn calls
-the step with the repositories the installation reads, unless a rate limit ended it.
-Every board and item is made up here.
+is tombstoned, and a listing that fails, is cut or runs past its bound removes nothing and
+is not asked for again before the board's interval; links the writer refuses fail the
+board; a board no item selects any more has its rows retracted, and no other board's;
+items the installation may not see are counted, never fetched; a rule proposes a board
+without reading its items, an owner whose list fails keeps its proposals and stops no
+other owner's; and without the projects permission nothing is read. Every board and item
+is made up here.
 
 A defect these fail on: a link written for an item the source does not store or one the
 installation may not see; a rewrite of an unchanged row; a removal after an incomplete
-listing; a deselection that retracts another board's rows; a proposed board's items read;
-a read without the permission."""
+listing; a board whose listing never ends asked for on every turn; a board shown `ok`
+while every link was refused; a deselection that retracts another board's rows; a
+proposed board's items read; one owner's failed list dropping every owner's proposals; a
+read without the permission."""
 
 from __future__ import annotations
 
@@ -26,6 +29,8 @@ from typing import Any
 import httpx
 import pytest
 
+from server.identity.domain import relations
+from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.app import github_boards as step_module
 from server.knowledge.app import item_links_write, link_targets, source_sync
 from server.knowledge.domain.item_links import owns
@@ -147,14 +152,15 @@ async def _step(
     inst: Any = None,
     cut_after: int | None = None,
     detail: dict[str, Any] | None = None,
+    due: bool = True,
 ) -> source_sync.TurnResult:
-    """One step, every board due: the state's listing times are cleared first. The pass is
-    cut once it was asked `cut_after` times whether it is."""
-    if src.name in world.states:
+    """One step, every board due: the state's listing times are cleared first, unless
+    `due` is False. The pass is cut once it was asked `cut_after` times whether it is."""
+    if src.name in world.states and due:
         state = json.loads(world.states[src.name])
-        for entry in state.get("boards", {}).values():
-            entry["listed_at"] = ""
-        state["proposals_listed_at"] = ""
+        for entry in state["boards"].values():
+            entry["tried_at"] = ""
+        state["proposals_tried_at"] = ""
         world.states[src.name] = json.dumps(state)
     result = source_sync.TurnResult()
     asked = [0]
@@ -194,11 +200,7 @@ async def test_a_listing_links_each_stored_member_to_the_board(
         "declared",
         "default:board_membership",
     )
-    assert row["attributes"] == {
-        "status": "Done",
-        "field.PVTSSF_status": "Done",
-        "field.PVTF_points": "3",
-    }
+    assert row["attributes"] == {"status": "Done", "field.PVTF_points": "3"}
     assert (row["actor"], row["source_class"]) == (SYNC_WORKER_ACTOR, "imported")
     entry = _state(world)["boards"]["acme/7"]
     assert (entry["status"], entry["title"], entry["counts"]["member"]) == ("ok", "Roadmap", 2)
@@ -260,6 +262,32 @@ async def test_an_incomplete_listing_writes_and_removes_nothing(
     assert ("board:acme/7/", "member_of", BOARD) in _live(links, _issue(2))
     status = _state(world)["boards"]["acme/7"]["status"]
     assert status == {"failed": "failed", "cut": "ok", "too_large": "too_large"}[ending]
+    # The listing is not asked for again before the board's interval, however it ended.
+    asked = len(hub.board_queries())
+    await _step(world, _src(), due=False)
+    assert len(hub.board_queries()) == asked
+
+
+async def test_links_the_writer_refuses_fail_the_board(
+    world: World, hub: FakeGitHub, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace's own `member_of` that declares attributes of its own is served without
+    the board's: every link is refused, and the board says so rather than `ok`."""
+    own = RelationDef(
+        "member_of", inverse="has_member", attributes=(AttributeDef("role", "keyword"),)
+    )
+
+    async def registry(org: str, namespace: str) -> Any:
+        return relations.index([own])
+
+    monkeypatch.setattr(item_links_write, "load_relations", registry)
+    hub.board_item("acme", 7, repo=REPO, n=1, values={"PVTSSF_status": "Done"})
+    world.stored = {_issue(1)}
+    await _step(world, _src())
+    entry = _state(world)["boards"]["acme/7"]
+    assert (entry["status"], entry["error"]) == ("failed", "links refused: attribute_unknown")
+    assert entry["listed_at"] and entry["counts"]["member"] == 1
+    assert _live(links, _issue(1)) == {}
 
 
 async def test_an_item_listed_before_it_is_stored_keeps_its_link(
@@ -347,6 +375,45 @@ async def test_a_rule_proposes_a_board_without_reading_its_items(
     # Selection took the room: the other match is counted, not listed.
     assert (_state(world)["proposed"], _state(world)["proposals_capped"]) == ([], 1)
     assert first_seen
+
+
+async def test_an_owner_whose_list_fails_keeps_its_proposals_and_stops_no_other(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    hub.board("acme", 8, title="Roadmap 2028")
+    hub.board("globex", 3, title="Roadmap 2029")
+    rules = ["roadmap 20*"]
+    src = _src(_repo(), {**_repo("tools"), "id": "globex/tools", "owner": "globex"}, rules=rules)
+    await _step(world, src)
+    assert [(p["owner"], p["number"]) for p in _state(world)["proposed"]] == [
+        ("acme", 8),
+        ("globex", 3),
+    ]
+    # acme's list fails: its stored proposal stays, and globex is still listed.
+    hub.queue("/graphql", httpx.Response(502, json={"message": "Bad gateway"}))
+    hub.board("globex", 4, title="Roadmap 2030")
+    await _step(world, src)
+    state = _state(world)
+    assert [(p["owner"], p["number"]) for p in state["proposed"]] == [
+        ("acme", 8),
+        ("globex", 3),
+        ("globex", 4),
+    ]
+    assert state["proposal_rules"] == rules and state["proposals_tried_at"]
+
+
+async def test_a_cut_proposals_listing_keeps_what_it_did_not_list(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    hub.board("acme", 8, title="Roadmap 2028")
+    rules = ["roadmap 20*"]
+    await _step(world, _src(_repo(), rules=rules))
+    # Rules that still match it: the cut listing keeps the proposal and the old rules.
+    wider = ["roadmap *"]
+    await _step(world, _src(_repo(), rules=wider), cut_after=0)
+    state = _state(world)
+    assert [(p["number"], p["rule"]) for p in state["proposed"]] == [(8, "roadmap *")]
+    assert state["proposal_rules"] == rules
 
 
 async def test_an_approved_board_leaves_the_proposals_before_their_next_listing(

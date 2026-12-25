@@ -417,25 +417,27 @@ async def owned_end_rows(
     """The live `item_link_ends` rows of `relation` whose `direction` end is one of `ends`
     and whose asserter the class `prefixes` owns, in `namespace`, at their stored
     authority (`authority` '' for either), `limit` at most: one read per form field's
-    worth of ends, `limit` in all."""
+    worth of ends, `limit` in all, on every replica's writes, since the writer diffs its
+    next write against them."""
     client = ch or _default_client()
     rows: list[dict[str, Any]] = []
-    for part in ch_params.chunks(sorted({key(org, e) for e in ends})):
-        if len(rows) >= limit:
-            break
-        rows += await client.query_all(
-            _OWNED_END_ROWS,
-            params={
-                "org": org,
-                "keys": part,
-                "relation": relation,
-                "direction": direction,
-                "ns": namespace,
-                "prefixes": list(prefixes),
-                "authority": authority,
-                "limit": limit - len(rows),
-            },
-        )
+    with sequential_reads():
+        for part in ch_params.chunks(sorted({key(org, e) for e in ends})):
+            if len(rows) >= limit:
+                break
+            rows += await client.query_all(
+                _OWNED_END_ROWS,
+                params={
+                    "org": org,
+                    "keys": part,
+                    "relation": relation,
+                    "direction": direction,
+                    "ns": namespace,
+                    "prefixes": list(prefixes),
+                    "authority": authority,
+                    "limit": limit - len(rows),
+                },
+            )
     return rows
 
 

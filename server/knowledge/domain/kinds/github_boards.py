@@ -8,9 +8,9 @@ A board lives at `github://<owner>/projects/<number>`, the owner's login lower-c
 board item the source stores gets one strong `member_of` link from the item to the board,
 asserted by the board's own class `board:<owner>/<number>/`: the closing `/` keeps board 7's
 class from owning board 70's rows. The link carries the board's status and the values of
-its declared fields as attributes keyed by field id (`field.<id>`), so a renamed field
-keeps its key. An item the installation cannot read, or one in a repository it does not
-cover, is counted, never fetched another way.
+its other declared fields as attributes keyed by field id (`field.<id>`), so a renamed
+field keeps its key. An item the installation cannot read, or one in a repository the
+source does not read, is counted, never fetched another way.
 """
 
 from __future__ import annotations
@@ -89,6 +89,15 @@ def owners(items: Sequence[Mapping[str, Any]]) -> list[str]:
     )
 
 
+def open_proposals[P: Mapping[str, Any]](
+    proposed: Sequence[P], chosen: Collection[BoardId]
+) -> list[P]:
+    """The stored proposals of boards no item selects: an approved board leaves them at
+    once, before the next listing of the owners' boards."""
+    taken = set(chosen)
+    return [p for p in proposed if BoardId(p["owner"], p["number"]) not in taken]
+
+
 def matching_rule(rules: Sequence[str], title: str) -> str:
     """The first of `rules` that matches the whole of `title`, case folded ('' for none):
     `*` any run of characters, `?` one, `[...]` one of a set. The pattern compiles to an
@@ -131,21 +140,21 @@ def item_address(item: ListedItem) -> str:
     return ""
 
 
-def readable(item: ListedItem, installed: Collection[str], indexed: Mapping[str, bool]) -> bool:
+def readable(item: ListedItem, reads: Collection[str], indexed: Mapping[str, bool]) -> bool:
     """Whether the source writes `item` as a document: an issue of a repository it
-    indexes, or a change request of one whose item sets `pulls` (`indexed` True), inside
-    the installation, not archived."""
-    if item.kind not in ("issue", "change") or item.archived or item.full_name not in installed:
+    indexes, or a change request of one whose item sets `pulls` (`indexed` True), of a
+    repository it reads (`reads`), not archived."""
+    if item.kind not in ("issue", "change") or item.archived or item.full_name not in reads:
         return False
     return item.full_name in indexed and (item.kind == "issue" or indexed[item.full_name])
 
 
 def candidates(
-    items: Sequence[ListedItem], installed: Collection[str], indexed: Mapping[str, bool]
+    items: Sequence[ListedItem], reads: Collection[str], indexed: Mapping[str, bool]
 ) -> list[str]:
     """The addresses of the listed items the source writes (`readable`), each once: what
     a stored head is read for before `plan`."""
-    return sorted({item_address(i) for i in items if readable(i, installed, indexed)})
+    return sorted({item_address(i) for i in items if readable(i, reads, indexed)})
 
 
 def attributes(
@@ -155,9 +164,9 @@ def attributes(
     cap: int,
 ) -> dict[str, str]:
     """A member's attributes: `status`, the value of the field named Status (without case)
-    when set, then `field.<id>` for each set value of a carried type, in the board's field
-    order, until `cap` attributes are held. Keyed by field id, so a renamed field keeps its
-    attribute; a field's name is the state's label, never a key."""
+    when set, then `field.<id>` for each other field's set value of a carried type, in the
+    board's field order, until `cap` attributes are held. Keyed by field id, so a renamed
+    field keeps its attribute; a field's name is the state's label, never a key."""
     out: dict[str, str] = {}
     status = next((fid for fid, (name, _) in fields.items() if name.casefold() == STATUS_FIELD), "")
     if status and (text := values.get(status, ("", ""))[1]):
@@ -166,7 +175,7 @@ def attributes(
         if len(out) >= cap:
             break
         held = values.get(fid)
-        if data_type in CARRIED_TYPES and held is not None and held[1]:
+        if fid != status and data_type in CARRIED_TYPES and held is not None and held[1]:
             out[f"{FIELD_ATTRIBUTE}{fid}"] = held[1]
     return out
 
@@ -175,13 +184,13 @@ def plan(
     items: Sequence[ListedItem],
     *,
     fields: Mapping[str, tuple[str, str]],
-    installed: Collection[str],
+    reads: Collection[str],
     indexed: Mapping[str, bool],
     stored: Collection[str],
     attribute_cap: int,
 ) -> Plan:
-    """Classify a complete listing's items: a hidden one and one of a repository outside
-    the installation (`installed`, also counted by repository) are `withheld`, a draft is
+    """Classify a complete listing's items: a hidden one and one of a repository the
+    source does not read (`reads`, also counted by repository) are `withheld`, a draft is
     counted in `drafts`, an archived item is neither member nor counted, one of a
     repository the source does not index (or a change request of one whose item does not
     set `pulls`) is `not_indexed`, one whose address is not `stored` yet is `pending`, and
@@ -197,10 +206,10 @@ def plan(
             counts["drafts"] += 1
         elif item.archived:
             continue
-        elif item.full_name not in installed:
+        elif item.full_name not in reads:
             counts["withheld"] += 1
             withheld[item.full_name] += 1
-        elif not readable(item, installed, indexed):
+        elif not readable(item, reads, indexed):
             counts["not_indexed"] += 1
         elif (uri := item_address(item)) not in stored:
             counts["pending"] += 1
@@ -233,6 +242,7 @@ __all__ = [
     "candidates",
     "item_address",
     "matching_rule",
+    "open_proposals",
     "owners",
     "plan",
     "readable",

@@ -23,10 +23,12 @@ class BoardsState(TypedDict, total=False):
     # each proposal: owner, number, title, rule, first_seen
     proposed: list[dict[str, Any]]
     proposals_capped: int  # proposals past the room selection leaves
-    proposals_listed_at: str  # when the owners' boards were last listed, ISO UTC
-    proposal_rules: list[str]  # the board rules that listing matched titles against
-    # each selected board by `<owner>/<number>`: title, status, listed_at, fields
-    # {id: name}, counts, withheld_by_repository, error
+    # when the owners' boards were last asked for, ISO UTC, whether or not the listing ended
+    proposals_tried_at: str
+    proposal_rules: list[str]  # the board rules the last ended listing matched against
+    # each selected board by `<owner>/<number>`: title, status, listed_at (the last
+    # complete listing's start), tried_at (the last listing's start), fields {id: name},
+    # counts, withheld_by_repository, error
     boards: dict[str, dict[str, Any]]
 
 
@@ -35,21 +37,21 @@ def key(name: str) -> str:
 
 
 def _parsed(detail: str) -> BoardsState:
-    """A row's detail as BoardsState; an empty state for none, for one that is no JSON
-    object and for one of another version."""
+    """A row's detail as BoardsState, every key set; an empty state for none, for one that
+    is no JSON object and for one of another version."""
     try:
         found = json.loads(detail) if detail else {}
     except ValueError:
         found = {}
     if not isinstance(found, dict) or found.get("v") != VERSION:
-        return BoardsState(v=VERSION, proposed=[], boards={})
+        found = {}
     boards = found.get("boards")
     proposed = found.get("proposed")
     return BoardsState(
         v=VERSION,
         proposed=[p for p in proposed if isinstance(p, dict)] if isinstance(proposed, list) else [],
         proposals_capped=int(found.get("proposals_capped") or 0),
-        proposals_listed_at=str(found.get("proposals_listed_at") or ""),
+        proposals_tried_at=str(found.get("proposals_tried_at") or ""),
         proposal_rules=[str(r) for r in rules]
         if isinstance(rules := found.get("proposal_rules"), list)
         else [],

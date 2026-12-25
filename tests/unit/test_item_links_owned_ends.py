@@ -1,14 +1,16 @@
 """A writer's read-back of its own rows at an end (`item_links_read.owned_ends`) and its
 write of many owners at once (`item_links_write.assert_batch`). The read answers only the
 live rows of the asserter class asked, at their stored authority, in the namespace asked,
-and refuses an empty class; its statement, on clickhouse-local, keys on the end and leaves
-another class, another namespace, another relation and a tombstone out. The batch writes
+on every replica's writes, and refuses an empty class; its statement, on clickhouse-local,
+keys on the end and leaves another class, another namespace, another relation and a
+tombstone out. The batch writes
 every row as the writer given, one plan and one write per chunk of owners, nothing for an
 unchanged set, and with no assertions tombstones only the class it was given; before the
 write gate it refuses as `assert_links` does.
 
 A defect these fail on: a read that returns another writer's or another board's rows, a
-tombstone, or a row of another namespace; a batch that writes as another writer, reads
+tombstone, or a row of another namespace, or that a replica behind the writer's last
+write answers; a batch that writes as another writer, reads
 the live rows once per owner, or retracts another class's rows."""
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError
 from server.knowledge.app import item_links_read, item_links_write
 from server.knowledge.app.item_links_write import Asserted, assert_batch
@@ -111,6 +114,29 @@ async def test_the_read_answers_its_rows_by_end(monkeypatch: pytest.MonkeyPatch)
     )
     assert asked[0]["prefixes"] == (SEVEN,) and asked[0]["authority"] == "strong"
     assert asked[0]["limit"] == item_links_read.OWNED_ENDS_MAX
+
+
+async def test_the_read_sees_every_replicas_writes() -> None:
+    """The writer diffs its next write against this read: one a replica behind the last
+    write answered would leave rows a deselected board wrote live."""
+    sequential: list[bool] = []
+
+    class Client:
+        async def query_all(self, sql: str, **_: Any) -> list[dict[str, Any]]:
+            sequential.append(sequential_reads_active())
+            return []
+
+    await owned_end_rows(
+        ORG,
+        NS,
+        [BOARD],
+        relation="member_of",
+        direction="in",
+        prefixes=[SEVEN],
+        limit=10,
+        ch=Client(),  # type: ignore[arg-type]
+    )
+    assert sequential == [True]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

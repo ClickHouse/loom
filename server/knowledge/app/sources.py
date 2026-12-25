@@ -2651,19 +2651,16 @@ async def _fill_boards(src: KnowledgeSource, output: KnowledgeSourceInspectOutpu
     if not chosen and not rules:
         return
     state = await source_boards.read(src.org, src.namespace, src.name)
-    entries = state.get("boards") or {}
+    entries = state["boards"]
     output.boards = [
         BoardView.model_validate({**entries.get(b.text(), {}), "board": b.text()}) for b in chosen
     ]
     if rules:
-        # A board approved since the last turn is no longer proposed.
-        taken = {b.text() for b in chosen}
         output.proposed_boards = [
             ProposedBoard.model_validate(p)
-            for p in state.get("proposed", [])
-            if f"{p.get('owner')}/{p.get('number')}" not in taken
+            for p in github_boards.open_proposals(state["proposed"], chosen)
         ]
-        output.proposals_capped = int(state.get("proposals_capped") or 0)
+        output.proposals_capped = state["proposals_capped"]
 
 
 async def _inspect_plan(input: KnowledgeSourceInspectInput) -> source_access.ReadPlan:

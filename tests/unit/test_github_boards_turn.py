@@ -33,21 +33,21 @@ from tests.unit.test_knowledge_source_sync_github import (  # the fixture
 
 @pytest.fixture
 def steps(monkeypatch: pytest.MonkeyPatch) -> list[frozenset[str]]:
-    """The installed repositories each board step was called with; each step sets the
-    flag of a held board state."""
+    """The repositories the source reads that each board step was called with; each step
+    sets the flag of a held board state."""
     called: list[frozenset[str]] = []
 
     async def step(
-        src: Any, inst: Any, installed: frozenset[str], detail: Any, run: Any, result: Any
+        src: Any, inst: Any, reads: frozenset[str], detail: Any, run: Any, result: Any
     ) -> None:
-        called.append(installed)
+        called.append(reads)
         result.kind_state[github_boards.HELD] = True
 
     monkeypatch.setattr(github_boards, "step", step)
     return called
 
 
-def test_the_turn_steps_with_the_repositories_the_installation_reads(
+def test_the_turn_steps_with_the_repositories_the_source_reads(
     world: _World, hub: FakeGitHub, steps: list[frozenset[str]]
 ) -> None:
     hub.issue(API, 1, updated=10)

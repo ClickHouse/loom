@@ -392,7 +392,9 @@ attributes: `status` and the family `field.*`, whose members `field.<id>` a link
 any number of, each a `keyword`, up to `knowledge_relation_attributes_max` attributes in
 all (`attributes_max`). A board listing writes them (`github` sources' boards, in
 [knowledge](../features/knowledge.md#boards)). A family is the seed's alone: a namespace
-copy of `member_of` keeps it, and any other registration of a name ending `.*` is refused
+entry of `member_of` with every relation field at its default inherits the seed's
+attributes, one that declares attributes of its own is served as registered and may list
+`field.*` among them, and any other registration of a name ending `.*` is refused
 `relation_attribute`.
 
 The last four are the decision relations, of authority class `strong`. Only decision

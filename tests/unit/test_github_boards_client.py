@@ -111,20 +111,42 @@ async def test_a_board_page_reads_every_item_and_each_carried_value(fake: FakeGi
 async def test_an_item_of_a_private_repository_it_does_not_cover_reads_hidden(
     fake: FakeGitHub,
 ) -> None:
-    fake.repo("acme/vault", private=True, installed=False)
-    fake.board("acme", 7, title="Roadmap", fields=FIELDS)
-    fake.board_item("acme", 7, repo="acme/vault", n=2, values={"PVTSSF_status": "Todo"})
-    fake.board_item("acme", 7, repo=REPO, n=3, values={"PVTSSF_status": "Todo"})
+    """GitHub answers such an item's content null, with a FORBIDDEN error at its path
+    beside the rest of the page: the page parses, and the item reads hidden."""
+    status = {"name": "Todo", "field": {"id": "PVTSSF_status"}}
+
+    def node(content: dict[str, Any] | None) -> dict[str, Any]:
+        return {
+            "type": "ISSUE",
+            "isArchived": False,
+            "content": content,
+            "fieldValues": {"nodes": [status]},
+        }
+
+    board = {
+        "title": "Roadmap",
+        "fields": {
+            "nodes": [{"id": "PVTSSF_status", "name": "Status", "dataType": "SINGLE_SELECT"}]
+        },
+        "items": {
+            "totalCount": 2,
+            "pageInfo": {"hasNextPage": False, "endCursor": "2"},
+            "nodes": [node(None), node({"number": 3, "repository": {"nameWithOwner": REPO}})],
+        },
+    }
+    error = {
+        "type": "FORBIDDEN",
+        "path": ["repositoryOwner", "projectV2", "items", "nodes", 0, "content"],
+        "message": "Resource not accessible by integration",
+    }
+    answer = {"data": {"repositoryOwner": {"projectV2": board}}, "errors": [error]}
+    fake.queue("/graphql", httpx.Response(200, json=answer))
     page = await github_issues.board_page(_inst(), "acme", 7)
     assert [(i.kind, i.full_name, i.number, i.values) for i in page.items] == [
         ("hidden", "", 0, {}),
         ("issue", REPO, 3, {"PVTSSF_status": ("SINGLE_SELECT", "Todo")}),
     ]
-    # GitHub answered that item's content null with an error at its path, beside the rest.
-    answer = json.loads(fake._graphql(json.loads(fake.requests[-1].content)).content)
-    assert [(e["type"], e["path"]) for e in answer["errors"]] == [
-        ("FORBIDDEN", ["repositoryOwner", "projectV2", "items", "nodes", 0, "content"])
-    ]
+    assert (page.title, page.total, page.next_cursor) == ("Roadmap", 2, "")
 
 
 @pytest.mark.parametrize(

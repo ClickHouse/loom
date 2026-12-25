@@ -14,11 +14,11 @@ export interface KnowledgeSourceBoard {
   /** Its title as last listed; "" before the first complete listing. */
   title: string;
   status: KnowledgeSourceBoardStatus;
-  /** Why the last listing failed; "" otherwise. */
+  /** Why the last listing or its links failed; "" otherwise. */
   error: string;
   /** When the last complete listing started, ISO UTC; "" before the first. */
   listed_at: string;
-  /** Each carried field's name by its id: a link's attribute `field.<id>` names the id. */
+  /** Each carried field's name by its id: a link carries Status as `status`, others as `field.<id>`. */
   fields: Record<string, string>;
   /** The last complete listing's items: member, withheld, not_indexed, drafts, pending. */
   counts: Record<string, number>;

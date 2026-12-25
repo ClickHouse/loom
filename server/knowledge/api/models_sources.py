@@ -4186,14 +4186,15 @@ class BoardView(BaseModel):
     # listed while the links could not be written; no_permission: the installation lacks
     # organization projects read; no_access: the installation cannot see the board;
     # too_large: past the listing's page bound or one read of its links; failed: the
-    # listing failed (`error`). Every status but ok keeps the links already written.
+    # listing failed, or the link writer refused its links (`error`). Every status but ok
+    # keeps the links already written.
     status: BoardStatus = "pending"
-    # Why the last listing failed; '' otherwise.
+    # Why the last listing or its links failed; '' otherwise.
     error: str = ""
     # When the last complete listing started, ISO UTC; '' before the first.
     listed_at: str = ""
-    # Each carried field's name by its id, as the board names it: a link's attribute
-    # `field.<id>` names the id.
+    # Each carried field's name by its id, as the board names it: a link carries the
+    # Status field's value as `status` and every other one as `field.<id>`.
     fields: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
     # The last complete listing's items: member, withheld (an item the installation may
     # not see, or one of a repository outside it), not_indexed, drafts and pending (listed,

@@ -1,7 +1,8 @@
 """The pure board rules of a `github` source (`kinds.github_boards`): which boards its items
 select, the class each board's rows are asserted as, which titles a rule proposes, and
 what a complete listing makes of its items: members with their attributes keyed by field
-id, and the withheld, unindexed, draft and pending items counted, never members."""
+id, the Status field carried once, and the withheld, unindexed, draft and pending items
+counted, never members; an approved board leaves the stored proposals."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from server.knowledge.domain.kinds.github_boards import (
     board_address,
     board_of,
     matching_rule,
+    open_proposals,
     plan,
     selected,
 )
@@ -91,7 +93,7 @@ def test_a_listing_counts_what_it_does_not_link() -> None:
     p = plan(
         items,
         fields=FIELDS,
-        installed={REPO, OTHER, "acme/unheld"},
+        reads={REPO, OTHER, "acme/unheld"},
         indexed={REPO: False},
         stored=stored,
         attribute_cap=16,
@@ -113,7 +115,7 @@ def test_a_change_of_a_repository_that_reads_pulls_is_a_member() -> None:
     p = plan(
         [_item("change", REPO, 4)],
         fields={},
-        installed={REPO},
+        reads={REPO},
         indexed={REPO: True},
         stored={uri},
         attribute_cap=16,
@@ -121,24 +123,33 @@ def test_a_change_of_a_repository_that_reads_pulls_is_a_member() -> None:
     assert p.members == {uri: {}}
 
 
-def test_attributes_are_the_status_then_each_carried_field_by_its_id() -> None:
+def test_attributes_are_the_status_then_each_other_carried_field_by_its_id() -> None:
     values = {
         "PVTSSF_status": ("SINGLE_SELECT", "Done"),
         "PVTF_points": ("NUMBER", "3"),
         "PVTF_notes": ("TEXT", "free text"),
         "PVTF_due": ("DATE", "2027-03-01"),
     }
+    # The Status field is carried as `status` alone, never again under its id.
     assert attributes(values, FIELDS, cap=16) == {
         "status": "Done",
-        "field.PVTSSF_status": "Done",
         "field.PVTF_points": "3",
         "field.PVTF_due": "2027-03-01",
     }
     # The cap keeps the status and the first fields in the board's order.
-    assert attributes(values, FIELDS, cap=2) == {"status": "Done", "field.PVTSSF_status": "Done"}
+    assert attributes(values, FIELDS, cap=2) == {"status": "Done", "field.PVTF_points": "3"}
     # A renamed field keeps its key: the name is a label, never the key.
     renamed = {**FIELDS, "PVTF_points": ("Estimate", "NUMBER")}
     assert attributes(values, renamed, cap=16)["field.PVTF_points"] == "3"
     # No field named Status: no `status`.
     plain = {k: v for k, v in FIELDS.items() if k != "PVTSSF_status"}
     assert "status" not in attributes(values, plain, cap=16)
+
+
+def test_an_approved_board_leaves_the_proposals() -> None:
+    proposed = [
+        {"owner": "acme", "number": 7, "title": "Roadmap"},
+        {"owner": "acme", "number": 8, "title": "Roadmap 2028"},
+    ]
+    assert open_proposals(proposed, [BoardId("acme", 7)]) == [proposed[1]]
+    assert open_proposals(proposed, []) == proposed

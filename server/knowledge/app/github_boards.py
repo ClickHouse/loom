@@ -3,18 +3,19 @@ its repository items select become `member_of` links from each board item the so
 stores to the board, and its board rules' matches are proposed for approval
 (`server.knowledge.domain.kinds.github_boards`).
 
-A selected board is listed whole, every BOARD_REFRESH_S at most, oldest listing first,
-while the pass has time. A complete listing plans its items (`github_boards.plan`) and
-writes each changed member's link, its status and field values as attributes, and
-tombstones the link of each item gone from it, as the board's own asserter class, which
-owns no other board's rows (`item_links_write.assert_batch`). A listing a failed page, a
-rate limit, the page bound or the pass cut short writes nothing and removes nothing, and
-an item listed but not stored yet keeps its live link. A board no item selects any more
-has its links retracted and its entry dropped. A proposal lists the owners' boards, titles
-only, every PROPOSAL_REFRESH_S at most and at the first turn after the rules change: a
-proposed board's items are never read. Without the installation's organization projects
-read, no board is read, every selected board reads `no_permission`, and nothing is
-removed but the links of a board no item selects any more.
+A selected board is listed whole, every BOARD_REFRESH_S at most, whether or not its last
+listing ended, the board whose last listing started longest ago first, while the pass has
+time. A complete listing plans its items (`github_boards.plan`) and writes each changed
+member's link, its status and field values as attributes, and tombstones the link of each
+item gone from it, as the board's own asserter class, which owns no other board's rows
+(`item_links_write.assert_batch`); a board whose links the writer refused reads `failed`.
+A listing a failed page, a rate limit, the page bound or the pass cut short writes nothing
+and removes nothing, and an item listed but not stored yet keeps its live link. A board no
+item selects any more has its links retracted and its entry dropped. A proposal lists the
+owners' boards, titles only, every PROPOSAL_REFRESH_S at most and at the first turn after
+the rules change: a proposed board's items are never read. Without the installation's
+organization projects read, no board is read, every selected board reads `no_permission`,
+and nothing is removed but the links of a board no item selects any more.
 
 The state of the boards is the source's own row (`store.source_boards`); whether it holds
 anything is kept in the sync state (HELD), so a source with no board reads no row.
@@ -23,7 +24,7 @@ anything is kept in the sync state (HELD), so a source with no board reads no ro
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
@@ -36,10 +37,13 @@ from server.knowledge.app import item_links_read, item_links_write, link_targets
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import kinds
 from server.knowledge.domain.item_links import (
+    INVALIDS,
+    REFUSALS,
     Authority,
     Basis,
     ItemRef,
     LinkAssertion,
+    WriteCounts,
     Writer,
 )
 from server.knowledge.domain.kinds import github, github_boards
@@ -69,30 +73,28 @@ def due(at: Any, interval_s: int, now: datetime) -> bool:
 async def step(
     src: KnowledgeSource,
     inst: Installation,
-    installed: frozenset[str],
+    reads: frozenset[str],
     detail: Mapping[str, Any],
     run: sync.Pass,
     result: sync.TurnResult,
 ) -> None:
-    """The turn's board step, after its repositories: `installed` are the repositories
-    the source reads, `owner/name` lower-cased, and `detail` the sync state. Its
-    statements are tagged as the turn's, with the step after the turn's id."""
+    """The turn's board step, after its repositories: `reads` are the repositories the
+    source reads, `owner/name` lower-cased, and `detail` the sync state. Its statements
+    are tagged as the turn's, with the step after the turn's id."""
     chosen = github_boards.selected(src.items)
     rules: tuple[str, ...] = tuple(kinds.option(src, github.BOARD_RULES.key) or ())
     if not chosen and not rules and not detail.get(HELD):
         return
     with query_step_tag("knowledge.github_boards"):
         state = await source_boards.read(src.org, src.namespace, src.name)
-        boards = state.setdefault("boards", {})
+        boards = state["boards"]
         for b in chosen:
             boards.setdefault(b.text(), {"status": "pending", "listed_at": ""})
-        # An approved board leaves the proposals now, not at their next listing.
-        taken = {b.text() for b in chosen}
-        state["proposed"] = [p for p in state["proposed"] if _proposal_key(p) not in taken]
+        state["proposed"] = github_boards.open_proposals(state["proposed"], chosen)
         if not rules:
             state.update(
                 BoardsState(
-                    proposed=[], proposals_capped=0, proposal_rules=[], proposals_listed_at=""
+                    proposed=[], proposals_capped=0, proposal_rules=[], proposals_tried_at=""
                 )
             )
         if not github.boards_readable(inst.permissions):
@@ -100,45 +102,40 @@ async def step(
                 boards[b.text()]["status"] = "no_permission"
             result.note = "; ".join(filter(None, [result.note, NO_PERMISSION_NOTE]))
         else:
-            await _read(src, inst, installed, chosen, rules, state, run, result)
-        await _deselected(src, set(boards) - taken, state)
+            await _read(src, inst, reads, chosen, rules, state, run, result)
+        await _deselected(src, set(boards) - {b.text() for b in chosen}, state)
         await source_boards.write(src.org, src.namespace, src.name, state)
-    result.kind_state[HELD] = bool(state["boards"] or state.get("proposed"))
-
-
-def _proposal_key(p: Mapping[str, Any]) -> str:
-    """A stored proposal's board, `<owner>/<number>`."""
-    return f"{p.get('owner')}/{p.get('number')}"
+    result.kind_state[HELD] = bool(state["boards"] or state["proposed"])
 
 
 async def _read(
     src: KnowledgeSource,
     inst: Installation,
-    installed: frozenset[str],
+    reads: frozenset[str],
     chosen: Sequence[BoardId],
     rules: Sequence[str],
     state: BoardsState,
     run: sync.Pass,
     result: sync.TurnResult,
 ) -> None:
-    """The proposals when due, then each selected board due a listing, oldest first,
-    while the pass has time and no rate limit ended the step."""
+    """The proposals when due, then each selected board due a listing, the one whose last
+    listing started longest ago first, while the pass has time and no rate limit ended
+    the step."""
     now = utc_now()
     # Rules changed since the last listing list the owners' boards again at once.
-    listed = state.get("proposals_listed_at")
     if rules and (
-        state.get("proposal_rules") != list(rules)
-        or due(listed, github_boards.PROPOSAL_REFRESH_S, now)
+        state["proposal_rules"] != list(rules)
+        or due(state["proposals_tried_at"], github_boards.PROPOSAL_REFRESH_S, now)
     ):
-        if not await _propose(src, inst, chosen, rules, state, result):
+        if not await _propose(src, inst, chosen, rules, state, run, result):
             return
     boards = state["boards"]
-    order = sorted(chosen, key=lambda b: (str(boards[b.text()].get("listed_at") or ""), b))
+    order = sorted(chosen, key=lambda b: (str(boards[b.text()].get("tried_at") or ""), b))
     for b in order:
         if run.cut_by():
             return
-        if due(boards[b.text()].get("listed_at"), github_boards.BOARD_REFRESH_S, now):
-            if not await _refresh(src, inst, b, installed, boards[b.text()], run, result):
+        if due(boards[b.text()].get("tried_at"), github_boards.BOARD_REFRESH_S, now):
+            if not await _refresh(src, inst, b, reads, boards[b.text()], run, result):
                 return
 
 
@@ -148,6 +145,7 @@ async def _propose(
     chosen: Sequence[BoardId],
     rules: Sequence[str],
     state: BoardsState,
+    run: sync.Pass,
     result: sync.TurnResult,
 ) -> bool:
     """Propose each open board of the repositories' owners whose title a rule matches and
@@ -155,32 +153,35 @@ async def _propose(
     (`knowledge_boards_per_source_max`); the rest are counted in `proposals_capped`. A
     board kept proposed keeps its `first_seen`. An owner the installation cannot see
     proposes nothing, and one with more boards than OWNER_LIST_PAGES pages proposes none
-    past them; a failed list keeps the stored proposals for the next turn. False when a
-    rate limit ended the step."""
+    past them. An owner whose list fails, or that the pass's time leaves unlisted, keeps
+    the stored proposals the rules still match, and a listing the pass cut short leaves
+    `proposal_rules` as they were, so changed rules list the owners again at the next
+    turn. False when a rate limit ended the step."""
+    state["proposals_tried_at"] = utc_now().isoformat()
     taken = set(chosen)
     found: list[tuple[BoardId, str, str]] = []
+    kept: set[str] = set()  # owners whose stored proposals stay
     unlisted = 0
-    for owner in github_boards.owners(src.items):
-        after = ""
+    cut = False
+    owners = github_boards.owners(src.items)
+    for i, owner in enumerate(owners):
+        if run.cut_by():
+            cut = True
+            kept.update(owners[i:])
+            break
         try:
-            for _ in range(github_boards.OWNER_LIST_PAGES):
-                page = await github_issues.board_list(inst, owner, after=after)
-                for ref in page.boards:
-                    b = BoardId(owner, ref.number)
-                    rule = github_boards.matching_rule(rules, ref.title)
-                    if rule and not ref.closed and b not in taken:
-                        found.append((b, ref.title, rule))
-                if not (after := page.next_cursor):
-                    break
+            matched, more = await _owner_proposals(inst, owner, rules, taken)
         except github_issues.NotFound:
             continue
         except github_issues.RateLimited:
             result.fail("rate_limited", "rate_limited")
             return False
         except github_issues.VendorError as e:
-            log.info("github boards: %s/%s proposals: %s", src.namespace, src.name, e)
-            return True
-        unlisted += bool(after)
+            log.info("github boards: %s/%s proposals of %s: %s", src.namespace, src.name, owner, e)
+            kept.add(owner)
+            continue
+        found += matched
+        unlisted += more
     if unlisted:
         log.info(
             "github boards: %s/%s proposals: %d owners hold boards past the listing's bound",
@@ -188,7 +189,11 @@ async def _propose(
             src.name,
             unlisted,
         )
-    seen = {(p.get("owner"), p.get("number")): p.get("first_seen") for p in state["proposed"]}
+    for p in state["proposed"]:
+        b = BoardId(p["owner"], p["number"])
+        if b.owner in kept and (rule := github_boards.matching_rule(rules, p["title"])):
+            found.append((b, p["title"], rule))
+    seen = {(p["owner"], p["number"]): p["first_seen"] for p in state["proposed"]}
     now = utc_now().isoformat()
     room = max(0, int(settings.knowledge_boards_per_source_max) - len(chosen))
     state["proposed"] = [
@@ -202,8 +207,29 @@ async def _propose(
         for b, title, rule in sorted(found)[:room]
     ]
     state["proposals_capped"] = max(0, len(found) - room)
-    state["proposals_listed_at"], state["proposal_rules"] = now, list(rules)
+    if not cut:
+        state["proposal_rules"] = list(rules)
     return True
+
+
+async def _owner_proposals(
+    inst: Installation, owner: str, rules: Sequence[str], taken: Collection[BoardId]
+) -> tuple[list[tuple[BoardId, str, str]], bool]:
+    """The open boards of `owner` a rule matches that no item selects, each (board,
+    title, rule), and whether the owner holds boards past OWNER_LIST_PAGES pages. Raises
+    the client's errors."""
+    found: list[tuple[BoardId, str, str]] = []
+    after = ""
+    for _ in range(github_boards.OWNER_LIST_PAGES):
+        page = await github_issues.board_list(inst, owner, after=after)
+        for ref in page.boards:
+            b = BoardId(owner, ref.number)
+            rule = github_boards.matching_rule(rules, ref.title)
+            if rule and not ref.closed and b not in taken:
+                found.append((b, ref.title, rule))
+        if not (after := page.next_cursor):
+            break
+    return found, bool(after)
 
 
 async def _listing(
@@ -238,14 +264,17 @@ async def _refresh(
     src: KnowledgeSource,
     inst: Installation,
     b: BoardId,
-    installed: frozenset[str],
+    reads: frozenset[str],
     entry: dict[str, Any],
     run: sync.Pass,
     result: sync.TurnResult,
 ) -> bool:
     """List the board whole and write its members' links (`_written`); False when a rate
-    limit ended the step."""
+    limit ended the step. The listing's start is the entry's `tried_at` however it ends,
+    so a board whose listing never completes is asked for no more often than one that
+    does."""
     started = utc_now()
+    entry["tried_at"] = started.isoformat()
     try:
         page = await _listing(inst, b, entry, run)
     except github_issues.RateLimited:
@@ -259,24 +288,24 @@ async def _refresh(
         for key, item in github.repositories_of(src).items()
     }
     listed = [ListedItem(i.kind, i.full_name, i.number, i.archived, i.values) for i in page.items]
-    wanted = github_boards.candidates(listed, installed, indexed)
+    wanted = github_boards.candidates(listed, reads, indexed)
     heads = await link_targets.document_heads(src.org, [(src.namespace, u) for u in wanted])
     revisions = {uri: h.revision for (_, uri), h in heads.items()}
     planned = github_boards.plan(
         listed,
         fields=page.fields,
-        installed=installed,
+        reads=reads,
         indexed=indexed,
         stored=frozenset(revisions),
         attribute_cap=settings.knowledge_relation_attributes_max,
     )
     try:
-        written = await _written(src, b, planned, revisions)
+        counts = await _written(src, b, planned, revisions)
     except OverloadedError:
         _log_closed()
         entry.update(status="pending", error="")
         return True
-    if written is None:
+    if counts is None:
         entry.update(status="too_large", error="")
         return True
     carried = {
@@ -284,10 +313,13 @@ async def _refresh(
         for fid, (name, data_type) in page.fields.items()
         if data_type in github_boards.CARRIED_TYPES
     }
+    # Links the writer refused, such as attributes a namespace's own `member_of` does not
+    # declare, fail the board, naming why, though the listing was complete.
+    refused = _refused(counts)
     entry.update(
         title=page.title,
-        status="ok",
-        error="",
+        status="failed" if refused else "ok",
+        error=f"links refused: {refused}" if refused else "",
         listed_at=started.isoformat(),
         fields=carried,
         counts=dict(planned.counts),
@@ -296,16 +328,25 @@ async def _refresh(
     record_board_items("member", planned.counts["member"])
     record_board_items("withheld", planned.counts["withheld"])
     log.info(
-        "github boards: %s/%s board %s: %d members, %d withheld, %d written, %d retracted",
+        "github boards: %s/%s board %s: %d members, %d withheld, %d written, %d retracted%s",
         src.namespace,
         src.name,
         b.text(),
         planned.counts["member"],
         planned.counts["withheld"],
-        written[0],
-        written[1],
+        counts.written,
+        counts.retracted,
+        f", refused: {refused}" if refused else "",
     )
     return True
+
+
+def _refused(counts: WriteCounts) -> str:
+    """The reasons the link writer refused assertions for, sorted and comma separated;
+    '' when it refused none."""
+    if not counts.invalid and not counts.refused:
+        return ""
+    return ", ".join(sorted(r for r in counts.reasons if r in INVALIDS or r in REFUSALS))
 
 
 async def _written(
@@ -313,11 +354,11 @@ async def _written(
     b: BoardId,
     planned: github_boards.Plan,
     revisions: Mapping[str, int],
-) -> tuple[int, int] | None:
+) -> WriteCounts | None:
     """Write the members whose link is new or whose attributes changed, and tombstone the
     live links of items the listing no longer holds, an item listed but not stored yet
-    (`pending`) excepted: the rows written and retracted. None, writing nothing, when the
-    board holds more live links than one read returns (`too_large`)."""
+    (`pending`) excepted: the writer's counts. None, writing nothing, when the board holds
+    more live links than one read returns (`too_large`)."""
     board, cls = github_boards.board_address(b), github_boards.asserter(b)
     live = await _live(src, board, cls)
     if live is None:
@@ -346,8 +387,7 @@ async def _written(
         for uri in live
         if uri not in planned.members and uri not in planned.pending
     ]
-    counts = await item_links_write.assert_batch(owned, writer=BOARD_WRITER, asserters=cls)
-    return counts.written, counts.retracted
+    return await item_links_write.assert_batch(owned, writer=BOARD_WRITER, asserters=cls)
 
 
 async def _live(src: KnowledgeSource, board: str, cls: str) -> dict[str, Mapping[str, str]] | None:

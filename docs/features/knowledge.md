@@ -5876,13 +5876,15 @@ projects write permission is refused as any permission beyond read is. A sync tu
 source whose installation lost it reads no board and shows each board `no_permission`; it
 removes nothing but the links of a board no item selects any more.
 
-A sync turn lists each selected board whole every 15 minutes at most, the board listed
-longest ago first, and the owners' boards for proposals every hour at most and at the
-first turn after the rules change. Each board item the source stores as a document gets
-one strong `member_of` link from the item to the board, `github://<owner>/projects/<n>`,
-whose attributes are the board's status (`status`) and each set value of a single
-select, number, date or iteration field, keyed by the field's id (`field.<id>`), so a
-renamed field keeps its key; a text field is never carried. A board's fields beyond
+A sync turn lists each selected board whole every 15 minutes at most, whether or not its
+last listing ended, the board whose last listing started longest ago first, and the
+owners' boards for proposals every hour at most and at the first turn after the rules
+change; an owner whose board list fails keeps the boards it proposed. Each board item the
+source stores as a document gets one strong `member_of` link from the item to the board,
+`github://<owner>/projects/<n>`, whose attributes are the board's status (`status`, the
+value of its Status field) and each other set value of a single select, number, date or
+iteration field, keyed by the field's id (`field.<id>`), so a renamed field keeps its
+key; a text field is never carried. A board's fields beyond
 `LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` attributes are left off. A move rewrites the
 link's attributes, and an item gone from the board has its link removed, but only after
 a complete listing: a listing that fails, stops at a rate limit, runs past 10,000 items
@@ -5900,7 +5902,10 @@ source does not hold, or a pull request of one whose item does not set `pulls`, 
 source's details: its title, status (`ok`, `pending`, `no_permission`, `no_access`,
 `too_large` or `failed`), when its last complete listing started, its carried fields'
 names by id, the counts, and the withheld items by repository. A board approved since
-the last turn is no longer proposed.
+the last turn is no longer proposed. A board whose links the link writer refuses reads
+`failed`, its error naming the reasons: a namespace's own `member_of` that declares
+attributes of its own is served as registered, so it must declare `status` and
+`field.*` as well for board links to be written under it.
 
 In the dashboard, Edit items shows a **Boards** field on each repository: its selected
 boards with their titles and statuses, the boards proposed for its owner, and **Another
