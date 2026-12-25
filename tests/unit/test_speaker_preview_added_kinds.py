@@ -15,6 +15,7 @@ import pytest
 from server.core.errors import ValidationError
 from server.erasure.app import speaker_preview as sp
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.person_hash import person_hash
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import Participant
@@ -349,6 +350,27 @@ async def test_a_repository_namespace_lists_the_logins_rows_newest_first(world: 
         ("github", "Octo-Ana", "supplied")
     ]
     assert not out.leads_with_unchecked
+
+
+async def test_the_copies_earlier_erasures_left_are_looked_up_by_the_login_given_and_written(
+    world: World,
+) -> None:
+    """Fails when the preview looks up the copies earlier erasures left outside their
+    reach by no login: a request built from the answer names the login as the history
+    writes it, one written by hand as given, and an erasure of either records that
+    login's hash with each copy it leaves."""
+    world.admin_of = {"code-app"}
+    world.repositories = {"code-app": "acme/app"}
+    _rows(world, "code-app", "Octo-Ana", 1)
+    await _preview(
+        world, namespaces=["code-app"], identifiers=_ids(upstream_ids=["github:octo-ana"])
+    )
+    assert world.outside_asked == [
+        (
+            ["code-app"],
+            sorted(person_hash(ORG, "uid", f"github:{x}") for x in ("octo-ana", "Octo-Ana")),
+        )
+    ]
 
 
 async def test_rows_past_the_bound_are_counted(world: World) -> None:

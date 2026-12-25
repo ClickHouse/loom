@@ -14,13 +14,17 @@ line on who erases them; B's admin's preview scoped to B lists them, and its con
 erases them, whether B's admin took that preview before A's confirmation or after it.
 Once judged, no later preview lists them. A's meeting deleted between A's admin's preview
 and its confirmation still decides the decision and the memory quoting it, which the
-confirmation erases.
+confirmation erases. Ana named by her tracker user id alone: B's decision quoting her
+comment on an issue of A, which A's admin's erasure leaves, is listed by B's admin's
+preview by that id and erased by its confirmation.
 
 A defect these fail on: a decision in an unreadable namespace kept by an org admin's
 erasure, or named on its receipt; a copy left outside unrecorded, so no later preview
 lists it; a later confirmation that judges only the copies its preview listed; a judged
-copy listed again; a receipt without its outside count, line or namespaces reached; or a
-source removed after the preview that no longer decides what quotes it.
+copy listed again; a receipt without its outside count, line or namespaces reached; a
+source removed after the preview that no longer decides what quotes it; or a copy left by
+an erasure that names the person by upstream ids alone recorded with no hash of them, so
+no later preview lists it and no confirmation judges it.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -29,6 +33,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -39,8 +44,17 @@ from loom.erasure import speaker_request_from_preview
 from server.erasure.domain.scope_sentences import OUTSIDE_LINE
 from server.erasure.store import derived_rows
 from server.erasure.store.derived_rows import MemoryEdge
-from server.knowledge.domain.discussion import Participant
+from server.knowledge.app import discussion_writes
+from server.knowledge.domain.discussion import (
+    DiscussionItem,
+    ItemMeta,
+    Participant,
+    Turn,
+    TurnMap,
+)
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import sources as sources_store
+from server.memory.domain.provenance import pipeline_actor
 from tests.integration import _lineage, _speakers
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
@@ -51,6 +65,12 @@ pytestmark = pytest.mark.slow
 EMAIL = "ana.ruiz@acme.test"
 ANA = Participant("Ana Ruiz", EMAIL, "zoom-ana")
 BEN = Participant("Ben Ortiz", "ben@acme.test", "zoom-ben")
+ANA_UID = "a0000001-aaaa-4aaa-8aaa-000000000001"  # Ana's tracker user id
+# Ana and Ben on the tracker, each an author by user id alone, with no email stored.
+TRACKER_PEOPLE = (
+    Participant("Ana Ruiz", "", ANA_UID, store_kind="linear"),
+    Participant("Ben Ortiz", "", "b0000002-bbbb-4bbb-8bbb-000000000002", store_kind="linear"),
+)
 SHIP = "We ship the export on Friday after the review."
 DEMO = "Then the demo moves to Monday morning."
 NOTE = "notes/export-date"  # the key of the memory an agent wrote from Ana's meeting
@@ -67,10 +87,16 @@ def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]
 
 
 def _preview(
-    url: str, token: str, org: str, namespaces: list[str]
+    url: str,
+    token: str,
+    org: str,
+    namespaces: list[str],
+    identifiers: dict[str, list[str]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Ana's preview over `namespaces`: (its request, its answer)."""
-    request = {"org": org, "namespaces": namespaces, "identifiers": {"emails": [EMAIL]}}
+    """Ana's preview over `namespaces`, by her email unless `identifiers` names her: (its
+    request, its answer)."""
+    ids = identifiers or {"emails": [EMAIL]}
+    request = {"org": org, "namespaces": namespaces, "identifiers": ids}
     return request, _post(url, token, "erasure.speaker_preview", request)
 
 
@@ -128,6 +154,49 @@ def _seed(org: str, meeting_in: list[str], decisions_in: list[str]) -> tuple[str
                 turn_id=1,
             )  # fmt: skip
         return planning, keys
+
+    return run(seed)
+
+
+def _seed_issue(org: str, namespaces: list[str], decisions_in: list[str]) -> dict[str, str]:
+    """A tracker source reading issues alone, whose authors it keys by user id, in each
+    namespace of `namespaces`; an issue of the first that Ana opens and Ben answers,
+    written as the tracker's sync writes it; and a decision mined from that issue, quoting
+    Ana's comment, in each namespace of `decisions_in`: namespace -> the decision's key."""
+    home = namespaces[0]
+    uri = f"https://linear.app/acme/issue/ENG-{uuid.uuid4().int % 10_000}"
+    lines = (("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO))
+    text, turns = "", []
+    for n, (who, words) in enumerate(lines):
+        passage, start = f"{who}: {words}", len(text)
+        text += passage + "\n\n"
+        said = datetime(2026, 11, 3, 14, n, tzinfo=UTC)
+        turns.append(Turn(n + 1, who, n, None, None, said, start, start + len(passage), "", None))
+    stamp = datetime(2026, 11, 3, 14, tzinfo=UTC)
+    issue = TurnMap(
+        "chat", "issue_thread", stamp, "turn", None, "", "", TRACKER_PEOPLE, tuple(turns), (), False
+    )
+
+    async def seed() -> dict[str, str]:
+        for ns in namespaces:
+            src = _speakers.source(org, ns, "Tracker", "linear")
+            src = replace(src, items=[{"type": "workspace", "include": ["issues"]}])
+            await sources_store.insert_source(src)
+            if ns == home:
+                f = {"id": uri, "name": "Export date", "modifiedTime": stamp.isoformat()}
+                meta = ItemMeta(uri, uri, "issue_thread", stamp, "Export date")
+                item = DiscussionItem(meta, "Export date", text, issue, {})
+                with pipeline_actor(SYNC_WORKER_ACTOR):
+                    assert await discussion_writes.write_item(
+                        src, f, item, ingested_format="markdown"
+                    )
+        keys: dict[str, str] = {}
+        for ns in decisions_in:
+            keys[ns], _ = await _speakers.mined(
+                org, ns, home, uri, scenario="export date", speaker="Ana Ruiz", words=SHIP,
+                turn_id=1,
+            )  # fmt: skip
+        return keys
 
     return run(seed)
 
@@ -240,6 +309,39 @@ def test_a_decision_as_admin_leaves_in_b_is_listed_and_erased_by_bs_admin(
     for token, ns in ((b_admin, b), (a_admin, a)):
         _, later = _preview(url, token, org, [ns])
         assert (later["outside_rows"], later["outside_rows_more"]) == ([], 0), later
+
+
+def test_a_copy_left_by_an_erasure_naming_the_person_by_a_user_id_alone_is_erased_later(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """A's admin erases Ana by her tracker user id alone, with no email or name: the
+    decision in B quoting her comment on A's issue stays, recorded with that id's hash.
+    B's admin's preview by the same id lists it, and its confirmation erases it."""
+    org, tag = unique_org("speaker-outside-uid"), uuid.uuid4().hex[:6]
+    a, b = f"so-a-{tag}", f"so-b-{tag}"
+    keys = _seed_issue(org, [a, b], [a, b])
+    a_admin = mint_test_token(org=org, namespaces=[a], roles=["admin"], subject="ada")
+    b_admin = mint_test_token(org=org, namespaces=[b], roles=["admin"], subject="bea")
+    url, by_id = control_plane_url, {"upstream_ids": [f"linear:{ANA_UID}"]}
+
+    a_request, a_answer = _preview(url, a_admin, org, [a], by_id)
+    [block] = a_answer["namespaces"]
+    assert block["decisions_outside_scope"] == 1, block
+    a_status = _confirm(url, a_admin, org, a_request, a_answer)
+    assert (a_status["decisions_purged"], a_status["decisions_outside_scope"]) == (1, 1)
+    assert a_status["outside_left"] == 1, a_status
+    assert _decisions(org, a) == set()
+    assert _decisions(org, b) == {keys[b]}
+
+    b_request, b_answer = _preview(url, b_admin, org, [b], by_id)
+    assert [
+        (r["kind"], r["namespace"], r["key"], r["basis"]) for r in b_answer["outside_rows"]
+    ] == [("decision", b, keys[b], "quotes")]
+    b_status = _confirm(url, b_admin, org, b_request, b_answer)
+    assert (b_status["decisions_purged"], b_status["outside_left"]) == (1, 0)
+    assert _decisions(org, b) == set()
+    _, later = _preview(url, b_admin, org, [b], by_id)
+    assert (later["outside_rows"], later["outside_rows_more"]) == ([], 0), later
 
 
 def test_a_source_deleted_after_the_preview_still_decides_what_quotes_it(

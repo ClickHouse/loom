@@ -896,9 +896,10 @@ A namespace admin's confirmation reaches only its namespaces, so a decision or d
 that quotes the person elsewhere stays. Each one it finds is recorded in
 `loom.speaker_outside_rows` (`server/erasure/store/outside_rows.py`), one row per row and
 erasure: the row's namespace, its key, its kind (`decision`, `document`, `memory` or
-`shadow`), its basis, a derived row's label set, the person's hashes (their emails and
-chat member ids, or their names when the erasure names them by no other; never an upstream
-id), and the keyed hashes of the person's words the row holds
+`shadow`), its basis, a derived row's label set, the person's hashes (their emails, chat
+member ids and upstream ids as its stored scope holds them, those the preview found by the
+person's stored identity included, or their names when the erasure names them by no
+other), and the keyed hashes of the person's words the row holds
 (`runs_sha256`, `speaker_match.matched_hashes`). Those are the hashes, of the ones the row
 was judged against, that its texts hold: runs of the person's words from the row's own
 sources that the confirmation erases, as the preview recorded them and as they read at the
@@ -909,26 +910,30 @@ preview did not list, or one in an included mirror, has no runs recorded. A row
 keeps the few hashes its texts hold, never every run of a long source; a row rewritten
 after it was left is judged on the words it held then. The table holds keys, bases, label
 set ids and hashes, never text, and keeps no TTL: an unjudged row stays findable by the
-person's hashes it keeps until a later confirmation judges it, unless it keeps none
-(below). The erasure id is part of the key, so two erasures of different
-people that leave the same row each keep their own hashes. The table has no agent, user or
-session column, the one departure from the identity tuple here: no principal acts on a
-row, as on a suppression entry, and its namespace is the row's own. A decision's or
-memory's key holds its agent, user and session, so a user erasure deletes the rows whose
-key names the user, as it deletes the user's memories (`speaker_outside_rows.delete`); a
-session erasure keeps the memories written in the session, and these rows with them. Each
-row is recorded in the saga's items (`outside_left`), which both stores keep, before the
-table. A resume that records a row again and the replay after a restore of ClickHouse
-write it at the version its item holds, the one first written, below any later
-confirmation's mark.
+person's hashes it keeps until a later confirmation judges it. A stored scope names the
+person by at least one identifier, so every row keeps a hash that a later request naming
+the person by the same identifiers finds it by. The erasure id is part of the key, so two
+erasures of different people that leave the same row each keep their own hashes. The table
+has no agent, user or session column, the one departure from the identity tuple here: no
+principal acts on a row, as on a suppression entry, and its namespace is the row's own. A
+decision's or memory's key holds its agent, user and session, so a user erasure deletes
+the rows whose key names the user, as it deletes the user's memories
+(`speaker_outside_rows.delete`); a session erasure keeps the memories written in the
+session, and these rows with them. Each row is recorded in the saga's items
+(`outside_left`), which both stores keep, before the table. A resume that records a row
+again and the replay after a restore of ClickHouse write it at the version its item
+holds, the one first written, below any later confirmation's mark.
 
 A later `erasure.speaker_preview` of the same person reads the rows no confirmation judged
-yet, by the person's hashes a record keeps (their emails' and chat member ids', or their
-names' when the request names them by no other), through the bloom index on
+yet, by the person's hashes a record keeps (their emails', chat member ids' and upstream
+ids', or their names' when the request names them by no other), through the bloom index on
 `person_sha256`: over the namespaces it names, or every namespace of the org for an
-org-wide caller. A row left by an erasure that named the person by name alone is found
-only by a request that does too, never by a request for someone else of that name. It
-lists in `outside_rows`, each once with its kind, namespace, key, basis and, for a
+org-wide caller. The upstream ids are those a request built from the answer names (each
+item id given or found by the person's stored identity, each code-host login as the
+histories searched write it) and those the request gives: an erasure of either form
+recorded its rows by them. A row left by an erasure that named the person by name alone
+is found only by a request that does too, never by a request for someone else of that
+name. It lists in `outside_rows`, each once with its kind, namespace, key, basis and, for a
 decision, memory or shadow row, the agent, user and session its row key holds, those in
 namespaces the caller administers, a row stored in a derived shadow only where the caller
 reads every namespace of each label set it was left under (as the preview lists a shadow
@@ -958,11 +963,7 @@ writes the row again at the version first written, which only the mark outranks.
 namespace erasure deletes its namespace's rows (`speaker_outside_rows.delete`). An
 instance export refuses a namespace that holds an unjudged row: the bundle would carry
 the copy, and nothing on the target finds it again
-(`instance_export._refuse_owed_deletions`). When an erasure kept no email, chat member
-id or name of the person, as one that names them by upstream ids alone may, its rows hold
-no person hash: no later confirmation finds or judges them. A namespace erasure, or a user
-erasure of the user a row's key names, deletes them, each erasing more than the rows. The
-export refuses their namespace while they stay: export without it.
+(`instance_export._refuse_owed_deletions`).
 
 The confirmation also judges each decision of the preview record against the runs the
 preview recorded for its erased sources and the hashes of its quotes of the person's

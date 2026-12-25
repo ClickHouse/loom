@@ -407,6 +407,13 @@ class _Ids:
             return keyed
         return keyed.with_uids(_uid(sm.CODE_HOST_KIND, login) for login in self.logins)
 
+    def everywhere(self, person: sm.ClearPerson) -> sm.ClearPerson:
+        """`person` keyed by every chat member id, every item id, given or found by S10,
+        and every login as the histories searched write it, whichever block answers each:
+        the ids a request built from the answer names."""
+        logins = (_uid(sm.CODE_HOST_KIND, login) for login in self.logins)
+        return person.with_slack(m.id for m in self.chat).with_uids([*self.item_uids, *logins])
+
 
 def _given(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v.strip() for v in values))
@@ -763,9 +770,10 @@ async def speaker_preview(
         | srcs.uncounted
         | over
     )
-    outside = await _left_outside(
-        org, caller, person.with_slack(m.id for m in ids.chat), namespaces, ctx.may_admin
-    )
+    # By every id the erasure of a request built from the answer, or of one naming the ids
+    # as given, records the copies it leaves by.
+    keyed = ids.everywhere(person).with_uids(input.identifiers.upstream_ids)
+    outside = await _left_outside(org, caller, keyed, namespaces, ctx.may_admin)
     return _output(preview_id, answered, unchecked_ns, {**outside, **added})
 
 

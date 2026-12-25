@@ -549,6 +549,27 @@ async def test_a_user_id_given_and_found_by_identity_keeps_supplied_and_is_recor
     assert _identified(world, out.preview_id) == {("eng", found): "uid"}
 
 
+async def test_the_copies_earlier_erasures_left_are_looked_up_by_every_user_id(
+    world: World,
+) -> None:
+    """Fails when the preview looks up the copies earlier erasures left outside their
+    reach by no upstream id: one that names the person by user ids alone looks them up
+    by no hash and lists none an erasure of those ids recorded, and one by email misses
+    those recorded by the user id S10 finds, which the stored scope of a confirmation
+    adds to the person's."""
+    item = f"linear:{ANA_UID}"
+    world.docs = [_tracker_issue()]
+    await _preview(world, identifiers=_ids(upstream_ids=[item, "github:id:4242"]))
+    assert world.outside_asked == [
+        (["eng"], sorted(person_hash(ORG, "uid", u) for u in (item, "github:id:4242")))
+    ]
+    world.outside_asked.clear()
+    world.identified_upstream = [docs.IdentifiedId("eng", "linear", ANA_UID, ("k",))]
+    await _preview(world, identifiers=_ids(emails=["ana@acme.com"]))
+    [(_nss, hashes)] = world.outside_asked
+    assert {person_hash(ORG, "email", "ana@acme.com"), person_hash(ORG, "uid", item)} <= set(hashes)
+
+
 async def test_user_ids_found_by_identity_count_toward_what_one_erasure_takes(
     world: World,
 ) -> None:
