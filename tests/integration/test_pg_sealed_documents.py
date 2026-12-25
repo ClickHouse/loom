@@ -795,9 +795,10 @@ async def test_a_marker_written_over_a_reused_row_keeps_none_of_its_columns(
     await conn.execute(
         "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, "
         "state, lease_until, status_code, response_body, response_headers, row_namespace, "
-        "handler_checks, created_at, expires_at) VALUES ('o', 'turn', 'old', 'memory.set', "
-        "'d', 'running', now() + interval '1 min', 200, $1, '{\"X-Loom-H\": \"1\"}', 'n', "
-        "'{\"o|n\": \"writer\"}', now() - interval '2 days', now() - interval '1 s')",
+        "handler_checks, served_namespaces, created_at, expires_at) VALUES ('o', 'turn', "
+        "'old', 'memory.set', 'd', 'running', now() + interval '1 min', 200, $1, "
+        "'{\"X-Loom-H\": \"1\"}', 'n', '{\"o|n\": \"writer\"}', '{n}', "
+        "now() - interval '2 days', now() - interval '1 s')",
         ANSWER,
     )
 
