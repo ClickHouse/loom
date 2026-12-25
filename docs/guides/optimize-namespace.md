@@ -86,9 +86,12 @@ The dashboard's namespace audit panel shows the same audit. `context.pack` carri
 warnings among `exact_key_store`, `double_encoded_values`, `unembedded_rows` and
 `coordination_as_memory`), so an agent sees it at session start. A pack whose other sections
 finish before the namespace's audit leaves the block out, and the audit goes on for the
-packs after it. A pack narrowed to one user or session carries no block, as the audit counts
-every user's rows and calls (a token narrowed to one user or session is refused
-`namespace.audit`).
+packs after it. Each server process keeps the answer for twice
+`LOOM_NAMESPACE_HEALTH_TTL_SECONDS` (two hours by default), so where the namespace's packs
+that ask for the block reach one process further apart than that, each starts the audit
+again and none carries the block. A pack narrowed to one user or session carries no block,
+as the audit counts every user's rows and calls (a token narrowed to one user or session is
+refused `namespace.audit`).
 
 ## 2. Plan
 

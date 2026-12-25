@@ -145,8 +145,8 @@ SERVED: dict[str, dict[str, Served]] = {
                     "run `namespace.audit`. When the namespace is being\n"
                     "used as an object store, a `context.pack` that reads the whole namespace\n"
                     "carries a `namespace_health` block once the server has audited it, so a\n"
-                    "pack without the block does not mean the namespace is healthy. One narrowed\n"
-                    "to one user or session carries none.",
+                    "pack without the block does not mean the namespace is healthy. A pack\n"
+                    "narrowed to one user or session carries none.",
                 ),
                 (" The plugin's `LOOM_PROJECT_SCOPE=tag` mode relies on this.", ""),
                 (  # no hook opens the run

@@ -1249,7 +1249,8 @@ working memory, profile, pins or a guide change.
   when its home answer is built; a namespace with no answer by then is left out and `degraded` names it. The checks
   a `knowledge` or `memory_stack` section runs after
   the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the deadline; without
-  one the pack waits for every section; it waits for `mentor` and `namespace_health` only as the bullet on them says.
+  one the pack waits for every section. With or without a deadline, it waits for `mentor` and `namespace_health`
+  only while its other sections run (below).
 - `vocabulary` holds the namespace's [team vocabulary](./team-vocabulary.md#delivery): at startup an index of the
   terms agents are told, at most 100 tokens; in the other modes the lines of up to five terms `query` names, within
   `vocabulary_section_tokens` (250) or the caller's `section_token_budgets["vocabulary"]`, never under 80. It is

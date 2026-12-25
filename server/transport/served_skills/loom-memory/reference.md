@@ -35,8 +35,8 @@ Full layout with key patterns and the read side:
 holds the wrong shape, run `namespace.audit`. When the namespace is being
 used as an object store, a `context.pack` that reads the whole namespace
 carries a `namespace_health` block once the server has audited it, so a
-pack without the block does not mean the namespace is healthy. One narrowed
-to one user or session carries none.
+pack without the block does not mean the namespace is healthy. A pack
+narrowed to one user or session carries none.
 
 ## Writing a fact
 
