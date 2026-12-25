@@ -30,6 +30,7 @@ class Method:
 
 _CONVERSATIONS_READ: Final = frozenset({"channels:read", "groups:read", "im:read", "mpim:read"})
 _USERS_READ: Final = frozenset({"users:read", "users:read.email"})
+_HISTORY: Final = frozenset({"channels:history", "groups:history", "im:history"})
 
 METHODS: Final[Mapping[str, Method]] = MappingProxyType(
     {
@@ -42,12 +43,12 @@ METHODS: Final[Mapping[str, Method]] = MappingProxyType(
         "chat.postMessage": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
         # Only a progress update, which is dropped when the platform is busy.
         "chat.update": Method("bot", frozenset({"chat:write"}), "POST_JSON", waits=False),
-        "conversations.history": Method("bot", frozenset({"im:history"}), "GET"),
+        # The newest messages at the top of a direct conversation, and how many were
+        # posted at the top of any conversation since a question.
+        "conversations.history": Method("bot", _HISTORY, "GET"),
         "conversations.info": Method("bot", _CONVERSATIONS_READ, "GET"),
         "conversations.members": Method("bot", _CONVERSATIONS_READ, "GET"),
-        "conversations.replies": Method(
-            "bot", frozenset({"channels:history", "groups:history", "im:history"}), "GET"
-        ),
+        "conversations.replies": Method("bot", _HISTORY, "GET"),
         "reactions.add": Method("bot", frozenset({"reactions:write"})),
         "reactions.remove": Method("bot", frozenset({"reactions:write"})),
         "users.info": Method("bot", _USERS_READ, "GET"),

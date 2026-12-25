@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import time
 from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass
 from typing import Any, ClassVar, Final
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
     POST_TYPE,
+    THREAD_MAX,
     ConversationInfo,
     ConversationKind,
     ConversationRef,
@@ -23,7 +25,7 @@ from loom_chat_app.adapters.base import (
     ThreadMessage,
     ThreadRef,
 )
-from loom_chat_app.adapters.slack import blocks, scopes
+from loom_chat_app.adapters.slack import blocks, scopes, text
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
 from loom_chat_app.adapters.slack.events import NAME, SocketEvents
 from loom_chat_app.renderer import ir
@@ -31,6 +33,8 @@ from loom_chat_app.ttl_cache import TtlCache
 
 PERSON_TTL_S: Final = 600.0
 PEOPLE_MAX: Final = 10_000
+# Conversation names, which references in a message's text show, are kept as long.
+CONVERSATION_NAMES_MAX: Final = 5_000
 REPLIES_PAGE: Final = 200
 # A conversation's members are read in pages of `MEMBERS_PAGE`, at most `MEMBERS_PAGES`
 # of them; a larger one fails its lookup (`too_many_members`).
@@ -70,7 +74,9 @@ def _person(user_id: str, user: Mapping[str, Any]) -> Person:
         is_guest=bool(user.get("is_restricted") or user.get("is_ultra_restricted")),
         deactivated=bool(user.get("deleted")),
         external=bool(user.get("is_stranger")),
-        display_name=str(profile.get("display_name") or user.get("real_name") or ""),
+        display_name=str(
+            profile.get("display_name") or user.get("real_name") or user.get("name") or ""
+        ),
         workspace=str(user.get("team_id") or ""),
         organisation=str(enterprise.get("enterprise_id") or ""),
     )
@@ -94,6 +100,17 @@ def _shared(channel: Mapping[str, Any]) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class _Install:
+    """What `auth.test` says of the app's install: its bot and user ids, the organisation
+    of several workspaces it is installed in ('' outside one), and the workspace's URL."""
+
+    bot_id: str
+    user_id: str
+    organisation: str
+    url: str
+
+
 class SlackAdapter:
     name: Final = NAME
     # A clearing call that finds the post, the reaction or the thread gone, or the
@@ -108,9 +125,13 @@ class SlackAdapter:
 
     def __init__(self, web: WebApi) -> None:
         self._web = web
-        self._events = SocketEvents(web)
+        self._events = SocketEvents(web, own_user=self._own_user)
         self._people: TtlCache[str, Person] = TtlCache(PERSON_TTL_S, PEOPLE_MAX, clock=_now)
-        self._own: tuple[str, str] | None = None  # the app's bot id and organisation
+        self._conversation_names: TtlCache[str, str] = TtlCache(
+            PERSON_TTL_S, CONVERSATION_NAMES_MAX, clock=_now
+        )
+        self._own: _Install | None = None
+        self._names: text.Names | None = None
 
     def down_for(self) -> float:
         return self._events.down_for()
@@ -161,7 +182,7 @@ class SlackAdapter:
             return False
         if person.workspace == workspace:
             return True
-        organisation = (await self._install())[1]
+        organisation = (await self._install()).organisation
         return bool(organisation) and person.organisation == organisation
 
     async def members(self, ref: ConversationRef) -> list[str]:
@@ -202,6 +223,7 @@ class SlackAdapter:
                 oldest=ref.key,
                 latest=ref.key,
                 inclusive="true",
+                include_all_metadata="true",
                 limit=2,
             )
         except PlatformError as e:
@@ -210,13 +232,84 @@ class SlackAdapter:
             raise
         for item in resp.get("messages") or ():
             if isinstance(item, Mapping) and item.get("ts") == ref.key:
-                if item.get("subtype") == "tombstone":
-                    return None
-                bot_id = str(item.get("bot_id") or "")
-                return ThreadMessage(
-                    ref, str(item.get("user") or bot_id), str(item.get("text") or ""), bool(bot_id)
-                )
+                return await text.render(ref.conversation, item, await self._text_names())
         return None
+
+    async def thread(self, ref: ThreadRef) -> list[ThreadMessage]:
+        names = await self._text_names()
+        found: dict[str, ThreadMessage] = {}  # by key: a page may repeat the root
+        cursor = ""
+        while len(found) < THREAD_MAX:
+            page = {"cursor": cursor} if cursor else {}
+            try:
+                resp = await self._web.call(
+                    "conversations.replies",
+                    channel=ref.conversation,
+                    ts=ref.thread_key,
+                    include_all_metadata="true",
+                    limit=REPLIES_PAGE,
+                    **page,
+                )
+            except PlatformError as e:
+                if e.code in _GONE:
+                    break
+                raise
+            for item in resp.get("messages") or ():
+                if isinstance(item, Mapping) and str(item.get("ts") or "") not in found:
+                    rendered = await text.render(ref.conversation, item, names)
+                    if rendered is not None:
+                        found[rendered.ref.key] = rendered
+            if not (cursor := _next_cursor(resp)):
+                break
+        return list(found.values())[:THREAD_MAX]
+
+    async def count_since(
+        self, ref: MessageRef, thread_key: str, *, limit: int
+    ) -> tuple[int, bool]:
+        own = (await self._install()).bot_id
+        if not thread_key:
+            resp = await self._web.call(
+                "conversations.history",
+                channel=ref.conversation,
+                oldest=ref.key,
+                inclusive="false",
+                limit=limit,
+            )
+            n = sum(1 for item in resp.get("messages") or () if _by_others(item, own))
+            return n, bool(resp.get("has_more"))
+        n, cursor = 0, ""
+        while True:
+            page = {"cursor": cursor} if cursor else {}
+            try:
+                resp = await self._web.call(
+                    "conversations.replies",
+                    channel=ref.conversation,
+                    ts=thread_key,
+                    oldest=ref.key,
+                    inclusive="false",
+                    limit=limit,
+                    **page,
+                )
+            except PlatformError as e:
+                if e.code in _GONE:
+                    return n, False
+                raise
+            n += sum(
+                1
+                for item in resp.get("messages") or ()
+                if _by_others(item, own) and item.get("ts") not in (thread_key, ref.key)
+            )
+            if n > limit:
+                return limit, True
+            if not (cursor := _next_cursor(resp)):
+                return n, False
+
+    async def permalink(self, ref: MessageRef, thread_key: str = "") -> str:
+        url = (await self._install()).url
+        if not url:
+            raise PlatformError("invalid_response")
+        link = f"{url.rstrip('/')}/archives/{ref.conversation}/p{ref.key.replace('.', '')}"
+        return f"{link}?thread_ts={thread_key}&cid={ref.conversation}" if thread_key else link
 
     def render(self, doc: ir.Document) -> ir.Payload:
         return blocks.render(doc)
@@ -290,7 +383,7 @@ class SlackAdapter:
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         if not target.conversation:
             return []
-        own = (await self._install())[0]
+        own = (await self._install()).bot_id
         if not target.thread_key:
             return await self._top_post(target.conversation, own, turn_id)
         found: list[FoundPost] = []
@@ -332,21 +425,60 @@ class SlackAdapter:
             if post is not None
         ]
 
-    async def _install(self) -> tuple[str, str]:
-        """The app's own bot id and the organisation of several workspaces it is
-        installed in ('' outside one), read once."""
+    async def _install(self) -> _Install:
+        """What `auth.test` says of the app's install, read once."""
         if self._own is None:
             resp = await self._web.call("auth.test")
             bot_id = str(resp.get("bot_id") or "")
             if not bot_id:
                 raise PlatformError("invalid_response")
-            self._own = (bot_id, str(resp.get("enterprise_id") or ""))
+            self._own = _Install(
+                bot_id,
+                str(resp.get("user_id") or ""),
+                str(resp.get("enterprise_id") or ""),
+                str(resp.get("url") or ""),
+            )
         return self._own
+
+    async def _own_user(self) -> str:
+        return (await self._install()).user_id
+
+    async def _text_names(self) -> text.Names:
+        if self._names is None:
+            own = await self._install()
+            self._names = text.Names(
+                own.user_id, own.bot_id, self._display_name, self._conversation_name
+            )
+        return self._names
+
+    async def _display_name(self, user_id: str) -> str:
+        try:
+            return (await self.person(user_id)).display_name
+        except PlatformError:
+            return ""
+
+    async def _conversation_name(self, conversation: str) -> str:
+        found = self._conversation_names.get(conversation)
+        if found is not None:
+            return found
+        try:
+            resp = await self._web.call("conversations.info", channel=conversation)
+        except PlatformError:
+            return ""
+        channel = resp.get("channel")
+        name = str(channel.get("name") or "") if isinstance(channel, Mapping) else ""
+        self._conversation_names.put(conversation, name)
+        return name
 
 
 def _next_cursor(resp: Mapping[str, Any]) -> str:
     meta = resp.get("response_metadata")
     return str(meta.get("next_cursor") or "") if isinstance(meta, Mapping) else ""
+
+
+def _by_others(item: object, own_bot_id: str) -> bool:
+    """Whether `item` is a message anyone but the app posted."""
+    return isinstance(item, Mapping) and item.get("bot_id") != own_bot_id
 
 
 def _answer_post(item: object, own_bot_id: str, turn_id: str) -> tuple[str, str] | None:

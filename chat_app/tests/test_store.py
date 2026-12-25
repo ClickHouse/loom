@@ -431,6 +431,20 @@ async def test_set_delivery_records_where_the_answer_went_and_keeps_it(store: St
     )
 
 
+async def test_turn_by_dm_finds_the_turn_whose_answer_is_that_direct_message(
+    store: Store,
+) -> None:
+    q, other = new("m1"), new("m2")
+    assert await store.put(q) and await store.put(other)
+    await store.set_delivery(q.turn_id, "asker", dm_conversation="D1", dm_message_key="171.2")
+    found = await store.turn_by_dm("testing", "workspace-1", "D1", "171.2")
+    assert found is not None and found.turn_id == q.turn_id
+    assert await store.turn_by_dm("testing", "workspace-1", "D1", "171.3") is None
+    assert await store.turn_by_dm("testing", "workspace-2", "D1", "171.2") is None
+    # A turn whose answer went nowhere direct is never found by an empty key.
+    assert await store.turn_by_dm("testing", "workspace-1", "", "") is None
+
+
 async def test_a_meta_claim_is_taken_once_until_dropped_or_released(store: Store) -> None:
     assert await store.meta_claim("alerted:kind:a")
     assert not await store.meta_claim("alerted:kind:a")
