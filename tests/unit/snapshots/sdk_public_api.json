@@ -1622,6 +1622,10 @@
               "body",
               "options"
             ],
+            "source_worker_put_batch": [
+              "body",
+              "options"
+            ],
             "source_worker_put_identities": [
               "body",
               "options"
@@ -2232,6 +2236,10 @@
               "body",
               "options"
             ],
+            "export_ontology": [
+              "body",
+              "options"
+            ],
             "findings_history": [
               "body",
               "options"
@@ -2305,6 +2313,10 @@
               "options"
             ],
             "register_ontology": [
+              "body",
+              "options"
+            ],
+            "remove_category": [
               "body",
               "options"
             ],
@@ -3931,7 +3943,9 @@
           "min_co_occur",
           "as_of",
           "include_source_status",
-          "provenance"
+          "provenance",
+          "subject_type",
+          "object_type"
         ],
         "path": [
           "entity_a",
@@ -3946,7 +3960,8 @@
         "related": [
           "entity",
           "top_k",
-          "as_of"
+          "as_of",
+          "neighbor_type"
         ],
         "traverse": [
           "seed_entity",
@@ -3959,7 +3974,8 @@
           "hub_degree",
           "hub_share",
           "rank_by",
-          "closure"
+          "closure",
+          "node_types"
         ]
       }
     },
@@ -4350,6 +4366,7 @@
           "tags",
           "tags_soft",
           "tag_boost",
+          "include_superseded",
           "timeout_s"
         ],
         "assign_category": [
@@ -4659,6 +4676,7 @@
           "include_tags",
           "include_usage",
           "include_duplicates",
+          "include_superseded",
           "exclude_keys",
           "explain",
           "coverage",
@@ -4886,6 +4904,7 @@
         ],
         "register": [
           "owner_email",
+          "expected_owner_email",
           "description",
           "tags",
           "active",
@@ -4903,6 +4922,7 @@
           "retrieval_defaults",
           "review_policy",
           "memory_protection",
+          "writer_proposals",
           "clean_up_auto",
           "curator_mode",
           "reminder_inbox",

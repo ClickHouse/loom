@@ -16,6 +16,7 @@ from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain import provenance
 from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.probation import read_row_is_probationary
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit, row_identity, row_label, row_namespace
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
@@ -431,7 +432,9 @@ async def fetch_current_state_observation(
     latest-dated row per ``memory_key`` via a window function — read-time and
     non-mutating, so it can't over-delete. Returns at most one
     ``source="observation"`` hit rendered ``current {attr} = {value} (as of
-    {date})``.
+    {date})``, which repeats the row's text and so names the copied class of the row's
+    (`provenance.copied_of`) and whether the row is `external` with no attestation live
+    (`verified`), which probation reads.
 
     Fail-open ``[]`` on any error or when no dated, entity-matching row exists.
     The caller gates this on ``parsed_intent.stated_value_update``; an empty
@@ -472,9 +475,10 @@ async def fetch_current_state_observation(
     where_sql = " AND ".join(where)
     sql = f"""
         SELECT namespace, agent, user_id, session_id, memory_key, version, label_set_id,
-               reach_removed, content_excerpt, event_date, distance FROM (
+               reach_removed, content_excerpt, source_class, verified, event_date,
+               distance FROM (
           SELECT namespace, agent, user_id, session_id, memory_key, version, label_set_id,
-                 reach_removed, content_excerpt,
+                 reach_removed, content_excerpt, source_class, verified,
                  toDate(coalesce(temporal_anchor, valid_at)) AS event_date,
                  cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
                  row_number() OVER (
@@ -517,6 +521,7 @@ async def fetch_current_state_observation(
     sim = 1.0 - float(row.get("distance") or 1.0)
     as_of = f" (as of {event_date})" if event_date else ""
     excerpt = f"current {attr} = {value}{as_of}"
+    stored = str(row.get("source_class") or "")
     return [
         SearchHit(
             memory_key=f"observation:{attr}",
@@ -527,6 +532,8 @@ async def fetch_current_state_observation(
             temporal_anchor="",
             valid_at=event_date,
             source="observation",
+            source_class=provenance.copied_of(stored),
+            repeats_unattested_external=read_row_is_probationary(row),
             score_components={"observation_cosine": sim, "rank_score": sim},
             identity=row_identity(row),
             row_namespace=row_namespace(row),

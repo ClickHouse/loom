@@ -1249,10 +1249,16 @@ async def _bind_caller_identity(
         # when the read acts in the caller's org (its code scope or plane may be another's).
         arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
     await _tag_session_repository(op, arguments, auth)
-    if op.name == SEARCH_OP and unaddressed_away:
-        await _address_away(arguments, auth, request_id)  # no default there
-    elif op.name == SEARCH_OP and filled_ns:
-        await _address_home(arguments, auth)
+    if op.name == SEARCH_OP and (unaddressed_away or filled_ns):
+        # Under the token's own reach, as the defaults are read: the call binds its reach
+        # only later, and the gate admits a bot's working namespaces only within a bound
+        # run. The search plan reads this fan-out again from the memo unless an audience
+        # narrows the call.
+        with reach.token_bound(auth, present(arguments.get("org")) or ""):
+            if unaddressed_away:
+                await _address_away(arguments, auth, request_id)  # no default there
+            else:
+                await _address_home(arguments, auth)
 
     # Read-shaped ops default to cross-agent within the namespace (memory is
     # shared across tools). Writes keep the caller's own agent for provenance.

@@ -57,6 +57,7 @@ from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.sensitive_retention import sensitive_retention
+from server.memory.domain.temporal_sql import past_end
 from server.memory.store import protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.pg_memory import policy_part
@@ -145,6 +146,7 @@ class _Held:
     confirmed_at: datetime | None = None
     level: str = ""
     expires_at: datetime | None = None
+    capture_demote_days: int | None = None
     evidence_class: str = ""
     tags: tuple[str, ...] = ()
     # Reads undecided but for its pin: an unpin would leave it so.
@@ -456,12 +458,14 @@ def _pin_blocker(
     holder: PinnedHolder | None,
     *,
     pins: bool,
+    valid_to: datetime | None,
 ) -> str | None:
-    """The id of the pinned row that refuses an entry of the text `sha` over what its key
-    holds, as memory.set's refusal names it. For one that does not pin: the key's own row
-    (`own_id`), else the `holder` of the key and scope; the text of the writer's own pinned
-    row passes whatever other row is pinned. For one that pins (`pins`): a `holder` its new
-    pin or new pinned text would outrank. None when neither refuses."""
+    """The id of the pinned row that refuses an entry of the text `sha`, which held until
+    `valid_to`, over what its key holds, as memory.set's refusal names it. For one that does
+    not pin: the key's own row (`own_id`), else the `holder` of the key and scope; the text of
+    the writer's own pinned row passes whatever other row is pinned. For one that pins
+    (`pins`): a `holder` its new pin or new pinned text would outrank. None when neither
+    refuses."""
     restated = held.sha == sha
     if pins:
         if (
@@ -473,7 +477,9 @@ def _pin_blocker(
         return pin_guard.blocker_id(holder)
     if held.pinned:
         return None if restated else own_id
-    if holder is None or not pin_guard.refuses(holder, sha, held.row if restated else None):
+    if holder is None or not pin_guard.refuses(
+        holder, sha, held.row if restated else None, valid_to=valid_to
+    ):
         return None
     return pin_guard.blocker_id(holder)
 
@@ -584,6 +590,8 @@ def _bulk_skip_gate(
         # A row judged alone never folds into another row of its bytes: its key is its
         # identity, and another session's row of that key is that session's copy.
         and not judged_alone(entry)
+        # Nor does an entry that says the fact is over: the row it would reinforce still holds.
+        and not past_end(None, entry.valid_to)
         and entry.memory_key not in state.existing_sha
         and entry.memory_key not in state.built
         and (keeper is None or keeper.row["memory_id"] != dup.memory_id)
@@ -615,7 +623,9 @@ def _bulk_skip_gate(
     if latest is None:
         stored = _stored_held(state, entry.memory_key)
         pins = bool(getattr(entry, "pinned", False))
-        blocker = _pin_blocker(state, own_id, entry_sha, stored, holder, pins=pins)
+        blocker = _pin_blocker(
+            state, own_id, entry_sha, stored, holder, pins=pins, valid_to=entry.valid_to
+        )
         if blocker is not None:
             refuse = _refuse_protected if pins else _refuse_pinned
             refuse(state, entry.memory_key, blocker)
@@ -627,11 +637,12 @@ def _bulk_skip_gate(
 def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     """Whether an entry repeating the stored value also keeps its sensitivity and pin and
     sets no expiry, so the skip gate counts it unchanged. The other fields
-    `set_commit._only_reinforces` compares, status among them, are not checked: a replayed
-    extraction must not revive a row a later write retired. An entry that does change one
-    of the three writes the row as active, as memory.set does. Only a level the entry names
-    counts: an extracted fact names none, and keeps the stored one. The same bytes with
-    another scope or stage are a revision (`_says_otherwise`)."""
+    `set_commit._only_reinforces` compares, status and the row's end among them, are not
+    checked: a replayed extraction must not revive a row a later write retired, nor bring an
+    ended one back. An entry that does change one of the three writes the row as active, as
+    memory.set does. Only a level the entry names counts: an extracted fact names none, and
+    keeps the stored one. The same bytes with another scope or stage are a revision
+    (`_says_otherwise`)."""
     live = state.existing_rows.get(entry.memory_key)
     held = _stored_held(state, entry.memory_key)
     if live is not None and _says_otherwise(state, entry, held, live.session_id):
@@ -734,6 +745,7 @@ def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
         confirmed_at=getattr(live, "confirmed_at", None),
         level=str(getattr(live, "sensitivity", "") or ""),
         expires_at=getattr(live, "expires_at", None),
+        capture_demote_days=getattr(live, "capture_demote_days", None),
         evidence_class=str(getattr(live, "evidence_class", "") or ""),
         tags=tuple(getattr(live, "tags", None) or ()),
         undecided=live is not None and memory_stage.row_stage(live, unpinned=True) == "undecided",
@@ -751,6 +763,7 @@ def _held_by(step: _Step) -> _Held:
         confirmed_at=row.get("confirmed_at"),
         level=str(row.get("sensitivity") or ""),
         expires_at=row.get("expires_at"),
+        capture_demote_days=row.get("capture_demote_days"),
         evidence_class=str(row.get("evidence_class") or ""),
         tags=tuple(row["tags"]),
         undecided=memory_stage.row_stage(row, unpinned=True) == "undecided",
@@ -908,6 +921,17 @@ async def _settle_step(
         row["pinned_by"] = _pin_mark(state, step.entry, held)
     # built over the stored row: the key may hold another text by now
     row["confirmed_at"] = held.confirmed_at if same_bytes else None
+    # An earlier step may have changed the expiry when the batch was built
+    # but merged elsewhere. Only the value and expiry that landed count.
+    row["capture_demote_days"] = (
+        held.capture_demote_days
+        if same_bytes
+        and held.expires_at is None
+        and row.get("expires_at") is None
+        and not row["pinned"]
+        and not row.get("verified_by")
+        else None
+    )
     level = str(row.get("sensitivity") or "")
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
     pin = bool(row["pinned"]), str(row.get("pinned_by") or "")
@@ -923,7 +947,13 @@ async def _settle_step(
     scope_id = fact_scope.scope_id(row.get("tags") or (), str(row.get("session_id") or ""))
     holder = state.pinned_holders.get((str(row["memory_key"]), scope_id))
     blocker = _pin_blocker(
-        state, str(row["memory_id"]), sha, held, holder, pins=bool(row["pinned"])
+        state,
+        str(row["memory_id"]),
+        sha,
+        held,
+        holder,
+        pins=bool(row["pinned"]),
+        valid_to=row.get("valid_to"),
     )
     if blocker is not None:
         step.result.pinned_blocker_id = blocker

@@ -640,6 +640,18 @@ participants leaves the text unchanged, and a guarded write of the same text sto
 nothing; `read_version` still refuses a write over a newer one. An answer that stored
 nothing is taken as a moved head: the head is read again and planned anew, once.
 
+Under the Postgres authority a removal the privacy removal funnel refuses over a head at a
+version ClickHouse does not hold fails its step with `SpeakerHeadsUnpublished`, as
+`speaker.rewrite` fails before it records a listed document: `speaker.derived` and
+`speaker.added` for a document they erase whole, `speaker.purge_versions` for a deleted
+document it removes for good, each of the three also for a restored head its purge deletes
+again, and `speaker.rewrite` for a deleted document it removes for good when the head is
+written after its own check. The ledger's `failure_reason` and the `erasure.failed` audit
+row name the step and that kind, and the server log counts the documents and names their
+namespace. The same reconcile publishes or deletes the head, and the erasure completes
+when the recovery worker runs it again, or `loom erasure-re-verify --id <id> --resume`
+does once recovery has stopped retrying it.
+
 `speaker.suppress` first copies the preview record under the erasure's id, so the ledger
 row covers it under either authority and every step reads it as the saga's own. It reads
 the record a page at a time, one kind of row after another (the run hashes 20 rows a
@@ -896,44 +908,56 @@ A namespace admin's confirmation reaches only its namespaces, so a decision or d
 that quotes the person elsewhere stays. Each one it finds is recorded in
 `loom.speaker_outside_rows` (`server/erasure/store/outside_rows.py`), one row per row and
 erasure: the row's namespace, its key, its kind (`decision`, `document`, `memory` or
-`shadow`), its basis, a derived row's label set, the person's hashes (their emails and
-chat member ids, or their names when the erasure names them by no other; never an upstream
-id), and the keyed hashes of the person's words the row holds
+`shadow`), its basis, a derived row's label set, the person's hashes (their emails, chat
+member ids and upstream ids as its stored scope holds them, those the preview found by the
+person's stored identity included, and their names when the erasure names them by no email
+or chat member id), and the keyed hashes of the person's words the row holds
 (`runs_sha256`, `speaker_match.matched_hashes`). Those are the hashes, of the ones the row
 was judged against, that its texts hold: runs of the person's words from the row's own
 sources that the confirmation erases, as the preview recorded them and as they read at the
 confirmation, and for a decision its whole quotes of the person's turns
-(`speaker_match.quote_hashes`), since such a quote may hold fewer words than a run, and the
-runs of the person's words it was found by (`FoundDecision.runs`), since a document the
-preview did not list, or one in an included mirror, has no runs recorded. A row
-keeps the few hashes its texts hold, never every run of a long source; a row rewritten
-after it was left is judged on the words it held then. The table holds keys, bases, label
-set ids and hashes, never text, and keeps no TTL: an unjudged row stays findable by the
-person's hashes it keeps until a later confirmation judges it, unless it keeps none
-(below). The erasure id is part of the key, so two erasures of different
-people that leave the same row each keep their own hashes. The table has no agent, user or
-session column, the one departure from the identity tuple here: no principal acts on a
-row, as on a suppression entry, and its namespace is the row's own. A decision's or
-memory's key holds its agent, user and session, so a user erasure deletes the rows whose
-key names the user, as it deletes the user's memories (`speaker_outside_rows.delete`); a
-session erasure keeps the memories written in the session, and these rows with them. Each
-row is recorded in the saga's items (`outside_left`), which both stores keep, before the
-table. A resume that records a row again and the replay after a restore of ClickHouse
-write it at the version its item holds, the one first written, below any later
-confirmation's mark.
+(`speaker_match.quote_hashes`), since such a quote may hold fewer words than a run, and
+the runs of the person's words it was found by (`FoundDecision.runs`), since a document
+the preview did not list, or one in an included mirror, has no runs recorded. A row keeps
+the few hashes its texts hold, never every run of a long source; a row rewritten after it
+was left is judged on the words it held then. The table holds keys, bases, label set ids
+and hashes, never text, and keeps no TTL: an unjudged row stays findable by the person's
+hashes it keeps until a later confirmation judges it. A stored scope names the person by
+at least one identifier, so every row keeps a hash that a later preview by the same
+identifiers looks it up by, an upstream id where one of its blocks matches it. The erasure
+id is part of the key, so two erasures of different people that leave the same row each
+keep their own hashes. The table has no agent, user or session column, the one departure
+from the identity tuple here: no principal acts on a row, as on a suppression entry, and
+its namespace is the row's own. A decision's or memory's key holds its agent, user and
+session, so a user erasure deletes the rows whose key names the user, as it deletes the
+user's memories (`speaker_outside_rows.delete`); a session erasure keeps the memories
+written in the session, and these rows with them. Each row is recorded in the saga's items
+(`outside_left`), which both stores keep, before the table. A resume that records a row
+again and the replay after a restore of ClickHouse write it at the version its item holds,
+the one first written, below any later confirmation's mark.
 
 A later `erasure.speaker_preview` of the same person reads the rows no confirmation judged
-yet, by the person's hashes a record keeps (their emails' and chat member ids', or their
-names' when the request names them by no other), through the bloom index on
-`person_sha256`: over the namespaces it names, or every namespace of the org for an
-org-wide caller. A row left by an erasure that named the person by name alone is found
-only by a request that does too, never by a request for someone else of that name. It
-lists in `outside_rows`, each once with its kind, namespace, key, basis and, for a
-decision, memory or shadow row, the agent, user and session its row key holds, those in
-namespaces the caller administers, a row stored in a derived shadow only where the caller
-reads every namespace of each label set it was left under (as the preview lists a shadow
-row it finds), at most 500, read a page at a time until the list is full so a row the
-caller may not list takes none of its places, and counts the rest in `outside_rows_more`. Its
+yet, by the person's hashes a record keeps (their emails', chat member ids' and upstream
+ids', and their names' when the request names them by no email or chat member id), through
+the bloom index on `person_sha256`: over the namespaces it names, or every namespace of
+the org for an org-wide caller. The upstream ids are those an answered block matches
+(`speaker_preview._matched_uids`): the ids a request built from the answer names, so the
+preview lists the rows its confirmation judges. An upstream id hash keeps the id as the
+source writes it, and a block matches a login as the histories it searches write it now,
+as given where none holds it, so a row recorded under a login spelled otherwise is found
+by no preview. A row left by an erasure that named the person by upstream ids alone is
+found only by a preview one of whose blocks matches one of the ids: a block of a namespace
+that holds a source of the id's kind or whose documents the preview reads in full, or for
+a login of a repository namespace (under `["*"]`, one whose history holds the login). An
+org-wide admin's preview over every namespace finds it while a namespace holds such a
+source. A name finds a row only for a request that gives no email or chat member id
+either, never for a request for someone else of that name that gives one. It lists in
+`outside_rows`, each once with its kind, namespace, key, basis and, for a decision, memory
+or shadow row, the agent, user and session its row key holds, those in namespaces the
+caller administers, a row stored in a derived shadow only where the caller reads every
+namespace of each label set it was left under (as the preview lists a shadow row it
+finds), at most 500, read a page at a time until the list is full so a row the caller may
+not list takes none of its places, and counts the rest in `outside_rows_more`. Its
 `decisions_reach` says what its confirmation reaches of the rows counted outside: `org`
 for an org-wide admin's, which reaches every namespace, those it cannot read included;
 `scope` for another's, which reaches the namespaces it names and records the rest.
@@ -958,11 +982,7 @@ writes the row again at the version first written, which only the mark outranks.
 namespace erasure deletes its namespace's rows (`speaker_outside_rows.delete`). An
 instance export refuses a namespace that holds an unjudged row: the bundle would carry
 the copy, and nothing on the target finds it again
-(`instance_export._refuse_owed_deletions`). When an erasure kept no email, chat member
-id or name of the person, as one that names them by upstream ids alone may, its rows hold
-no person hash: no later confirmation finds or judges them. A namespace erasure, or a user
-erasure of the user a row's key names, deletes them, each erasing more than the rows. The
-export refuses their namespace while they stay: export without it.
+(`instance_export._refuse_owed_deletions`).
 
 The confirmation also judges each decision of the preview record against the runs the
 preview recorded for its erased sources and the hashes of its quotes of the person's
@@ -979,15 +999,17 @@ read back from a change's description, or found by a later step below a purged h
 one that quotes the person by none of the hashes it was found by once its texts are read
 again, is counted in `decisions_outside_scope` and not recorded, so `outside_left` may be
 below the counts outside: the CLI and the dashboard print it on a line of its own. The
-line is the same words on every preview answer and such receipt (`scope_sentences.OUTSIDE_LINE`): an org-wide admin's confirmation erases these
-copies; otherwise they stay until an admin of their namespace or an org-wide admin
-previews the person again and confirms. A receipt whose steps ran on a build that records
-no copies answers neither, and the CLI and the dashboard say an org admin's erasure
-deletes its copies, as no later preview lists them. On a preview they say
-what its confirmation does with the rows counted outside by `decisions_reach`: an
-org-wide admin's reaches them; another's leaves those outside its namespaces and records
-each it would erase; an answer without the field, from a build that records none,
-promises no later preview.
+line is the same words on every preview answer and such receipt
+(`scope_sentences.OUTSIDE_LINE`): an org-wide admin's confirmation erases these copies;
+otherwise they stay until an admin of their namespace or an org-wide admin previews the
+person again and confirms; those an erasure by upstream ids alone leaves are listed only
+by a preview that matches one of those ids in a namespace it searches. A receipt whose
+steps ran on a build that records no copies answers neither, and the CLI and the dashboard
+say an org admin's erasure deletes its copies, as no later preview lists them. On a
+preview they say what its confirmation does with the rows counted outside by
+`decisions_reach`: an org-wide admin's reaches them; another's leaves those outside its
+namespaces and records each it would erase; an answer without the field, from a build that
+records none, promises no later preview.
 
 ## Rows added from the identifier search
 
@@ -1525,6 +1547,10 @@ the caller administers, and never names or counts a kept one or one marked `kept
 receipt of a saga that ran `speaker.derived` carries `held_sentence`, the same words for
 every person; one that has not run it (a saga an earlier build ran, or one that has not
 reached the step) answers no derived field.
+Under the Postgres authority a release whose removal the privacy removal funnel refuses
+over a head at a version ClickHouse does not hold fails that call of the runner with
+`SpeakerHeadsUnpublished` ([steps](#steps)), and the rows of the call stay waiting for
+the next pass; the same holds for the release of a row added from the identifier search.
 
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:

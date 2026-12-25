@@ -258,6 +258,15 @@
           "type": "string",
           "description": "Reasoning effort of an answer whose request names none (\"\" sends none), a default and not a limit; refused as effort_unsupported on any provider but anthropic or openai."
         },
+        "assistant_thinking": {
+          "default": "",
+          "enum": [
+            "",
+            "adaptive"
+          ],
+          "type": "string",
+          "description": "Thinking an answer asks a Claude model for on the anthropic and bedrock routes: \"\" sends no thinking field, \"adaptive\" sends {\"type\": \"adaptive\"}; the other routes ignore it."
+        },
         "assistant_turn_key_window_s": {
           "default": 3600,
           "maximum": 86400,
@@ -1738,7 +1747,7 @@
         "code_ingest_dependents_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "After a commit, re-extract edges only on untouched files whose call sites or edges reference symbols it added, removed or tombstoned (or, opt-in, that include a touched header). Capped per commit; overflow drains through reconcile. A replay closed every gap at 20% of the ingest wall."
+          "description": "Recompute edges for files that depend on changed symbols or import changed Python, JavaScript or TypeScript modules. Reconciliation drains the overflow."
         },
         "code_ingest_dependents_max_files": {
           "default": 200,
@@ -3067,6 +3076,18 @@
           "default": true,
           "type": "boolean",
           "description": "Fire-and-forget code_search_trace/code_search_outcome telemetry."
+        },
+        "code_twin_purge_interval_seconds": {
+          "default": 21600,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`."
+        },
+        "code_twin_purge_min_ratio": {
+          "default": 1.5,
+          "exclusiveMinimum": 1.0,
+          "type": "number",
+          "description": "Rows per live key at which the ingest pass purges a namespace's prefix twin."
         },
         "code_unit_risk_max_age_s": {
           "default": 864000,
@@ -6021,7 +6042,7 @@
         "memory_ask_exclude_unverified_external": {
           "default": true,
           "type": "boolean",
-          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits). Off = they are synthesized and counted like any other row."
+          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), and the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool. Off = they are synthesized and counted like any other row."
         },
         "memory_ask_facet_completion_max": {
           "default": 60,
@@ -10368,7 +10389,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The default vector search method of categories, query nodes and events: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of categories and query nodes: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
         "vector_method_default_tracker": {
           "default": "codes_first",
@@ -10419,7 +10440,7 @@
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of categories, query nodes and events, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved: nothing reads it yet."
         },
         "vector_method_threshold_tracker": {
           "default": 1070000,

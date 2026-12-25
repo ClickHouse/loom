@@ -16,6 +16,7 @@ import json
 from collections.abc import Iterable
 from typing import Any
 
+from server.auth import reach
 from server.core.errors import ValidationError
 from server.knowledge.api.models_catalog import (
     CatalogCard,
@@ -232,7 +233,8 @@ def _live_lines(live: LiveCardView) -> list[str]:
 
 def _composite_lines(composite: CompositeCardView) -> list[str]:
     """A composite read's parameters as a table, its parts, and the `live.query` call
-    that runs it: Loom's own text, around the parameters' admin-written descriptions."""
+    that runs it, for the audience the request named (`reach.sent_argument`): Loom's own
+    text, around the parameters' admin-written descriptions."""
     props: dict[str, Any] = composite.params.get("properties") or {}
     required = set(composite.params.get("required") or ())
     rows = [
@@ -245,7 +247,7 @@ def _composite_lines(composite: CompositeCardView) -> list[str]:
             for name, p in props.items()
         ),
     ]
-    call = {"calls": [{"id": "1", **composite.example}]}
+    call = {"calls": [{"id": "1", **composite.example}], **reach.sent_argument()}
     out = _section("Parameters", rows if props else ())
     out += _section(
         "Parts", (f"- `{p.get('id', '')}`: {p.get('kind', '')}" for p in composite.parts)

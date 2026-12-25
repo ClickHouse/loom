@@ -12,6 +12,7 @@ from typing import Any
 from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.audit_names import listed_namespaces
+from server.core import audit_label
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
@@ -30,9 +31,16 @@ from server.operations.base import Role
 from server.operations.read_projection import project_rows
 
 
-async def audit_rows_for_request(request_id: str, *, limit: int = 100) -> list[audit_repo.AuditRow]:
-    """Every audit event tagged with `request_id`, oldest first (at most `limit`)."""
-    return await audit_repo.list_by_request_id(request_id, limit=limit)
+async def audit_rows_for_request(
+    org: str, namespace: str, request_id: str, *, limit: int = 100
+) -> list[audit_repo.AuditRow]:
+    """The audit events of request `request_id` in `namespace` of `org`, oldest first:
+    those of the first `limit` the caller's label scope admits, as `audit.list` lists
+    them (`audit_label.served`). The caller names the namespace it already reads: the id
+    alone names no tenant."""
+    rows = await audit_repo.list_by_request_id(org, namespace, request_id, limit=limit)
+    shown = await audit_label.served(org, [r.subject for r in rows])
+    return [r for r, kept in zip(rows, shown, strict=True) if kept]
 
 
 # A page cursor comes in two formats. The previous build reads only the first,
@@ -215,10 +223,13 @@ async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
 
 
 async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
-    """`page` as `audit.list` answers the caller: a copy's source name, and a copy rule
-    run's source counts, go only to a caller who reads that source, and a repository group
-    edit's members, or a trunk access change's branches, only to one `code.repos` lists
-    them to."""
+    """`page` as `audit.list` answers the caller: a row that names a labelled row only
+    when the caller's label scope admits its label (`audit_label.served`), a copy's source
+    name, and a copy rule run's source counts, only to a caller who reads that source, and
+    a repository group edit's members, or a trunk access change's branches, only to one
+    `code.repos` lists them to."""
+    shown = await audit_label.served(org, [r.subject for r in page])
+    page = [r for r, kept in zip(page, shown, strict=True) if kept]
     events = [(r.event_type, r.subject) for r in page]
     readable = await readable_sources(org, events, op="audit.list")
     listed = await listed_namespaces(org, events)
@@ -407,7 +418,9 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     rows = await _caller_rows(input.org, page)
     if input.namespace and held:
         _under_namespace(rows, held, input.namespace)
-    next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if rows and has_more else None
+    # Paged by the rows read: a page whose rows the caller is served none of still has a
+    # next one.
+    next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if page and has_more else None
     # A page that may hold a mirror's rows says which they are whatever the projection.
     always = frozenset({"ts", "mirror"} if input.mirror_purges else {"ts"})
     project_rows(rows, AuditListRow, input.fields, always=always)

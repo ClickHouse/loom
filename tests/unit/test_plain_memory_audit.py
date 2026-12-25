@@ -111,6 +111,7 @@ async def test_plain_ch_write_emits_one_hash_only_receipt(
                 "source_class": "external",
                 "verdict": "",
                 "pinned": True,
+                "row_labels": [],  # the stored row is not labelled
             },
         }
     ]

@@ -146,6 +146,15 @@ opens a relation from its name and ticks **Transitive** under Graph rules
 ([team vocabulary](team-vocabulary.md#in-the-dashboard)). **Back to the walk** restores the walk, its selection and the focus
 ([following one transitive relation](entity-graph.md#following-one-transitive-relation)).
 
+The Graph's **Entity type** facet starts closed. Opening it lists the namespace's accepted entity types, each
+subtype after its parent type, with about how many entities each holds. Pick up to 8 types and the walk goes only
+through entities of those types or their subtypes, the seed excepted, and each node's label names its type
+("checkout (microservice)"). With one type picked, **Expand** keeps the neighbours of that type too; with more, and
+in path mode, every type shows, and a line under the chips says which. In the Inspector, a node's **Other end's type**
+keeps the facts whose other end has the chosen type or a subtype. A server that does not apply type filters yet shows
+"Not applied by this server: entity type. Try again after the upgrade." in place of the walk or the list
+([entity-type filters](entity-graph.md#entity-type-filters)).
+
 **Memories** lists and counts memories across the users and sessions your token can
 read. If its [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)
 requires a user or session it does not name, enter the requested **User id** or
@@ -703,9 +712,10 @@ On the Runs page, `/runs?request=<id>` shows what one request served. A chip tha
 "Request" and the first 8 characters of the id sits over the list and removes the
 request, and a panel headed "Served by request" and the same 8 characters lists the
 memories, documents and skills the request served. A request that served nothing
-recorded says "This request served nothing that was recorded.", a read that fails says
-"The request could not be read." with **Retry**, and a server a release behind says that
-it cannot show what a request served yet. A
+recorded, or nothing that the reader may list, says "This request served nothing that
+was recorded, or nothing that you may list.", a read that fails says "The request could
+not be read." with **Retry**, and a server a release behind says that it cannot show
+what a request served yet. A
 [team vocabulary](team-vocabulary.md#in-a-coding-session) term that a coding-agent
 plugin matched on the person's machine went with no request, so neither this panel, a
 run nor Recall lists it: [Try a prompt](team-vocabulary.md#try-a-prompt) shows what a
@@ -869,12 +879,16 @@ change it. Saving is allowed while some are missing. The pass runs only where th
 deployment's operator has turned the curator on. On a person's own namespace the control
 is disabled and says why.
 
+Use **Settings → Proposals → Require proposals from writers** when an admin should
+review what the team adds. Pick **Required** and **Save**. Writers' and agents' new
+shared memories now wait in **Review queue → Proposals**. Admins can still save directly
+or ask for review. Turning this off leaves pending proposals in the queue.
+
 On a memory namespace the dialog's **Independent review** turns the namespace's
-[review rule](memory/writing.md#the-review-rule) **On** or **Off**. Under it the dialog
-says who the rule covers: "Shared-memory writes by service accounts (tokens made for
-agents, scripts and CI) and by Loom's own pipelines wait for a person. An agent signed in
-as a person writes as that person and is not covered. While it is off, an admin also
-accepts their own proposals and publishes their own skill drafts, recorded as their own."
+[review rule](memory/writing.md#the-review-rule) **On** or **Off**. Turn it on when another
+admin needs to check each submission, including proposals and skill drafts by admins.
+Leave it off if admins should be able to approve their own work. To have an agent
+signed in as a person submit proposals too, use **Require proposals from writers**.
 A pick of **On** first lists what changes and saves from **Save**: new shared facts from
 service accounts and pipelines become proposals; they cannot revise a shared fact, settle
 a conflict between shared rows or save the namespace guide; a fact is changed through a
@@ -3075,8 +3089,8 @@ answer lists nothing.
 **A draft's action is the person's own click**, under their role. A guide or category draft
 has a tick box, and **Apply selected** opens a dialog that shows each ticked draft once: its
 target, its title, the guide as a diff of its current and proposed text or the category's
-name and description, and under it "Undo: available" for a guide draft or "No undo:
-corrected by registering it again" for a category. **Apply** sends the ticked drafts in one
+name and description, and under it "Undo: available" for a guide draft or "Undo: available
+while no memory is filed under it" for a category. **Apply** sends the ticked drafts in one
 `namespace.tune_apply`, by id and never by value, so what is written is what the server
 would itself propose now; a call that fails keeps the dialog open with the reason, and
 **Apply** again is the same request, which writes nothing twice. Each draft then shows its
@@ -3088,7 +3102,11 @@ the card's heading. With nothing ticked, **Apply selected** says that no draft i
 and it takes the focus back when the dialog closes. An applied guide draft
 offers **Undo**: after a confirmation it saves the guide's previous text on top of the
 revision the draft wrote and keeps the guide's summary; when the guide changed since, it
-restores nothing and says to open the guide to merge. A guide draft also opens in the guide
+restores nothing and says to open the guide to merge. An applied category draft offers
+**Undo** too: after a confirmation it removes the category with `namespace.remove_category`,
+at the description the draft registered. When memories are filed under the category by then,
+or its description changed since, it removes nothing and says which; a category that is
+already gone reads **Undone**. A guide draft also opens in the guide
 editor on top of the guide read now, on its conflict view when the guide changed since the
 draft was read, for a person who wants to change it before saving. A relation verb or
 entity type draft has a tick box, **Accept** and **Reject**, each named by the entry name
@@ -3503,7 +3521,9 @@ row's details show the request id with **Copy** and, for a row of the picked nam
 **What this request served**, which opens the request's panel on the Runs page. When the
 server reports audit rows it could not write, a notice above the list says "This log may
 be incomplete."
-([limits and failure modes](observability/audit.md#limits-and-failure-modes)).
+([limits and failure modes](observability/audit.md#limits-and-failure-modes)). A page that
+lists no row while older ones remain, as when its rows name labelled rows the reader does
+not read, says that no event is loaded yet, never that there are none, above **Load more**.
 
 The rows of one automatic pass are one line, at the place of the pass's newest row:
 "214 meeting transcripts deleted for good from `weekly-planning` by the source's

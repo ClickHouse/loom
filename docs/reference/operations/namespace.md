@@ -129,6 +129,33 @@ Tombstone a namespace and stop accepting writes against it; the document sources
 | `updated_at` | `datetime` | When the soft-delete was written, or the time of the call when nothing changed. |
 | `sources_retired` | `list[str]` | The document sources this delete retired, also when `deleted` is false. |
 
+## `namespace.export_ontology`
+
+Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs you cannot read are counted, never named.
+
+`POST /v1/namespace.export_ontology` · MCP `loom_namespace_export_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` | The document's format, yaml by default: yaml writes comments above a term (the seed's fields at export for a seed term it follows or copies, and the count of its code refs left out); json has none. |
+| `with_meta` | `bool` | `False` | Add each term's meta (sha256, updated_at, changed_by, source), Loom's version of it, which changes with every write to the term in Loom; off by default. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `document` | `str` | The loom-ontology/1 document. |
+| `format` | `Literal['yaml', 'json']` | The document's format, as asked. |
+| `terms` | `int` | Terms the document holds. |
+| `partial` | `ExportPartial` | What the document leaves out. |
+
 ## `namespace.findings_history`
 
 Read a namespace's stored finding counts by day, newest first: how many findings each rule of the usage report, the integrity report and the worklist counted, with the codes that rose against the…
@@ -217,6 +244,9 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | How reads treat the namespace's code-linked memories when their code changes: `retire_removed` (the default), `flag` or `revise`. |
 | `curator_mode` | `str \| None` | Whether the curator's scheduled pass reads the namespace: `off` for a row that never set a mode, else the stored word (`findings`, `assist`, or a mode a newer build stored, served as it is). |
 | `review_policy` | `str \| None` | Whether new shared memory from a writer who is not a person is refused: `off` for a row that never set the rule, else the stored word (`independent`). |
+| `writer_proposals` | `str \| None` | Writers submit new shared memories for review when this is `required`. |
+| `writer_proposals_exempt` | `bool` | Whether the caller is an admin making a direct call, exempt from writer proposals. |
+| `writer_proposals_ready` | `bool` |  |
 | `memory_protection` | `str \| None` | Whether only a person may change a memory a person pinned or verified: `off` for a row that never set the rule, else the stored word (`people`). |
 | `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused'] \| None` | What the automatic clean-up expires here; '' is off. |
 | `memory_protection_ready` | `bool` | Whether every replica runs a build that keeps the protection, which `people` waits for. |
@@ -519,6 +549,7 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
 | `origin` | `Literal['seed', 'namespace'] \| None` | `None` | Only `seed` or only `namespace` entries; None lists both. |
 | `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
+| `counts` | `bool` | `False` | Also count the entities of each accepted entity type. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -531,6 +562,7 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `delivery` | `VocabularyDelivery \| None` | Whether agents are told this namespace's entries, once per answer; null under a `kind`, a `status` other than accepted, or `origin` seed, which read only some of them. |
 | `extraction` | `ExtractionOffer \| None` | How many accepted entity types extraction chooses from, and how many it offers per input. |
 | `section_warnings` | `list[TermWarning]` | Problems with the vocabulary as a whole: types_over_offer when more entity types are accepted than extraction offers per input. |
+| `type_counts` | `dict[str, int] \| None` | With `counts`, the entities of each accepted entity type, approximate (each entity under the type most of its rows give it); null without `counts` or when the count failed. |
 
 ## `namespace.mark_seen`
 
@@ -589,6 +621,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | Lowercase letters, digits and hyphens, starting with a letter or digit, e.g. eng-tooling; a name of another form is taken only where rows are stored under it |
 | `owner_email` | `str` | required | Your own subject, "" for none, or a person of the org (a verified email becomes their handle); send a login account's stored owner back to update its settings. |
+| `expected_owner_email` | `str \| None` | `None` | For a settings update, send the owner_email returned by namespace.get. |
 | `description` | `str \| None` | `None` | Every setting left None (or omitted) keeps the stored value, and a fresh row takes the default named here, so a re-register that sends only what it changes resets nothing. |
 | `kind` | `Literal['memory', 'code', 'bench'] \| None` | `None` | None keeps a registered namespace's kind, and a new name takes `bench` for a bench `traffic_class` or prefix, else `memory`; a registered namespace of another kind and a name that holds rows outside the prefixes refuse `bench` with 422. |
 | `tags` | `list[str] \| None` | `None` | Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces them whole and `[]` clears them. |
@@ -628,6 +661,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
 | `review_policy` | `Literal['off', 'independent'] \| None` | `None` | Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`: `off` (the default) or `independent`. |
+| `writer_proposals` | `Literal['off', 'required'] \| None` | `None` | With `required`, writers and agents submit new shared memories as proposals for a person who administers the namespace to accept. |
 | `memory_protection` | `Literal['off', 'people'] \| None` | `None` | Who may change a memory a person pinned or verified: `off` (the default), any writer, or `people`, only a person on their own call. |
 | `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused'] \| None` | `None` | Whether Loom expires memories here daily; left out keeps the stored choice, the empty string turns it off, `misleading` expires those agents reported as misleading at least twice and more often than used, and `misleading_and_unused` also… |
 | `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
@@ -653,6 +687,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `classification` | `Literal['standard', 'restricted']` | The classification this write stored. |
 | `retention_applies_by` | `datetime \| None` | When a change of `retention_days` reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
 | `review_policy` | `str` | The review rule stored by this write: `off`, or the stored word. |
+| `writer_proposals` | `str` |  |
 | `memory_protection` | `str` | The memory protection stored by this write: `off`, or the stored word. |
 | `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused']` | The automatic clean-up stored by this write; '' is off. |
 | `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo`, `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise. |
@@ -728,6 +763,24 @@ Register an entity type or relation verb for a namespace.
 | `sha256` | `str` | Digest of the entry now stored, as list_ontology serves it. |
 | `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
 | `layer_effect` | `Literal['follows', 'copies'] \| None` | On a seed relation: whether the saved row follows the seed's relation fields or keeps a copy of them; null on the namespace's own terms. |
+
+## `namespace.remove_category`
+
+Remove a category while no memory is filed under it.
+
+`POST /v1/namespace.remove_category` · MCP `loom_namespace_remove_category` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required | The category's name. |
+| `if_match_sha256` | `str` | required | The SHA-256 of the category's description as read, 64 hex characters: the removal is refused (409) when the live description is another. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `removed` | `bool` | True when the call removed the category; false when no live category has the name, as on the repeat of a removal. |
+| `category_id` | `str` | The id of the category removed; empty when `removed` is false. |
 
 ## `namespace.restore`
 

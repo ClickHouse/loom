@@ -6,11 +6,12 @@ text on, `source` `<namespace>/<live source>` with one `sql` statement or one `p
 query. A statement passes the guard (its text, read once here off the event loop, then
 the target's plan of it in the leg) before it runs; a query is read once here off the
 event loop and given the live source's matchers. An address in a namespace the caller
-cannot read answers exactly as one that names nothing (`not_found`), and the close
-matches a `not_found` call lists come only from namespaces the caller reads. A refused
-call says why in `reason` and how to fix it in `rewrite`, in fixed words that never hold
-upstream text; a refused statement's lists the operations to use instead and an excerpt
-of the tables' schema. The address `<namespace>/composite/<name>` in a namespace the caller
+cannot read, or the request's audience does not read, answers exactly as one that names
+nothing (`not_found`), and the close matches a `not_found` call lists come only from
+namespaces the caller and that audience read (`LiveReach.admits`). A refused call says
+why in `reason` and how to fix it in `rewrite`, in fixed words that never hold upstream
+text; a refused statement's lists the operations to use instead and an excerpt of the
+tables' schema. The address `<namespace>/composite/<name>` in a namespace the caller
 reads goes to the router registered for it, beside the legs.
 
 The calls share the reply budget fairly (`_plan`): a call within its share answers
@@ -40,9 +41,10 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Final, Protocol, cast
+from typing import Any, Final, NamedTuple, Protocol, cast
 
 from server.auth import machines
+from server.auth import reach as auth_reach
 from server.auth.context import current_auth
 from server.code.domain import units
 from server.core import read_envelope
@@ -1313,27 +1315,56 @@ def _margin(budget: ReplyBudget) -> int:
     return PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
 
 
+def _reach(d: _Done, chars: int) -> int:
+    """How many rows of call `d` a reply of `chars` can hold, and always the first, whose
+    size a refusal names."""
+    return max(1, bisect.bisect_right(d.prefix, chars) - 1)
+
+
+def _written_cells(d: _Done, reach: int) -> dict[str, Any]:
+    """The cells the transport's fence reads for the first `reach` rows of call `d`, as its
+    answer writes them (`_entry`)."""
+    rendered = formats.render(d.table, d.fmt, reach, d.constants)
+    return {
+        "columns": list(d.table.columns),
+        "constants": rendered.constants,
+        "rows": rendered.rows,
+    }
+
+
+class _Fenced(NamedTuple):
+    """A call's first rows as its answer writes them, and their cells as the transport's
+    fence writes them (`_fenced_cells`)."""
+
+    rows: Any  # the rows as its answer writes them
+    cells: Any  # the cells the fence reads for them (`_written_cells`), fenced
+    fenced_count: int  # how many strings the fence fenced
+
+
+def _fenced_cells(d: _Done, reach: int) -> _Fenced | None:
+    """The first `reach` rows of call `d` as the transport's fence
+    (`prompt_fence.fence_untrusted`) writes them; None, with nothing written, when they can
+    hold no fenced cell (`prompt_fence.may_fence_rows`)."""
+    names = [name for name, _ in d.table.columns]
+    if not prompt_fence.may_fence_rows(names, itertools.islice(d.table.rows, reach)):
+        return None
+    written = _written_cells(d, reach)
+    cells, count = prompt_fence.fence_untrusted(written, prompt_fence.new_nonce())
+    return _Fenced(written["rows"], cells, count)
+
+
 def _needs_note(done: Sequence[_Done], chars: int, *, fence: bool) -> bool:
     """Whether MCP writes the line that says what the markers mean for a call's rows that a
-    reply of `chars` can hold, as its answer writes them (`lean_results.tool_text`): when
-    they hold a data fence marker (`prompt_fence.has_fence`), as a cell that keeps text
-    fenced earlier does, a csv text's cells included; with `fence`, also when the fence
-    fences a cell of a call that is not csv, as `_add_fences` finds for the rows it reads.
-    The rows read are those `_add_fences` reads: the first always, whose size a refusal
-    names."""
+    reply of `chars` can hold (`_reach`), as its answer writes them
+    (`lean_results.tool_text`): when they hold a data fence marker
+    (`prompt_fence.has_fence`), as a cell that keeps text fenced earlier does, a csv text's
+    cells included; with `fence`, also when the fence fences a cell of a call that is not
+    csv, as `_add_fences` finds for the same rows (`_fenced_cells`)."""
     for d in done:
-        reach = max(1, bisect.bisect_right(d.prefix, chars) - 1)
-        rendered = formats.render(d.table, d.fmt, reach, d.constants)
-        cells: Any = {
-            "columns": list(d.table.columns),
-            "constants": rendered.constants,
-            "rows": rendered.rows,
-        }
-        count = 0
-        names = [name for name, _ in d.table.columns]
-        held = itertools.islice(d.table.rows, reach)
-        if fence and d.fmt != "csv" and prompt_fence.may_fence_rows(names, held):
-            cells, count = prompt_fence.fence_untrusted(cells, prompt_fence.new_nonce())
+        reach = _reach(d, chars)
+        found = _fenced_cells(d, reach) if fence and d.fmt != "csv" else None
+        # A call the fence cannot change is read as written.
+        cells, count = (found.cells, found.fenced_count) if found else (_written_cells(d, reach), 0)
         if units.note_chars(cells, count):
             return True
     return False
@@ -1344,30 +1375,19 @@ def _add_fences(done: Sequence[_Done], chars: int) -> bool:
     (`prompt_fence.fence_untrusted`) adds to its rows as its answer writes them; whether
     it fences a cell of any call. A fence only adds, so a row whose unfenced prefix passes
     `chars` is never inlined and keeps its unfenced size: only the rows before it are
-    written and fenced to be measured, and always the first, whose size a refusal names.
-    A call whose rows can hold no fenced cell (`prompt_fence.may_fence_rows`) is not
-    written at all."""
+    written and fenced to be measured, and always the first, whose size a refusal names
+    (`_reach`). A call whose rows can hold no fenced cell
+    (`prompt_fence.may_fence_rows`) is not written at all (`_fenced_cells`)."""
     fenced = False
     for d in done:
-        reach = max(1, bisect.bisect_right(d.prefix, chars) - 1)
-        names = [name for name, _ in d.table.columns]
-        held = itertools.islice(d.table.rows, reach)
-        if not d.table.rows or not prompt_fence.may_fence_rows(names, held):
-            continue
-        rendered = formats.render(d.table, d.fmt, reach, d.constants)
-        # The cells a table's fence reads, as `_entry` writes them.
-        cells = {
-            "columns": list(d.table.columns),
-            "constants": rendered.constants,
-            "rows": rendered.rows,
-        }
-        out, count = prompt_fence.fence_untrusted(cells, prompt_fence.new_nonce())
-        if not count:
+        reach = _reach(d, chars)
+        found = _fenced_cells(d, reach) if d.table.rows else None
+        if found is None or not found.fenced_count:
             continue
         fenced = True
         adds = (
             0 if new is row else units.reply_chars(new) - units.reply_chars(row)
-            for new, row in zip(out["rows"], rendered.rows, strict=True)
+            for new, row in zip(found.cells["rows"], found.rows, strict=True)
         )
         added = list(itertools.accumulate(adds, initial=0))
         d.prefix = [size + added[min(k, reach)] for k, size in enumerate(d.prefix)]
@@ -1417,6 +1437,8 @@ def _entry(d: _Done, reason: CutReason, *, placeholder: bool = False) -> LiveCal
             arguments: dict[str, Any] = {"handle": handle_id, "offset": served, "limit": limit}
             if d.fmt != "objects":
                 arguments["format"] = d.fmt
+            # The handle is stored under the audience's principal set: its page asks for it.
+            arguments.update(auth_reach.sent_argument())
             nxt = NextCall(op="live.query", arguments=arguments)
         cut = Cut(
             reason=reason if n < len(table.rows) else d.more_reason, remaining=remaining, next=nxt
@@ -1513,8 +1535,10 @@ def _unreadable(
 
 
 def _again(call: Mapping[str, Any]) -> dict[str, Any]:
-    """The call that makes an expired handle's result again, as a `next` names it."""
-    return NextCall(op="live.query", arguments={"calls": [dict(call)]}).model_dump()
+    """The call that makes an expired handle's result again, as a `next` names it, for
+    the audience the request named."""
+    arguments = {"calls": [dict(call)], **auth_reach.sent_argument()}
+    return NextCall(op="live.query", arguments=arguments).model_dump()
 
 
 async def _drifted(
@@ -1565,7 +1589,9 @@ def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
 
 def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
     """One leg per call, named by the live source it read (`live:<namespace>/<name>`), or
-    by the address sent when it read none; a name that repeats is told apart by `#<n>`."""
+    by the address sent when it read none; a name that repeats is told apart by `#<n>`.
+    Under an audience that narrows the read, a call skipped for it keeps its leg, which
+    keeps the answer incomplete, and the summary names no such leg."""
     seen: dict[str, int] = {}
     legs: list[LegCoverage] = []
     for c in calls:
@@ -1583,7 +1609,10 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
             )
         )
     return read_envelope.present_coverage(
-        legs, empty=not any(c.row_count for c in calls), view="summary"
+        legs,
+        empty=not any(c.row_count for c in calls),
+        view="summary",
+        narrowed=auth_reach.narrowed(),
     )
 
 
@@ -1749,6 +1778,7 @@ def _reduce_answer(
         arguments: dict[str, Any] = {"handle": m.handle_id, "reduce": wider}
         if fmt != "objects":
             arguments["format"] = fmt
+        arguments.update(auth_reach.sent_argument())
         widen = NextCall(op="live.query", arguments=arguments)
     if not m.total_exact:
         base = base.model_copy(update={"status": "partial"})

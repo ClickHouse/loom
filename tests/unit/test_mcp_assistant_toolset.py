@@ -117,7 +117,11 @@ async def test_an_assistant_search_records_no_usage(monkeypatch: pytest.MonkeyPa
     from tests.unit._search_plan import plan_of
 
     plan = plan_of(SearchInput(org="acme", namespace="home", query="deploy day"), "code-kj")
-    kept = SimpleNamespace(memory={"results": [{"memory_key": "a"}]})
+    kept = SimpleNamespace(
+        memory={"results": [{"memory_key": "a"}]},
+        _memory_hits=[SimpleNamespace(memory_key="a")],
+        _private_hits=[],
+    )
     searched: list[MemorySearchInput] = []
 
     async def memory_search(inp: MemorySearchInput) -> MemorySearchOutput:
@@ -327,6 +331,17 @@ def test_tune_apply_is_on_no_assistant_roster() -> None:
     one: the assistant drafts and a person approves, so the write is reached only by
     name, and never on the read-only listing."""
     op = OPERATIONS_BY_NAME["namespace.tune_apply"]
+    assert op.name not in MCP_ASSISTANT_OPS
+    assert op.name not in {o.name for o in assistant_ops()}
+    assert op_toolsets(op.name) == []
+    assert mcp_op.reachable(op, "core") and not mcp_op.reachable(op, "readonly")
+
+
+def test_remove_category_is_on_no_assistant_roster() -> None:
+    """Fails when the op that removes a category joins the assistant's roster or a curated
+    one: a person asks for a removal, so the write is reached only by name, and never on
+    the read-only listing."""
+    op = OPERATIONS_BY_NAME["namespace.remove_category"]
     assert op.name not in MCP_ASSISTANT_OPS
     assert op.name not in {o.name for o in assistant_ops()}
     assert op_toolsets(op.name) == []

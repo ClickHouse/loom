@@ -42,6 +42,7 @@ from server.memory.api.models_loom_search import BODIES, SearchInput, SearchOutp
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
+from server.memory.app.served_superseded import superseded_label
 from server.memory.domain import code_change, prompt_fence, replaced_names, served_label
 from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
@@ -341,13 +342,11 @@ _EXPAND_OPTION: dict[str, Any] = {
 
 
 # The fields a tier's listing leaves out, by tool or op name, since the listing sits at its
-# ceiling; a call that sends one is still served. The coding and tasks tiers both leave out
-# loom_search's tag, section, shaping and facet options, its live deadline and its linked
-# items, and the coding tier its date window, the `labels` of memory.set and
-# working_memory.set and memory.set's `wait_for_verdict` too: there a bot's write that
-# declares nothing after reading nothing is stored unchecked, and the one refusal that names
-# `labels` answers a call that sent it; a new key answers `pending`, and its verdict lands
-# on the row.
+# ceiling; a call that sends one is still served. The coding and tasks tiers both leave
+# out loom_search's tag, section, shaping and facet options, its live deadline and its
+# linked items, and the coding tier its date window and the `labels` of memory.set and
+# working_memory.set too: there a bot's write that declares nothing after reading nothing
+# is stored unchecked, and the one refusal that names `labels` answers a call that sent it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {
         *_TAG_OPTIONS,
@@ -361,7 +360,7 @@ _UNLISTED_BY_BOTH_TIERS = frozenset(
 _UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     "coding": {
         _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
-        "memory.set": frozenset({"labels", "wait_for_verdict"}),
+        "memory.set": frozenset({"labels"}),
         "working_memory.set": frozenset({"labels"}),
     },
     "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
@@ -1368,7 +1367,8 @@ def _memory_section_lines(
     of date, contradicted, refuted, set aside, upstream changed, undecided, an unconfirmed
     meeting or chat decision, or scoped) carries its label before its served text and no
     `[use: …]`; a hit that names what a replaced decision was about says so after its label
-    (`replaced_names.lead`). Both stand under their legend (`served_label.legend`). An
+    (`replaced_names.lead`). Both stand under their legend (`served_label.legend`). A
+    replaced hit says so before them (`superseded_label`), as in the block. An
     out-of-date or upstream-changed line prints no code note, and an out-of-date one names
     the writer of a row the caller did not write (`by=`, from its event's `writer`, set
     only on a server with sign-in). A meeting decision's words no person checked print one
@@ -1448,13 +1448,14 @@ def _memory_section_lines(
         by = author_label([writer]) if writer else ""
         why = why_note(h) if explain else ""
         rest = rest_mark(h)
+        old = served_label.lead(superseded_label(h))
         said = served_label.lead(lbl) + names_lead + (f"{lead} " if lead else "")
         note = ""
         if noted and not claims:
             # No item is printed under the hit: the note ends its own text.
             note, read_named = unshown_note(read=not read_named), True
         out.append(
-            f"  - [{h.get('memory_key')}] (ns={ns_label}){code}{by} {said}"
+            f"  - [{h.get('memory_key')}] (ns={ns_label}){code}{by} {old}{said}"
             f"{excerpt}{rest}{note}"
             # A step beside the label would be a second instruction on one line.
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")

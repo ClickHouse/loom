@@ -790,8 +790,8 @@ CODING_CEILING_END = 10_682
 COMPACT_CEILING_END = 4_052
 CODING_CEILING = 10_680
 COMPACT_CEILING = 4_034
-CORE_CEILING = 5_736
-CORE_CODE_CEILING = 9_204
+CORE_CEILING = 5_700
+CORE_CODE_CEILING = 9_168
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
@@ -817,8 +817,8 @@ CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
 CONTEXT_CEILING = 3_204
-CORE_CONTEXT_CEILING = 7_652
-CORE_CODE_CONTEXT_CEILING = 11_123
+CORE_CONTEXT_CEILING = 7_617
+CORE_CODE_CONTEXT_CEILING = 11_087
 CODING_CONTEXT_CEILING = 12_978
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
@@ -957,10 +957,6 @@ def test_listing_budget_chars_over_four():
     # an agent asked how many items each value holds gets the counts in the search it
     # already makes. The coding and tasks listings leave them out, and the sentence with
     # them; the context listings list both with the same sentences (93 tokens).
-    # memory.set's `wait_for_verdict` (36 tokens, 35 on core with `context`), on every
-    # listing here, the core listings with `context` and the atomic one: a new key answers
-    # `pending`, and an agent whose next step turns on the verdict waits for it. The coding
-    # listing, at its end-state ceiling, leaves it out.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -998,7 +994,7 @@ def test_listing_budget_chars_over_four():
     # `labels` on working_memory.set and working_memory.append (51 tokens each): a note
     # written from content its run did not record names where that content came from,
     # and a bot's append that declares no derivation is refused.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_295
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_259
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

@@ -330,6 +330,15 @@ class SearchHit:
     # Whether an attestation is live on the row; ranks with
     # source_class when memory_search_trust_weight > 0.
     verified: bool = False
+    # For a hit whose text repeats other rows (a chunk hit, a fact hit that shows a copied
+    # set chunk's passage under shared scope, a set chunk made its row's hit under shared
+    # scope, a session digest hit, a current-state observation hit): whether one of them is
+    # an `external` row no attestation covers, a live row of the memory a chunk was cut
+    # from, a memory a digest repeats, the row an observation repeats. Probation holds the
+    # hit when it is set, whatever class the hit names (`probation.is_probationary`). None
+    # for every other hit, which probation judges by its own class and `verified`. Not on
+    # the wire.
+    repeats_unattested_external: bool | None = None
     # Optional bridge back to the raw source resource (conversation,
     # imported artifact, document, CI run, etc.) the fact came from.
     source_resource_id: str = ""
@@ -555,6 +564,13 @@ def is_shared_row(hit: Any) -> bool:
     """Whether a hit is a promoted row of `loom.shared` (its vector carries `SHARED_AGENT`)."""
     identity = _identity(hit)
     return identity is not None and identity[0] == SHARED_AGENT
+
+
+def is_replaced(hit: Any) -> bool:
+    """Whether a later write replaced the row a hit came from, which is served only to a
+    search that asks (`include_superseded`). Such a row takes no place from a row that
+    holds."""
+    return str(getattr(hit, "status", "") or "") == "superseded"
 
 
 def names_row(hit: Any) -> bool:

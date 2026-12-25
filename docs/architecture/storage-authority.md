@@ -955,9 +955,10 @@ sequenceDiagram
    organisation's policy generations (`pg_memory.policy_generations`, unless the write's
    admission already holds them), then reads the namespace's rules from its registry
    head in one statement, before the transaction and with no lock held. The
-   [review rule](security.md#the-review-rule) judges a writer who is not a person whose
-   rows the whole namespace would be served, and the
-   [memory protection](security.md#memory-protection) every call but a person's own. The
+   [review rules](security.md#the-review-rule) apply to rows the whole namespace would
+   be served. The independent review rule covers agents and service accounts. The proposal
+   rule also covers people who lack admin access in that namespace. The same read checks
+   [memory protection](security.md#memory-protection) for calls other than a person's own. The
    transaction holds those generations (`check_policy`): a rule changed
    after the read moves one. A write whose admission captured them (`memory.set`) starts
    over from its guards; a commit that took them itself answers 503
@@ -1052,8 +1053,8 @@ sequenceDiagram
    - before that recheck, the rows are admitted over the locked heads
      (`admission.admit`): the pending-content permit, then the namespace's memory
      protection read before the transaction, which refuses an agent's change of a memory a
-     person pinned or verified with 423 `LOCKED`, then its review rule from the same
-     read, which refuses new shared content from a writer who is not a person with 403
+     person pinned or verified with 423 `LOCKED`, then both review rules from the same
+     read, which refuse new shared content from a writer they cover with 403
      `AUTH_INSUFFICIENT`, then the required suite's answer read before the transaction,
      which refuses new served content under a covered key with 409 `CHECKS_REQUIRED` and
      nothing committed;
@@ -1776,12 +1777,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   or the set chunks it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
-  `stale_dropped` counts them, so a short page says why. A parked page is checked the
-  same way and reads on past its stale rows, up to four for each hit still missing; the
-  rest is the next page's. Its total stays the parked list's. `memory.for_file` and
-  `memory.stack` (its pinned and recent sections) drop a row the authority no
-  longer serves at the revision ClickHouse returned, with no refill, and count such rows
-  in their `stale_dropped`.
+  `stale_dropped` counts them, so a short page says why. A replaced row
+  (`include_superseded`) whose text its key still holds, in a row the check left, fills no
+  place on this page and stays for a later one, so the check reads one more row of the
+  remainder for each replaced row in it. A parked page is checked the same way and reads on
+  past its stale rows, up to four for each hit still missing; the rest is the next page's.
+  Its total stays the parked list's. `memory.for_file` and `memory.stack` (its pinned and
+  recent sections) drop a row the authority no longer serves at the revision ClickHouse
+  returned, with no refill, and count such rows in their `stale_dropped`.
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_by_key`: the live head with the newest `updated_at`, the later commit on

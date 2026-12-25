@@ -488,7 +488,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         # holds at the new key, which belong to that row's claim.
         with (
             org_quota.retiring(0 if input.keep_redirect else 1),
-            review_policy.replacing(),
+            review_policy.require_publication(),
             _conflicts.renaming(source.memory_key),
             state_writer(RESERVED),
             # A moved hypothesis keeps the status it carries.

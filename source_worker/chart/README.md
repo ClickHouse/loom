@@ -125,6 +125,11 @@ proxy and no ingress rule: it listens to nothing. It runs as UID/GID `10001`
 with no Linux capabilities and a read-only root filesystem, and writes no file.
 
 - `sync.image`: the worker image, an `@sha256:` reference.
+- `sync.memoryLimit` (optional): the container's memory limit, `<n>Mi` or
+  `<n>Gi`, 512Mi by default and at least the container's 128Mi request. Each of
+  the worker's `turn_concurrency` turns holds its own uploads waiting for a
+  batch, up to 16 MiB, and the answer its reader is reading, up to 64 MiB from a
+  table: raise it with the turns.
 - `sync.inputs.configMap`: `config.json`, the worker's settings, and the CA
   roots when `loom_ca_file` names them. Read-only at
   `/etc/loom-source-sync/settings`, so the settings name
@@ -144,7 +149,7 @@ with no Linux capabilities and a read-only root filesystem, and writes no file.
 The worker rereads the token file before each request, so a same-name token
 update follows kubelet projection latency. It reads the settings and the
 profiles when it starts: use versioned ConfigMap names and update the
-references to roll a change. The Pod's termination grace period is 150 seconds,
+references to roll a change. The Pod's termination grace period is 210 seconds,
 above the worker's wait for one answer from Loom, so a stop ends after the
 request to Loom in flight, and a wait for a rate limit ends at once. A turn that
 is reading its upstream goes on until its next request to Loom; one that

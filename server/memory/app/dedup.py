@@ -157,9 +157,9 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
 async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutput:
     """Assemble the provenance chain for a shared memory.
 
-    Fans out the target shared row, its audit chain (by promotion_event),
-    and a best-effort candidate match into one "how did this get here?"
-    response.
+    Fans out the target shared row, its audit chain (the events of its
+    promotion_event in the row's own organization and namespace), and a
+    best-effort candidate match into one "how did this get here?" response.
     """
     from server.insights.app.audit import audit_rows_for_request
     from server.memory.store import learnings as learnings_repo
@@ -196,8 +196,12 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
         else:
             mechanism = "unknown"
 
+        # A promotion files its audit rows under the organization and namespace of the
+        # shared row it writes, which are the pair the row was read under.
         audit_rows = (
-            await audit_rows_for_request(promotion_event, limit=100) if promotion_event else []
+            await audit_rows_for_request(input.org, input.namespace, promotion_event, limit=100)
+            if promotion_event
+            else []
         )
 
         # Candidate match: exact via promoted_from_candidate_id, else a

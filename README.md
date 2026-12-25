@@ -239,11 +239,11 @@ short-lived memory, nor an agent framework.
 
 ## Measured results
 
-| Evaluation                     | With Loom | Without Loom | Efficiency gain                    | Scope                              |
-| ------------------------------ | --------- | ------------ | ---------------------------------- | ---------------------------------- |
-| Coding-agent answer quality    | **0.84**  | 0.78         | **20% lower** model cost           | 24 questions × 3 paired runs       |
-| Coding-agent file localization | **96.4%** | 91.4%        | **21% lower** model cost           | 36 questions × 10 paired runs      |
-| Memory vs full-history answers | **94%**   | 90%          | **91% fewer** reader prompt tokens | 100 paired LongMemEval-S questions |
+| Evaluation                     | With Loom | Without Loom | Cost evidence                                                                    | Scope                              |
+| ------------------------------ | --------- | ------------ | -------------------------------------------------------------------------------- | ---------------------------------- |
+| Coding-agent answer quality    | **0.84**  | 0.78         | **20% lower** model cost                                                         | 24 questions × 3 paired runs       |
+| Coding-agent file localization | **96.4%** | 91.4%        | [Delegation requests differed](docs/benchmarks/results.md#with-and-without-loom) | 36 questions × 10 paired runs      |
+| Memory vs full-history answers | **94%**   | 90%          | **91% fewer** reader prompt tokens                                               | 100 paired LongMemEval-S questions |
 
 Both coding setups use Claude Code (`claude-sonnet-5`) on the ClickHouse codebase;
 cost is the whole session's model bill, excluding Loom's server-side model calls, hosting
