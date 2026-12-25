@@ -406,8 +406,8 @@ may open, lists and opens nothing more once that person's access is removed, and
 the same content of an item to two people with different rights. Three probes check this
 on recorded walks against a ground truth, and one pure function decides it
 (`loom_source_worker.person_listing.judge`). A copy rung over an observed source needs
-the word ([modes](#modes)), and observed access reads its proof
-([the proof](#the-proof-of-person-listing)).
+the word ([modes](#modes)), and `conformance.person_listing_proof` answers whether a
+source proved it ([the proof](#the-proof-of-person-listing)).
 
 | Probe              | Fails when                                                                                                                                                          | Rule                               |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
@@ -631,7 +631,9 @@ false.
   kind with no live set reads `no_release_proof`.
 - `conformance.person_listing_proof(src, detail)` answers for a source: a native source
   as its kind does, so a failed verdict, which leaves the word undeclared, still names its
-  probe; a worker source from the report its sync state holds.
+  probe; a worker source from the report its sync state holds. Only a report says which
+  words a spec declares, so a worker source with none reads `no_report` and one whose
+  report this build cannot parse reads `unreadable`.
 
 A native kind's word is proven by that verdict, with no run time, never by
 `NATIVE_PROVEN`: the CI adapters replay one credential, which cannot show what each
@@ -643,8 +645,9 @@ another spec.
 - `server/knowledge/domain/source_contract.py`: `Word`, `WORDS`, `WORKER_WORDS`,
   `parse_report`, `capabilities_from`, `Capabilities`, `Terms`, `tighter_terms`,
   `LagBounds`, `default_bounds`, `tighter_bounds`, `clamp_deletion`, `DataSet`,
-  `Contract`, `NATIVE_WORDS`, `PARTIAL_WORDS`, `FRESHNESS_TARGET_S`, `ACCESS_WORDS`,
-  `PersonListingProof`, `person_listing_of`.
+  `Contract`, `NATIVE_WORDS`, `PARTIAL_WORDS`, `FRESHNESS_TARGET_S`, `NAMESPACE_COPIES`,
+  `ACCESS_WORDS`, `PERSON_LISTING_PROBES`, `PersonListingProof`, `person_listing_from`,
+  `person_listing_of`.
 - `server/knowledge/domain/modes.py`: `Rung`, `ORDER`, `REQUIRES`, `required`,
   `provable`, `capability_ceiling`, `terms_ceiling`, `mode_for`, `mode`, `check_choice`,
   `quality_tier`, `clock_state`, `deletion_incident`.

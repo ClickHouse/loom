@@ -39,6 +39,7 @@ from server.knowledge.domain.source_contract import (
     WordResult,
     WordState,
     capabilities_from,
+    person_listing_from,
     person_listing_of,
 )
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
@@ -376,51 +377,67 @@ def _listing(outcome: str, reason: str = "", *, flag: bool | None = None, **over
 
 
 @pytest.mark.parametrize(
-    ("src", "report", "proof"),
+    ("src", "detail", "proof"),
     [
-        # No report: what the spec declares is unknown, so it declares nothing.
-        (_assigned(), None, (False, "", "not_declared", None)),
-        (_assigned(), _listing("not_claimed"), (False, "", "not_declared", None)),
-        (_assigned(OTHER), _listing("proven", flag=True), (False, "", "other_digest", None)),
+        # Without a readable report the spec declares nothing; the reason says why.
+        (_assigned(), {}, (False, "", "no_report", None)),
         (
             _assigned(),
-            _listing("proven", flag=True, stage="offline"),
+            {conformance.REPORT_KEY: {"spec_digest": DIGEST, "results": "all"}},
+            (False, "", "unreadable", None),
+        ),
+        (_assigned(), _stored(_listing("not_claimed")), (False, "", "not_declared", None)),
+        (
+            _assigned(OTHER),
+            _stored(_listing("proven", flag=True)),
+            (False, "", "other_digest", None),
+        ),
+        (
+            _assigned(),
+            _stored(_listing("proven", flag=True, stage="offline")),
             (False, "", "live_pending", None),
         ),
         (
             _assigned(),
-            _listing("failed", "transient_open"),
+            _stored(_listing("failed", "transient_open")),
             (False, "", "failed:transient_open", None),
         ),
         (
             _assigned(),
-            _listing("failed", "no_person_fixtures"),
+            _stored(_listing("failed", "no_person_fixtures")),
             (False, "", "failed:no_person_fixtures", None),
         ),
         (
             _assigned(),
-            _listing("failed", "soundness:listed_denied"),
+            _stored(_listing("failed", "soundness:listed_denied")),
             (False, "soundness", "failed:soundness:listed_denied", None),
         ),
         (
             _assigned(),
-            _listing("failed", "content_invariance:content_differs"),
+            _stored(_listing("failed", "content_invariance:content_differs")),
             (False, "content_invariance", "failed:content_invariance:content_differs", None),
         ),
-        (_assigned(), _listing("proven", flag=True), (True, "", "", True)),
-        (_assigned(), _listing("proven", flag=False), (True, "", "", False)),
+        (_assigned(), _stored(_listing("proven", flag=True)), (True, "", "", True)),
+        (_assigned(), _stored(_listing("proven", flag=False)), (True, "", "", False)),
         # A proven result without the flag reads as incomplete.
-        (_assigned(), _listing("proven"), (True, "", "", False)),
+        (_assigned(), _stored(_listing("proven")), (True, "", "", False)),
     ],
 )
 def test_a_worker_sources_person_listing_proof_reads_its_report(
-    src: KnowledgeSource, report: Any, proof: tuple[bool, str, str, bool | None]
+    src: KnowledgeSource, detail: dict[str, Any], proof: tuple[bool, str, str, bool | None]
 ) -> None:
-    """Fails when a refusal of observed access could not name the failed probe, or when a
-    report that proves nothing for the source's spec reads as proven."""
-    detail = {} if report is None else _stored(report)
+    """Fails when a refusal of observed access could not name the failed probe, or could
+    not tell a missing or unreadable report from a spec that does not declare the word,
+    or when a report that proves nothing for the source's spec reads as proven."""
     got = conformance.person_listing_proof(src, detail)
     assert (got.proven, got.probe, got.reason, got.enumeration_complete) == proof
+
+
+def test_a_failed_reason_names_its_probe_only_with_a_rule() -> None:
+    named = person_listing_from(False, "failed:soundness:listed_denied", None)
+    assert named == PersonListingProof(False, "soundness", "failed:soundness:listed_denied", None)
+    assert person_listing_from(False, "failed:soundness:", None).probe == ""
+    assert person_listing_from(False, "failed:soundness", None).probe == ""
 
 
 def test_a_word_with_a_result_not_proven_beside_a_proven_one_reads_not_claimed() -> None:

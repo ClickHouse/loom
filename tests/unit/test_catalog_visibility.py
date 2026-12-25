@@ -100,7 +100,8 @@ PROVEN = (*INDEX_WORDS, PERSON_LISTING)
 
 def _worker(access: str) -> KnowledgeSource:
     """A worker source whose copies `access` places, its row encoded as a namespace-wide
-    one's: the assignment encoder takes no other access."""
+    one's, since the assignment encoder refuses an access other than namespace or
+    mirrored."""
     config = AssignedSourceConfig(
         version=1,
         reader="sitemap",
@@ -128,7 +129,9 @@ def _worker(access: str) -> KnowledgeSource:
 
 def _detail(proven: tuple[Word, ...]) -> dict[str, Any]:
     """A sync state holding a live report that proves `proven` for DIGEST."""
-    results = [{"word": w, "outcome": "proven" if w in proven else "not_claimed"} for w in WORDS]
+    results: list[dict[str, Any]] = [
+        {"word": w, "outcome": "proven" if w in proven else "not_claimed"} for w in WORDS
+    ]
     if PERSON_LISTING in proven:
         results[WORDS.index(PERSON_LISTING)]["enumeration_complete"] = True
     report = KnowledgeSourceWorkerQualification.model_validate(

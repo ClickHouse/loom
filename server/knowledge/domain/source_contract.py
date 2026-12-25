@@ -245,8 +245,8 @@ def person_listing_from(
     if proven:
         return PersonListingProof(True, "", "", enumeration_complete is True)
     head, _, rest = reason.partition(":")
-    probe, ruled, _ = rest.partition(":")
-    named = head == "failed" and bool(ruled) and probe in PERSON_LISTING_PROBES
+    probe, _, rule = rest.partition(":")
+    named = head == "failed" and bool(rule) and probe in PERSON_LISTING_PROBES
     return PersonListingProof(False, probe if named else "", reason, None)
 
 
