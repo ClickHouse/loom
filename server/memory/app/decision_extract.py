@@ -90,7 +90,7 @@ import secrets
 import time
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
 import httpx
@@ -111,14 +111,17 @@ from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.rolling import may_be_rolling
 from server.knowledge.domain.slack import MiningHold
+from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.llm import customer
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_lineage
 from server.memory.app import decisions as svc
 from server.memory.app.check_flag_inputs import entity_names, glossary_terms
+from server.memory.domain import decision_attribution as attribution
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.check_flags import check_flags, entity_candidates
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window, windows
+from server.memory.domain.decision_people import NAME_CHARS, People, PersonRef, names_person
 from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SOURCE_CHANGED_TAG
 from server.memory.domain.decision_statement import alternatives, collapse_ws, memory_value
@@ -133,6 +136,7 @@ from server.memory.domain.lineage import (
     cut_quote,
     deleted_by_principal,
     item_time_of,
+    item_type_of,
     origin_of,
     quote_sha256,
 )
@@ -503,6 +507,9 @@ class ExtractSource:
     max_candidates: int
     # What quotes are located in (`_located`); a PR's quotes are left unlocated.
     located: Located
+    # The categories a conversation's decisions take: those of the namespace its rows go
+    # to (`decision_categories.of`); () for any other source.
+    categories: tuple[str, ...] = ()
 
     def cite(self, doc_namespace: str, section: str) -> str:
         """A row's source_resource_id: the PR citation itself, or a document section's
@@ -660,16 +667,27 @@ async def extract_document(
                 "command skips, ingest its original again"
             )
             return report
+        from server.identity.app import decision_categories
         from server.settings import settings
 
+        meta = doc.metadata or {}
+        profile = dx.profile_for(_item_type(meta))
+        categories: tuple[str, ...] = ()
+        if profile == "discussion":
+            try:
+                categories = await decision_categories.of(org, t.rows_namespace)
+            except _REPORTED_ERRORS as e:
+                # Before any model call: a conversation's decisions take its categories.
+                report.error = f"could not read the decision categories: {_refusal(e)}"
+                return report
         image_only = dx.image_only_sections(doc.content or "")
         chars = window_chars or settings.memory_decision_extract_window_chars
         source = ExtractSource(
             source_uri=source_uri,
             title=doc.title or "",
             windows=source_windows(chunks, set(image_only), chars),
-            profile="design_doc",
-            metadata={**(doc.metadata or {}), "_tags": doc.tags or []},
+            profile=profile,
+            metadata={**meta, "_tags": doc.tags or []},
             tags=(DESIGN_DOC_TAG,),
             # Only an edge write reads it, and a dry run writes none.
             owner="" if dry_run else await _document_owner(org, namespace, source_uri),
@@ -681,6 +699,7 @@ async def extract_document(
             run_statements=(),
             max_candidates=0,
             located=await _located(org, namespace, source_uri, doc),
+            categories=categories,
         )
         report = await extract_source(
             org,
@@ -751,6 +770,13 @@ async def extract_source(
     if written is not None:
         await _retire(report, own, state, written, t.row_tag, may_write, units)
     return report
+
+
+def _item_type(meta: Mapping[str, Any]) -> str:
+    """The discussion item a document holds: the writer's stated item type when it is a
+    discussion's (an issue or an email thread included), else `item_type_of`'s."""
+    stated = meta.get(ITEM_TYPE_KEY)
+    return str(stated) if stated in dx.DISCUSSION_ITEM_TYPES else item_type_of(meta)
 
 
 async def _located(org: str, namespace: str, source_uri: str, doc: Any) -> Located:
@@ -1584,10 +1610,11 @@ async def _read_window(
     report: ExtractReport,
     *,
     deadline: float | None = None,
+    categories: Sequence[str] | None = None,
 ) -> list[dx.Candidate] | None:
     """The model's candidates for one window, sent as `body` (`_Sent`), or None when the
     read is lost (`_call`) or its reply is unreadable, a dropped line marked `refused`
-    under `section`."""
+    under `section`. A conversation's reply is read with its `categories`."""
     from server.llm.json_text import strip_code_fence
 
     # Read once per call: the override is live, and a cut reply names the cap it used.
@@ -1605,7 +1632,7 @@ async def _read_window(
     if got is None:
         return None
     text, stop = got
-    cands = dx.parse_candidates(strip_code_fence(text))
+    cands = dx.parse_candidates(strip_code_fence(text), categories)
     if cands is None:
         report.dropped.append(
             Dropped(section, _unread_reply(stop, cap, "decision_extract"), refused=True)
@@ -1697,6 +1724,9 @@ class _Kept:
     located: Located | None = None
     # key -> the located quotes of the candidate written under it, outcome first
     quotes: dict[str, tuple[Quote, ...]] = field(default_factory=dict)
+    # key -> the people a conversation's quotes state of the candidate kept under it
+    # (`_stated_people`)
+    people: dict[str, People] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1828,8 +1858,12 @@ async def _candidates(
     # The model reads up to the known cap of them; every key is held (`_held`).
     shown = deleted[: settings.memory_decision_extract_known_max]
     asked = [(c, sc) for _k, c, sc in known] + [(d.category, d.scenario) for d in shown]
-    system = dx.system_prompt(max_per_section, asked, profile=profile)
-    read = functools.partial(_read_window, llm, system, deadline=deadline)
+    system = dx.system_prompt(max_per_section, asked, profile=profile, categories=source.categories)
+    # A conversation's reply takes the namespace's categories, and the category of a
+    # decision already recorded from it, which a re-read keeps: a list edited since leaves
+    # that decision's key as it was.
+    allowed = (*source.categories, *(c for c, _sc in asked)) if profile == "discussion" else None
+    read = functools.partial(_read_window, llm, system, deadline=deadline, categories=allowed)
     read_support = functools.partial(_read_support, llm, profile=profile, deadline=deadline)
     state = _Kept(max_per_section, deleted={d.key for d in deleted})
     stored = [(key, statements[key]) for key, _c, _s in known]
@@ -1955,6 +1989,8 @@ def _check_window(
         state.keys.add(key)
         state.outcomes[outcome] = key
         state.kept.append((checked, section, texts))
+        if source.profile == "discussion":
+            state.people[key] = _stated_people(checked, source.located)
     # Tested with `is not None`: a set that is still empty is falsy.
     named = {
         dx.BLOCK_ID_PREFIX: state.in_block,
@@ -2108,6 +2144,69 @@ def _said(
     return inp.model_copy(update={"valid_at": said_time(quotes, loc.item_time)})
 
 
+def _turn_quote(quote: str, loc: Located | None) -> tuple[str, Quote] | None:
+    """`quote` as the document's own words and the turn it was said in; None when it is
+    not found in the document's text or its turn names no speaker."""
+    if not quote or loc is None or loc.turn_map is None:
+        return None
+    (q,) = locate_quotes([quote], loc.doc_text, loc.turn_map)
+    if q.char_start is None or q.char_end is None or not q.speaker:
+        return None
+    return loc.doc_text[q.char_start : q.char_end], q
+
+
+def _agree(quoted: str, proposed: str) -> bool:
+    """The person a quote names is the one the model proposed: either names the other."""
+    return names_person(quoted, proposed) or names_person(proposed, quoted)
+
+
+def _stated_people(cand: dx.Candidate, loc: Located | None) -> People:
+    """The people a conversation's candidate states, each `stated`: a decision maker or an
+    owner only where its quote is in the document's text, said in a turn whose speaker is
+    known, and the quote attributes the decision to (`attribution.explicit_maker`), or
+    commits (`attribution.commitment`), the person the model named, `I` reading as the
+    speaker; a due date only where its words are in such a quote and name a date
+    (`attribution.resolve_due`), read on the day the quote was said. The model proposes;
+    the quote decides."""
+    maker = owner = None
+    if cand.decision_maker and (said := _turn_quote(cand.maker_evidence, loc)):
+        who = attribution.explicit_maker(said[0], said[1].speaker)
+        if who and _agree(who, cand.decision_maker):
+            maker = PersonRef(who[:NAME_CHARS])
+    if cand.owner and (said := _turn_quote(cand.owner_evidence, loc)):
+        pledge = attribution.commitment(said[0], said[1].speaker)
+        if pledge and _agree(pledge.owner, cand.owner):
+            owner = PersonRef(pledge.owner[:NAME_CHARS])
+    due, due_text = None, ""
+    if cand.due_text and loc is not None and (said := _turn_quote(cand.due_evidence, loc)):
+        due_text = dx.find_span(cand.due_text, [said[0]])
+        when = said[1].said_at or loc.item_time
+        # No time zone of the speaker or the source is known: the day is UTC's.
+        due = attribution.resolve_due(due_text, when, UTC) if due_text else None
+    return People(
+        decision_maker=maker,
+        decision_maker_basis="stated" if maker else None,
+        owner=owner,
+        owner_basis="stated" if owner else None,
+        due=due,
+        due_basis="stated" if due else None,
+        due_text=due_text if due else "",
+    )
+
+
+def _people_of(source: ExtractSource, state: _Kept, key: str) -> People:
+    """The people the decision under `key` is recorded with: those its quotes state, and
+    for an issue thread with no stated owner, the issue's one assignee as an owner lead
+    (`field`) a person confirms or corrects."""
+    people = state.people.get(key, People())
+    if people.owner is not None or source.metadata.get(ITEM_TYPE_KEY) != "issue_thread":
+        return people
+    assignee = attribution.issue_assignee(source.located.doc_text)
+    if not assignee:
+        return people
+    return replace(people, owner=PersonRef(assignee[:NAME_CHARS]), owner_basis="field")
+
+
 async def _reconcile(
     org: str,
     t: Target,
@@ -2221,7 +2320,7 @@ async def _reconcile(
         rec.action = "revised"
         names = names or _kept_names(row, record, inp, cand, state.edges[key])
     if not dry_run:
-        await _record_decision(inp, key, names)
+        await _record_decision(inp, key, names, _people_of(source, state, key))
     return rec
 
 
@@ -2241,17 +2340,23 @@ def _kept_names(
     return svc.kept_names(row.entities, before, after)
 
 
-async def _record_decision(inp: DecisionRecordInput, key: str, entities: list[str]) -> None:
-    """decision.record of `inp` under `key` with the `entities` its quotes name, then its
-    audit row. A decision whose publication is pending under Postgres is committed with its
-    record, edges and supersedes, so it is audited as written."""
+async def _record_decision(
+    inp: DecisionRecordInput, key: str, entities: list[str], people: People
+) -> None:
+    """decision.record of `inp` under `key` with the `entities` its quotes name and the
+    `people` the run checked, then its audit row. A decision whose publication is pending
+    under Postgres is committed with its record, edges and supersedes, so it is audited as
+    written."""
     from server.memory.app.decision import handle_decision_record
 
     # decision.record takes no precondition: a decision.outcome that lands between the run's
     # read and this write is replaced by the new record, outcome and all. The extractor's
-    # decision answers no question, whichever transport runs the pass.
+    # decision answers no question, whichever transport runs the pass, and names only the
+    # people its quotes state: never the extractor as its maker.
     try:
-        await handle_decision_record(inp, provenance=DecisionProvenance(), entities=entities)
+        await handle_decision_record(
+            inp, provenance=DecisionProvenance(), entities=entities, people=people
+        )
     except PublicationPending:
         log.warning("decisions extract: %s is written; its publication is pending", key)
     await _audit("decision.record", inp)

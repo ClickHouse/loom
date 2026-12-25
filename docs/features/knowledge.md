@@ -4897,6 +4897,52 @@ person to check against the recording. The pass reads the namespace's glossary a
 types once per document for them, and calls no model
 ([check flags](tasks-and-decisions.md#check-flags)).
 
+#### A conversation's decisions
+
+A meeting transcript, a Slack thread or channel day, an issue thread and an email thread
+are mined as a conversation; a pull request's description is mined as its own kind, and
+any other document as a design document. Each decision mined from a conversation takes
+one of the namespace's decision categories: the list its `decision_categories` holds,
+else the defaults `product`, `engineering`, `operations`, `commercial`, `people` and
+`policy`. A category the model names that is not on the list reads `other`. A change to
+the list applies to decisions mined from then on; those already mined keep theirs.
+
+An admin sets the list on a namespace with `namespace.register` and on a collection with
+`collection.settings_set`: at most 24 categories, each up to 40 lower-case letters,
+digits, spaces, `_` and `-`, stored each once with runs of spaces collapsed. An empty
+list stores none, so the defaults apply again. `namespace.get` and `collection.list` read
+it back, and the settings dialog's Governance tab edits it as **Decision categories**
+([dashboard](dashboard.md)). A write that sets it is refused with 503
+`rollout_incomplete` until every live server runs the build that keeps it.
+
+```bash
+loom call collection.settings_set org=acme namespace=col-plans decision_categories:='["billing", "data platform", "hiring"]'
+```
+
+A decision mined from a conversation names a person only where a quote says so. The
+model proposes a decision maker, an owner and a due date, each with the quote that states
+it; Loom stores one only when that quote is found in the conversation's text, the turn
+it is in names a speaker, and the quote's own words say it, `I` reading as the speaker:
+
+- **Decision maker**: "P decided", "P made the call", "P signed off", "P approved", "we
+  agreed with P's call", or "I decided" said by P. Whoever announced, summarised or
+  proposed the decision is not its maker.
+- **Owner**: "I will" or "I'll" said by P, "P will", "P owns" or "assigned to P". A
+  hedged, negated, conditional or questioned statement ("maybe", "should", "someone",
+  "I will not", "Will Dana take it?") commits no one, nor does a group ("we", "the team").
+- **Due date**: the date words of such a quote: an ISO date, a day name (the next such
+  day after the day the quote was said), `today`, `tomorrow`, `end of week` (its
+  Friday), `next week` (its Monday) or `end of month`, read on the day the quote was said,
+  in UTC. Other wording sets no due date; the quoted words are kept in `due_text`.
+
+Each is stored with basis `stated`, the person by the name the quote gives
+([who decided, who owns it](tasks-and-decisions.md#who-decided-who-owns-it)). An issue
+thread whose head names one assignee (`Assignee: <name>`) and no quoted owner gives
+that person as its decisions' owner with basis `field`: a lead, unconfirmed until a
+person confirms or corrects it. A mined decision with no attribution stores no decision
+maker: the mining agent is only its writer. Until every live server keeps the people
+fields, a mined decision stores none of them.
+
 A decision mined only from documents that have all left every read (deleted, moved to
 another namespace, retired by a sync or a source's removal, expired) is retired by the
 same worker at its next pass: tombstoned with no content refusal, so the document mined

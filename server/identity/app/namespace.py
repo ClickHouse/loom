@@ -87,6 +87,7 @@ from server.identity.app import (
     answer_defaults,
     attribution_settings,
     capture_switches,
+    decision_categories,
     facet_grouping,
     label_settings,
     namespace_classification,
@@ -434,6 +435,9 @@ def registry_row(
         answer_defaults.FIELD: _set_or_stored(
             answer_defaults.sent(input), existing, answer_defaults.FIELD, []
         ),
+        # An omitted list keeps the stored one (`decision_categories.patch_of`).
+        **decision_categories.stored(existing),
+        **decision_categories.patch_of(input),
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
         "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
@@ -1307,6 +1311,7 @@ async def handle_namespace_register(
         refuse_curator_mode(row)
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
         await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)
+        await decision_categories.admit(decision_categories.patch_of(input), ch)
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
         # Each rule this call changes: its stored value before, and the person who did it.
@@ -1738,6 +1743,7 @@ _GET_COLUMNS = (
     "attribution_opt_out",
     "facet_person_grouping",
     "assistant_default_namespaces",
+    "decision_categories",
     "created_at",
     "updated_at",
 )
@@ -1783,6 +1789,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                attribution_opt_out,
                facet_person_grouping,
                assistant_default_namespaces,
+               decision_categories,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days
@@ -1903,6 +1910,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         archived_on=row.get("archived_on"),
         preferred_namespaces=preferred,
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
+        decision_categories=list(row.get("decision_categories") or []),
         assistant_default_namespaces=defaults,
         # A deployment bound every reader of the namespace may see; it names no member.
         assistant_max_namespaces=int(settings.assistant_max_namespaces),

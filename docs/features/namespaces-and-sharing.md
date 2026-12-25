@@ -364,6 +364,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `declassify_role`                                       | Governance | admin     | no      | `declassify_role=group:eng`                |
 | `label_person_writes`                                   | Governance | admin     | no      | `label_person_writes=true`                 |
 | `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
+| `decision_categories`                                   | Governance | admin     | no      | `decision_categories:='["billing"]'`       |
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
