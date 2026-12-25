@@ -1916,19 +1916,24 @@ it. Each answer gives:
 - every labeler's latest label, newest first, with the labeler, its kind, when it was
   stored, the judge fingerprint in force then and whether it is closed;
 - the memories and documents it cited, each version once in citation order, but only in
-  namespaces the caller reads now and only to a token that reads the whole namespace; the
-  others are counted in `cited_hidden` and never named;
+  namespaces the caller reads now; the others are counted in `cited_hidden` and never
+  named;
 - how many namespaces it read, never their names, since an admin of the namespace may not
   read them.
 
 Notes come only with `include_notes`, and a note shows only to a caller who reads every
-namespace the answer read, each checked as a viewer through the request's gate, so an
-audience the request is bound to narrows it too. Any other caller gets the label with an
-empty note and `note_withheld: true`; a label with no note is never marked withheld. A
-check that cannot be verified withholds the note or hides the item and adds
-`grant_gate: reach_withheld (reach_unverified)` to `degraded`. A list without
-`include_notes` reads no note from the store. MCP does not serve the operation: an admin
-reads answer labels outside the chat.
+namespace the answer read, each checked as a viewer through the request's gate. Any other
+caller gets the label with an empty note and `note_withheld: true`; a label with no note
+is never marked withheld. A check that cannot be verified withholds the note or hides the
+item and adds `grant_gate: reach_withheld (reach_unverified)` to `degraded`. A list
+without `include_notes` reads no note from the store.
+
+The list cannot keep people's notes to an audience or to a read scope below the
+namespace, so the gate refuses both before the handler runs, as it refuses the
+`knowledge.reports` operations. A call for an audience other than the caller, named in
+the body, the `X-Loom-Audience` header or the token's claim, gets 403
+`audience_unsupported`; a token whose read scope is below the whole namespace gets 403.
+MCP does not serve the operation: an admin reads answer labels outside the chat.
 
 ## Quality trail
 

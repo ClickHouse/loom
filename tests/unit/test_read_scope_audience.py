@@ -65,10 +65,10 @@ def test_a_call_naming_a_user_s_rows_is_refused(fields: dict[str, Any]) -> None:
     assert refused.value.extra["reason"] == "audience_user_rows"
 
 
-def test_an_op_that_cannot_keep_to_the_scope_is_refused() -> None:
-    op = OPERATIONS_BY_NAME["knowledge.reports.list"]
+@pytest.mark.parametrize("name", ["knowledge.reports.list", "assistant.feedback.list"])
+def test_an_op_that_cannot_keep_to_the_scope_is_refused(name: str) -> None:
     with pytest.raises(AuthInsufficientError) as refused:
-        _call(op)
+        _call(OPERATIONS_BY_NAME[name])
     assert refused.value.extra["reason"] == "audience_unsupported"
 
 

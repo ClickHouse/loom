@@ -1,12 +1,14 @@
 """`assistant.feedback.list`: an admin pages a namespace's labelled answers. The window,
 the cursor and the page size are checked before any read; a note shows only to a caller
 who reads every namespace the answer read, through the request's gate, and a cited item
-only in a namespace the caller reads. The page counts the label the domain counts, which
-the statements are checked for on clickhouse-local where it is installed. CH-free
-otherwise (`tests/unit/ch_fake.py`)."""
+only in a namespace the caller reads. A token that reads below the namespace is refused
+before the handler. The page counts the label the domain counts, which the statements are
+checked for on clickhouse-local where it is installed. CH-free otherwise
+(`tests/unit/ch_fake.py`)."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -22,6 +24,7 @@ from server.auth import authz
 from server.core import ch
 from server.core.cursors import encode_bound_cursor
 from server.core.errors import ValidationError
+from server.identity.domain.read_scope import honours_read_scope
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -95,7 +98,6 @@ class World:
         self.ch.install(monkeypatch)
         self.reach: dict[str, bool | None] = {HOME: True, READ: True}
         self.checked: list[str] = []
-        self.narrowed = False
 
         async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
             assert (org, role) == (ORG, Role.VIEWER)
@@ -108,7 +110,6 @@ class World:
         monkeypatch.setattr(authz, "row_reach", row_reach)
         monkeypatch.setattr(authz, "claims_reach", claims_reach)
         monkeypatch.setattr(feedback, "naive_utc_now", lambda: NOW)
-        monkeypatch.setattr(feedback, "request_narrowed", lambda: self.narrowed)
         monkeypatch.setattr(settings, "answer_feedback_retention_days", RETENTION)
 
     def runs(self, *page: dict[str, Any]) -> World:
@@ -280,6 +281,22 @@ async def test_the_label_a_run_counts_and_every_labelers_latest(world: World) ->
     assert item.labels[0].fingerprint == "jf1:" + "c" * 32
 
 
+async def test_a_label_counts_by_its_row_kind_as_the_statement_counts_it(world: World) -> None:
+    """A judge row is the judge's whatever labeler kind it stores, and a label row of a
+    labeler kind other than person or automation counts nowhere, as in the page's
+    statement."""
+    world.runs(_page()).rows(
+        _answer(),
+        {**_label("judge:jf1:" + "c" * 32, "wrong", labeler_kind="judge"), "labeler_kind": ""},
+        {**_label("sa:grader", "correct", minutes=2), "labeler_kind": "judge"},
+    )
+    [item] = (await world.list()).items
+    assert (item.effective.label, item.effective.labeler_kind) == ("wrong", "judge")
+    assert [(i.labeler_kind, i.labeler) for i in item.labels] == [
+        ("judge", "judge:jf1:" + "c" * 32)
+    ]
+
+
 async def test_a_run_whose_labels_were_all_withdrawn_since_the_page_is_left_out(
     world: World,
 ) -> None:
@@ -307,21 +324,16 @@ CITED = (
 
 
 @pytest.mark.parametrize(
-    ("reach", "narrowed", "shown", "hidden"),
+    ("reach", "shown", "hidden"),
     [
-        ({HOME: True, READ: True, OTHER: True}, False, [HOME, READ, OTHER], 0),
-        ({HOME: True, READ: False, OTHER: None}, False, [HOME], 2),
-        ({HOME: True, READ: True, OTHER: True}, True, [], 3),
+        ({HOME: True, READ: True, OTHER: True}, [HOME, READ, OTHER], 0),
+        ({HOME: True, READ: False, OTHER: None}, [HOME], 2),
     ],
 )
 async def test_a_cited_item_shows_only_in_a_namespace_the_caller_reads(
-    world: World,
-    reach: dict[str, bool | None],
-    narrowed: bool,
-    shown: list[str],
-    hidden: int,
+    world: World, reach: dict[str, bool | None], shown: list[str], hidden: int
 ) -> None:
-    world.reach, world.narrowed = reach, narrowed
+    world.reach = reach
     world.runs(_page()).rows(_answer(citations=CITED), _label("ada@example.com", "wrong"))
     [item] = (await world.list()).items
     assert [c.namespace for c in item.cited_items] == shown
@@ -339,6 +351,9 @@ def test_the_op_is_an_admins_read_kept_off_mcp() -> None:
     op = assistant_feedback_list
     assert op.required_role == Role.ADMIN and op.idempotent and not op.replays
     assert not op.row_scoped and not op.skip_namespace_authz
+    # The gate refuses a token that reads below the namespace, so every caller of the
+    # handler reads all of each namespace it reads.
+    assert not honours_read_scope(op.name)
     assert op.name in _MCP_HIDDEN_OPS
     # A note is content: the list takes and echoes an audience.
     assert op.returns_content
@@ -478,6 +493,19 @@ async def test_the_page_counts_the_label_the_domain_counts(
     assert [p["run_id"] for p in wrong] == ["assistant-" + "2" * 32]
     automation = await _page_of(now, labeler_kind="automation")
     assert [p["run_id"] for p in automation] == ["assistant-" + "3" * 32]
+
+
+@needs_clickhouse
+async def test_the_page_counts_a_label_row_only_as_a_persons_or_automations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    stray = replace(
+        _row("sa:grader", "person", "correct", now - timedelta(minutes=9)), labeler_kind="judge"
+    )
+    seeded = _seed({RUN_A: (now - timedelta(minutes=10), [stray])})
+    monkeypatch.setattr(ch, "get_client", lambda: clickhouse_local.LocalCH(*seeded))
+    assert await _page_of(now) == []
 
 
 @needs_clickhouse

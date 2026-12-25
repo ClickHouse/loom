@@ -21,7 +21,7 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, cast, get_args
+from typing import Any, get_args
 
 from server.assistant.api.models import (
     AnswerCitedItem,
@@ -62,7 +62,6 @@ from server.core.errors import (
 )
 from server.core.principals import USER, principal_id
 from server.identity.app.policy_gate import gate_row
-from server.identity.app.request_scope import request_narrowed
 from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import actor_for
@@ -72,8 +71,8 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The classes a label counts in; a row of any other is no run's label.
-_RANKED: frozenset[str] = frozenset(get_args(EffectiveKind))
+# The labeler kinds a label row counts as; a judge row counts as the judge's.
+_LABELER_KINDS: frozenset[str] = frozenset(get_args(LabelerKind))
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,13 +300,17 @@ async def handle_assistant_feedback_list(
         retention=retention,
     )
     by_run: dict[str, list[dict[str, Any]]] = {}
+    # Only the answer row stores citations.
+    cited_by_run: dict[str, list[CitedItem]] = {}
     for row in rows:
-        by_run.setdefault(str(row["run_id"]), []).append(row)
-    names = {c.namespace for row in rows for c in map(_cited, row["citations"])}
+        run_id = str(row["run_id"])
+        by_run.setdefault(run_id, []).append(row)
+        if row["kind"] == "answer":
+            cited_by_run[run_id] = [_cited(c) for c in row["citations"]]
+    names = {c.namespace for cited in cited_by_run.values() for c in cited}
     if input.include_notes:
         names.update(str(n) for row in rows for n in row["namespaces_read"])
     reach = await _reach_of(input.org, names)
-    narrowed = request_narrowed()
     items: list[AnswerFeedbackItem] = []
     for p in page:
         run_id = str(p["run_id"])
@@ -315,9 +318,9 @@ async def handle_assistant_feedback_list(
             run_id,
             p["answered_at"],
             by_run.get(run_id, []),
+            cited_by_run.get(run_id, []),
             reach,
             include_notes=input.include_notes,
-            narrowed=narrowed,
         )
         if item is not None:
             items.append(item)
@@ -330,24 +333,25 @@ async def handle_assistant_feedback_list(
 
 
 async def _reach_of(org: str, names: Iterable[str]) -> dict[str, bool | None]:
-    """Whether the caller reads each of `names` as a viewer now, by the request's gate,
-    which applies its bound audience: None where the check could not be verified. One
-    cached check per distinct name."""
+    """Whether the caller reads each of `names` as a viewer now, by the request's gate:
+    None where the check could not be verified. One cached check per distinct name."""
     return {n: await authz.row_reach(org, n, Role.VIEWER) for n in set(names)}
 
 
 def _label(row: Mapping[str, Any]) -> LabelRow | None:
-    """A label or judge row as a `LabelRow`; None for the answer row and for a row of no
-    class a label counts in."""
-    if row["kind"] not in ("label", "judge"):
-        return None
-    labeler_kind = "judge" if row["kind"] == "judge" else str(row["labeler_kind"])
-    if labeler_kind not in _RANKED:
+    """A label or judge row as a `LabelRow`, classed by its kind as the page's statement
+    classes it: a judge row is the judge's, and a label row counts only as a person's or
+    automation's. None for the answer row and for a label row of any other labeler kind."""
+    if row["kind"] == "judge":
+        labeler_kind: EffectiveKind = "judge"
+    elif row["kind"] == "label" and row["labeler_kind"] in _LABELER_KINDS:
+        labeler_kind = row["labeler_kind"]
+    else:
         return None
     return LabelRow(
         kind=row["kind"],
         labeler=str(row["labeler"]),
-        labeler_kind=cast(EffectiveKind, labeler_kind),
+        labeler_kind=labeler_kind,
         label=str(row["label"]),
         note=str(row.get("note") or ""),
         closed=row["closed_at"] > EPOCH,
@@ -368,17 +372,18 @@ def _cited(value: Any) -> CitedItem:
 
 
 def _cited_items(
-    citations: Sequence[CitedItem], reach: Mapping[str, bool | None], *, narrowed: bool
+    citations: Sequence[CitedItem], reach: Mapping[str, bool | None]
 ) -> tuple[list[AnswerCitedItem], int]:
     """The answer's cited items the caller may see, one per item version in citation
     order, and how many others it cited: an item shows only in a namespace the caller
-    reads (`reach` True), and only to a token that reads the whole namespace."""
+    reads (`reach` True). A token that reads below the whole namespace, or one bound to
+    an audience, never gets here: the gate refuses it (`gates.read_scope`)."""
     shown: list[AnswerCitedItem] = []
     hidden = 0
     for kind, namespace, key, version in dict.fromkeys(
         (c.kind, c.namespace, c.item_key, c.version) for c in citations
     ):
-        if narrowed or reach.get(namespace) is not True:
+        if reach.get(namespace) is not True:
             hidden += 1
         else:
             shown.append(AnswerCitedItem(kind=kind, namespace=namespace, key=key, version=version))
@@ -389,15 +394,15 @@ def _item(
     run_id: str,
     answered_at: datetime,
     rows: Sequence[Mapping[str, Any]],
+    citations: Sequence[CitedItem],
     reach: Mapping[str, bool | None],
     *,
     include_notes: bool,
-    narrowed: bool,
 ) -> AnswerFeedbackItem | None:
-    """One run of the page from its rows; None when no label of it counts any more (a
-    retraction landed between the two reads). The answer row gives the namespaces read and
-    the citations; with it gone (its asker erased), the newest label gives the namespaces
-    read and no item is cited."""
+    """One run of the page from its rows and its answer's `citations`; None when no label
+    of it counts any more (a retraction landed between the two reads). The answer row
+    gives the namespaces read; with it gone (its asker erased), the newest label gives
+    them and no item is cited."""
     labelled = sorted(
         ((row, label) for row in rows if (label := _label(row)) is not None),
         key=lambda pair: (pair[1].recorded_at, pair[1].version),
@@ -408,9 +413,7 @@ def _item(
         return None
     answer = next((r for r in rows if r["kind"] == "answer"), None)
     read = [str(n) for n in (answer or labelled[0][0])["namespaces_read"]]
-    cited, hidden = _cited_items(
-        [_cited(c) for c in answer["citations"]] if answer else [], reach, narrowed=narrowed
-    )
+    cited, hidden = _cited_items(citations, reach)
     shows = include_notes and note_visible(admin_of_home=True, reach=reach, namespaces_read=read)
     return AnswerFeedbackItem(
         run_id=run_id,

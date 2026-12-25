@@ -14,8 +14,9 @@ asks the assistant itself runs only where `LOOM_TEST_ASSISTANT_OFFLINE=1` states
 the server answers with its offline provider.
 
 An admin of the home namespace lists its labelled answers: each with the label it counts,
-a note only for an admin who reads every namespace the answer read (an audience the token
-is bound to narrows that too), and cited items only in namespaces the admin reads.
+a note only for an admin who reads every namespace the answer read, and cited items only
+in namespaces the admin reads. A token bound to an audience is refused: the list cannot
+keep people's notes to one.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -518,35 +519,32 @@ def _email(name: str) -> str:
     return f"{name}-{uuid.uuid4().hex[:6]}@example.com"
 
 
-async def _listed(
-    w: World, token: str, run_id: str, namespace: str = "", **body: Any
-) -> dict[str, Any]:
-    """The listed item of `run_id`, once the list holds it."""
+async def _listed(w: World, token: str, run_id: str, /, **body: Any) -> dict[str, Any]:
+    """The listed item of `run_id` in the home namespace, once the list holds it; `body`
+    may name the run too."""
 
-    async def item() -> dict[str, Any] | None:
-        r = await list_answers(w.client, token, w.org, namespace or w.home, **body)
+    async def item() -> dict[str, Any]:
+        r = await list_answers(w.client, token, w.org, w.home, **body)
         assert r.status_code == 200, r.text[:400]
-        return next((i for i in r.json()["items"] if i["run_id"] == run_id), None)
+        return next((i for i in r.json()["items"] if i["run_id"] == run_id), {})
 
     return await eventually(item, description="the labelled answer to be listed")
 
 
-def _label_rows(item: dict[str, Any]) -> list[LabelRow]:
-    """A listed item's labels as the domain reads them; the list orders a tie by version."""
-    return [
-        LabelRow(
-            kind="judge" if lb["labeler_kind"] == "judge" else "label",
-            labeler=lb["labeler"],
-            labeler_kind=lb["labeler_kind"],
-            label=lb["label"],
-            note=lb["note"],
-            closed=lb["closed"],
-            version=0,
-            recorded_at=datetime.fromisoformat(lb["recorded_at"]),
-            fingerprint=lb["fingerprint"],
-        )
-        for lb in item["labels"]
-    ]
+def _label_row(row: dict[str, Any]) -> LabelRow:
+    """A seeded label or judge row as the domain reads it. A run's labels are stored at
+    distinct times, so no version is needed to order them."""
+    return LabelRow(
+        kind=row["kind"],
+        labeler=row["labeler"],
+        labeler_kind=row["labeler_kind"],
+        label=row["label"],
+        note=row["note"],
+        closed=False,
+        version=1,
+        recorded_at=row["ts"],
+        fingerprint="",
+    )
 
 
 async def test_a_note_shows_only_to_an_admin_who_reads_every_namespace_the_answer_read(
@@ -613,9 +611,9 @@ async def test_a_persons_label_counts_over_automation_and_the_judge(
 
     admin = w.person(_email("admin"), [w.home], role="admin")
 
-    async def all_three() -> dict[str, Any] | None:
+    async def all_three() -> dict[str, Any]:
         item = await _listed(w, admin, answer.run_id)
-        return item if len(item["labels"]) == 3 else None
+        return item if len(item["labels"]) == 3 else {}
 
     item = await eventually(all_three, description="the three labels to be listed")
     assert item["effective"] == {"label": "correct", "labeler_kind": "person"}
@@ -642,32 +640,42 @@ _MIXES: list[list[tuple[str, str, str]]] = [
 async def test_every_listed_answer_counts_the_label_the_domain_counts(
     world: World, ch_client: Any
 ) -> None:
+    """Each run is listed with the label `effective_label` gives on its seeded labels, and
+    each `labels` and `labeler_kind` filter, which the page's statement applies to the label
+    it computes, keeps exactly the runs whose label that is."""
     w = world
-    answers, labels = [], []
+    answers, labels, counted = [], [], {}
     for i in range(20):
-        answer = finished_answer(w.org, w.home)
-        row = answer_row_of(answer, asker=w.asker, ago=timedelta(minutes=i))
+        row = answer_row_of(finished_answer(w.org, w.home), asker=w.asker, ago=timedelta(minutes=i))
         answers.append(row)
-        labels += [
+        seeded = [
             label_of(row, name, label, labeler_kind=kind, after=timedelta(seconds=j + 1))
             for j, (name, kind, label) in enumerate(_MIXES[i % len(_MIXES)])
         ]
+        labels += seeded
+        effective = effective_label([_label_row(r) for r in seeded])
+        assert effective is not None
+        counted[row["run_id"]] = {"label": effective.label, "labeler_kind": effective.labeler_kind}
     seed_rows(ch_client, answers)
     seed_rows(ch_client, labels)
     admin = w.person(_email("admin"), [w.home], role="admin")
 
-    async def every_run() -> list[dict[str, Any]]:
-        r = await list_answers(w.client, admin, w.org, w.home)
+    async def listed(**body: Any) -> dict[str, dict[str, str]]:
+        r = await list_answers(w.client, admin, w.org, w.home, **body)
         assert r.status_code == 200, r.text[:400]
-        return r.json()["items"] if len(r.json()["items"]) == 20 else []
+        return {i["run_id"]: i["effective"] for i in r.json()["items"]}
 
-    for item in await eventually(every_run, description="the twenty runs to be listed"):
-        effective = effective_label(_label_rows(item))
-        assert effective is not None, item
-        assert item["effective"] == {
-            "label": effective.label,
-            "labeler_kind": effective.labeler_kind,
-        }
+    async def every_run() -> dict[str, dict[str, str]]:
+        runs = await listed()
+        return runs if len(runs) == 20 else {}
+
+    assert await eventually(every_run, description="the twenty runs to be listed") == counted
+    for label in ("correct", "partly_correct", "wrong", "unsure"):
+        kept = {run for run, e in counted.items() if e["label"] == label}
+        assert set(await listed(labels=[label])) == kept, label
+    for kind in ("person", "automation", "judge"):
+        kept = {run for run, e in counted.items() if e["labeler_kind"] == kind}
+        assert set(await listed(labeler_kind=kind)) == kept, kind
 
 
 async def test_only_an_admin_of_the_namespace_lists_it(world: World, ch_client: Any) -> None:
@@ -725,12 +733,13 @@ async def test_an_older_answer_is_found_by_its_run_alone(world: World, ch_client
     assert answer.run_id not in {i["run_id"] for i in default.json()["items"]}
 
 
-async def test_an_audience_the_token_is_bound_to_withholds_a_note_it_cannot_read(
+async def test_a_token_bound_to_an_audience_is_refused(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     """The collections' maker administers P, which everyone reads, and reads S, which no
     one else reads. On an answer of P that read S, her own token sees the note; her token
-    bound to the audience everyone sees it withheld."""
+    bound to the audience everyone is refused 403 `audience_unsupported`, and the refusal
+    names neither the run nor the note."""
     if not await auth_on(control_plane_url):
         pytest.skip("an audience narrows a token's reads: needs a server with auth on")
     a = audience_world(control_plane_url, mint_test_token, ch_client)
@@ -742,9 +751,12 @@ async def test_an_audience_the_token_is_bound_to_withholds_a_note_it_cannot_read
         own = await _listed(w, a.token, answer.run_id, run_id=answer.run_id, include_notes=True)
         assert (own["labels"][0]["note"], own["labels"][0]["note_withheld"]) == (NOTE, False)
         bound = person_token(mint_test_token, a.org, aud_principal="everyone")
-        narrowed = await _listed(w, bound, answer.run_id, run_id=answer.run_id, include_notes=True)
-    assert narrowed["labels"][0]["label"] == "wrong"
-    assert (narrowed["labels"][0]["note"], narrowed["labels"][0]["note_withheld"]) == ("", True)
+        refused = await list_answers(
+            client, bound, a.org, a.p, run_id=answer.run_id, include_notes=True
+        )
+    assert refused.status_code == 403, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "audience_unsupported"
+    assert answer.run_id not in refused.text and NOTE not in refused.text
 
 
 async def test_assistant_feedback_list_out_of_reach_answers_as_missing(
