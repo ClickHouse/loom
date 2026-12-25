@@ -19729,8 +19729,24 @@ in ClickHouse as before.
        until one of its registers rewrites the row. `tests/unit/test_namespace_ontology_types.py`
        checks N's gate and that its writes keep `source`, `tests/unit/test_type_tree.py` its
        checks, and `tests/unit/test_vocabulary_cache.py` the parent types its lines name.
+819. **A definition claim names `imported` for a head that names no class** (no migration;
+     no wire field added or removed). On `memory.definitions.disputes` (`claims[]`) and on
+     each read that serves the other claims of a disputed definition
+     (`use_guidance.definition_dispute.others[]`, on the reads
+     [using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)
+     lists), N names the class a claim's head stores, and `imported` for one that stores
+     none or a class N does not know (`provenance.fenced_class`); N-1 names the stored
+     value, `""` for none. So over MCP N fences such a claim's body, term and scope, and
+     on `memory.definitions.disputes` its aliases and source resource too; N-1 fences them
+     only where the record they are listed under is itself copied. The dashboard's
+     definitions view and `loom definitions disputes` print the class beside a claim's
+     writer: `imported` on N for such a claim that names a writer, where N-1 prints the
+     stored class, and none for an empty one. Nothing is stored in another form, so a
+     rollback needs no step. `tests/unit/test_definition_disputes.py` and
+     `tests/unit/test_dispute_mark.py` check N's side; the mixed-version gate does not
+     check this rule.
 
-819. **`loom_search` fences the check lines on every page, and a reply measured as MCP
+820. **`loom_search` fences the check lines on every page, and a reply measured as MCP
      writes it counts the line on the markers whenever its text holds one** (no
      migration; no stored form, wire field or setting differs). N's `loom_search` fences
      the words a decision's check line quotes and the term it suggests on its plain hit
