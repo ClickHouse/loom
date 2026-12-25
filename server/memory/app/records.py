@@ -50,7 +50,7 @@ from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
-from server.memory.domain.provenance import copied_of, fenced_class, source_class_for
+from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
 from server.memory.domain.record_kinds import (
     ASSESSED_FIELDS,
     ASSESSMENT,
@@ -408,14 +408,15 @@ class _RecordFold:
     superseded_id: str
     conflict_rows: list[dict[str, Any]]
     filled_fields: list[str]
+    # The class the record written stores: its writer's (`_record_class`), or the strictest
+    # of its writer's and the superseded record's when the fold keeps values of that record
+    # (`provenance.strictest_of`).
+    source_class: str
+    # The class of the text `fold_out` and the conflict rows hold, which quote both
+    # records: the strictest of the two classes, the writer's when nothing was superseded.
+    fold_class: str
     # The superseded record's fields; None when there was none.
     prior_json: dict[str, Any] | None = None
-    # The class the record written stores: its writer's (`_record_class`), or the stricter
-    # of its writer's and the superseded record's when the fold keeps values of that record.
-    source_class: str = ""
-    # The class of the text `fold_out` and the conflict rows hold, which quote both
-    # records: the stricter of the two classes, the writer's when nothing was superseded.
-    fold_class: str = ""
 
 
 def _record_key(
@@ -519,7 +520,7 @@ def _fold_onto_active_record(
     of a kind (decision, requirement, hypothesis, experiment) keeps nothing of the
     survivor, which for a requirement, hypothesis or experiment is its own writer's
     record. A record that keeps a value of the survivor, and each conflict row, which
-    quotes both, take the stricter of the two records' classes."""
+    quotes both, take the strictest of the two records' classes."""
     own = _record_class(input)
     if prior_row is None:
         return _RecordFold(record_json, {}, "", [], [], source_class=own, fold_class=own)
@@ -534,8 +535,8 @@ def _fold_onto_active_record(
     # emptied field could never clear.
     combine = restate if input.schema_name in KINDS else fold
     result = combine(prior_json, record_json)
-    # Text from both records: the copied class if either is copied, else the writer's.
-    both = copied_of(own, prior_row.source_class) or own
+    # Text from both records: the strictest of the two classes (`strictest_of`).
+    both = strictest_of(own, prior_row.source_class)
     conflict_rows = [
         {
             "org": input.org,
@@ -564,9 +565,9 @@ def _fold_onto_active_record(
         prior_row.record_id,
         conflict_rows,
         list(result.filled_from_prior),
-        prior_json,
         source_class=both if kept else own,
         fold_class=both,
+        prior_json=prior_json,
     )
 
 

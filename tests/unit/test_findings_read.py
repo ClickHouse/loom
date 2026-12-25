@@ -102,7 +102,7 @@ def test_a_finding_s_record_names_the_class_of_its_title(
 def test_a_finding_resolves_to_its_record_titled_with_its_own_text(stored: Records) -> None:
     address = stored.put(NS, "k1", {"item": ISSUE, "summary": SUMMARY})
 
-    assert resolve((NS,), [address, ISSUE]) == {address: RecordNode(NS, SUMMARY)}
+    assert resolve((NS,), [address, ISSUE]) == {address: RecordNode(NS, SUMMARY, "")}
     assert stored.schema_reads == [(NS, "finding")]
 
 
@@ -111,7 +111,7 @@ def test_a_percent_encoded_key_resolves_the_decoded_key(stored: Records) -> None
     assert address == "record:pub/finding/finding%3A3f9a"
     stored.put(NS, "finding%3A3f9a", {"item": ISSUE, "summary": "the undecoded key"})
 
-    assert resolve((NS,), [address]) == {address: RecordNode(NS, SUMMARY)}
+    assert resolve((NS,), [address]) == {address: RecordNode(NS, SUMMARY, "")}
     assert stored.head_reads == [[(NS, "finding", "finding:3f9a")]]
 
 
@@ -124,9 +124,9 @@ def test_one_head_read_and_one_schema_read_per_distinct_schema(stored: Records) 
     got = resolve((NS,), [a, b, c])
 
     assert got == {
-        a: RecordNode(NS, "one"),
-        b: RecordNode(NS, "two"),
-        c: RecordNode(NS, "cause/k3"),
+        a: RecordNode(NS, "one", ""),
+        b: RecordNode(NS, "two", ""),
+        c: RecordNode(NS, "cause/k3", ""),
     }
     assert len(stored.head_reads) == 1
     assert sorted(stored.schema_reads) == [(NS, "cause"), (NS, "finding")]

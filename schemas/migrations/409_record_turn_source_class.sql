@@ -1,10 +1,11 @@
 -- The class of a typed record's text and of a kept turn's, as loom.memory stores a row's
 -- (docs/features/provenance.md): a record takes its writer's (a declared downgrade, else
--- `asserted`), and the stricter of its own and the superseded record's when its fold keeps
--- that record's values; a conflict row the stricter of its two records' classes; a turn
--- the class of the memory.set_from_messages request that sent it. '' is a row a build
--- before this one wrote, which every read names `imported` (`provenance.fenced_class`),
--- so its text is fenced as copied. A class, no content: the erasure steps are unchanged.
+-- `asserted`), and the strictest of its own and the superseded record's when its fold
+-- keeps that record's values (copied, then `derived`, then its own); a conflict row the
+-- strictest of its two records' classes; a turn the class of the memory.set_from_messages
+-- request that sent it. '' is a row a build before this one wrote, which every read names
+-- `imported` (`provenance.fenced_class`), so its text is fenced as copied. A class, no
+-- content: the erasure steps are unchanged.
 ALTER TABLE loom.memory_records
     ADD COLUMN IF NOT EXISTS `source_class` LowCardinality(String) DEFAULT '';
 ALTER TABLE loom.memory_record_versions

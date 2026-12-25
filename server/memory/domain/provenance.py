@@ -65,6 +65,14 @@ def copied_of(*stored: str) -> str:
     return "imported" if "imported" in copied else "external" if copied else ""
 
 
+def strictest_of(own: str, *others: str) -> str:
+    """The class text a write of class `own` builds with text of the `others` classes is
+    stored with: the copied class when one of them is copied or names no known class
+    (`copied_of`), else `derived` when one is a model's inference, else `own`, so kept
+    text is never stored under a class above the one it had."""
+    return copied_of(own, *others) or ("derived" if "derived" in (own, *others) else own)
+
+
 # The mark of an OKF import (`loom import`). It starts the `source_trace` of every row
 # the import writes (`okf:<the concept's path in the bundle>`), the `source_url` of
 # every raw chunk it writes (`okf:<the chunk's file>`), and the tags it adds to a row,

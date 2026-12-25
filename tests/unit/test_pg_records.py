@@ -340,13 +340,13 @@ async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
     """A finding's head read under the Postgres authority: one statement binds the keys
     column by column, sorted and once each, leaving out a key Postgres cannot store, and
     keeps the newest version of each key (DISTINCT ON the key, `version DESC`); its rows
-    come back as record heads. The fake answers the statement as Postgres would over
-    `stored`."""
+    come back as record heads, each with the class it stores ('' for a head an older build
+    wrote). The fake answers the statement as Postgres would over `stored`."""
     other = "00000000-0000-0000-0000-0000000000a3"
     stored = [
-        _record(PRIOR, version=1),
-        _record(NEW, version=2),
-        _record(other, memory_key="vendor:globex", version=1),
+        _record(PRIOR, version=1, source_class="imported"),
+        _record(NEW, version=2, source_class="external"),
+        _record(other, memory_key="vendor:globex", version=1, source_class=""),
         _record(other, namespace="ops", version=3),
     ]
     reads: list[tuple[str, tuple[Any, ...]]] = []
@@ -370,6 +370,7 @@ async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
                 "user_id": r["user_id"],
                 "session_id": r["session_id"],
                 "record_json": r["record_json"],
+                "source_class": r["source_class"],
             }
             for r in newest.values()
         ]
@@ -394,12 +395,65 @@ async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
         ["vendor", "vendor", "vendor"],
         ["vendor:acme", "vendor:globex", "vendor:none"],
     )
-    assert {k: (h.record_id, h.agent) for k, h in heads.items()} == {
-        ("team", "vendor", "vendor:acme"): (NEW, "agent-1"),
-        ("team", "vendor", "vendor:globex"): (other, "agent-1"),
+    assert "source_class" in sql
+    assert {k: (h.record_id, h.agent, h.source_class) for k, h in heads.items()} == {
+        ("team", "vendor", "vendor:acme"): (NEW, "agent-1", "external"),
+        ("team", "vendor", "vendor:globex"): (other, "agent-1", ""),
     }
     assert await records.key_heads("acme", [("team", "vendor", "k\x00")]) == {}
     assert len(reads) == 1
+
+
+async def test_a_record_read_by_id_names_the_class_its_postgres_head_stores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres head read by id drops the class, or the read serves it
+    unfenced: `heads_by_ids` returns each head's stored class, and `memory.record.query`
+    names a copied one, `imported` for a head an older build wrote, '' for Loom's own.
+    The fake answers the statements as Postgres would over `stored`."""
+    ours = "00000000-0000-0000-0000-0000000000a3"
+    stored = [
+        _record(PRIOR, source_class="external"),
+        _record(NEW, memory_key="vendor:globex", source_class=""),
+        _record(ours, memory_key="vendor:initech", source_class="asserted"),
+    ]
+    reads: list[str] = []
+
+    async def fetch(sql: str, org: str, namespace: str, ids: list[UUID]) -> list[dict[str, Any]]:
+        reads.append(sql)
+        if "loom.record_fields" in sql:
+            return []
+        return [
+            {
+                "rid": str(r["record_id"]),
+                "memory_key": r["memory_key"],
+                "mid": None,
+                "record_json": r["record_json"],
+                "valid_at": r["valid_at"],
+                "valid_to": r["valid_to"],
+                "updated_at": r["updated_at"],
+                "version": str(r["version"]),
+                "source_class": r["source_class"],
+            }
+            for r in stored
+            if (r["org"], r["namespace"]) == (org, namespace) and r["record_id"] in ids
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    heads, _states = await pg_records.heads_by_ids("acme", "team", [PRIOR, NEW, ours])
+    assert "source_class" in reads[0]
+    assert {h["rid"]: h["source_class"] for h in heads} == {
+        PRIOR: "external",
+        NEW: "",
+        ours: "asserted",
+    }
+    served = await records._heads_by_ids("acme", "team", [PRIOR, NEW, ours], "")
+    assert {r.record_id: r.source_class for r in served} == {
+        PRIOR: "external",
+        NEW: "imported",
+        ours: "",
+    }
 
 
 @pytest.fixture

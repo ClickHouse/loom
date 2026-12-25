@@ -120,7 +120,7 @@ class RecordNode:
 
     namespace: str
     title: str
-    source_class: str = ""
+    source_class: str
 
 
 # ---- declaring a link ----
