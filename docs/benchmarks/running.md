@@ -2411,7 +2411,6 @@ and the default `--dataset`:
 
 ```bash
 make bench-decision-strata-check
-PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py check --minimum 100
 PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run \
   --base-url http://localhost:7777 --out /tmp/decision_strata
 ```
@@ -2421,9 +2420,12 @@ its item, a `same_as` pointer that names another set or no gold decision, a row 
 verified with no `by` key) and exits 1 on any; a field it does not know, a licence other
 than `synthetic` with no `attribution`, or a meeting speaker that a WebVTT voice tag cannot
 carry as it is (over 80 characters, an angle bracket, a run of whitespace), stops it at
-that file and line. `--minimum N` also requires per origin N gold decisions, 30 that name
-an owner and 30 same-decision item pairs. `run` without `--paid` prints the plan (items and
-gold per origin, how each origin is loaded, the spend cap and the wait) and calls nothing.
+that file and line. `check --dataset DIR --minimum N`, for a set meant to gate a release,
+also counts what a run scores: on each origin a run loads, N person-verified gold
+decisions, 30 of them naming an owner, and 30 same-decision item pairs between items a run
+loads. The example set holds too few to pass it. `run` without `--paid` prints the plan
+(items and gold per origin, how each origin is loaded, the spend cap and the wait) and
+calls nothing.
 
 A run uploads the meeting and document items, each meeting as a WebVTT transcript and
 each document as a Markdown file. It loads no chat, email or issue item: the server mines
@@ -2444,11 +2446,13 @@ PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run --paid --max-spend
 
 It refuses with exit 2 without `--max-spend-usd`, without `LOOM_TOKEN`, when the gold set
 fails `check`, and when `--out` holds a run. It registers a bench namespace, reads
-`knowledge.formats`, turns upload mining on and reads `decision.review_queue` once, and
-refuses with exit 2, before it loads any item, when the deployment reads no file of a run
-origin's format or an answer names a field the run sent in `ignored_args`. It then uploads
-the items and reads each upload's ingest every 30 seconds. The server serves no mining
-state of uploads, so once they are ingested the review queue must read the same for
+`knowledge.formats`, turns upload mining on and reads `decision.review_queue` once per run
+origin with that `origin` named. It refuses with exit 2, before it loads any item, when the
+deployment reads no file of a run origin's format or could not read the extractor that
+says so, when the review queue refuses a run origin, or when an answer names a field the
+run sent in `ignored_args`. It then uploads the items and reads each upload's ingest every
+30 seconds. The server serves no mining state of uploads, so once they are ingested the
+review queue, read with `origin` unset, must list a decision and read the same for
 `--settle-s` (600), longer than the mining worker's period. Past `--timeout-s` (3600), with
 the namespace's spend past the cap, a failed ingest, a request that failed after its
 retries, or a decision served under an origin the run did not load or other than that of

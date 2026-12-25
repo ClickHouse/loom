@@ -99,6 +99,22 @@ def test_check_prints_each_problem_of_a_broken_copy(
     ]
 
 
+def test_check_with_a_minimum_counts_what_a_run_scores(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Only person-verified gold on the origins a run loads: m2-sync is unverified, and the
+    # beta decision's link from meeting-1 to chat-1 and issue-1 joins no item a run loads.
+    assert b.main(["check", "--minimum", "3"]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "origin meeting: 2 gold decisions, fewer than 3",
+        "origin meeting: 1 gold decisions naming an owner, fewer than 30",
+        "origin meeting: 0 same-decision item pairs, fewer than 30",
+        "origin document: 2 gold decisions, fewer than 3",
+        "origin document: 1 gold decisions naming an owner, fewer than 30",
+        "origin document: 0 same-decision item pairs, fewer than 30",
+    ]
+
+
 def test_check_names_the_file_line_and_field_of_a_malformed_row(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -263,7 +279,7 @@ def test_served_people_fields_read_as_stated_unless_the_basis_says_nobody_stated
 class FakeServer:
     """The server's answers the run reads. Ingests end in `ingest` at once, and the review
     queue serves the recorded answer in pages, from `fill_at` on the clock and empty
-    before."""
+    before; it refuses with 422 an `origin` outside `queue_origins`."""
 
     def __init__(
         self,
@@ -272,13 +288,15 @@ class FakeServer:
         clock: ManualClock | None = None,
         fill_at: float = 0.0,
         ingest: str = "ready",
-        markdown: bool = True,
+        markdown: bool | None = True,
+        queue_origins: Sequence[str] = STRATUM_ORIGINS,
         ignored: Mapping[str, list[str]] | None = None,
         failing: str = "",
         spent: float = 3.3,
     ) -> None:
         self.rows, self.clock, self.fill_at = list(rows), clock, fill_at
         self.ingest, self.markdown, self.spent = ingest, markdown, spent
+        self.queue_origins = queue_origins
         self.ignored, self.failing = dict(ignored or {}), failing
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.uploads: list[str] = []
@@ -301,6 +319,10 @@ class FakeServer:
         if op == "knowledge.ingest_status":
             return {"state": self.ingest, "error_code": "parse_failed"}
         if op == "decision.review_queue":
+            if body.get("origin") not in (None, *self.queue_origins):
+                request = httpx.Request("POST", "http://loom.example/v1/decision.review_queue")
+                response = httpx.Response(422, request=request)
+                raise httpx.HTTPStatusError("422 origin", request=request, response=response)
             filled = self.clock is None or self.clock.t >= self.fill_at
             rows = self.rows if filled else []
             start = int(body["cursor"] or 0)
@@ -338,7 +360,7 @@ def test_a_run_without_paid_prints_the_plan_and_calls_nothing(
     assert "meeting: 2 items, 3 gold (2 person-verified); uploads a WebVTT transcript" in plan
     assert "document: 2 items, 2 gold (2 person-verified); uploads a Markdown file" in plan
     assert "chat" not in plan
-    assert "until every upload is ingested, then until the review queue reads the same for" in plan
+    assert "ingested, then until the review queue lists a decision and reads the same" in plan
     assert not (tmp_path / "out").exists()
 
 
@@ -429,12 +451,16 @@ def test_a_paid_run_scores_the_served_decisions_into_results(
     assert registered["kind"] == "bench"
     assert erased["scope_type"] == "namespace"
     assert erased["scope_value"] == registered["namespace"]
-    # The formats, the setting and a first queue read, before any item is loaded.
+    # The formats, the setting and a queue read naming each run origin, before any item is
+    # loaded; every later read leaves the origin unset.
     ops = [op for op, _ in server.calls]
     setup = ["knowledge.formats", "collection.settings_set", "decision.review_queue"]
     assert [op for op in ops if op in setup][:3] == setup
     assert ops.index("decision.review_queue") < ops.index("knowledge.ingest")
     assert ops.count("collection.settings_set") == 1  # one setting for both origins
+    queue = [body for op, body in server.calls if op == "decision.review_queue"]
+    assert [body.get("origin") for body in queue[:2]] == list(RUN)
+    assert {body.get("origin") for body in queue[2:]} == {None}
     # Ingested at 0 s, then a queue that reads the same from 0 s to 60 s.
     assert clock.sleeps == [30] * 2
 
@@ -450,6 +476,18 @@ def test_the_uploads_count_as_mined_once_the_queue_reads_the_same_for_the_settle
     assert figures["meeting"]["figures"]["decision_recall"]["hits"] == 2
     assert figures["document"]["figures"]["decision_recall"]["hits"] == 2
     assert clock.sleeps == [30] * 7  # empty at 0, 30 and 60 s, filled at 90, the same to 210
+
+
+def test_a_queue_that_lists_no_decision_never_settles_and_the_run_is_broken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    # The miner has not started by the timeout: an empty queue reading the same for longer
+    # than the settle is no answer, so the run scores nothing rather than recall 0.
+    server = FakeServer(SERVED["rows"], clock=clock, fill_at=clock.t + 600)
+    assert _paid(tmp_path, monkeypatch, server, "--settle-s", "60", "--timeout-s", "300") == 2
+    results = json.loads((tmp_path / "out" / "results.json").read_text())
+    assert (results["state"], results["reason"]) == ("broken", "timeout")
+    assert all(e["figures"] == {} for e in results["origins"].values())
 
 
 def test_a_run_past_its_timeout_is_broken_and_scores_nothing(
@@ -468,7 +506,7 @@ def test_a_run_past_its_timeout_is_broken_and_scores_nothing(
     assert all(e["figures"] == {} for e in results["origins"].values())
     assert results["passing"] == []
     assert "broken (timeout)" in capsys.readouterr().err
-    assert [op for op, _ in server.calls].count("decision.review_queue") == 1  # the setup read
+    assert [op for op, _ in server.calls].count("decision.review_queue") == 2  # the setup reads
     assert server.calls[-1][0] == "erasure.request"
 
 
@@ -590,9 +628,20 @@ def test_a_paid_run_pairs_a_decision_with_verified_gold_before_unverified_gold_q
             " would fail: configure an extractor that takes it",
         ),
         (
+            FakeServer([], markdown=None),
+            "document",
+            "knowledge.formats could not read the extractor for markdown files, so no document"
+            " upload is known to ingest: retry once it answers",
+        ),
+        (
             FakeServer([], ignored={"decision.review_queue": ["include_quotes"]}),
             "document",
             "decision.review_queue does not serve include_quotes",
+        ),
+        (
+            FakeServer([], queue_origins=("meeting", "chat")),
+            "meeting,document",
+            "the run's setup failed: 422 origin",
         ),
     ],
 )

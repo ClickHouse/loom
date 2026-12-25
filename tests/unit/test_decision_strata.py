@@ -295,7 +295,11 @@ def test_a_mined_decision_joining_three_items_counts_each_pair_under_both_origin
         "d", "meeting", (("m", Span(1, 0, 4)), ("ch", Span(1, 0, 4)), ("is", Span(1, 0, 4)))
     )
     assert _lineage([joined]) == {o: ((2, 2), (2, 2)) for o in ("meeting", "chat", "issue")}
-    assert ds.pairs_by_origin(LINKED, LINKED_GOLD) == {"meeting": 2, "chat": 2, "issue": 2}
+    assert ds.pairs_by_origin(LINKED, LINKED_GOLD, unchecked=()) == {
+        "meeting": 2,
+        "chat": 2,
+        "issue": 2,
+    }
 
 
 def test_a_wrong_join_fails_its_pair_and_recalls_nothing() -> None:
@@ -334,7 +338,24 @@ def test_an_item_whose_quotes_state_only_unchecked_gold_joins_no_lineage_pair() 
 
 def test_gold_pairs_across_scopes_are_not_lineage_gold() -> None:
     items = {**LINKED, "is": Item("is", "issue", "set-1", "other", (40,), True)}
-    assert ds.pairs_by_origin(items, LINKED_GOLD) == {"meeting": 1, "chat": 1}
+    assert ds.pairs_by_origin(items, LINKED_GOLD, unchecked=()) == {"meeting": 1, "chat": 1}
+
+
+def test_origin_problems_count_checked_gold_among_the_items_given() -> None:
+    # Unchecked, gm holds no pair but still joins ch and is; without the issue item, the
+    # pairs left are those of the items given.
+    assert ds.pairs_by_origin(LINKED, LINKED_GOLD, unchecked={"gm"}) == {"chat": 1, "issue": 1}
+    items = {"m": M, "ch": CH}
+    assert ds.origin_problems(
+        items, LINKED_GOLD, origins=("meeting", "chat"), minimum=2, unchecked={"gch2"}
+    ) == [
+        "origin meeting: 1 gold decisions, fewer than 2",
+        "origin meeting: 0 gold decisions naming an owner, fewer than 30",
+        "origin meeting: 1 same-decision item pairs, fewer than 30",
+        "origin chat: 1 gold decisions, fewer than 2",
+        "origin chat: 0 gold decisions naming an owner, fewer than 30",
+        "origin chat: 1 same-decision item pairs, fewer than 30",
+    ]
 
 
 # --- people -----------------------------------------------------------------------------------

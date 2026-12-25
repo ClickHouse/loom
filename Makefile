@@ -321,8 +321,9 @@ bench-capture-precision:
 		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) \
 		--out /tmp/loom_capture_precision_$$(date +%s).csv
 
-# The public decision stratum's free checks: the gold set's structure, coverage per origin and
-# provenance, with no server and no spend (bench/decision_strata.py; the paid run is on request).
+# The decision strata example set's free checks: the gold set's structure and provenance, with
+# no coverage minimum, no server and no spend (bench/decision_strata.py; the paid run is on
+# request).
 bench-decision-strata-check:
 	@$(BENCH_PYTHON) bench/decision_strata.py check
 

@@ -16,10 +16,11 @@ of `same_as`). Decisions join into one only within one scope, so a group's gold 
 one scope are one gold decision there: a mined decision pairs with that whole unit, and a
 second mined decision on it is a split, counted wrong for precision.
 
-Gold that no person checked, which `match` and `figures` take as `unchecked`, is evidence
-neither way: it counts in no recall figure, a mined decision whose quotes state only such
-gold counts in no precision or lineage figure, one whose quotes also state checked gold
-pairs with that first, and an item whose quotes state only such gold joins no lineage pair.
+Gold that no person checked, which `match`, `figures` and the coverage counts take as
+`unchecked`, is evidence neither way: it counts in no recall figure or coverage count, a
+mined decision whose quotes state only such gold counts in no precision or lineage figure,
+one whose quotes also state checked gold pairs with that first, and an item whose quotes
+state only such gold joins no lineage pair.
 """
 
 from __future__ import annotations
@@ -62,7 +63,8 @@ PRECISION_KEYS: Final = (
     "lineage_precision",
 )
 # not a setting: per origin, the fewest gold owners and same-decision item pairs a checked
-# public stratum holds, so its owner and lineage recall are measured on every origin
+# public stratum holds, so owner and lineage recall are measured on each origin it is
+# checked for
 RECALL_MINIMUM: Final = 30
 SUPPORT_MAX: Final = 8  # not a setting: the spans one gold decision's support holds at most
 
@@ -132,8 +134,8 @@ class MinedDecision:
 
 @dataclass(frozen=True, slots=True)
 class Matching:
-    # (mined id, gold ref): each mined decision with the gold decisions it quotes of the one
-    # gold decision (a group within a scope) it pairs with; one to one at that level
+    # (mined id, gold ref) for each gold ref a mined decision quotes in the one unit (a
+    # same_as group within a scope) it pairs with; one mined decision per unit
     pairs: tuple[tuple[str, str], ...]
     split: tuple[str, ...]  # mined ids whose best gold decision another mined decision holds
     unmatched: tuple[str, ...]  # mined ids that quote no gold decision's support
@@ -332,22 +334,34 @@ def _gold_problems(
         yield from _pointer_problems(item, p, items, by_item, resolve)
 
 
-def _origin_problems(
-    items: Mapping[str, Item], gold: Sequence[GoldDecision], origins: Sequence[str], minimum: int
-) -> Iterator[str]:
-    placed = [(items[g.item].origin, g) for g in gold if g.item in items]
+def origin_problems(
+    items: Mapping[str, Item],
+    gold: Sequence[GoldDecision],
+    *,
+    origins: Sequence[str],
+    minimum: int,
+    unchecked: Collection[str],
+) -> list[str]:
+    """A line for each origin of `origins` holding fewer than `minimum` gold decisions, fewer
+    than `RECALL_MINIMUM` naming an owner, or fewer than `RECALL_MINIMUM` same-decision item
+    pairs, counted among `items` as the figures count them: gold in `unchecked` counts in
+    none, and still joins its `same_as` group."""
+    skip = frozenset(unchecked)
+    placed = [(items[g.item].origin, g) for g in gold if g.item in items and g.ref not in skip]
     decisions: Counter[str] = Counter(o for o, _ in placed)
     owners: Counter[str] = Counter(o for o, g in placed if g.owner is not None)
-    pairs = pairs_by_origin(items, gold)
+    pairs = pairs_by_origin(items, gold, unchecked=skip)
+    lines = []
     for o in origins:
         if decisions[o] < minimum:
-            yield f"origin {o}: {decisions[o]} gold decisions, fewer than {minimum}"
+            lines.append(f"origin {o}: {decisions[o]} gold decisions, fewer than {minimum}")
         for count, what in (
             (owners[o], "gold decisions naming an owner"),
             (pairs.get(o, 0), "same-decision item pairs"),
         ):
             if count < RECALL_MINIMUM:
-                yield f"origin {o}: {count} {what}, fewer than {RECALL_MINIMUM}"
+                lines.append(f"origin {o}: {count} {what}, fewer than {RECALL_MINIMUM}")
+    return lines
 
 
 def check_gold(
@@ -359,9 +373,9 @@ def check_gold(
     resolve: bool = True,
 ) -> list[str]:
     """One line per problem of a gold set, in item order then gold order, then per origin when
-    `minimum` is above 0 (gold decisions, gold owners and same-decision item pairs); nothing
-    for a sound set. `resolve=False` leaves out whether each `same_as` points at exactly one
-    gold decision, for a label checked before the set's other items carry gold."""
+    `minimum` is above 0 (`origin_problems` over every gold decision); nothing for a sound
+    set. `resolve=False` leaves out whether each `same_as` points at exactly one gold
+    decision, for a label checked before the set's other items carry gold."""
     position = {item_id: i for i, item_id in enumerate(items)}
     ordered = sorted(enumerate(gold), key=lambda p: (position.get(p[1].item, len(position)), p[0]))
     by_item = _by_item(items, gold)
@@ -373,7 +387,7 @@ def check_gold(
         seen.add(g.ref)
         lines += [f"gold {g.ref}: {p}" for p in _gold_problems(g, items, by_item, resolve)]
     if minimum > 0:
-        lines += _origin_problems(items, gold, origins, minimum)
+        lines += origin_problems(items, gold, origins=origins, minimum=minimum, unchecked=())
     return lines
 
 
@@ -427,10 +441,13 @@ def _origins_of(items: Mapping[str, Item], a: str, b: str) -> set[str]:
     return {items[a].origin, items[b].origin}
 
 
-def pairs_by_origin(items: Mapping[str, Item], gold: Sequence[GoldDecision]) -> dict[str, int]:
-    """The gold same-decision item pairs per origin."""
+def pairs_by_origin(
+    items: Mapping[str, Item], gold: Sequence[GoldDecision], *, unchecked: Collection[str]
+) -> dict[str, int]:
+    """The gold same-decision item pairs per origin, as lineage recall counts them: held by
+    gold outside `unchecked`, which still joins its group."""
     counts: Counter[str] = Counter()
-    for _, a, b in _gold_pairs(items, _by_item(items, gold)):
+    for _, a, b in _gold_pairs(items, _by_item(items, gold), unchecked):
         counts.update(_origins_of(items, a, b))
     return dict(counts)
 
