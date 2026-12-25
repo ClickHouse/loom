@@ -19399,6 +19399,24 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_get_paging.py` and `tests/unit/test_untrusted_fence.py`
      check N's side; the mixed-version gate does not check this rule.
 
+809. **Over MCP a `knowledge.catalog` page and a `live.query` reply measure each
+     continuation as sent** (no migration; no stored form, wire field or setting
+     differs). Over MCP N measures each live operation's `example` on a catalogue card,
+     and each cut call's `cut.next` in a `live.query` reply, as the connection's listing
+     names it, which through `loom_op` is 34 characters longer than its dump, and
+     measures a catalogue page's fields other than its entries as the reply sends them.
+     Over a connection that lists no `loom_query`, N's catalogue page holds fewer live
+     cards than N-1's and the least budget N names for a card of many operations is
+     larger, where N-1's page can pass its budget: the transport then refuses the least
+     budget N-1 named, or drops a card while the page's `next` reads on past it. N's
+     `live.query` previews hold fewer rows than N-1's, where an N-1 reply sent whole
+     (`explain`, the assistant toolset) can pass its budget and the transport drops a
+     call with no `next`. A catalogue cursor names the last entry served and a
+     `live.query` page reads its handle by offset, which both builds read alike, so the
+     pages N and N-1 serve in turn join. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_budget.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

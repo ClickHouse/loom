@@ -23,7 +23,7 @@ from server.core.errors import (
     CursorInvalidError,
     ReplyBudgetTooSmallError,
 )
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import NextCall, ReplyBudget, bind_budget
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_catalog import (
     CATALOG_FIELDS,
@@ -31,6 +31,9 @@ from server.knowledge.api.models_catalog import (
     CostView,
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
+    LiveCardView,
+    LiveOperationView,
+    LiveParamView,
     ModeView,
     RungView,
 )
@@ -1946,3 +1949,112 @@ def test_a_cursor_is_refused_to_another_caller_and_to_other_filters(
     monkeypatch.setattr(catalog, "current_auth", lambda: other)
     with pytest.raises(CursorFiltersChangedError):
         _ask(cursor=cursor)
+
+
+class _ManyOperations:
+    """A provider of one live source's card with 64 operations, each of whose fields is
+    set, so MCP leaves none of an operation's values out."""
+
+    card_type = "registration"
+
+    async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+        def operation(i: int) -> LiveOperationView:
+            address = f"{NS}/events/orders_{i:02d}"
+            return LiveOperationView(
+                id=f"orders_{i:02d}",
+                address=address,
+                kind="query",
+                title=f"Orders {i}",
+                description="Reads the orders of a day.",
+                params=[
+                    LiveParamView(
+                        name="day",
+                        type="datetime",
+                        required=True,
+                        values=["2026-03-01"],
+                        max_range_s=86400.0,
+                        pair="until",
+                        description="The first day.",
+                    )
+                ],
+                columns=[("id", "UInt64")],
+                probe_state="failing",
+                probed_at=NOW,
+                probe_reason="timeout",
+                example=NextCall(
+                    op="live.query",
+                    arguments={"calls": [{"op": address, "params": {"day": "2026-03-01"}}]},
+                ),
+            )
+
+        live = LiveCardView(
+            source_name="events",
+            engine="clickhouse",
+            active_spec="a" * 64,
+            operations=[operation(i) for i in range(64)],
+        )
+        return [
+            CatalogCard(
+                type=self.card_type,
+                name="events",
+                namespace=NS,
+                kind="live_clickhouse",
+                engine="native",
+                owner="namespace",
+                state="failed",
+                live=live,
+            )
+        ]
+
+    async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+        return []
+
+
+def test_over_mcp_a_live_operations_example_is_measured_as_loom_op_names_it(
+    world: _World,
+) -> None:
+    """Fails when a card's entry measures each live operation's `example` as dumped: a
+    connection that lists no `loom_query` names it through `loom_op`, which writes it 34
+    characters longer, so a card of 64 operations measures some 2,000 characters short,
+    past the room a page keeps, and the least budget a refusal names is refused again by
+    the transport. The page served at that least fits it as sent, with that room."""
+    from types import SimpleNamespace
+
+    from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_outcome
+    from server.transport.lean_results import sent_form
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing
+    from server.transport.reply_budget import reply_budget
+
+    world.sources = {}
+    catalog.register_provider(_ManyOperations())
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+
+    def ask(chars: int) -> tuple[KnowledgeCatalogOutput, ReplyBudget]:
+        call = SimpleNamespace(
+            op=OPERATIONS_BY_NAME["knowledge.catalog"],
+            arguments={"namespace": NS, "reply_chars": chars},
+            listing=lambda: listing,
+            source=None,
+        )
+        budget = reply_budget(
+            chars,
+            None,
+            mcp=True,
+            sent_form=sent_form(KnowledgeCatalogOutput, {}),
+            sent_adds=mcp_outcome.reply_adds(call),
+        )
+        with bind_budget(budget):
+            return _ask(reply_chars=chars), budget
+
+    with pytest.raises(ReplyBudgetTooSmallError) as caught:
+        ask(8000)
+    least = caught.value.to_detail()["min_reply_chars"]
+    page, budget = ask(least)
+    assert [c.name for c in page.sources] == ["events"]
+    sent = budget.as_sent(page.model_dump(mode="json"))
+    example = sent["sources"][0]["live"]["operations"][0]["example"]
+    assert example["tool"] == LOOM_OP_TOOL_NAME
+    assert units.reply_chars(sent) + PAGE_MARGIN_CHARS <= least

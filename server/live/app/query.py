@@ -1266,13 +1266,16 @@ def _trim(done: Sequence[_Done], over: int) -> bool:
 
 def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
     """The reply by `units.reply_chars`, which is MCP's measure and bounds HTTP's, with
-    what the transport adds after the handler: the clamp of the call's `reply_chars` in
-    `applied` and the request's `degraded` notes. When the transport fences copied text
+    what the transport adds after the handler: each cut call's `next` as the reply names
+    it (`ReplyBudget.part_as_sent`), which over MCP through `loom_op` is 34 characters
+    longer than its dump, the clamp of the call's `reply_chars` in `applied` and the
+    request's `degraded` notes. When the transport fences copied text
     (`ReplyBudget.fences_copied_text`, MCP), the reply is measured fenced, as a page of a
     search cut's live hits is sent (`prompt_fence.fence_untrusted`), with the line before
     the text block that says what the markers mean; with `noted`, that line is counted
     though `out` holds no fenced text, as for the skeleton of a reply whose rows are."""
     payload = out.model_dump(mode="json")
+    payload["calls"] = budget.part_as_sent("calls", payload["calls"])
     if budget.clamped_from is not None:
         payload = read_envelope.with_clamp(payload, budget)
     if notes := degradations.current():

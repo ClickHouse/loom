@@ -448,3 +448,51 @@ async def test_fence_sizes_keep_the_unfenced_size_of_a_row_no_reply_can_hold() -
             assert d.prefix[k] == unfenced[k] + sum(fences[:k]), (chars, k)
         for k in range(reach, len(rows) + 1):
             assert d.prefix[k] - d.prefix[reach] == unfenced[k] - unfenced[reach], (chars, k)
+
+
+async def test_over_mcp_each_cut_calls_next_is_measured_as_loom_op_names_it(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """Fails when a cut call's `next` is measured as dumped: a connection that lists no
+    `loom_query` names it through `loom_op`, which writes it 34 characters longer, and a
+    reply sent whole, as for a call with `explain`, keeps every value its dump holds, so
+    16 cut calls pass the budget by some 500 characters and the transport drops a call
+    with no `next`. Every call keeps its `next`, and the reply as sent fits."""
+    from types import SimpleNamespace
+
+    from server.memory.domain import prompt_fence
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_outcome
+    from server.transport.lean_results import sent_form
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing
+    from server.transport.reply_budget import reply_budget
+
+    _serve(monkeypatch, engine, large=_rows(1000, 40))
+    calls = [_call("large", id=f"c{i}") for i in range(16)]
+    chars = 30_000
+    arguments = {"calls": calls, "reply_chars": chars, "explain": True}
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+    call = SimpleNamespace(
+        op=OPERATIONS_BY_NAME["live.query"],
+        arguments=arguments,
+        listing=lambda: listing,
+        source=None,
+    )
+    budget = reply_budget(
+        chars,
+        None,
+        mcp=True,
+        sent_form=sent_form(LiveQueryOutput, arguments),
+        sent_adds=mcp_outcome.reply_adds(call),
+    )
+    request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+    with read_envelope.bind_budget(budget):
+        out = await query.handle_live_query(request)
+    for c in out.calls:
+        _previewed(c, held)
+    sent = budget.as_sent(out.model_dump(mode="json"))
+    assert sent["calls"][0]["cut"]["next"]["tool"] == LOOM_OP_TOOL_NAME
+    fenced, count = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
+    note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+    assert units.reply_chars(fenced) + note <= chars

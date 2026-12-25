@@ -2663,8 +2663,9 @@ name, then registrations, then repository sets), the waiting channels (the longe
 waiting first), the described items, the other items (each the most documents first),
 the summary lines, and the pushed sets (per namespace, the most documents first). A page
 holds at most 5,000 entries and, under a reply budget (`reply_chars`, or an MCP
-connection's), the entries that fit; over HTTP with no `reply_chars` it is the whole
-answer up to 5,000 entries. A cut page is `truncated`: `cut` names why (`reply_budget`,
+connection's), the entries that fit as the reply sends them, a live operation's
+`example` as the connection calls it (through `loom_op` it is longer than its dump);
+over HTTP with no `reply_chars` it is the whole answer up to 5,000 entries. A cut page is `truncated`: `cut` names why (`reply_budget`,
 `transport_ceiling`, or `cap` at 5,000 entries) and how many entries remain, and `next`,
 the same call as `cut.next`, reads on with the request's own fields and a `cursor`. A
 page takes the entries after the cursor in order and stops at the first that does not

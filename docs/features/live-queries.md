@@ -349,10 +349,11 @@ The calls of a request share the reply budget, the `reply_chars` the request sen
 the transport's ceiling. Each call needs what its rows add to the reply, measured as they
 were read and, over MCP, as they are sent: a row copied from outside Loom with the fences
 around its text, and the reply with the line before the text that says what they mean.
-The budget left after the reply's other fields is shared in equal parts, and a
-part a call does not need goes back to the others: a call within its share answers whole
-beside a large one, which answers the rest. A call larger than its share answers the
-whole rows that fit, a preview, never a row cut in two, with:
+The budget left after the reply's other fields, each cut's `next` as the connection
+calls it among them (through `loom_op` it is longer than its dump), is shared in equal
+parts, and a part a call does not need goes back to the others: a call within its share
+answers whole beside a large one, which answers the rest. A call larger than its share
+answers the whole rows that fit, a preview, never a row cut in two, with:
 
 - `truncated` and `cut`: `reason` is `reply_budget`, or `transport_ceiling` when the
   transport's own ceiling (over MCP, `mcp_reply_max_chars`) is the bound, and
