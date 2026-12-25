@@ -266,7 +266,11 @@ def check_not_moved_away(source: Side) -> None:
             if source.shape == LITE
             else moved_away.RELEASE
         )
-        raise MoveRefused(moved_away.refusal(str(last["target"]), last["updated_at"], release))
+        raise MoveRefused(
+            moved_away.refusal(
+                str(last["move_id"]), str(last["target"]), last["updated_at"], release
+            )
+        )
 
 
 def check_unfinished(source: Side, target: Side) -> None:

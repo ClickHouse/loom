@@ -35,17 +35,19 @@ class DeploymentStore(BaseModel):
 
 
 class DeploymentMove(BaseModel):
-    move_id: str
+    move_id: str = Field(description="The move's id; an absorb's starts with `absorb:`.")
     role: Literal["source", "target"] = Field(
-        description="Whether these stores were the move's source or its target."
+        description="Whether these stores were the move's or the absorb's source or its target."
     )
-    source: str = Field(description="The stores moved from, with no password.")
-    target: str = Field(description="The stores moved to, with no password.")
+    source: str = Field(description="The stores moved or absorbed from, with no password.")
+    target: str = Field(description="The stores moved or absorbed into, with no password.")
     from_shape: ShapeName
     to_shape: ShapeName
     state: Literal["copying", "copied", "moved", "released"] = Field(
-        description="copying and copied: a run that has not completed (rerun it to resume); "
-        "moved: done, and a source refuses to serve; released: a source let serve again."
+        description="copying: a run that has not completed (rerun it to resume); copied: the "
+        "same for a move, and on an absorb's source, its absorbed orgs suspended while it "
+        "serves the others; moved: done, and a source refuses to serve; released: a source "
+        "let serve again."
     )
     started_at: datetime
     updated_at: datetime
@@ -107,7 +109,7 @@ class DeploymentStatusOutput(BaseModel):
     version: str = Field(description="This server's release.")
     build_commit: str = Field(description="This server's build commit.")
     moves: list[DeploymentMove] = Field(
-        description="The moves these stores took part in, the latest first."
+        description="The moves and absorbs these stores took part in, the latest first."
     )
     absorbs: list[DeploymentAbsorb] = Field(
         description="The absorbs of another deployment's orgs begun here that have not "

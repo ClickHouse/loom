@@ -1,6 +1,6 @@
-"""The reads `deployment.status` makes of the deployment's stores: the moves its ClickHouse
-records (`loom.deployment_moves`, written by `loom deployment move`), and each store's
-server version."""
+"""The reads `deployment.status` makes of the deployment's stores: the moves and absorbs its
+ClickHouse records (`loom.deployment_moves`, written by `loom deployment move` and
+`loom instance absorb`), and each store's server version."""
 
 from __future__ import annotations
 

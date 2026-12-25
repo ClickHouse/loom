@@ -331,17 +331,16 @@ class Deployment:
             time.sleep(1)
         raise GateFailed(f"{self.name} never became healthy:\n{self.tail()}")
 
-    def refuses(self) -> None:
-        """This build's boot on stores that moved away: it exits, and says where to."""
+    def refuses(self, said: str = "moved to") -> None:
+        """This build's boot on stores that moved away: it exits, and says where to (`said`:
+        "were absorbed into" for an absorb's source)."""
         before = self.log.stat().st_size if self.log.exists() else 0
         try:
             self.serve()
         except GateFailed:
-            said = self.log.read_text(errors="replace")[before:]
-            if "moved to" not in said:
-                raise GateFailed(
-                    f"{self.name} exited, not as moved away:\n{said[-3000:]}"
-                ) from None
+            log = self.log.read_text(errors="replace")[before:]
+            if said not in log:
+                raise GateFailed(f"{self.name} exited, not as moved away:\n{log[-3000:]}") from None
             print(f"✓ {self.name} refuses to serve: its stores moved away")
             return
         self.stop()
@@ -1099,7 +1098,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
     finally:
         central.stop()
     for d, *_ in teams.values():
-        d.refuses()
+        d.refuses("were absorbed into")
 
 
 def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
@@ -1218,7 +1217,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
         sli_history_verify(central_ch, "umbrella")
     finally:
         central.stop()
-    team.refuses()
+    team.refuses("were absorbed into")
 
 
 # The context offloads of the consolidate-pg stage, and where the team's objects of them sit.

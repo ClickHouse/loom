@@ -6832,16 +6832,17 @@ export interface DeploymentStore {
 }
 
 export interface DeploymentMove {
+  /** The move's id; an absorb's starts with `absorb:`. */
   move_id: string;
-  /** Whether these stores were the move's source or its target. */
+  /** Whether these stores were the move's or the absorb's source or its target. */
   role: "source" | "target";
-  /** The stores moved from, with no password. */
+  /** The stores moved or absorbed from, with no password. */
   source: string;
-  /** The stores moved to, with no password. */
+  /** The stores moved or absorbed into, with no password. */
   target: string;
   from_shape: "lite" | "clickhouse" | "clickhouse+postgres";
   to_shape: "lite" | "clickhouse" | "clickhouse+postgres";
-  /** copying and copied: a run that has not completed (rerun it to resume); moved: done, and a source refuses to serve; released: a source let serve again. */
+  /** copying: a run that has not completed (rerun it to resume); copied: the same for a move, and on an absorb's source, its absorbed orgs suspended while it serves  */
   state: "copying" | "copied" | "moved" | "released";
   started_at: string; // date-time
   updated_at: string; // date-time
@@ -6891,7 +6892,7 @@ export interface DeploymentStatusOutput {
   version: string;
   /** This server's build commit. */
   build_commit: string;
-  /** The moves these stores took part in, the latest first. */
+  /** The moves and absorbs these stores took part in, the latest first. */
   moves: DeploymentMove[];
   /** The absorbs of another deployment's orgs begun here that have not landed, each to finish with its last pass or to abandon. */
   absorbs: DeploymentAbsorb[];

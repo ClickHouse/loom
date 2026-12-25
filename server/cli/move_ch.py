@@ -57,9 +57,10 @@ NOT_COPIED: Mapping[str, str] = {
     "analysis_canary": "the probe row signed with the target's own analyst key",
     "move_partitions": "the moves' and absorbs' own records of what they copied, and an "
     "absorb's claim of its orgs",
-    "deployment_moves": "each store's own record of the moves it took part in",
+    "deployment_moves": "each store's own record of the moves and absorbs it took part in",
 }
-# The partitions a move copied and verified, on the target.
+# The partitions a move or an absorb copied and verified, on the target, and an absorb's
+# claim, record and abandon mark.
 PARTITIONS_TABLE = "move_partitions"
 # The SLI roll-up beside the schema (`ch_telemetry_database`, `loom_telemetry` by default)
 # keeps 400 days of service-level minutes, and a refold reads only the ledger's last 31: a

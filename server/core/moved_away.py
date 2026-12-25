@@ -1,22 +1,24 @@
-"""A deployment's stores that `loom deployment move` moved away from: they hold the copy
-of the move's time, and a process that served them again would take writes the moved
-deployment never sees. The move records itself in the source's `loom.deployment_moves`
-(role `source`, state `moved`); a boot reads it and refuses, naming where the deployment
-went, until `loom deployment move --release-source` (`clickhouse-loom-lite --move
---release-source` for a Loom Lite directory) sets the row `released`
-(docs/architecture/deployment-moves.md)."""
+"""A deployment's stores that `loom deployment move` moved away from, or whose every org an
+absorb into another deployment took (`loom instance absorb`): they hold the copy of that
+time, and a process that served them again would take writes the deployment that serves
+them now never sees. The move or the absorb records itself in the source's
+`loom.deployment_moves` (role `source`, state `moved`); a boot reads it and refuses, naming
+where the deployment or its orgs went, until `loom deployment move --release-source`
+(`clickhouse-loom-lite --move --release-source` for a Loom Lite directory) sets the row
+`released` (docs/architecture/deployment-moves.md)."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from server.core.absorbs_here import ABSORB_PREFIX
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.datetimes import iso_utc_ms
 from server.core.lite_command import lite_flags, lite_move, named
 from server.settings import settings
 
 _MOVED = (
-    "SELECT target, updated_at FROM loom.deployment_moves FINAL "
+    "SELECT move_id, target, updated_at FROM loom.deployment_moves FINAL "
     "WHERE role = 'source' AND state = 'moved' ORDER BY updated_at DESC LIMIT 1"
 )
 
@@ -31,7 +33,16 @@ def lite_release(path: str) -> str:
     return named(lite_move(lite_flags(path), " --release-source"))
 
 
-def refusal(target: str, moved_at: Any, release: str) -> str:
+def refusal(move_id: str, target: str, moved_at: Any, release: str) -> str:
+    """Why stores a move or an absorb fenced refuse: an absorb's (`move_id` an absorb id)
+    names the deployment that serves the orgs now, whose stores are not this one's."""
+    if move_id.startswith(ABSORB_PREFIX):
+        return (
+            f"this deployment's orgs were absorbed into the deployment on {target} at "
+            f"{iso_utc_ms(moved_at)}, which serves them: these stores hold their copy of that "
+            f"time. Retire this deployment, whose people sign in there, or run {release} to "
+            "serve this copy again"
+        )
     return (
         f"this deployment moved to {target} at {iso_utc_ms(moved_at)}: these stores hold its "
         f"copy of that time. Point this process at the target's stores, or run {release} to "
@@ -51,4 +62,4 @@ async def moved_refusal(ch: Any) -> str | None:
     if not row:
         return None
     release = lite_release(settings.chdb_path) if settings.storage == "chdb" else RELEASE
-    return refusal(str(row["target"]), row["updated_at"], release)
+    return refusal(str(row["move_id"]), str(row["target"]), row["updated_at"], release)
