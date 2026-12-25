@@ -19314,7 +19314,31 @@ in ClickHouse as before.
      `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version
      gate does not check this rule.
 
-806. **A Go module the tier moved past without building** (no migration): N's
+806. **What the suggestion, demonstration and user-correction reads fence of copied text**
+     (`405_suggestion_source_class.sql`). N's suggestion pass stores the class of each
+     suggestion's prompt in `loom.memory_suggestions.source_class`: `imported` or `external`
+     when a memory of the prompt was copied, else `derived`. N-1 writes and rewrites
+     suggestions without the column, which keeps its default '', and N reads '' as
+     `imported`, so a suggestion stored before the migration, or one N-1 made or refreshed,
+     reads as copied on N until N's pass makes it again. N's answers name a `source_class` on
+     each `memory.suggestions` suggestion, on each `memory.demonstrate` example and on its
+     answer, and on each `memory.user_corrections.list` event and offer; N-1's carry none,
+     which a client reads as `""`. N records a user correction found in a capture that
+     declared `imported` or `external` with that class, and N's accept writes a copied
+     offer's instruction, or a copied stated memory's words, with their class; N-1 writes
+     `derived` in both, so a correction N-1 recorded during the upgrade reads as not copied
+     on N. Over MCP N fences a copied suggestion's excerpts, reason and quote, a copied
+     demonstration's vote, predicted label and examples' text and label, a copied
+     correction's claim, instruction and excerpt, a copied offer's claim and instruction,
+     and a check flag's word on any record; N-1 serves them unfenced. On every
+     transport N's `few_shot_block` fences a copied example's pair and opens with the
+     sentence that says what the markers mean, and N-1's holds no markers, so while both
+     builds serve, the same call reads them fenced from N and unfenced from N-1. A rollback
+     leaves the column, which N-1 neither reads nor writes.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+807. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -19322,7 +19346,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 807), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 808), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -19353,7 +19377,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 807) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 808) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -19392,7 +19416,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 807), which the move can
+     a mark that stands there other than a revision mark (rule 808), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -19498,7 +19522,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-807. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+808. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -19513,7 +19537,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     806), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     807), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
