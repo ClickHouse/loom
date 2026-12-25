@@ -110,7 +110,6 @@ def _reads() -> dict[str, Callable[[], Awaitable[Any]]]:
         "namespaces.holds_account": lambda: namespaces.holds_account(ORG, "ann"),
         "namespaces.active_kind": lambda: namespaces.active_kind(ORG, "ns"),
         "namespaces.account_handle": lambda: namespaces.account_handle(ORG, "Ann"),
-        "namespaces.holds_login_email": lambda: namespaces.holds_login_email(ORG, "a@x.io"),
         "namespaces.labels": lambda: namespaces.labels(ORG, ["ns"]),
         "namespaces.switch": lambda: namespaces.switch(ORG, "ns", "link_suggestions"),
         "identity_index.named": lambda: identity_index.named(ORG, "a@x.io"),
@@ -256,7 +255,6 @@ async def test_a_read_naming_text_postgres_cannot_store_matches_nothing(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     seams.rows = [{"namespace": "ns", "owner_email": "ann"}]
     assert await namespaces.account_handle(ORG, "a\x00b") is None
-    assert not await namespaces.holds_login_email(ORG, "\ud800@x.io")
     assert await login._check_credentials("a\x00b", "pw", ORG) is None
     assert seams.pg == []
 

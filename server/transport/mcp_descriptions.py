@@ -766,9 +766,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'an admin wants to add someone — "add bob@example.com as writer on X". '
         "A handle that owns an active namespace or holds a live grant, or an email "
         "verified for an account, is granted at once; any other email gets "
-        "a single-use invitation link to pass on (emailed only to an address an "
-        "account of the org signs in with, when the server sends mail), or, where "
-        "sign-in is single sign-on only, a grant as typed; any other "
+        "a single-use invitation link to pass on (also emailed to that address "
+        "when the server sends mail) that signs a new account up or that an account "
+        "accepts, or, where sign-in is single sign-on only, a grant as typed; any other "
         "handle is refused. A request with no token, which only auth off serves, "
         "grants any other handle or email as typed."
     ),

@@ -55,7 +55,7 @@ function InviteSent({ email, result }: { email: string; result: InviteResult }) 
       </div>
       <p className="text-xs text-text-muted">
         It works once, until {listTimeTitle(result.expires_at)}: whoever opens it signed in gets the role, under the
-        account they sign in with.
+        account they sign in with, and someone with no account signs up through it.
       </p>
     </div>
   );

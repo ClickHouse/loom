@@ -14,8 +14,9 @@ a Postgres commit's audit row names and a namespace's review rule judges, the te
 person's own call that exempts it from a namespace's memory protection, the reader of the
 required regression suites a memory commit asks, the content tables and writer the
 governance journal's guard and governed writes read, the reader of the orgs past their
-deletion's Postgres batches the release leg levels the legal hold record with, and the
-live sources' cards the knowledge catalogue lists.
+deletion's Postgres batches the release leg levels the legal hold record with, the
+live sources' cards the knowledge catalogue lists, and the invitation a sign-up through
+its link spends.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 
 def wire() -> None:
+    from server.auth import self_signup
     from server.auth.directory import use_directory
     from server.code.app.index import tier_health
     from server.code.app.index import tier_lags as tier_lag_rows
@@ -35,7 +37,7 @@ def wire() -> None:
     from server.core.retention_stamps import set_row_stamper
     from server.erasure.store import census, org_deletions
     from server.erasure.store.consent import ConsentPolicy, use_policy
-    from server.identity.app import retention_stamp, reviewers
+    from server.identity.app import invites, retention_stamp, reviewers
     from server.identity.app.directory import IdentityDirectory
     from server.knowledge.app import anchor_lag, catalog, hold_release
     from server.knowledge.domain.live_chunks import live_chunk_sql
@@ -74,6 +76,7 @@ def wire() -> None:
     set_row_stamper(retention_stamp.stamp_rows)
     catalog.register_provider(LiveCards())
     use_directory(IdentityDirectory())
+    self_signup.use_invites(invites.signup_through)
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
     governance_journal.install(

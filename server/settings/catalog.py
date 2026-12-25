@@ -740,11 +740,13 @@ class AuthSettings(BaseModel):
     workload_exchanges_per_agent: int = Field(default=300, ge=1)
 
     # Browser self-signup: "off" (endpoint 404s) or "open"
-    # (/v1/auth/self-signup mints JWTs scoped to the requested namespace).
+    # (/v1/auth/self-signup mints JWTs scoped to the requested namespace). A sign-up
+    # through an invitation link is admitted in the link's org either way.
     # A non-loopback bind refuses "open" unless identity_provider is "trust-network",
     # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
     self_signup: Literal["off", "open"] = "off"
-    # Default org for self-signed tokens.
+    # Default org for self-signed tokens, and the only org a sign-up without an
+    # invitation link makes accounts in.
     self_signup_org: str = "dev"
     # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
     # email, and the verified link creates the org with an owner claim. Off: its routes

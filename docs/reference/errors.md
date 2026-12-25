@@ -967,6 +967,10 @@ Raised in `server/code/app/repo_admin.py`.
 
 Raised in `server/memory/app/profile.py`.
 
+#### `INVITE_EMAIL_MISMATCH`
+
+Raised in `server/auth/self_signup.py`.
+
 #### `KEY_HOLDS_FACT`
 
 Raised in `server/memory/app/write.py`.

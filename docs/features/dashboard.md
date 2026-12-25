@@ -720,8 +720,8 @@ is verified for an account; any other email gets an
 [invitation](namespaces-and-sharing.md#membership-and-grants). The add shows its link to
 copy, and each link stays shown through later adds while the members dialog or the
 Access tab stays open, until its invitation is cancelled: Loom keeps only its hash. When
-the server sends mail, it emails only an address an account of the org signs in with:
-the link to a password account's, and a notice to a person granted by a verified email.
+the server sends mail, it emails the link to the invited address, and a notice to a
+person granted by a verified email. Someone with no account signs up through the link.
 The members dialog and a repository's Access tab list each open invitation under
 **Invited**, with who made it and **Cancel**, until it is accepted, cancelled or
 expired. One whose maker's admin, account or tokens no longer stand behind it admits

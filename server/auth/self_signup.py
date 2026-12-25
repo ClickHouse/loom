@@ -12,8 +12,11 @@ choose. The token carries:
 
 For trusted-network deployments where reachability is the access
 boundary. Hardened deployments should front this with a federated
-upstream (oauth2-proxy, Cloudflare Access, custom) that mints
-short-lived Loom JWTs from verified identity claims.
+upstream that mints short-lived Loom JWTs from verified identity claims.
+
+An invitation link admits a sign-up whatever `LOOM_SELF_SIGNUP` says: with `invite`, the
+account is made in the link's org with the email the invitation was made for, and takes
+the invitation's role in the same request (`use_invites`). Single sign-on still closes it.
 """
 
 from __future__ import annotations
@@ -23,8 +26,8 @@ import json
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from urllib.parse import urlencode
@@ -56,7 +59,7 @@ from server.core import (
 )
 from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import GrantBusyError
+from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.grant_sql import refuse_undecided
 from server.core.principals import is_public
 from server.settings import settings
@@ -164,13 +167,21 @@ async def _write_grant(row: dict[str, Any], ch: Any, subjects: list[str] | None 
 
 class SelfSignupInput(BaseModel):
     namespace: Annotated[str, Field(min_length=1, max_length=128)]
-    org: str | None = None  # defaults to settings.self_signup_org
-    email: Annotated[str, Field(min_length=3, max_length=320)]
+    # settings.self_signup_org, the only org a sign-up without `invite` may name; with
+    # `invite`, the link's org (settings.self_signup_org when left out).
+    org: str | None = None
+    # Needed without `invite`; with it the account takes the invitation's email, and one
+    # sent must be that one.
+    email: Annotated[str, Field(max_length=320)] = ""
     # argon2id-hashed before storage; repr=False keeps it out of logs and tracebacks
     password: Annotated[
         str, Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH, repr=False)
     ]
     ttl_days: Annotated[int, Field(ge=1, le=3650)] = 365
+    # An invitation link's secret and the namespace it names
+    # (`/spaces#invite=<secret>&org=<org>&namespace=<namespace>`), sent together.
+    invite: Annotated[str, Field(max_length=128, repr=False)] = ""
+    invite_namespace: Annotated[str, Field(max_length=128)] = ""
 
 
 class SelfSignupOutput(BaseModel):
@@ -182,9 +193,22 @@ class SelfSignupOutput(BaseModel):
     expires_at: datetime | None = None
 
 
-def _signup_gate() -> None:
+# The invitation a sign-up through its link spends (`server.identity.app.invites
+# .signup_through`), handed in by the composition root (`server.wiring`): called with the
+# org, the invitation's namespace, the link's secret and the new account's subject, it
+# yields the invitation's email around the block that makes the account.
+SignupInvite = Callable[[str, str, str, str], AbstractAsyncContextManager[str]]
+_invites: SignupInvite | None = None
+
+
+def use_invites(invites: SignupInvite) -> None:
+    global _invites
+    _invites = invites
+
+
+def _signup_gate(*, invited: bool = False) -> None:
     """The two doors self-signup checks before doing anything (shared by the
-    human and the agent routes)."""
+    human and the agent routes); an invitation link opens the second."""
     # One way in: when the deployment is configured for SSO, identity comes from
     # the IdP (JIT-provisioned on first login). Leaving password self-signup open
     # would be an SSO bypass — so the single oidc toggle closes it.
@@ -196,7 +220,7 @@ def _signup_gate() -> None:
                 "message": "this deployment uses SSO; sign in via your identity provider",
             },
         )
-    if not settings.self_signup_served():
+    if not invited and not settings.self_signup_served():
         raise HTTPException(
             status_code=404,
             detail={
@@ -221,8 +245,16 @@ async def _org_signup_gate(org: str) -> None:
 @router.post("/v1/auth/self-signup", response_model=SelfSignupOutput)
 async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOutput:
     set_query_tag("auth.self_signup")  # these routes are not under the transports
-    _signup_gate()
-    org = signup_org(input.org)
+    if bool(input.invite) != bool(input.invite_namespace):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "message": "an invitation link's secret and namespace are sent together",
+            },
+        )
+    _signup_gate(invited=bool(input.invite))
+    org = (input.org or settings.self_signup_org) if input.invite else signup_org(input.org)
     await _org_signup_gate(org)
     namespace = claimable_namespace(input.namespace)
     if not await human_signups.allow(client_address(request)):
@@ -231,11 +263,35 @@ async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOut
     # checked after the per-address limit so a refused sign-up costs a counted attempt.
     write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)
+    if input.invite:
+        return await _invited_signup(input, org, namespace)
     # The name's claim, then the email's: each check-then-insert runs under its
     # deployment-wide claim, so a second sign-up on any replica is refused.
     # The account claim too, which namespace.register holds (order: `grant_claims`).
     async with signup_claims(org, namespace, input.email):
         return await _claim_account(input, org, namespace)
+
+
+async def _invited_signup(input: SelfSignupInput, org: str, namespace: str) -> SelfSignupOutput:
+    """The account made through an invitation link, with the invitation's email, which
+    then takes the invitation's role. The link is spent first, under its own claim, and
+    opened again when the sign-up is refused."""
+    if _invites is None:
+        raise BackendUnavailableError("invitations are not wired in this process")
+    async with _invites(org, input.invite_namespace, input.invite, namespace) as email:
+        sent = input.email.strip().lower()
+        if sent and sent != email:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "INVITE_EMAIL_MISMATCH",
+                    "message": "this invitation was made for another email: leave the email "
+                    "out, and the account takes the invitation's",
+                },
+            )
+        invited = input.model_copy(update={"email": email})
+        async with signup_claims(org, namespace, email):
+            return await _claim_account(invited, org, namespace)
 
 
 async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> SelfSignupOutput:

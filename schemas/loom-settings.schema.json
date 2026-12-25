@@ -9011,7 +9011,7 @@
             "open"
           ],
           "type": "string",
-          "description": "Browser self-signup: \"off\" (endpoint 404s) or \"open\" (/v1/auth/self-signup mints JWTs scoped to the requested namespace). A non-loopback bind refuses \"open\" unless identity_provider is \"trust-network\", allow_insecure is set, or oauth_login_provider is \"oidc\" (which closes sign-up)."
+          "description": "Browser self-signup: \"off\" (endpoint 404s) or \"open\" (/v1/auth/self-signup mints JWTs scoped to the requested namespace). A sign-up through an invitation link is admitted in the link's org either way. A non-loopback bind refuses \"open\" unless identity_provider is \"trust-network\", allow_insecure is set, or oauth_login_provider is \"oidc\" (which closes sign-up)."
         },
         "self_signup_new_org": {
           "default": false,
@@ -9021,7 +9021,7 @@
         "self_signup_org": {
           "default": "dev",
           "type": "string",
-          "description": "Default org for self-signed tokens."
+          "description": "Default org for self-signed tokens, and the only org a sign-up without an invitation link makes accounts in."
         },
         "self_signup_orgs_per_domain": {
           "default": 20,

@@ -2197,7 +2197,6 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await invites_repo.made_by(ORG, "user:1", ch=ch)
     await invites_repo._copy_page(ch, [ORG, NS, made.invite_id], 5000)
-    await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
     await namespaces_repo.active_kind(ORG, NS, ch=ch)
     await namespaces_repo.login_emails(ORG, ["ann", "bea"], ch=ch)
     await namespaces_repo.logging_ever_set(ORG, NS, ch=ch)
