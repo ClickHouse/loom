@@ -768,15 +768,12 @@ async def speaker_preview(
     return _output(preview_id, answered, unchecked_ns, {**outside, **added})
 
 
-def _matched_uids(answered: Sequence[SpeakerPreviewNamespace]) -> list[str]:
+def _matched_uids(answered: Sequence[SpeakerPreviewNamespace]) -> set[str]:
     """Each id other than a chat member id that an answered block matches, as
     `<kind>:<id>`: the upstream ids a request built from the answer names, which the
     confirmation of it judges the copies earlier erasures left by. A given id no block
-    matches, or a login spelled other than the histories searched write it, is not among
-    them."""
-    return sorted(
-        {_uid(m.kind, m.id) for b in answered for m in b.matched_ids if m.kind != sm.CHAT_KIND}
-    )
+    matches is not among them, and a login is as the histories searched write it."""
+    return {_uid(m.kind, m.id) for b in answered for m in b.matched_ids if m.kind != sm.CHAT_KIND}
 
 
 def _output(

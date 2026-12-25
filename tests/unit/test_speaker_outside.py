@@ -19,8 +19,9 @@ decision whose source was removed kept, a record that keeps every run of a long 
 rather than those the row holds, a shadow row recorded without its label, a preview that
 looks the person up by other hashes than a record keeps, a record that keeps no hash of the
 person's upstream ids (a row left by an erasure that named them by those alone is found by
-no later confirmation), a row left on a name alone found by a request for someone else of
-that name, a previewed decision the current words found
+no later confirmation), or none of their names beside those ids (a preview none of whose
+blocks matches the ids finds the row by nothing), a row left on a name alone found by a
+request for someone else of that name, a previewed decision the current words found
 read, its sources' runs loaded or recorded again, a receipt that names a namespace the reader may not see or
 counts copies as recorded by a step that recorded none, or a confirmation that reads the
 runs of the left decisions' sources once a decision, or a namespace's preview list again
@@ -565,15 +566,17 @@ def test_a_preview_looks_the_person_up_by_the_hashes_a_record_keeps(
     emails: list[str], slack_ids: list[str], uids: list[str]
 ) -> None:
     """A record keeps the hashes of the person's emails, chat member ids and upstream ids
-    a stored scope holds, or of their names when it holds no other: the preview of the
-    same person finds it by those, and by no name past any of them."""
-    person = sm.ClearPerson.of(emails, slack_ids, ["Ana Ruiz"]).with_uids(uids)
+    a stored scope holds, and of their names when it holds no email or chat member id:
+    the preview of the same person finds it by those, by no name past an email or chat
+    member id, and, where none of its blocks matches the upstream id, by the others."""
+    person = sm.ClearPerson.of(emails, slack_ids, ["Ana Ruiz"])
     req = sw.request(emails=emails, slack_ids=slack_ids, names=["Ana Ruiz"], upstream_ids=uids)
     stored = sm.HashedPerson.of_scope(ORG, parse_speaker_scope(sw.stored(req)))
     kept = speaker_outside.person_hashes(stored)
-    assert kept and kept == speaker_outside.preview_hashes(ORG, person)
+    assert kept and kept == speaker_outside.preview_hashes(ORG, person.with_uids(uids))
     assert (person_hash(ORG, "uid", LOGIN) in kept) == bool(uids)
-    assert set(label_hashes(ORG, ["Ana Ruiz"])).isdisjoint(kept) == bool(emails or uids)
+    assert set(label_hashes(ORG, ["Ana Ruiz"])).isdisjoint(kept) == bool(emails)
+    assert not set(speaker_outside.preview_hashes(ORG, person)).isdisjoint(kept)
 
 
 async def test_a_row_left_by_an_erasure_that_names_the_person_by_a_login_alone_is_judged_later(

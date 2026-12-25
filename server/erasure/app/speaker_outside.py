@@ -68,11 +68,14 @@ _KINDS: Final = frozenset(get_args(OutsideKind))
 
 def person_hashes(person: HashedPerson) -> list[str]:
     """What a recorded row keeps of the person, and what a later confirmation finds the
-    rows by: the hashes of their emails, chat member ids and upstream ids, or of their
-    names when the erasure names them by no other one. A row left on names alone is found
-    only by a request that names the person by name alone, never by one for someone else
-    of that name."""
-    return sorted((person.emails | person.slack_ids | person.uids) or person.names)
+    rows by: the hashes of their emails, chat member ids and upstream ids, and of their
+    names when the erasure names them by no email or chat member id. A preview looks a
+    row up by an upstream id only where one of its blocks matches the id, so a row left by
+    an erasure by names and upstream ids keeps the names too. A name finds a row only for
+    a request that gives no email or chat member id either, so never for a request for
+    someone else of that name that gives one."""
+    named = person.emails | person.slack_ids
+    return sorted(named | person.uids | (frozenset() if named else person.names))
 
 
 def _reach(run: saga.SpeakerRun) -> Sequence[str] | None:
