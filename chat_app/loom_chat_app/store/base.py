@@ -4,8 +4,10 @@ The admission pass (`pick_stored`) leases a `stored` turn with no order rule and
 `admitted`. The answering pass (`pick`) leases an `admitted` turn only once every earlier
 open turn of the same requester in the same thread has ended, and settles it. A row holds
 platform ids, enums, counts and times, never message, question or answer text. Beside the
-turns the store keeps a person's delegation grant and PKCE verifier, and when each private
-line last went to them.
+turns the store keeps a person's delegation grant and PKCE verifier, when each private
+line last went to them, and in `chat_app_meta` what the replicas share: the owner alerts
+sent, the periodic jobs' leases and the audience groups' counts, by key. A meta key holds
+conversation ids, group names and reasons, never a person's name or email.
 """
 
 from __future__ import annotations
@@ -144,6 +146,17 @@ class Store(Protocol):
     async def set_request_id(self, turn_id: str, request_id: str) -> str:
         """Give the turn `request_id` unless it has one; the id the turn holds."""
 
+    async def set_delivery(
+        self,
+        turn_id: str,
+        delivery: Delivery,
+        *,
+        dm_conversation: str = "",
+        dm_message_key: str = "",
+    ) -> None:
+        """Record where the turn's answer goes, and once it went to the asker's direct
+        conversation, where it landed; an empty `dm_*` keeps the one recorded."""
+
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         """Extend the leases this holder still has; the ids renewed."""
 
@@ -219,6 +232,21 @@ class Store(Protocol):
 
     async def claim_daily(self, name: str, holder: str) -> bool:
         """True for one holder per 23 hours: the replica that runs a daily job."""
+
+    async def meta_claim(self, key: str) -> bool:
+        """Write `key` unless it exists: True for exactly one of any claims made at once."""
+
+    async def meta_delete(self, key: str) -> None: ...
+
+    async def meta_release(self, prefix: str, keep: Collection[str] = ()) -> None:
+        """Delete every key starting with `prefix` but those in `keep`."""
+
+    async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
+        """True for one holder per `period_s`: the replica that runs a periodic job."""
+
+    async def meta_get(self, key: str) -> str | None: ...
+
+    async def meta_put(self, key: str, value: str) -> None: ...
 
     async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int, int, int]:
         """Delete turns and fallback feedback rows older than the retention, prompts older

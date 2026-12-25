@@ -413,3 +413,53 @@ async def test_one_process_at_a_time_owns_an_embedded_file(store: Store, backend
         assert await second.take_owner()
     finally:
         await second.close()
+
+
+async def test_set_delivery_records_where_the_answer_went_and_keeps_it(store: Store) -> None:
+    q = new("m1")
+    assert await store.put(q)
+    assert (await row(store, q)).delivery == "thread"
+    await store.set_delivery(q.turn_id, "asker")
+    await store.set_delivery(q.turn_id, "asker", dm_conversation="D1", dm_message_key="171.2")
+    # A later call that names no direct message keeps the one recorded.
+    await store.set_delivery(q.turn_id, "asker")
+    stored = await row(store, q)
+    assert (stored.delivery, stored.dm_conversation, stored.dm_message_key) == (
+        "asker",
+        "D1",
+        "171.2",
+    )
+
+
+async def test_a_meta_claim_is_taken_once_until_dropped_or_released(store: Store) -> None:
+    assert await store.meta_claim("alerted:kind:a")
+    assert not await store.meta_claim("alerted:kind:a")
+    await store.meta_delete("alerted:kind:a")
+    assert await store.meta_claim("alerted:kind:a")
+    assert await store.meta_claim("alerted:kind:b")
+    assert await store.meta_claim("alerted:other:a")
+    await store.meta_release("alerted:kind:", keep=["alerted:kind:b"])
+    assert await store.meta_claim("alerted:kind:a")
+    assert not await store.meta_claim("alerted:kind:b")
+    assert not await store.meta_claim("alerted:other:a")
+
+
+async def test_a_meta_lease_is_held_for_its_period(store: Store, backend: Backend) -> None:
+    assert await store.meta_lease("lease:a", "replica-a", 600)
+    assert not await store.meta_lease("lease:a", "replica-b", 600)
+    if backend.kind == "postgres":
+        await backend.pg(
+            "UPDATE chat_app_meta SET updated_at = updated_at - interval '601 seconds' "
+            "WHERE key = 'lease:a'"
+        )
+    else:
+        backend.clock.advance(601)
+    assert await store.meta_lease("lease:a", "replica-b", 600)
+    assert await store.meta_get("lease:a") == "replica-b"
+
+
+async def test_meta_put_writes_a_value_meta_get_reads(store: Store) -> None:
+    assert await store.meta_get("group_check:group:staff") is None
+    await store.meta_put("group_check:group:staff", '{"outside": 1}')
+    await store.meta_put("group_check:group:staff", '{"outside": 0}')
+    assert await store.meta_get("group_check:group:staff") == '{"outside": 0}'

@@ -17,8 +17,9 @@ import pytest
 from conftest import Backend, ask, eventually
 from fake_loom import ABSENT, FakeLoom
 from loom_chat_app import adapters, app, metrics, readiness
-from loom_chat_app.adapters.base import PlatformError
-from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.adapters.base import ConversationInfo, PlatformError, Target
+from loom_chat_app.adapters.testing import MemoryPlatform, member
+from loom_chat_app.audience import GroupState
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import CHECKS, Readiness
@@ -62,8 +63,10 @@ async def make_readiness(
 ) -> AsyncIterator[Callable[..., Readiness]]:
     clients: list[LoomClient] = []
 
-    def make(identity: dict[str, Any] | None = None) -> Readiness:
-        cfg = make_config(identity=identity)
+    def make(
+        identity: dict[str, Any] | None = None, audience: dict[str, Any] | None = None
+    ) -> Readiness:
+        cfg = make_config(identity=identity, audience=audience)
         client = LoomClient(cfg)
         clients.append(client)
         return Readiness(cfg, client, world.store, world.platform, clock=world.clock)
@@ -163,6 +166,13 @@ def _old_ask(w: World) -> None:
     }
 
 
+def _no_audience(w: World) -> None:
+    w.loom.capabilities = {
+        "audit_reads_required": "off",
+        "ops": [{"name": "assistant.ask", "request_fields": ["question", "turn_key"]}],
+    }
+
+
 def _no_ask(w: World) -> None:
     w.loom.capabilities = {"audit_reads_required": "off", "ops": []}
 
@@ -210,7 +220,7 @@ def _fix(w: World) -> None:
     w.loom.ceiling = [{"namespace": "handbook", "open": True, "granted": True}]
     w.loom.capabilities = {
         "audit_reads_required": "off",
-        "ops": [{"name": "assistant.ask", "request_fields": ["question", "turn_key"]}],
+        "ops": [{"name": "assistant.ask", "request_fields": ["question", "turn_key", "audience"]}],
     }
     w.loom.health_status = 200
     w.platform.scopes = w.platform.granted = frozenset()
@@ -297,6 +307,7 @@ async def test_each_check_fails_by_name_and_clears_once_fixed(
     [
         (_who(namespaces=[]), "namespace_unreachable:handbook"),
         (_old_ask, "contract_too_old:turn_key"),
+        (_no_audience, "contract_too_old:audience"),
         (
             _who(namespaces=["handbook", "payroll"], ns_roles={"handbook": "viewer"}),
             "ceiling_not_answer_set:payroll",
@@ -544,3 +555,67 @@ async def test_a_second_replica_on_the_embedded_file_waits_without_events(
     finally:
         serving.cancel()
         await asyncio.gather(serving, return_exceptions=True)
+
+
+OWNER = {"owner_contact": "owner-1"}
+
+
+def owner_posts(platform: MemoryPlatform) -> list[tuple[str, dict[str, str]]]:
+    return [
+        (p.payload.entry, dict(p.payload.vars))
+        for p in platform.posts
+        if p.target == Target.dm("owner-1")
+    ]
+
+
+async def test_a_public_conversation_the_map_lists_warns_and_alerts_the_owner_once(
+    make_readiness: Callable[..., Readiness], world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
+    check = make_readiness(OWNER, {"map": {"channel-2": "group:eng"}})
+    await check.audience_pass()
+    state = await check.check_once()
+    assert state.ready
+    assert [(w.name, w.detail) for w in state.warnings] == [("audience_map_public", "channel-2")]
+    await check.check_once()
+    alert = ("owner_audience_map_public", {"conversation": "channel-2"})
+    assert owner_posts(world.platform) == [alert]
+    warned = [line for line in logged(capsys) if line["event"] == "audience_map_public"]
+    assert warned == [{"level": "warning", "event": "audience_map_public", "detail": "channel-2"}]
+    # Fixed, the warning clears; public again a period later, the owner hears again.
+    world.platform.conversations["channel-2"] = ConversationInfo("private", external=False)
+    world.clock.now += 3600
+    await check.audience_pass()
+    assert (await check.check_once()).warnings == ()
+    world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
+    world.clock.now += 3600
+    await check.audience_pass()
+    await check.check_once()
+    assert owner_posts(world.platform) == [alert, alert]
+
+
+async def test_a_group_missing_full_members_warns_and_alerts_the_owner_once_counted(
+    make_readiness: Callable[..., Readiness], world: World, fake_loom: FakeLoom
+) -> None:
+    world.platform.people = {"ana": member("ana"), "bo": member("bo")}
+    fake_loom.members["group:staff"] = {"ana@example.com"}
+    check = make_readiness(OWNER, {"workspace": "group:staff"})
+    # Never counted, the group counts as incomplete for the answers, and tells no one.
+    state = await check.check_once()
+    assert (state.warnings, state.groups) == ((), {"group:staff": GroupState(1, checked=False)})
+    await check.audience_pass()
+    state = await check.check_once()
+    assert state.groups == {"group:staff": GroupState(1)}
+    assert [(w.name, w.detail) for w in state.warnings] == [
+        ("audience_group_incomplete", "group:staff=1")
+    ]
+    await check.check_once()
+    alert = ("owner_audience_group_incomplete", {"count": "1", "group": "group:staff"})
+    assert owner_posts(world.platform) == [alert]
+
+
+async def test_a_public_workspace_audience_warns(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    state = await make_readiness(None, {"workspace": "public"}).check_once()
+    assert state.ready and [w.name for w in state.warnings] == ["audience_workspace_public"]

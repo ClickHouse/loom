@@ -448,27 +448,19 @@ async def test_a_refused_turn_is_settled_in_its_admission_pass(
     assert await store.pick(runner.holder, TTL) is None
 
 
-async def test_a_question_in_a_channel_is_told_privately_it_is_not_set_up(
+async def test_the_admission_pass_records_where_the_answer_goes_before_any_answer(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
-    platform.conversations["channel-1"] = ConversationInfo("public", external=False)
+    platform.conversations["channel-1"] = ConversationInfo("private", external=False)
     event = ask(platform, "m1", kind="mention")
     await intake.take(event, store, platform, lambda: None)
     tid = turn_id(event.platform, event.workspace, event.conversation, event.key)
     admitting = await store.pick_stored("replica-a", TTL)
     assert admitting is not None
     await make_runner().run_turn(admitting)
-    refused = await turn(store, tid)
-    assert (refused.state, refused.outcome, refused.reason) == (
-        "failed",
-        "misconfigured",
-        "no_audience",
-    )
-    [note] = platform.posts
-    assert (note.payload.entry, note.private_to, note.metadata) == ("not_set_up", "member-1", {})
-    assert note.text == "Answers in this conversation aren't set up yet."
-    assert refused.marks.get("posted", []) == []
-    assert fake_loom.requests == [] and fake_loom.who_asked == []
+    admitted = await turn(store, tid)
+    assert (admitted.state, admitted.delivery) == ("admitted", "asker")
+    assert platform.posts == [] and fake_loom.requests == []
 
 
 async def test_maintain_dead_letters_a_lapsed_turn_at_the_attempt_limit(

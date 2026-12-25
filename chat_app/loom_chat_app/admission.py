@@ -1,11 +1,11 @@
 """Whether a conversation passes admission, decided before any Loom call.
 
 Admission passes a direct conversation with the app and a channel of its own
-organisation; the runner then answers only in a direct one. It refuses a direct
-conversation of several people, a conversation shared with another organisation, and any
-conversation it could not look up: a failed lookup never admits, and is logged with the
-platform's error code. What a lookup answered is kept for `CONVERSATION_TTL_S`, so a
-turn's second pass repeats the checks with no new call.
+organisation, whose audience the runner then resolves (`audience.resolve`). It refuses a
+direct conversation of several people, a conversation shared with another organisation,
+and any conversation it could not look up: a failed lookup never admits, and is logged
+with the platform's error code. What a lookup answered is kept for `CONVERSATION_TTL_S`,
+so a turn's second pass repeats the checks with no new call.
 """
 
 from __future__ import annotations
@@ -40,6 +40,9 @@ class Refused:
 @dataclass(frozen=True)
 class ConversationFacts:
     kind: ConversationKind
+    # A member of a channel is a guest of the workspace: its answers go to the asker
+    # alone. A direct conversation's other party is the asker, checked as a person.
+    has_guests: bool = False
 
 
 class ConversationCache(TtlCache[ConversationRef, ConversationInfo]):

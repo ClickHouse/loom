@@ -104,3 +104,17 @@ NOT_READY = gauge("loom.chat_app.not_ready", ("check",), unit="{check}")
 READINESS_FAILURES = counter("loom.chat_app.readiness_failures", ("check",))
 # Days until the app's token ends, at the last readiness pass.
 TOKEN_DAYS_LEFT = gauge("loom.chat_app.token_days_left", unit="d")
+# 1 for each readiness warning active at the last pass, 0 for each cleared one.
+READINESS_WARNINGS = gauge("loom.chat_app.readiness_warnings", ("warning",), unit="{warning}")
+# Full workspace members outside each group an audience names, at the last count read.
+AUDIENCE_GROUP_OUTSIDE = gauge(
+    "loom.chat_app.audience_group_outside_members", ("group",), unit="{person}"
+)
+# Answered turns in a conversation `audience.map` lists, answered under another rule: the
+# conversation is public, or its membership check failed.
+AUDIENCE_MAP_FALLBACK = counter("loom.chat_app.audience_map_fallback")
+# Answers refused because Loom did not echo the audience asked for, or read a namespace
+# outside the answer set.
+AUDIENCE_MISMATCH = counter("loom.chat_app.audience_mismatch")
+# Notes telling the asker that sources they may read were left out for the audience.
+WITHHELD_NOTES = counter("loom.chat_app.withheld_notes")
