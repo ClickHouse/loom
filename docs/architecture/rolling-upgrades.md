@@ -20824,6 +20824,7 @@ in ClickHouse as before.
      list `originals`, sends text again. The copies N wrote stay as the source's copies.
      `tests/unit/test_worker_originals.py` and `tests/unit/test_schema_baseline.py`
      check N's side; the mixed-version gate does not check this rule.
+
 860. **An erasure's audit rows around its ledger rows** (migration
      `426_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
