@@ -1,6 +1,6 @@
 {
   "op": "search.query",
-  "request": {"org": "acme", "namespace": "docs", "query": "refund window", "sections": ["knowledge"], "rerank": "cpu-small"},
+  "request": {"org": "acme", "namespace": "docs", "query": "refund window", "sections": ["knowledge"]},
   "answer": {
     "knowledge": {
       "reranked_by": "cpu-small",

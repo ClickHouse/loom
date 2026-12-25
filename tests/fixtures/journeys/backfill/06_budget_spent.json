@@ -1,0 +1,12 @@
+{
+  "op": "cost.budget_status",
+  "request": {"org": "acme", "namespace": "docs"},
+  "answer": {
+    "namespace": "docs",
+    "spent_24h_usd": 150.0,
+    "cap_usd": 150.0,
+    "cap_source": "namespace",
+    "over_cap": true,
+    "pct_of_cap": 1.0
+  }
+}

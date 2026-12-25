@@ -23,6 +23,8 @@ PAGE = ROOT / "docs" / "operations" / "reranker.md"
 DEFAULT = "(default CPU profile)"
 HEAD = Settings.model_fields["knowledge_search_rerank_top"].default
 _MEASURED = ("Queries", "p50 ms", "p95 ms", "Pairs/s", "Timeout s")
+# The settings `## Configure an endpoint` sets, in the order `rerank_endpoints` takes them.
+ENTRY = ("rerank_endpoints_json", "rerank_endpoint_options_json")
 _NUMBER = re.compile(r"\d+(\.\d+)?")
 _RUN = "the measured cells come only from a bench/rerank_profile.py --markdown run"
 
@@ -34,6 +36,15 @@ def _rows() -> list[dict[str, str]]:
 def _text(heading: str) -> str:
     """The section's text with its line breaks as spaces, so a wrapped phrase matches."""
     return " ".join(section(PAGE, heading).split())
+
+
+def page_entry() -> dict[str, str]:
+    """Each value of `ENTRY` as the page's `loom settings set` line sets it."""
+    text = section(PAGE, "## Configure an endpoint")
+    entry: dict[str, str] = {}
+    for name in ENTRY:
+        [entry[name]] = re.findall(rf"{name} '(\{{.*\}})'", text)
+    return entry
 
 
 def _default_row() -> dict[str, str]:
@@ -108,8 +119,7 @@ def test_profile_text_names_the_excerpt_and_harness() -> None:
 
 def test_example_entry() -> None:
     text = section(PAGE, "## Configure an endpoint")
-    [urls] = re.findall(r"rerank_endpoints_json '(\{.*\})'", text)
-    [options] = re.findall(r"rerank_endpoint_options_json '(\{.*\})'", text)
+    urls, options = page_entry().values()
     values = Settings(
         _env_file=None, rerank_endpoints_json=urls, rerank_endpoint_options_json=options
     )

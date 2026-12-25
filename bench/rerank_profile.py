@@ -5,15 +5,19 @@ in `docs/operations/reranker.md`.
 The protocol: each query of `--queries` is searched once through `knowledge.search` in a
 namespace the token reads, unreranked (`rerank: "none"`, so a deployment default reranker
 does not run during the fetch) and before sections collapse (the reranker reads chunks),
-at the largest head. Each hit becomes the excerpt a search sends its reranker
-(`rerank_excerpt`): the title and section breadcrumb as its context, then its text, cut
-at `--excerpt-chars`; a hit is served without its document's description, so the excerpt
-leaves that out. Then, per head, every query with at least that many hits sends its first
-`head` excerpts straight to the endpoint in the common shape's body
-(`common_shape_body`), shortest first as the search sends them, after `--warm` calls that
-are not counted. A row is the head's p50 and p95 by nearest rank over the measured calls,
-the pairs a second (head × calls ÷ wall seconds), the timeout the page's rule gives
-(1.5 × p95, rounded up to 10 ms), and the largest head `--budget-s` allows at that rate.
+at the largest head. The head is read from the served order, less the literal matches,
+which lead the page and which a search never sends its reranker (unless every hit is
+one). That order moves noise sections below the last close hit, which a search's head
+does not, so a head can differ from a search's by those sections. Each hit becomes an
+excerpt by the search's own function (`rerank_excerpt`), from what the hit serves: the
+title and section breadcrumb as its context, then its text, cut at `--excerpt-chars`; a
+hit serves no document description, so the excerpt leaves that out. Then, per head,
+every query with at least that many hits sends its first `head` excerpts straight to the
+endpoint in the common shape's body (`common_shape_body`), shortest first as the search
+sends them, after `--warm` calls that are not counted. A row is the head's p50 and p95
+by nearest rank over the measured calls, the pairs a second (head × calls ÷ wall
+seconds), the timeout the page's rule gives (1.5 × p95, rounded up to 10 ms), and the
+largest head `--budget-s` allows at that rate.
 
     export LOOM_RERANK_PROFILE_URL=http://reranker:8080/rerank
     PYTHONPATH=$PWD .venv/bin/python bench/rerank_profile.py --org dev --namespace docs \\
@@ -26,9 +30,10 @@ sent as `Authorization: Bearer`, never printed. `--queries` is a BEIR `queries.j
 (each line's `text`) or one query per line, `#` lines skipped. The model, size,
 precision, cores and placement are recorded as given, never measured: run on the node
 Loom's servers run on, so the network hop counts, with the endpoint held to `--cores` by
-its container's CPU limit. A row needs at least 100 queries with that many hits, and one
-failed call fails the run: a failed call is not a latency. Calls are not cut at the
-search's timeout: a call past 60 s fails.
+its container's CPU limit. A row needs at least 100 queries with that many hits, which
+every head is checked for before the first call, and one failed call fails the run: a
+failed call is not a latency. Calls are not cut at the search's timeout: a call past
+60 s fails.
 
 The run writes nothing and calls no model provider: the fetch embeds each query on the
 server, and only the endpoint scores. It prints the instrument (with the 1-minute load
@@ -48,11 +53,12 @@ import platform
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal, cast, get_args
 
 import httpx
+from annotated_types import Ge
 
 from bench._http import post_json
 from bench.bench_namespaces import SyncPost
@@ -60,7 +66,7 @@ from server.knowledge.domain.chunking import chunk_context, rerank_excerpt
 from server.knowledge.domain.section_split import SEPARATOR
 from server.memory.app.rerank import common_shape_body
 from server.settings import Settings
-from server.settings.catalog import rerank_url_fault
+from server.settings.catalog import _RERANK_URL_CARRIES, rerank_url_fault, upper_bound
 
 COLUMNS: Final = (
     "Model",
@@ -78,8 +84,13 @@ COLUMNS: Final = (
 )
 MIN_QUERIES: Final = 100  # fewer calls give no p95 worth a timeout
 DEFAULT_HEADS: Final = (20, 30, 40)
-HEAD_MIN: Final = 2  # one hit makes no call
-HEAD_MAX: Final = 100  # the bound of `knowledge_search_rerank_top`
+# The heads `knowledge_search_rerank_top` takes
+HEAD_MIN: Final = next(
+    cast(int, m.ge)
+    for m in Settings.model_fields["knowledge_search_rerank_top"].metadata
+    if isinstance(m, Ge)
+)
+HEAD_MAX: Final = upper_bound(Settings, "knowledge_search_rerank_top")
 Placement = Literal["dedicated", "shared"]
 PLACEMENTS: Final[tuple[Placement, ...]] = get_args(Placement)
 URL_ENV: Final = "LOOM_RERANK_PROFILE_URL"
@@ -146,6 +157,13 @@ def read_queries(path: Path) -> list[str]:
     return [line for line in lines if line and not line.startswith("#")]
 
 
+def unpinned(hits: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The served hits a search's reranker reads, in order: the literal matches lead the
+    page and are never sent, unless every hit is one (`_literal_split`)."""
+    rest = [h for h in hits if "literal" not in h.get("matched_by", ())]
+    return rest or list(hits)
+
+
 def excerpts(hits: Sequence[Mapping[str, Any]], chars: int) -> list[str]:
     """What a search sends its reranker of each hit (`rerank_excerpt`), from what the hit
     serves: its title and breadcrumb, then its text."""
@@ -162,9 +180,9 @@ def excerpts(hits: Sequence[Mapping[str, Any]], chars: int) -> list[str]:
 def fetch_heads(
     post: SyncPost, org: str, namespace: str, queries: Sequence[str], top_k: int, chars: int
 ) -> list[list[str]]:
-    """Each query's fused hits as rerank excerpts, at most `top_k`: unreranked and before
-    sections collapse. SystemExit when a server ignored a field, so the fetch did not run as
-    sent."""
+    """Each query's served hits less its literal matches (`unpinned`) as rerank excerpts,
+    from at most `top_k`: unreranked and before sections collapse. SystemExit when a server
+    ignored a field, so the fetch did not run as sent."""
     out = []
     for query in queries:
         answer = post(
@@ -181,7 +199,7 @@ def fetch_heads(
         )
         if ignored := answer.get("ignored_args"):
             raise SystemExit(f"knowledge.search ignored {ignored}: the fetch did not run as sent")
-        out.append(excerpts(answer["results"], chars))
+        out.append(excerpts(unpinned(answer["results"]), chars))
     return out
 
 
@@ -204,11 +222,13 @@ async def time_head(
     concurrency: int,
     warm: int,
     budget_s: float,
+    skipped: int,
     clock: Callable[[], float] = time.monotonic,
 ) -> HeadRow:
     """One row: each of `heads` (a query and its excerpts, `head` of them) posted once,
     `concurrency` at a time, after the first `warm` are posted one at a time and not
-    counted. SystemExit when a call failed."""
+    counted; `skipped` is the queries left out for too few hits. SystemExit when a call
+    failed."""
     bodies = [common_shape_body(query, docs)[0] for query, docs in heads]
     failed = 0
     for body in bodies[:warm]:
@@ -236,7 +256,7 @@ async def time_head(
     return HeadRow(
         head=head,
         queries=len(bodies),
-        skipped=0,
+        skipped=skipped,
         p50_ms=round(nearest_rank(latencies, 0.50)),
         p95_ms=p95,
         pairs_per_s=pairs,
@@ -278,14 +298,26 @@ def _heads(raw: str) -> list[int]:
 
 def _endpoint(url_env: str, token_env: str) -> tuple[str, dict[str, str]]:
     """The endpoint's URL and the header its token rides in; SystemExit naming the
-    variable, never the URL, when the URL is unset or carries a credential or a query."""
+    variable, never the URL, when the URL is unset or one `rerank_url_fault` refuses."""
     url = os.environ.get(url_env, "")
     if not url:
         raise SystemExit(f"set {url_env} to the endpoint URL")
     if fault := rerank_url_fault(url):
-        raise SystemExit(f"{url_env} {fault}: a token goes in {token_env}")
+        hint = f": a token goes in {token_env}" if fault == _RERANK_URL_CARRIES else ""
+        raise SystemExit(f"{url_env} {fault}{hint}")
     token = os.environ.get(token_env, "")
     return url, {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def refuse_short_heads(
+    fetched: Sequence[tuple[str, list[str]]], heads: Sequence[int], min_queries: int
+) -> None:
+    """SystemExit naming each head fewer than `min_queries` queries fill, before any call:
+    a head found short only once the smaller ones are timed would waste their calls."""
+    filled = {h: sum(len(ex) >= h for _, ex in fetched) for h in heads}
+    short = [f"head {h}: {n} queries have {h} hits" for h, n in filled.items() if n < min_queries]
+    if short:
+        raise SystemExit(f"{'; '.join(short)}; a row needs {min_queries}")
 
 
 async def _time_heads(
@@ -301,22 +333,19 @@ async def _time_heads(
     ) as client:
         for head in args.heads:
             usable = [(q, ex[:head]) for q, ex in fetched if len(ex) >= head]
-            if len(usable) < args.min_queries:
-                raise SystemExit(
-                    f"head {head}: {len(usable)} queries have {head} hits; a row needs "
-                    f"{args.min_queries}"
-                )
             print(f"head {head}: {len(usable)} queries", file=sys.stderr)
-            row = await time_head(
-                client,
-                url,
-                usable,
-                head,
-                concurrency=args.concurrency,
-                warm=args.warm,
-                budget_s=args.budget_s,
+            rows.append(
+                await time_head(
+                    client,
+                    url,
+                    usable,
+                    head,
+                    concurrency=args.concurrency,
+                    warm=args.warm,
+                    budget_s=args.budget_s,
+                    skipped=len(fetched) - len(usable),
+                )
             )
-            rows.append(replace(row, skipped=len(fetched) - len(usable)))
     return rows
 
 
@@ -337,7 +366,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cores", type=int, required=True, help="the endpoint's CPU limit")
     ap.add_argument("--placement", choices=PLACEMENTS, required=True)
     ap.add_argument(
-        "--heads", type=_heads, default=list(DEFAULT_HEADS), help="comma-separated, each 2-100"
+        "--heads",
+        type=_heads,
+        default=list(DEFAULT_HEADS),
+        help=f"comma-separated, each {HEAD_MIN}-{HEAD_MAX}",
     )
     ap.add_argument(
         "--excerpt-chars",
@@ -355,6 +387,12 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"--min-queries is at least {MIN_QUERIES}")
     if args.concurrency < 1:
         ap.error("--concurrency is at least 1")
+    if args.warm < 0:
+        ap.error("--warm is at least 0")
+    if args.budget_s <= 0:
+        ap.error("--budget-s is above 0")
+    if args.excerpt_chars < 1:
+        ap.error("--excerpt-chars is at least 1")
     url, endpoint_headers = _endpoint(args.url_env, args.token_env)
     queries = read_queries(args.queries)
     if len(queries) < args.min_queries:
@@ -371,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
             post, args.org, args.namespace, queries, max(args.heads), args.excerpt_chars
         )
     fetched = list(zip(queries, found, strict=True))
+    refuse_short_heads(fetched, args.heads, args.min_queries)
     load_start = os.getloadavg()[0]
     rows = asyncio.run(_time_heads(url, endpoint_headers, fetched, args))
     inst = Instrument(

@@ -40,12 +40,14 @@ Cores is the endpoint's CPU limit. Placement `dedicated` means the node ran noth
 flight at once. Pairs/s is the head times the calls, over the wall seconds of the measured
 calls. Timeout s is 1.5 × p95, rounded up to 10 ms.
 
-Each row is one run of `bench/rerank_profile.py` from a Loom server node: the endpoint held
-to the row's cores by its container's CPU limit, the excerpts real chunks cut at
-`LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` (800) as the search cuts them, at least 100
-queries after warm-up, and p95 by nearest rank. Compare the `shared` row with the
-`dedicated` row of the same model, head and cores: contention beside ClickHouse is the
-realistic case, so size from a shared row when the endpoint shares its node.
+Each row comes from a `bench/rerank_profile.py` run on a Loom server node, which prints a
+row per head: the endpoint held to the row's cores by its container's CPU limit, each
+excerpt built by the search's own function from what a real hit serves (its title,
+breadcrumb and text, without the document description) and cut at
+`LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` (800), at least 100 queries after warm-up,
+and p95 by nearest rank. Compare the `shared` row with the `dedicated` row of the same
+model, head and cores: contention beside ClickHouse is the realistic case, so size from a
+shared row when the endpoint shares its node.
 
 ### Head rule
 
@@ -71,9 +73,9 @@ its cut and serves the fused order.
 
 ### Larger models
 
-The multilingual rows show where a CPU node stops. When a class's Timeout s at head 30 is
-longer than your searches can give the rerank, lower its head by the head rule, or serve
-the model on a GPU or on a remote endpoint of the common shape.
+Read the 280M and 570M rows as the default class's: when a class's Timeout s at head 30
+is longer than your searches can give the rerank, lower its head by the head rule, or
+serve the model on a GPU or on a remote endpoint of the common shape.
 
 ## Configure an endpoint
 

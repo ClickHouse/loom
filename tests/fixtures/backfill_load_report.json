@@ -1,0 +1,20 @@
+{
+  "size": "full",
+  "rows": {
+    "rate": {
+      "verdict": "pass",
+      "reason": "every segment started its sends on schedule",
+      "segments": [
+        {"segment": "sustained", "start": 0.0, "seconds": 3600.0, "scheduled_rate": 50.0, "achieved_rate": 49.8, "lag_p99_ms": 4.1, "skipped": 0, "shortfall": ""},
+        {"segment": "peak", "start": 0.0, "seconds": 3600.0, "scheduled_rate": 5.0, "achieved_rate": 5.0, "lag_p99_ms": 3.2, "skipped": 0, "shortfall": ""},
+        {"segment": "backfill", "start": 0.0, "seconds": 3600.0, "scheduled_rate": 0.556, "achieved_rate": 0.556, "lag_p99_ms": 6.0, "skipped": 0, "shortfall": ""}
+      ]
+    },
+    "refusals": {"verdict": "pass", "reason": "no request was refused with a 429", "by_tier": {}},
+    "answers": {"verdict": "pass", "reason": ""},
+    "core": {"verdict": "pass", "reason": ""},
+    "links": {"verdict": "pass", "reason": ""},
+    "facets": {"verdict": "pass", "reason": ""}
+  },
+  "verdict": {"verdict": "pass", "reasons": []}
+}
