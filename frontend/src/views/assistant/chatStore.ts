@@ -13,7 +13,7 @@ import { claimReason } from "../../lib/assistantClaims";
 import { SHORT_REASON, setDockReason, type AssistantReason } from "../../lib/assistantLayout";
 import { announceAssistant } from "../../lib/assistantDockRuntime";
 import { isCollectionName } from "../../lib/namespace";
-import { overLimit } from "../../lib/answerSet";
+import { homeKind, overLimit } from "../../lib/answerSet";
 import { ANSWER_SET_LIMIT } from "../../lib/answerSetWords";
 import type { useStore } from "../../lib/state";
 import { NOT_CHECKED, supportLabel } from "./Sources";
@@ -89,10 +89,10 @@ export function nextStepWords(e: unknown, extra?: string): string | null {
   return e.requestId ? `${line} Request id ${e.requestId}.` : line;
 }
 
-/** The bound a refusal of too many namespaces names, said after its next step. */
-function limitLine(e: unknown): string | undefined {
+/** The bound a refusal of too many namespaces on `home` names, said after its next step. */
+function limitLine(e: unknown, home: string): string | undefined {
   const limit = overLimit(e);
-  return limit === null ? undefined : ANSWER_SET_LIMIT(limit);
+  return limit === null ? undefined : ANSWER_SET_LIMIT(limit, homeKind(home));
 }
 
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === "AbortError";
@@ -673,7 +673,7 @@ async function answer(
   }
   // A turn asked again replaces the answer before it only once new text came: however it
   // ended (the stream's end, a refusal, an error, Stop), with none it goes back as it was.
-  if (previous && !streamed) return putBack(previous, question, asked, opts, failure, mine, held);
+  if (previous && !streamed) return putBack(previous, question, namespace, asked, opts, failure, mine, held);
   if (failure === null) {
     // An answer came: whatever the route refused before no longer holds.
     if (controller === mine && useChat.getState().hint) {
@@ -693,7 +693,7 @@ async function answer(
     const refusedBefore = e instanceof ApiError && e.status !== 0 && !streamed;
     const reason = refusedBefore ? refusalReason(e) : null;
     // A starter's card works while the assistant cannot answer: it stays, as the card alone.
-    if (refusedBefore && withCard) return cardAlone(turnId, reason, e, mine, held);
+    if (refusedBefore && withCard) return cardAlone(turnId, namespace, reason, e, mine, held);
     if (reason) return takeBack(id, turnId, question, asked, reason, mine, held, !!opts.keepChip);
     // A refused question was never answered: it waits in the field to be asked again, with
     // the chip it was asked with.
@@ -701,7 +701,7 @@ async function answer(
     end(
       {
         state: refusedBefore ? "refused" : "failed",
-        error: turnFailure(e, refusedBefore),
+        error: turnFailure(e, refusedBefore, namespace),
         ...(retryableError(e) ? { retryable: true } : {}),
       },
       "",
@@ -714,8 +714,9 @@ async function answer(
  *  lost), and that the question is kept (the turn keeps it, Retry asks it again). Any other
  *  failure is Loom's next step with the request id (`nextStepWords`); from a server that
  *  sends none, a failure of the answer inside the stream (`ASSISTANT_UPSTREAM_FAILED`) and
- *  any other are in the server's words. */
-export function turnFailure(e: unknown, refusedBefore: boolean): string {
+ *  any other are in the server's words. `home`: the namespace asked in, which a refusal of
+ *  too many namespaces names by its kind. */
+export function turnFailure(e: unknown, refusedBefore: boolean, home: string): string {
   const inStream = !refusedBefore;
   const code = e instanceof ApiError ? e.code : "";
   const raw = e instanceof Error ? e.message : String(e);
@@ -727,7 +728,7 @@ export function turnFailure(e: unknown, refusedBefore: boolean): string {
         ? "The connection to Loom was lost before the answer finished."
         : null;
   if (ended) return `${ended} Your question is kept.`;
-  const step = nextStepWords(e, limitLine(e));
+  const step = nextStepWords(e, limitLine(e, home));
   if (step) return step;
   const lead =
     inStream && code === "ASSISTANT_UPSTREAM_FAILED"
@@ -764,6 +765,7 @@ export function endAnnouncement(end: { label: string; allFound: boolean; saidDon
 function putBack(
   previous: Turn,
   question: string,
+  home: string,
   asked: Asked,
   opts: AskOptions,
   e: unknown,
@@ -781,7 +783,7 @@ function putBack(
       ? "No new answer came: the answer before it stays."
       : reason
         ? `Ask AI can't answer: ${SHORT_REASON[reason.kind]}. The answer before it stays.`
-        : `Not asked again: ${nextStepWords(e, limitLine(e)) ?? humanizeError(e, { read: true, bare: true })}`;
+        : `Not asked again: ${nextStepWords(e, limitLine(e, home)) ?? humanizeError(e, { read: true, bare: true })}`;
   // Try again asks it again: a refusal the panel shows, and an edit, whose words are
   // nowhere else once the field holds other text.
   const again = reason || question !== previous.question;
@@ -896,6 +898,7 @@ function takeBack(
  *  put in the field (the starter asks it again). A reason the panel shows is shown there too. */
 function cardAlone(
   turnId: string,
+  home: string,
   reason: AssistantReason | null,
   e: unknown,
   mine: AbortController,
@@ -906,7 +909,7 @@ function cardAlone(
   // failure) in Loom's next step, else the route's own words, so a wait and try again is said.
   const why = reason
     ? SHORT_REASON[reason.kind]
-    : (nextStepWords(e, limitLine(e)) ?? humanizeError(e, { read: true, bare: true })).replace(/\.$/, "");
+    : (nextStepWords(e, limitLine(e, home)) ?? humanizeError(e, { read: true, bare: true })).replace(/\.$/, "");
   useChat.setState((st) => ({
     turns: st.turns.map((t) =>
       t.id === turnId && t.card

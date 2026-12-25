@@ -201,7 +201,7 @@ describe("the Reads chip", () => {
     expect(box("c")).toBeDisabled();
     expect(box("d")).toBeDisabled();
     expect(box("a")).toBeEnabled();
-    expect(popover()).toHaveTextContent("Up to 3 namespaces, this one included.");
+    expect(popover()).toHaveTextContent("Up to 3 namespaces, this namespace included.");
     await user.click(box("b"));
     expect(box("c")).toBeEnabled();
     expect(popover()).not.toHaveTextContent("Up to 3 namespaces");
@@ -239,7 +239,7 @@ describe("the Reads chip", () => {
     show("col-h1");
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: Team docs"));
     const user = await open();
-    expect(box("Team docs (this namespace)")).toBeChecked();
+    expect(box("Team docs (this collection)")).toBeChecked();
     expect(within(popover()).queryByText("col-ab12")).not.toBeInTheDocument();
     await user.click(box("Release notes"));
     expect(chip()).toHaveTextContent("Reads: Team docs +1");
@@ -336,6 +336,26 @@ describe("the Reads chip", () => {
     expect(await ask(user)).not.toHaveProperty("loom");
   });
 
+  it("calls a collection home a collection in both lines that say only the home is read", async () => {
+    settings = {};
+    signIn([row("col-h1", { kind: "collection", title: "Team docs" }), row("docs-public")], "col-h1");
+    show("col-h1");
+    await waitFor(() => expect(settingsReads).toBe(1));
+    const user = await open();
+    expect(popover()).toHaveTextContent("This server reads the home collection only.");
+    expect(box("Team docs (this collection)")).toBeDisabled();
+    await user.keyboard("{Escape}");
+
+    // An answer to a sent set that came back without one, from a picker that read the set.
+    settings = { assistant_default_namespaces: ["docs-public"], assistant_max_namespaces: 16 };
+    cleanup();
+    show("col-h1");
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: Team docs +1"));
+    echo = {};
+    await ask();
+    expect(screen.getByText("This answer read the home collection only.")).toBeInTheDocument();
+  });
+
   it("falls back to the home once an answer to a sent set came back without one, until one says what it read", async () => {
     show();
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
@@ -423,7 +443,7 @@ describe("an answer's namespace set", () => {
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
     await ask();
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "The request names too many namespaces. Up to 16 namespaces, this one included. Request id r-9.",
+      "The request names too many namespaces. Up to 16 namespaces, this namespace included. Request id r-9.",
     );
     cleanup();
 

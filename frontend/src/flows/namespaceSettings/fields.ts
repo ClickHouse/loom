@@ -1,6 +1,6 @@
-// The settings a namespace and a collection both take, as their General and Governance
-// tabs show them, and the one save both subjects go through: `namespace.register` for a
-// namespace, `collection.settings_set` for a collection.
+// The settings a namespace and a collection both take, as their General, Answers and
+// Governance tabs show them, and the one save both subjects go through:
+// `namespace.register` for a namespace, `collection.settings_set` for a collection.
 // `tests/unit/test_collection_settings_census.py` holds this list to the server's fields.
 import {
   getNamespace,
@@ -227,8 +227,9 @@ export function refusalWords(e: unknown, subject: SettingsSubject): string {
   if (subject.kind === "collection" && isOpAbsent(e)) return COLLECTION_SETTINGS_ABSENT;
   const limit = overLimit(e);
   if (limit === null) return errorLine(e);
+  const line = ANSWER_SET_LIMIT(limit, subject.kind);
   const rid = errorRequestId(e);
-  return rid ? `${ANSWER_SET_LIMIT(limit)} Request id ${rid}.` : ANSWER_SET_LIMIT(limit);
+  return rid ? `${line} Request id ${rid}.` : line;
 }
 
 /** Why a row whose setting the server answered as unread cannot be set. */

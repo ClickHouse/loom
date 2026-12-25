@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { dockAssistant, installApi, NAMESPACE, posted } from "./fixtures";
+import { dockAssistant, installApi, NAMESPACE, namespaceInfo, posted } from "./fixtures";
 
 // Ask AI's Reads chip and the Answers tab of a namespace's and a collection's settings,
 // against fake routes: `namespace.get` serves the subject's default answer set, `list_mine`
@@ -33,29 +33,7 @@ const MINE = [
 async function serve(page: Page, set: string[]): Promise<Record<string, unknown>[]> {
   let stored = set;
   await page.route("**/v1/namespace.get", (route) =>
-    route.fulfill({
-      json: {
-        found: true,
-        namespace: posted(route).namespace,
-        owner_email: "e2e@example.com",
-        description: "",
-        tags: [],
-        active: true,
-        visibility: "private",
-        classification: "standard",
-        kind: "memory",
-        consolidation_enabled: false,
-        conflict_threshold: null,
-        archived_on: null,
-        preferred_namespaces: [],
-        archived_down_rank_factor: null,
-        attribution_opt_out: [],
-        assistant_default_namespaces: stored,
-        assistant_max_namespaces: 16,
-        created_at: "",
-        updated_at: "",
-      },
-    }),
+    route.fulfill({ json: namespaceInfo(String(posted(route).namespace), { assistant_default_namespaces: stored }) }),
   );
   const saved: Record<string, unknown>[] = [];
   for (const op of ["namespace.register", "collection.settings_set"])

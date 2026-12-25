@@ -124,14 +124,29 @@ describe("the Answers tab", () => {
     expect(await axeViolations(view.container)).toEqual([]);
   });
 
-  it("disables every unchecked option at the limit, the subject counted", async () => {
-    await tab(NAMESPACE, { ...INFO, assistant_default_namespaces: [], assistant_max_namespaces: 3 });
+  it.each([
+    ["a namespace", NAMESPACE, "Up to 3 namespaces, this namespace included."],
+    ["a collection", COLLECTION, "Up to 3 namespaces, this collection included."],
+  ] as const)("disables every unchecked option at the limit, %s counted", async (_what, subject, line) => {
+    await tab(subject, { ...INFO, assistant_default_namespaces: [], assistant_max_namespaces: 3 });
     await userEvent.click(box("docs-public"));
     await userEvent.click(box("scratch"));
     expect(box("Release notes")).toBeDisabled();
-    expect(field()).toHaveTextContent("Up to 3 namespaces, this one included.");
+    expect(field()).toHaveTextContent(line);
     await userEvent.click(box("scratch"));
     expect(box("Release notes")).toBeEnabled();
+  });
+
+  it("says the namespaces are loading until the list is in, and that it failed once membership settled without it", async () => {
+    useStore.setState({ myNamespaces: null, membershipSettled: false });
+    const { view } = await tab();
+    expect(field()).toHaveTextContent("Loading namespaces…");
+    expect(within(field()).queryAllByRole("checkbox")).toEqual([]);
+    act(() => useStore.setState({ membershipSettled: true }));
+    expect(field()).toHaveTextContent("Couldn't load the namespaces you read; reload the page to try again.");
+    expect(field()).not.toHaveTextContent("Loading namespaces…");
+    expect(within(field()).queryAllByRole("checkbox")).toEqual([]);
+    expect(await axeViolations(view.container)).toEqual([]);
   });
 
   it.each([
@@ -181,7 +196,9 @@ describe("the Answers tab", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(ROLLOUT_LINE);
     await userEvent.click(save());
     await settle();
-    expect(screen.getByRole("alert")).toHaveTextContent(/^Up to 3 namespaces, this one included\. Request id req-7\.$/);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /^Up to 3 namespaces, this namespace included\. Request id req-7\.$/,
+    );
   });
 
   it("keeps the row read-only on a server that does not serve it", async () => {
@@ -219,24 +236,24 @@ describe("the Answers tab", () => {
   });
 
   // The collection's dialog opens for its admin alone, so what namespace.get served decides.
-  it.each([false, true])(
-    "the collection's dialog locks the set (%s) when namespace.get serves no opt-out list",
-    async (locked) => {
-      stored = {
-        ...INFO,
-        namespace: "col-plans",
-        assistant_default_namespaces: ["docs-public"],
-        attribution_opt_out: locked ? null : [],
-      };
-      const collection = { namespace: "col-plans", parent: "", personal: false, role: "admin" as const };
-      render(<CollectionSettingsDialog org="dev" collection={collection} open onOpenChange={() => {}} />);
-      await settle();
-      fireEvent.mouseDown(screen.getByRole("tab", { name: "Answers" }));
-      expect(screen.queryByText("Only an admin of the collection changes this set.") !== null).toBe(locked);
-      expect(box("docs-public")).toHaveProperty("disabled", locked);
-      expect(box("scratch")).toHaveProperty("disabled", locked);
-    },
-  );
+  it.each([
+    ["locks the set when namespace.get serves no opt-out list", true],
+    ["leaves the set open when namespace.get serves the opt-out list", false],
+  ] as const)("the collection's dialog %s", async (_what, locked) => {
+    stored = {
+      ...INFO,
+      namespace: "col-plans",
+      assistant_default_namespaces: ["docs-public"],
+      attribution_opt_out: locked ? null : [],
+    };
+    const collection = { namespace: "col-plans", parent: "", personal: false, role: "admin" as const };
+    render(<CollectionSettingsDialog org="dev" collection={collection} open onOpenChange={() => {}} />);
+    await settle();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Answers" }));
+    expect(screen.queryByText("Only an admin of the collection changes this set.") !== null).toBe(locked);
+    expect(box("docs-public")).toHaveProperty("disabled", locked);
+    expect(box("scratch")).toHaveProperty("disabled", locked);
+  });
 
   it("shows the tab to whoever manages the namespace, and no tab below that", async () => {
     stored = INFO;

@@ -7,6 +7,7 @@ import {
   chipLabel,
   chosenFor,
   filtered,
+  homeKind,
   nameLabel,
   overLimit,
   pickerGroups,
@@ -56,28 +57,42 @@ describe("pickerGroups", () => {
       row("asked", { status: "pending" }),
       row("docs-public", { kind: "memory" }),
     ];
-    expect(pickerGroups(mine, "docs", titlesOf(mine))).toEqual([
+    const { groups, listed } = pickerGroups(mine, "docs", titlesOf(mine));
+    expect(groups).toEqual([
       { label: "Collections", names: ["col-a", "col-b"] },
       { label: "Personal and working namespaces", names: ["docs-public", "me", "repo", "scratch"] },
     ]);
+    expect([...listed].sort()).toEqual(["col-a", "col-b", "docs-public", "me", "repo", "scratch"]);
   });
 
   it("drops an empty group and lists a name once", () => {
     const mine = [row("docs"), row("team"), row("team", { role: "jwt" })];
-    expect(pickerGroups(mine, "docs", titlesOf(mine))).toEqual([
+    expect(pickerGroups(mine, "docs", titlesOf(mine)).groups).toEqual([
       { label: "Personal and working namespaces", names: ["team"] },
     ]);
   });
 
-  it("puts each unlisted name after the listed ones of its kind, in its order, once", () => {
+  it("puts each name besides that it does not list after the listed ones of its kind, in its order, once", () => {
     const mine = [row("docs"), row("team"), row("col-b", { kind: "collection" })];
-    const unlisted = ["zeta", "col-gone", "alpha", "zeta", "team", "docs"];
-    expect(pickerGroups(mine, "docs", titlesOf(mine), unlisted)).toEqual([
+    const also = ["zeta", "col-gone", "alpha", "zeta", "team", "docs"];
+    const { groups, listed } = pickerGroups(mine, "docs", titlesOf(mine), also);
+    expect(groups).toEqual([
       { label: "Collections", names: ["col-b", "col-gone"] },
       { label: "Personal and working namespaces", names: ["team", "zeta", "alpha"] },
     ]);
-    // A group only unlisted names fill is kept.
-    expect(pickerGroups([], "docs", new Map(), ["col-gone"])).toEqual([{ label: "Collections", names: ["col-gone"] }]);
+    // Only what `mine` lists is listed.
+    expect([...listed].sort()).toEqual(["col-b", "team"]);
+    // A group only such names fill is kept.
+    expect(pickerGroups([], "docs", new Map(), ["col-gone"]).groups).toEqual([
+      { label: "Collections", names: ["col-gone"] },
+    ]);
+  });
+});
+
+describe("homeKind", () => {
+  it("is a collection for a collection's address, else a namespace", () => {
+    expect(homeKind("col-ab12")).toBe("collection");
+    expect(homeKind("docs")).toBe("namespace");
   });
 });
 

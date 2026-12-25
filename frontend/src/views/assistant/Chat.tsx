@@ -12,6 +12,7 @@ import { announceAssistant } from "../../lib/assistantDockRuntime";
 import { fmtDuration } from "../../lib/duration";
 import { useStore } from "../../lib/state";
 import { usd } from "../../lib/usd";
+import { homeKind } from "../../lib/answerSet";
 import { ANSWER_READ_HOME_ONLY, ANSWER_SET_UNREAD } from "../../lib/answerSetWords";
 import { AnswerText, citationKey, citationNumbers, numberedCitations } from "./AnswerText";
 import { CodeBlock } from "./CodeBlock";
@@ -367,7 +368,7 @@ export function AssistantChat({
                           <p className="mt-2 text-xs text-text-muted">{ANSWER_SET_UNREAD}</p>
                         )}
                         {listed && t.homeOnly && (
-                          <p className="mt-2 text-xs text-text-muted">{ANSWER_READ_HOME_ONLY}</p>
+                          <p className="mt-2 text-xs text-text-muted">{ANSWER_READ_HOME_ONLY(homeKind(namespace))}</p>
                         )}
                         {t.state === "stopped" && <p className="text-xs text-text-muted mt-1">Stopped.</p>}
                         {t.error && (

@@ -188,9 +188,8 @@ function ChecklistControl({ field, subject, info, admin, text, edit, disabled }:
   const { held, titles, groups, unlisted } = useMemo(() => {
     const held = Array.isArray(stored) ? stored.filter((n): n is string => typeof n === "string") : [];
     const titles = titlesOf(mine);
-    const listed = new Set(pickerGroups(mine ?? [], home, titles).flatMap((g) => g.names));
-    const unlisted = held.filter((n) => n !== home && !listed.has(n));
-    return { held, titles, groups: pickerGroups(mine ?? [], home, titles, unlisted), unlisted: new Set(unlisted) };
+    const { groups, listed } = pickerGroups(mine ?? [], home, titles, held);
+    return { held, titles, groups, unlisted: new Set(held.filter((n) => n !== home && !listed.has(n))) };
   }, [stored, mine, home]);
   const chosen = preferredEntries(text);
   const change = (name: string, on: boolean) => {
@@ -211,6 +210,7 @@ function ChecklistControl({ field, subject, info, admin, text, edit, disabled }:
           titles={titles}
           chosen={chosen}
           limit={info.assistant_max_namespaces ?? 0}
+          kind={subject.kind}
           onChange={change}
           disabled={disabled || !whole}
           unlisted={unlisted}

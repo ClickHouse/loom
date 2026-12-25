@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Popover } from "@clickhouse/click-ui/Popover";
@@ -7,7 +7,7 @@ import { AnswerSetChecklist } from "../../components/AnswerSetChecklist";
 import { CHIP_OUTLINE_CLASS } from "../../components/ui/Chip";
 import { PopoverTrigger } from "../../components/ui/Menu";
 import { Tip } from "../../components/ui/Tooltip";
-import { chipLabel, chosenFor, pickerGroups, preselected, titlesOf } from "../../lib/answerSet";
+import { chipLabel, chosenFor, homeKind, pickerGroups, preselected, titlesOf } from "../../lib/answerSet";
 import {
   ANSWER_SET_HOME,
   ANSWER_SET_HOME_ONLY,
@@ -45,18 +45,22 @@ export function AnswerSetPicker({ home }: { home: string }) {
   const [listing, setListing] = useState(false);
   // The choice remembered for this owner and home: null for none, so the default applies.
   const key = JSON.stringify([owner, home]);
-  const [memo, setMemo] = useState(() => ({ key, names: owner ? readChosen(owner, home) : null }));
-  let remembered = memo.names;
-  if (memo.key !== key) {
+  const [rememberedFor, setRememberedFor] = useState(() => ({ key, names: owner ? readChosen(owner, home) : null }));
+  let remembered = rememberedFor.names;
+  if (rememberedFor.key !== key) {
     remembered = owner ? readChosen(owner, home) : null;
-    setMemo({ key, names: remembered });
+    setRememberedFor({ key, names: remembered });
   }
 
   // The home's settings once the list is in: the preselection needs both whole.
-  const listed = mine !== null;
+  const readSettings = useCallback(
+    () => run(async (signal) => ({ info: await getNamespace({ org, namespace: home }, { signal }) })),
+    [run, org, home],
+  );
+  const listIn = mine !== null;
   useEffect(() => {
-    if (listed) run(async (signal) => ({ info: await getNamespace({ org, namespace: home }, { signal }) }));
-  }, [listed, run, org, home]);
+    if (listIn) readSettings();
+  }, [listIn, readSettings]);
 
   // A home namespace.get does not find (`info` null) has no settings, so no default set.
   const info = data?.info ?? null;
@@ -65,13 +69,12 @@ export function AnswerSetPicker({ home }: { home: string }) {
   // A server a release behind returns no default set, and reads the home alone.
   const homeOnly = homeOnlyServer || (loaded && info !== null && !("assistant_default_namespaces" in info));
   const titles = useMemo(() => titlesOf(mine), [mine]);
-  const groups = useMemo(() => pickerGroups(mine ?? [], home, titles), [mine, home, titles]);
+  const { groups, listed } = useMemo(() => pickerGroups(mine ?? [], home, titles), [mine, home, titles]);
   const limit = info?.assistant_max_namespaces ?? 0;
   const chosen = useMemo(() => {
     if (!loaded || homeOnly) return null;
-    const names = new Set(groups.flatMap((g) => g.names));
-    return chosenFor(remembered, preselected(info?.assistant_default_namespaces ?? null, names), names, limit);
-  }, [loaded, homeOnly, groups, remembered, info, limit]);
+    return chosenFor(remembered, preselected(info?.assistant_default_namespaces ?? null, listed), listed, limit);
+  }, [loaded, homeOnly, listed, remembered, info, limit]);
 
   // What an ask on this home sends: set whenever it changes, and again when a reset of the
   // chat dropped it (another tab's Delete all, a new owner whose choice reads the same).
@@ -83,15 +86,15 @@ export function AnswerSetPicker({ home }: { home: string }) {
     if (!chosen) return;
     const next = on ? [...chosen, name] : chosen.filter((n) => n !== name);
     if (owner) saveChosen(owner, home, next);
-    setMemo({ key, names: next });
+    setRememberedFor({ key, names: next });
   };
   const useDefault = () => {
     if (owner) forgetChosen(owner, home);
-    setMemo({ key, names: null });
+    setRememberedFor({ key, names: null });
   };
   const retry = () => {
-    if (mine !== null) {
-      run(async (signal) => ({ info: await getNamespace({ org, namespace: home }, { signal }) }));
+    if (listIn) {
+      readSettings();
       return;
     }
     // Once the list is in, the effect above reads the home's settings.
@@ -104,7 +107,8 @@ export function AnswerSetPicker({ home }: { home: string }) {
       .finally(() => setListing(false));
   };
 
-  const homeRow = <Checkbox label={ANSWER_SET_HOME(titles.get(home) ?? home)} checked disabled />;
+  const kind = homeKind(home);
+  const homeRow = <Checkbox label={ANSWER_SET_HOME(titles.get(home) ?? home, kind)} checked disabled />;
   return (
     <Popover>
       <Tip content={ANSWER_SET_LABEL}>
@@ -118,7 +122,7 @@ export function AnswerSetPicker({ home }: { home: string }) {
         {homeOnly ? (
           <>
             {homeRow}
-            <p className="m-0 text-xs text-text-muted">{ANSWER_SET_HOME_ONLY}</p>
+            <p className="m-0 text-xs text-text-muted">{ANSWER_SET_HOME_ONLY(kind)}</p>
           </>
         ) : failed ? (
           <>
@@ -136,6 +140,7 @@ export function AnswerSetPicker({ home }: { home: string }) {
               titles={titles}
               chosen={chosen}
               limit={limit}
+              kind={kind}
               onChange={change}
               before={homeRow}
             />

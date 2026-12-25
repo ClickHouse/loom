@@ -7,6 +7,7 @@ import {
   ANSWER_SET_LIMIT,
   ANSWER_SET_NO_MATCH,
   ANSWERS_TAB_NOT_LISTED,
+  type HomeKind,
 } from "../lib/answerSetWords";
 import { repeatedLooks } from "../lib/collections";
 
@@ -19,15 +20,16 @@ const FILTER_FROM = 8;
  * it, in a list of fixed height that scrolls, so a reader of hundreds of namespaces never
  * grows the page, with 4 px of room inside it for a checkbox's focus ring; a filter field
  * above a list of more than FILTER_FROM names. Once `chosen` reaches `limit`, the home
- * counted, every unchecked box is disabled under the limit's line, and a checked one still
- * clears. `unlisted`: names marked as not among the reader's namespaces. `before`: rows
- * above the groups (the picker's home row).
+ * counted, every unchecked box is disabled under the limit's line, which names the home by
+ * its `kind`, and a checked one still clears. `unlisted`: names marked as not among the
+ * reader's namespaces. `before`: rows above the groups (the picker's home row).
  */
 export function AnswerSetChecklist({
   groups,
   titles,
   chosen,
   limit,
+  kind,
   onChange,
   disabled = false,
   unlisted,
@@ -37,6 +39,7 @@ export function AnswerSetChecklist({
   titles: ReadonlyMap<string, string>;
   chosen: readonly string[];
   limit: number;
+  kind: HomeKind;
   onChange: (name: string, checked: boolean) => void;
   disabled?: boolean;
   unlisted?: ReadonlySet<string>;
@@ -81,7 +84,7 @@ export function AnswerSetChecklist({
         ))}
         {shown.length === 0 && q.trim() && <p className="m-0 text-xs text-text-muted">{ANSWER_SET_NO_MATCH}</p>}
       </div>
-      {full && <p className="m-0 text-xs text-text-muted">{ANSWER_SET_LIMIT(limit)}</p>}
+      {full && <p className="m-0 text-xs text-text-muted">{ANSWER_SET_LIMIT(limit, kind)}</p>}
     </div>
   );
 }

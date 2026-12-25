@@ -2,7 +2,7 @@
 // namespace's Answers tab offer them: only what the caller reads (`namespace.list_mine`),
 // collections apart from the other kinds, each named as the Library names it. Pure.
 import type { MyNamespaceEntry } from "../api";
-import { ANSWER_SET_READS, ANSWER_SET_READS_DEFAULT } from "./answerSetWords";
+import { ANSWER_SET_READS, ANSWER_SET_READS_DEFAULT, type HomeKind } from "./answerSetWords";
 import { looksRepeated } from "./collections";
 import { ApiError } from "./errors";
 import { isCollectionName } from "./namespace";
@@ -11,6 +11,15 @@ export interface PickerGroup {
   label: "Collections" | "Personal and working namespaces";
   names: string[];
 }
+
+/** The groups a checklist shows, and the names among them that `mine` lists. */
+export interface PickerListing {
+  groups: PickerGroup[];
+  listed: Set<string>;
+}
+
+/** Whether `home` is a collection or a namespace, for the lines that name it. */
+export const homeKind = (home: string): HomeKind => (isCollectionName(home) ? "collection" : "namespace");
 
 /** Each namespace `mine` lists by the title the Library shows for it: its row's title,
  *  else its name; the first row of a name decides. One map serves every label of a list. */
@@ -25,26 +34,28 @@ const titleOf = (name: string, titles: ReadonlyMap<string, string>): string => t
 /** The namespaces `mine` reads, active rows only, in two groups: collections, and every
  *  other kind (or none). Each is sorted by its title (`titlesOf(mine)`) then its name;
  *  `home` is left out, since an answer always reads it, and an empty group is dropped.
- *  `unlisted`: names `mine` does not list (stored members the Answers tab still shows),
- *  each after the listed ones of its kind (`isCollectionName`), in their order. */
+ *  `also`: names to show besides (stored members the Answers tab keeps), each one `mine`
+ *  does not list after the listed ones of its kind (`isCollectionName`), in their order.
+ *  `listed`: the names `mine` reads, the home left out, none of `also`'s added. */
 export function pickerGroups(
   mine: readonly MyNamespaceEntry[],
   home: string,
   titles: ReadonlyMap<string, string>,
-  unlisted: readonly string[] = [],
-): PickerGroup[] {
-  const seen = new Set<string>([home]);
+  also: readonly string[] = [],
+): PickerListing {
+  const listed = new Set<string>();
   const collections: string[] = [];
   const others: string[] = [];
   for (const m of mine) {
-    if (m.status === "pending" || seen.has(m.namespace)) continue;
-    seen.add(m.namespace);
+    if (m.status === "pending" || m.namespace === home || listed.has(m.namespace)) continue;
+    listed.add(m.namespace);
     (m.kind === "collection" ? collections : others).push(m.namespace);
   }
   const byTitle = (a: string, b: string) => titleOf(a, titles).localeCompare(titleOf(b, titles)) || a.localeCompare(b);
   collections.sort(byTitle);
   others.sort(byTitle);
-  for (const n of unlisted) {
+  const seen = new Set(listed).add(home);
+  for (const n of also) {
     if (seen.has(n)) continue;
     seen.add(n);
     (isCollectionName(n) ? collections : others).push(n);
@@ -53,7 +64,7 @@ export function pickerGroups(
     { label: "Collections", names: collections },
     { label: "Personal and working namespaces", names: others },
   ];
-  return groups.filter((g) => g.names.length > 0);
+  return { groups: groups.filter((g) => g.names.length > 0), listed };
 }
 
 /** The stored default set within reach: the stored names the caller reads, in stored

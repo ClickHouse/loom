@@ -820,15 +820,17 @@ a long list: the namespaces an answer there reads when its question names none, 
 seeing only the ones they can read. A stored member the list does not hold stays ticked,
 marked "not in your namespaces"; an org admin's list holds the namespaces they belong to or
 opened, so a member they read only through the org is marked too. Once the set reaches the
-server's limit, the namespace itself counted, every unticked box is unavailable under "Up to
-<limit> namespaces, this one included.", and a save over the limit says the same. **Save
-changes** sends the set through `namespace.register` or `collection.settings_set`; until
-every replica runs the release that stores it, a save is refused with the upgrade's words,
-and a server a release behind that ignores the field is said, the change kept. Where
+server's limit, the namespace or collection itself counted, every unticked box is
+unavailable under "Up to <limit> namespaces, this namespace included." ("this collection
+included." on a collection's), and a save over the limit says the same. **Save changes**
+sends the set through `namespace.register` or `collection.settings_set`; until every
+replica runs the release that stores it, a save is refused with the upgrade's words, and a
+server a release behind that ignores the field is said, the change kept. Where
 `namespace.get` served the set filtered to the members the caller reads, as it does to the
 owner completing a namespace's registration, who manages it without administering it, and
 to an admin whose admin check it could not read, the set is locked under "Only an admin of
-the namespace changes this set."
+the namespace changes this set." ("Only an admin of the collection changes this set." on a
+collection's).
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that

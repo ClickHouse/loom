@@ -183,7 +183,9 @@ describe("turnFailure", () => {
       },
       "r-1",
     );
-    expect(turnFailure(tool, false)).toBe("A search or the model failed; try again in a minute. Request id r-1.");
+    expect(turnFailure(tool, false, "docs")).toBe(
+      "A search or the model failed; try again in a minute. Request id r-1.",
+    );
     const subject = failed(
       403,
       {
@@ -194,7 +196,7 @@ describe("turnFailure", () => {
       },
       "r-2",
     );
-    expect(turnFailure(subject, true)).toBe("You don't have access to these sources. Request id r-2.");
+    expect(turnFailure(subject, true, "docs")).toBe("You don't have access to these sources. Request id r-2.");
   });
 
   it("is the next step alone when the response carried no request id", () => {
@@ -203,10 +205,12 @@ describe("turnFailure", () => {
       reason: "running",
       next_step: "This question is already being answered; use that answer.",
     };
-    expect(turnFailure(failed(409, detail, "r-4"), true)).toBe(
+    expect(turnFailure(failed(409, detail, "r-4"), true, "docs")).toBe(
       "This question is already being answered; use that answer. Request id r-4.",
     );
-    expect(turnFailure(failed(409, detail), true)).toBe("This question is already being answered; use that answer.");
+    expect(turnFailure(failed(409, detail), true, "docs")).toBe(
+      "This question is already being answered; use that answer.",
+    );
   });
 
   it("tells a person without read on the namespace to ask its admins, as a turn line", () => {
@@ -221,7 +225,7 @@ describe("turnFailure", () => {
       "r-3",
     );
     expect(nextStepWords(noRead)).toBe(`${NO_READ_WORDS} Request id r-3.`);
-    expect(turnFailure(noRead, true)).toBe(
+    expect(turnFailure(noRead, true, "docs")).toBe(
       "You can't read this namespace; ask one of its admins for access. Request id r-3.",
     );
     expect(refusalReason(noRead)).toBeNull();
@@ -239,15 +243,15 @@ describe("turnFailure", () => {
     );
     expired.sessionEnded = true;
     expect(nextStepWords(expired)).toBeNull();
-    expect(turnFailure(expired, true)).toBe("Your session ended — sign in again.");
+    expect(turnFailure(expired, true, "docs")).toBe("Your session ended — sign in again.");
   });
 
   it("keeps the dashboard's words where Loom sent no next step", () => {
     const older = failed(503, { code: "ASSISTANT_UPSTREAM_FAILED", message: "the model failed" });
     expect(nextStepWords(older)).toBeNull();
-    expect(turnFailure(older, true)).toBe(humanizeError(older, { read: true }));
+    expect(turnFailure(older, true, "docs")).toBe(humanizeError(older, { read: true }));
     const ended = new ApiError({ status: 0, code: "STREAM_ENDED", message: "cut", requestId: "r-5" });
-    expect(turnFailure(ended, false)).toBe("The answer stopped before it finished. Your question is kept.");
+    expect(turnFailure(ended, false, "docs")).toBe("The answer stopped before it finished. Your question is kept.");
   });
 });
 
@@ -263,14 +267,18 @@ describe("a refusal of too many namespaces", () => {
       },
       "r-9",
     );
-    expect(turnFailure(e, true)).toBe(
-      "The request names too many namespaces. Up to 16 namespaces, this one included. Request id r-9.",
+    expect(turnFailure(e, true, "docs")).toBe(
+      "The request names too many namespaces. Up to 16 namespaces, this namespace included. Request id r-9.",
     );
-    expect(nextStepWords(e, "Up to 16 namespaces, this one included.")).toBe(
-      "The request names too many namespaces. Up to 16 namespaces, this one included. Request id r-9.",
+    // A collection asked in is named a collection.
+    expect(turnFailure(e, true, "col-ab12")).toBe(
+      "The request names too many namespaces. Up to 16 namespaces, this collection included. Request id r-9.",
     );
-    expect(nextStepWords(failed(422, e.detail), "Up to 16 namespaces, this one included.")).toBe(
-      "The request names too many namespaces. Up to 16 namespaces, this one included.",
+    expect(nextStepWords(e, "Up to 16 namespaces, this namespace included.")).toBe(
+      "The request names too many namespaces. Up to 16 namespaces, this namespace included. Request id r-9.",
+    );
+    expect(nextStepWords(failed(422, e.detail), "Up to 16 namespaces, this namespace included.")).toBe(
+      "The request names too many namespaces. Up to 16 namespaces, this namespace included.",
     );
   });
 
@@ -281,7 +289,7 @@ describe("a refusal of too many namespaces", () => {
       { code: "VALIDATION_FAILED", reason: "default_namespaces_over_limit", limit: 16, next_step: step },
       "r-9",
     );
-    expect(turnFailure(e, true)).toBe(`${step} Request id r-9.`);
+    expect(turnFailure(e, true, "docs")).toBe(`${step} Request id r-9.`);
   });
 });
 
