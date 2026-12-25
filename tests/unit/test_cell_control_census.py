@@ -394,6 +394,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_purge_slice", "DELETE FROM", "{table}"): 2,
         # `loom.link_audit_labels`, the extractor audit samples below each floor.
         ("_purge_slice", "DELETE FROM", "{AUDIT_TABLE}"): 1,
+        # `loom.label_item_sets`, a whole purge's addresses in each item set it retired.
+        ("_retire_item_sets", "DELETE FROM", "{LABEL_ITEMS_TABLE}"): 1,
         # The link, alias and facet tables of `RETRACTED_BELOW` and their view targets.
         ("_purge_retracted", "DELETE FROM", "{table}"): 1,
         # A kept page's named revisions, over the tables of `_NAMED` and the audit samples.
@@ -486,6 +488,9 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/erasure/store/steps_ledgers.py": {("", "INSERT INTO", "{_PAIRS}"): 1},
     # Aged entity pair suggestions, each row's versions up to its own cut.
     "server/memory/store/entity_pairs.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # Entity records an origin retired before the history window, each key's versions up to
+    # its own cut (`TABLE`, loom.entity_records).
+    "server/memory/store/entity_records.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {
