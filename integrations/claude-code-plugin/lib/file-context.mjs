@@ -6,10 +6,10 @@
 // rendered block as additionalContext. These helpers decide WHICH paths to ask
 // about and WHETHER to ask again — the same file read or edited ten times in a
 // session should cost one lookup, not ten — and WHICH rows of an answer the
-// session is given: a row whose line it was handed already in another file's
-// block is not printed again, nor a row of one line whose record it was handed
-// whole with a prompt. A row printed with lines under it (check lines, or a
-// disputed definition's other definitions) is held only by its line.
+// session is given: a row it was handed already, as the same line in another
+// file's block or, for a row of one line, whole with a prompt, is not printed
+// again unless it is binding. A row printed with lines under it (check lines,
+// or a disputed definition's other definitions) is held only by its line.
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";

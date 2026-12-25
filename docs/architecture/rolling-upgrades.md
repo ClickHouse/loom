@@ -19815,7 +19815,7 @@ in ClickHouse as before.
      `tests/unit/test_removal_report_hook.py` check N's side; the mixed-version gate does
      not check this rule.
 
-823. **A lesson on a symbol names `imported` for a memory that names no class** (no
+824. **A lesson on a symbol names `imported` for a memory that names no class** (no
      migration; no wire field added or removed). On the lessons of a definition
      (`definitions[].lessons[]` on `code.symbol`, `code.trace` and `code.edit_context`),
      N names `imported` for a memory that stores no class or a class N does not know

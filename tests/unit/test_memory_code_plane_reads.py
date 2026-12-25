@@ -238,6 +238,8 @@ def _excerpt(mid: str, key: str, *, pinned: int = 0) -> dict:
         "pinned": pinned,
         "confidence": 1.0,
         "created_at": datetime(2026, 3, 2, 10, 0),
+        # as `served_excerpts` reads it for a row written in Loom
+        "source_class": "asserted",
     }
 
 
@@ -349,8 +351,12 @@ async def test_a_lesson_of_a_row_with_no_known_class_names_imported(monkeypatch,
     `asserted` row's lesson names none."""
     from server.memory.app import path_lessons
 
-    unclassed = _excerpt("m1", "unclassed") | ({} if stored is None else {"source_class": stored})
-    written = dict(_excerpt("m2", "written"), source_class="asserted")
+    unclassed = _excerpt("m1", "unclassed")
+    if stored is None:
+        del unclassed["source_class"]
+    else:
+        unclassed["source_class"] = stored
+    written = _excerpt("m2", "written")
     definitions = [("src/a.py", "src.a::Reader::read", "h1")]
     on_symbol = await _lessons(
         monkeypatch, [_link("m1"), _link("m2")], [unclassed, written], definitions
