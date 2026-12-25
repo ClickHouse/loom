@@ -23,6 +23,10 @@
 - Each excerpt is copied character for character from a tool result you received while
   checking this claim, between 12 and 1,000 characters long. A paraphrase or a sentence
   from memory is not an excerpt.
+- Cite what a source says, not what you sent. A result may repeat your call, such as the
+  op or a parameter you sent loom_query, so an excerpt that your call's own arguments hold
+  is not read from its result. The words of a search are the exception: a passage that
+  holds the words you searched for counts.
 - A verified claim cites at least one excerpt, and every excerpt it cites was read.
 - A refuted claim cites the excerpt that holds corrected_value, word for word.
 - An absence is verified only by a search whose coverage says it was complete: cite the

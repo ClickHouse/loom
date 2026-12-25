@@ -6,15 +6,15 @@ model then decides each claim from Loom's read tools alone: `loom_search`, `loom
 and `loom_query` on the `context` listing. It reads the item's question and the claim,
 never the answer, its arm or its id, so an equal claim of two arms is decided once per
 repeat, by one blind run. Each decision is checked against the text of that run's tool
-results, as the model read them; an excerpt the run's own call arguments hold counts as
-unread, since a result may echo them:
+results, as the model read them; an excerpt a call's own arguments hold, a search's words
+aside, is not read from that call's result, since a result may echo them:
 
 * verified      every excerpt it cites is in a result it read; an absence also needs a
                 search of the run whose coverage was complete
 * refuted       a corrected value inside an excerpt it read
 * unverifiable  anything else, with the reason
-* error         the judge failed, its run read nothing because Loom failed, or a budget
-                ran out: a broken run, never a wrong answer
+* error         the judge failed, every call of its run failed or was refused and one
+                failed in Loom, or a budget ran out: a broken run, never a wrong answer
 
 An answer is ERROR when any decision errored, CORRECT when every operative claim is
 verified, and WRONG otherwise. An answer that declines to answer is CORRECT on a
@@ -46,7 +46,7 @@ import os
 import re
 import sys
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -94,6 +94,7 @@ from bench.agent_loop import (
 from bench.judge_configs import SPEC_JUDGES, config_from
 from bench.judges import achat, is_claude
 from server.core.naming import DECLARED_ID
+from server.identity.api.models import NamespaceListAccessibleOutput
 from server.observability.cost_accumulator import is_priced, turn_cost_usd
 from server.observability.judge_trust import (
     JudgeConfig,
@@ -210,7 +211,7 @@ class Reach(_Strict):
     namespaces: tuple[str, ...] = Field(min_length=1, max_length=64)
 
 
-class JudgeSpec(_Strict):
+class VerifierSpec(_Strict):
     """The judge's configuration, which a run's plan names. Every field but `reach` (where
     it reads) and `prompts_dir` (whose files count by their bytes) is a fingerprint input."""
 
@@ -228,11 +229,11 @@ class Scoring(_Strict):
     label_rule: Literal["all_operative_verified"] = "all_operative_verified"
 
 
-def load_spec(path: Path) -> JudgeSpec:
-    return JudgeSpec.model_validate_json(path.read_bytes())
+def load_spec(path: Path) -> VerifierSpec:
+    return VerifierSpec.model_validate_json(path.read_bytes())
 
 
-def judge_config(spec: JudgeSpec, scoring_path: Path) -> JudgeConfig:
+def judge_config(spec: VerifierSpec, scoring_path: Path) -> JudgeConfig:
     """The judge's configuration: both models; the prompt files' bytes; the rubric's bytes;
     the budgets; the scoring file's bytes with the reply schemas; the three tools' digest;
     and the code, constants and fixed budgets its bench/judge_configs.py entry names, from
@@ -513,10 +514,23 @@ def _searched_completely(calls: Sequence[ToolCall]) -> bool:
     )
 
 
+def _result_and_echo(call: ToolCall) -> tuple[tuple[str, str], tuple[str, str]]:
+    """(`read_haystacks` of the call's result, the same of what that result may echo). A
+    result may echo any argument its call sent but a search's words, which a search looks
+    for in what it reads and does not write back; a string of the result that is the
+    search's words whole is still taken for their echo, and left out of the result."""
+    echoed, text = dict(call.args), call.text
+    words = echoed.get("query") if call.op == "search.query" else None
+    if isinstance(words, str):
+        del echoed["query"]
+        text = text.replace(json.dumps(words, ensure_ascii=False), "")
+    return read_haystacks(text), read_haystacks(json.dumps(echoed, ensure_ascii=False))
+
+
 def _loom_failed(calls: Sequence[ToolCall]) -> bool:
-    """Whether the run read nothing because Loom failed: every call ended in an error (a
-    refusal and an `isError` answer included), and one of them was a transport, HTTP or
-    JSON-RPC error. Refusals and `isError` answers alone leave the claim unverifiable."""
+    """Whether the run read nothing and Loom failed it: every call failed or was refused (an
+    `isError` answer included), and one of them failed with a transport, HTTP or JSON-RPC
+    error. Refusals and `isError` answers alone leave the claim unverifiable."""
     return all(c.is_error for c in calls) and any(
         c.trace.get("error_code") not in (None, "isError") for c in calls
     )
@@ -527,14 +541,15 @@ def check_decision(
 ) -> tuple[Outcome, Reason]:
     """The decision that stands once its citations are checked against the results the
     run read (`ToolCall.text`, after the result cut; an error result counts as unread). An
-    excerpt the run's own call arguments hold counts as unread too: a result may echo
-    them, as `live.query` answers each call's `op` as it was sent."""
+    excerpt is not read from a result that may only echo it (`_result_and_echo`), as
+    `live.query` answers each call's `op` as it was sent."""
     if d.decision == "unverifiable":
         return "unverifiable", "no_evidence"
-    results = [h for c in calls if not c.is_error for h in read_haystacks(c.text)]
-    sent = [h for c in calls for h in read_haystacks(json.dumps(c.args, ensure_ascii=False))]
-    excerpts = [normalized(x.excerpt) for x in d.citations]
-    read = [any(x in h for h in results) and not any(x in h for h in sent) for x in excerpts]
+    runs = [_result_and_echo(c) for c in calls if not c.is_error]
+    read = [
+        any(any(x in h for h in result) and not any(x in h for h in echo) for result, echo in runs)
+        for x in (normalized(c.excerpt) for c in d.citations)
+    ]
     if d.decision == "refuted":
         value = normalized(d.corrected_value or "")
         if not value:
@@ -554,9 +569,9 @@ def check_decision(
 
 
 def decide(result: LoopResult, claim: ExtractedClaim, usd: float) -> ClaimDecision:
-    """One verifier run's decision: a failed loop, or a run that read nothing because Loom
-    failed, is an error; a reply with no decision is a budget cut when the loop's limit
-    forced it, else an error."""
+    """One verifier run's decision: a failed loop, or a run that read nothing and Loom
+    failed (`_loom_failed`), is an error; a reply with no decision is a budget cut when the
+    loop's limit forced it, else an error."""
     calls = len(result.calls)
     if result.error:
         return ClaimDecision(
@@ -612,7 +627,7 @@ class Prompts:
     rubric: str
 
 
-def load_prompts(spec: JudgeSpec) -> Prompts:
+def load_prompts(spec: VerifierSpec) -> Prompts:
     d = ROOT / spec.prompts_dir
     rubric = (d / RUBRIC_FILE).read_text(encoding="utf-8")
     verify = render((d / "verify.md").read_text(encoding="utf-8"), rubric=rubric)
@@ -654,7 +669,7 @@ class Verifier:
     """What every answer's judgment shares: the spec, the clients, the session, the spend
     ledger and the verifier runs by `claim_key`."""
 
-    spec: JudgeSpec
+    spec: VerifierSpec
     prompts: Prompts
     tools: list[dict[str, Any]]  # the three read tools as the verifier is offered them
     session: McpSession
@@ -858,7 +873,7 @@ def input_lines(items: Mapping[str, Item], answers: Sequence[AnswerRow]) -> list
     return lines
 
 
-def model_lines(spec: JudgeSpec) -> list[str]:
+def model_lines(spec: VerifierSpec) -> list[str]:
     """Models the spend cap cannot price or the tool loop cannot serve, and missing keys."""
     models = dict.fromkeys((spec.extract_model, spec.verifier_model))
     lines = [
@@ -874,30 +889,42 @@ def model_lines(spec: JudgeSpec) -> list[str]:
     ]
 
 
-def _reach(org: str, namespaces: Sequence[str] | set[str]) -> str:
+def _reach(org: str, namespaces: Iterable[str]) -> str:
     return f"{org}/{','.join(sorted(namespaces))}"
 
 
 def _mint_hint(reach: Reach) -> str:
     return (
-        "mint a viewer token with exactly the declared reach: loom mint-token --subject "
-        f"verifier --org {reach.org} --namespaces {','.join(reach.namespaces)} --roles viewer"
+        "mint a viewer token with exactly the declared reach, for a subject that holds no "
+        f"grant: loom mint-token --subject verifier --org {reach.org} --namespaces "
+        f"{','.join(reach.namespaces)} --roles viewer"
     )
+
+
+async def _json(sent: Awaitable[httpx.Response]) -> Any:
+    """The answer's JSON. httpx.HTTPError for an error status, ValueError for an answer
+    that is not JSON."""
+    r = await sent
+    r.raise_for_status()
+    return r.json()
 
 
 async def token_lines(
     client: httpx.AsyncClient, base_url: str, token: str, reach: Reach
 ) -> list[str]:
-    """A token that is not read-only, or whose reach is not exactly the spec's: one that
-    reads org-wide or names `*` never equals a declared list."""
+    """A token that is not read-only, or whose reach is not exactly the spec's. Its reach
+    is what it claims (`/v1/whoami`) and every namespace the server lets it read
+    (`namespace.list_accessible`): a flat token also reads where its subject holds a
+    grant, at the grant's role. One that reads org-wide or names `*` never equals a
+    declared list. A repository the org lets every member read is readable under any
+    token of the org, and no reach leaves it out."""
     try:
         await require_read_only(base_url, "verifier", token)
     except RefusedToken as e:
         return [f"the verifier token is refused: {e.why}; {_mint_hint(reach)}"]
+    auth = {"Authorization": f"Bearer {token}"}
     try:
-        r = await client.get(f"{base_url}/v1/whoami", headers={"Authorization": f"Bearer {token}"})
-        r.raise_for_status()
-        me = r.json()
+        me = await _json(client.get(f"{base_url}/v1/whoami", headers=auth))
     except (httpx.HTTPError, ValueError) as e:
         return [f"/v1/whoami could not be read ({type(e).__name__}); the reach is unchecked"]
     org = str(me.get("org") or "")
@@ -905,6 +932,23 @@ async def token_lines(
     namespaces |= {str(n) for n in me.get("ns_roles") or ()}
     if me.get("reads_org"):
         namespaces.add("*")
+    if org == reach.org:
+        listing = client.post(
+            f"{base_url}/v1/namespace.list_accessible", json={"org": org}, headers=auth
+        )
+        try:
+            listed = NamespaceListAccessibleOutput.model_validate(await _json(listing))
+        except (httpx.HTTPError, ValueError) as e:
+            name = type(e).__name__
+            return [f"namespace.list_accessible could not be read ({name}); the reach is unchecked"]
+        held = [f"{r.role} on namespace '{r.namespace}'" for r in listed.rows if r.role != "viewer"]
+        if held:
+            return [
+                f"the verifier token is refused: it holds {', '.join(held)}; {_mint_hint(reach)}"
+            ]
+        namespaces |= {r.namespace for r in listed.rows}
+        if listed.wildcard_role:
+            namespaces.add("*")
     if org == reach.org and namespaces == set(reach.namespaces):
         return []
     return [
@@ -914,7 +958,7 @@ async def token_lines(
 
 
 async def listing_lines(
-    session: McpSession, base_url: str, spec: JudgeSpec
+    session: McpSession, base_url: str, spec: VerifierSpec
 ) -> tuple[list[str], list[Mapping[str, Any]]]:
     """(refusals, the three read tools' live descriptors): a listing that lacks one, or
     whose digest is not the spec's, refuses."""
@@ -950,7 +994,7 @@ def _refused(lines: Sequence[str]) -> int:
     return 2
 
 
-def _load_inputs(args: argparse.Namespace) -> tuple[JudgeSpec, dict[str, Item], list[AnswerRow]]:
+def _load_inputs(args: argparse.Namespace) -> tuple[VerifierSpec, dict[str, Item], list[AnswerRow]]:
     return (
         load_spec(Path(args.spec)),
         read_items(Path(args.items)),

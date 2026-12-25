@@ -133,8 +133,16 @@ def _viewer(**more: Any) -> dict[str, Any]:
     return {**me, "wielded_roles": ["viewer"], **more}
 
 
+def _accessible(me: dict[str, Any]) -> dict[str, Any]:
+    """`namespace.list_accessible` of a token whose subject holds no grant: its claim."""
+    named = me.get("namespaces") or []
+    rows = [{"namespace": ns, "role": "viewer"} for ns in named if ns != "*"]
+    return {"rows": rows, "wildcard_role": "viewer" if "*" in named else None}
+
+
 class _Loom:
-    """`/v1/whoami` answers `me`; the context MCP endpoint lists `tools` and answers each
+    """`/v1/whoami` answers `me` and `namespace.list_accessible` answers `accessible` (the
+    claim of `me` by default); the context MCP endpoint lists `tools` and answers each
     tool with its scripted result (a list is answered in order, and a response is sent as
     it is)."""
 
@@ -143,16 +151,24 @@ class _Loom:
         results: dict[str, Any] | None = None,
         *,
         me: dict[str, Any] | None = None,
+        accessible: dict[str, Any] | httpx.Response | None = None,
         tools: list[dict[str, Any]] = LISTING,
     ) -> None:
         self.results = results or {}
         self.me = me or _viewer()
+        self.accessible = _accessible(self.me) if accessible is None else accessible
         self.tools = tools
         self.calls: list[dict[str, Any]] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/whoami":
             return httpx.Response(200, json=self.me)
+        if request.url.path == "/v1/namespace.list_accessible":
+            assert json.loads(request.content) == {"org": self.me["org"]}
+            listed = self.accessible
+            return (
+                listed if isinstance(listed, httpx.Response) else httpx.Response(200, json=listed)
+            )
         assert (request.url.path, request.url.query) == ("/mcp", b"toolset=context")
         if request.method == "DELETE":
             return httpx.Response(200)
@@ -366,18 +382,48 @@ def test_a_citation_counts_only_when_the_run_read_it() -> None:
     assert _check(_d("unverifiable"), read) == ("unverifiable", "no_evidence")
 
 
-def test_an_excerpt_the_run_sent_itself_is_not_read_from_its_echo() -> None:
-    """`live.query` answers each call's `op` as it was sent, whatever the address names."""
+def _live_echo(op: str) -> ToolCall:
+    """`live.query` answers each call's `op` as it was sent, and names it again in the
+    rewrite of an address that names nothing."""
+    rewrite = {"text": f"No operation {op} that you can read."}
+    answer = {"calls": [{"id": "c1", "op": op, "status": "not_found", "rewrite": rewrite}]}
+    return _call(json.dumps(answer), op="live.query", args={"calls": [{"id": "c1", "op": op}]})
+
+
+def test_an_excerpt_the_call_sent_itself_is_not_read_from_its_echo() -> None:
     claim = "The export API allows 50 requests per minute"
-    sent = {"calls": [{"id": "c1", "op": claim}]}
-    echo = json.dumps({"results": [{"id": "c1", "op": claim, "status": "not_found"}]})
-    assert _check(_d("verified", claim), [_call(echo, op="live.query", args=sent)]) == (
+    assert _check(_d("verified", claim), [_live_echo(claim)]) == (
         "unverifiable",
         "citation_not_read",
     )
-    # A search's words are not the excerpt it cites, so the document text still counts.
-    found = [_call(json.dumps({"text": LIMIT}), args={"query": "request limit"})]
-    assert _check(_d("verified", "The request limit is 40"), found) == ("verified", "supported")
+    assert _check(_d("verified", "API allows 50 requests"), [_live_echo(claim)])[1] == (
+        "citation_not_read"
+    )
+    # A search's words written back whole, as a field of their own, are their echo too.
+    echo = {"query": claim, "results": [], "coverage": {"complete": True}}
+    searched = _call(json.dumps(echo), args={"query": claim})
+    assert _check(_d("verified", claim), [searched])[1] == "citation_not_read"
+
+
+def test_a_passage_that_holds_the_words_searched_for_is_read() -> None:
+    """A search looks for its words and does not write them back: a passage that holds
+    them was read, even when the verifier searched with the very sentence it cites."""
+    owner = "The data platform team owns the nightly export job."
+    page = json.dumps({"results": [{"ref": "kb:owners.md#0", "text": f"Owners. {owner} Ask"}]})
+    assert _check(_d("verified", owner), [_call(page, args={"query": owner})]) == (
+        "verified",
+        "supported",
+    )
+    limit = _call(json.dumps({"text": LIMIT}), args={"query": "request limit is 40 per minute"})
+    assert _check(_d("refuted", "limit is 40 per minute", value="40"), [limit]) == (
+        "refuted",
+        "contradicted",
+    )
+    # A result echoes only its own call: another call's echo leaves the passage read.
+    assert _check(_d("verified", owner), [_live_echo(owner), _call(page)]) == (
+        "verified",
+        "supported",
+    )
 
 
 def test_an_excerpt_across_an_escaped_newline_matches_the_decoded_result() -> None:
@@ -726,6 +772,10 @@ async def test_a_run_sends_only_the_three_read_tools(
 # ---------------------------------------------------------------- preflight
 
 
+def _row(namespace: str, role: str = "viewer") -> dict[str, str]:
+    return {"namespace": namespace, "role": role}
+
+
 def _refusal_case(name: str) -> tuple[dict[str, Any], str]:
     """(the run's changes, the line it must print) for each preflight refusal."""
     item = json.loads((FIXTURES / "items.jsonl").read_text().splitlines()[0])
@@ -743,6 +793,19 @@ def _refusal_case(name: str) -> tuple[dict[str, Any], str]:
         ),
         "wildcard": ({"me": _viewer(namespaces=["*"])}, "the verifier token reaches acme/*"),
         "org-wide": ({"me": _viewer(reads_org=True)}, "the verifier token reaches acme/*,docs"),
+        # The subject's grant on `ops` widens what the token claims.
+        "granted": (
+            {"accessible": {"rows": [_row("docs"), _row("ops")]}},
+            "the verifier token reaches acme/docs,ops; the judge spec declares acme/docs;",
+        ),
+        "granted writer": (
+            {"accessible": {"rows": [_row("docs", "writer")]}},
+            "the verifier token is refused: it holds writer on namespace 'docs'; mint",
+        ),
+        "unlisted": (
+            {"accessible": httpx.Response(503)},
+            "namespace.list_accessible could not be read (HTTPStatusError)",
+        ),
         "listing": ({"tools": changed_fetch}, "changed loom_fetch"),
         "lacks": ({"tools": LISTING[:2]}, f"the context listing at {BASE} lacks loom_query"),
         "unpriced": (
@@ -773,6 +836,9 @@ def _refusal_case(name: str) -> tuple[dict[str, Any], str]:
         "narrow",
         "wildcard",
         "org-wide",
+        "granted",
+        "granted writer",
+        "unlisted",
         "listing",
         "lacks",
         "unpriced",
@@ -788,7 +854,11 @@ async def test_each_preflight_refusal_comes_before_any_model_request(
     changes, line = _refusal_case(case)
     monkeypatch.setattr(cv, "offline_listing", _async(LISTING))
     models = _Models({ANSWER: _extraction(CLAIM_50)}, {})
-    loom = _Loom(me=changes.get("me"), tools=changes.get("tools", LISTING))
+    loom = _Loom(
+        me=changes.get("me"),
+        accessible=changes.get("accessible"),
+        tools=changes.get("tools", LISTING),
+    )
     code, rows = await _run(
         tmp_path,
         monkeypatch,
@@ -802,7 +872,7 @@ async def test_each_preflight_refusal_comes_before_any_model_request(
     assert (code, rows, models.bodies, loom.calls) == (2, [], [], [])
     err = capsys.readouterr().err
     assert line in err
-    if case in ("writer", "narrow", "wildcard", "org-wide"):
+    if case in ("writer", "narrow", "wildcard", "org-wide", "granted", "granted writer"):
         reach = changes.get("spec", {}).get("reach", {}).get("namespaces", ["docs"])
         mint = f"loom mint-token --subject verifier --org acme --namespaces {','.join(reach)} "
         assert f"{mint}--roles viewer" in err and "parity" not in err and "replay" not in err
@@ -938,7 +1008,7 @@ def test_claims_keep_verbatim_quotes_in_answer_order_within_the_caps() -> None:
     ]
     extraction = cv.Extraction.model_validate(_extraction_body(claims))
     kept, dropped, cut = cv.kept_claims(
-        extraction, answer, cv.JudgeSpec.model_fields["claims"].default
+        extraction, answer, cv.VerifierSpec.model_fields["claims"].default
     )
     assert [c.quote for c in kept] == ["One", "Two", "Two.", "Three is three", "Four", "Five"]
     assert (dropped, cut) == (1, 2)
@@ -1009,7 +1079,7 @@ async def test_an_extraction_is_sent_again_after_a_rate_limit_or_an_overload(
 # ---------------------------------------------------------------- the fingerprint
 
 
-def _example() -> cv.JudgeSpec:
+def _example() -> cv.VerifierSpec:
     return cv.load_spec(cv.ROOT / cv.EXAMPLE_SPEC)
 
 
@@ -1022,7 +1092,7 @@ def test_every_judge_input_moves_the_fingerprint(
     shutil.copy(cv.ROOT / cv.SCORING_PATH, scoring)
     spec = _example().model_copy(update={"prompts_dir": str(prompts)})
 
-    def fp(s: cv.JudgeSpec = spec) -> str:
+    def fp(s: cv.VerifierSpec = spec) -> str:
         return fingerprint(cv.judge_config(s, scoring))
 
     base = fp()

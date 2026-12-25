@@ -72,7 +72,9 @@ async def test_a_token_above_viewer_or_not_accepted_is_refused(
     assert said.startswith("parity: the token for principal 'bot' is refused: ")
     assert why in said
     assert said.endswith(VIEWER_TOKEN_HINT)
-    # Another caller words its own refusal around `why`, which names no replay or command.
+    # The replay says what it needs of a token above viewer; another caller words its own
+    # refusal around `why`, which names no replay or command.
+    assert ("; the replay needs a viewer token; " in said) == why.startswith("it holds")
     assert why in e.value.why and "replay" not in e.value.why and "loom " not in e.value.why
     assert srv.paths() == ["/v1/whoami"]
 
@@ -120,7 +122,8 @@ async def test_a_whoami_that_cannot_be_read_after_the_retries_refuses(
         await require_read_only(BASE, "person", "t")
     said = str(e.value)
     assert "principal 'person'" in said and "/v1/whoami could not be read" in said
-    assert said.endswith(VIEWER_TOKEN_HINT)
+    assert "; the replay runs only under a token it has checked; " in said
+    assert said.endswith(VIEWER_TOKEN_HINT) and "replay" not in e.value.why
     assert srv.paths() == ["/v1/whoami"] * 3
     assert len(waits) == 2
 

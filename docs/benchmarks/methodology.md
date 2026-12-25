@@ -232,26 +232,32 @@ arms is decided once per repeat by one run. It reads with `loom_search`, `loom_f
 `loom_query` from the `?toolset=context` listing, and nothing else: a call to another tool,
 to an op that is not read-only, or with SQL text in its arguments is refused before
 anything is sent, and counted by kind (`refused`: `tool`, `write`, `sql`). The run's token
-must be a viewer token whose reach is exactly the spec's `reach`.
+must be a viewer token whose reach is exactly the spec's `reach`: what it claims and every
+namespace the server lets it read (`namespace.list_accessible`), its subject's grants
+included, at viewer in each. A repository the org lets every member read stays readable
+under any token of the org, so the reach does not leave it out.
 
 Each decision is checked against the text of the tool results the run read, after the
 result cut. An excerpt counts when, with each run of whitespace made one space, it is in a
 result, as written or with its JSON string escapes decoded. An error result counts as
-unread, and so does an excerpt the run's own call arguments hold, since a result may echo
-them: `loom_query` answers each call's `op` as it was sent.
+unread. A result may echo what its call sent, as `loom_query` answers each call's `op` as it
+was sent, so an excerpt that the call's own arguments hold is not read from its result. A
+search's words are the exception: a search looks for them and does not write them back, so
+a passage that holds them was read, and only a string of the result that is the search's
+words whole is taken for their echo. The rubric tells the verifier so.
 
-| Decision       | Reason                     | When                                                                                                  |
-| -------------- | -------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `verified`     | `supported`                | every excerpt it cites was read; an absence also needs a complete search                              |
-| `refuted`      | `contradicted`             | every excerpt it cites was read, and one holds the `corrected_value`                                  |
-| `unverifiable` | `no_evidence`              | the verifier found nothing either way                                                                 |
-| `unverifiable` | `citation_missing`         | a verification cites no excerpt                                                                       |
-| `unverifiable` | `citation_not_read`        | an excerpt is in no result the run read                                                               |
-| `unverifiable` | `refutation_without_value` | a refutation names no `corrected_value`                                                               |
-| `unverifiable` | `refutation_unsupported`   | no cited excerpt holds the `corrected_value`                                                          |
-| `unverifiable` | `absence_not_exhaustive`   | an absence with no `loom_search` of the run whose coverage reads `complete`                           |
-| `error`        | `judge_failure`            | a model request failed, no call of the run answered because Loom failed, or a reply could not be read |
-| `error`        | `budget_cut`               | the run's tool calls or turns ran out before a decision, or the item or run budget did                |
+| Decision       | Reason                     | When                                                                                                 |
+| -------------- | -------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `verified`     | `supported`                | every excerpt it cites was read; an absence also needs a complete search                             |
+| `refuted`      | `contradicted`             | every excerpt it cites was read, and one holds the `corrected_value`                                 |
+| `unverifiable` | `no_evidence`              | the verifier found nothing either way                                                                |
+| `unverifiable` | `citation_missing`         | a verification cites no excerpt                                                                      |
+| `unverifiable` | `citation_not_read`        | an excerpt is in no result the run read                                                              |
+| `unverifiable` | `refutation_without_value` | a refutation names no `corrected_value`                                                              |
+| `unverifiable` | `refutation_unsupported`   | no cited excerpt holds the `corrected_value`                                                         |
+| `unverifiable` | `absence_not_exhaustive`   | an absence with no `loom_search` of the run whose coverage reads `complete`                          |
+| `error`        | `judge_failure`            | a model request failed, the run read nothing and a call failed in Loom, or a reply could not be read |
+| `error`        | `budget_cut`               | the run's tool calls or turns ran out before a decision, or the item or run budget did               |
 
 An answer is `ERROR` when any decision errored, `CORRECT` when every operative claim is
 verified, and `WRONG` otherwise; supporting claims never move the label, and refuted ones
@@ -269,8 +275,8 @@ A run past its tool calls or turns is made to answer, and a reply with no decisi
 (`item_budget`); an answer the cap cannot reserve is not judged (`spend_cap`). A model
 request is sent again after a 429, a 5xx or a transport error, as the tool loop's are; one
 that still fails, or that the API refuses, is a `judge_failure` of its claim alone, and
-the turns paid before it count against the cap. A run in which no call answered because
-Loom failed (a transport, HTTP or JSON-RPC error) is a `judge_failure`
+the turns paid before it count against the cap. A run whose every call failed or was
+refused, one of them with a transport, HTTP or JSON-RPC error, is a `judge_failure`
 (`loom_unavailable`), never an unverifiable claim.
 
 The fingerprint covers the two models, the prompt files under `bench/rubrics/claim_verifier/`,
@@ -278,8 +284,9 @@ the rubric, every budget, the scoring file with the reply schemas, and the tools
 It also covers the code and constants the `claim_verifier` entry of `SPEC_JUDGES` in
 `bench/judge_configs.py` names: every function from filling the prompts and sending the
 requests (`bench/judges.py`'s request and the tool loop's) to reading the replies and
-labelling the answer, with the effort, the retry counts, the refusal rules and the
-patterns they read. The spec's `reach` and where the files sit do not count.
+labelling the answer, the result cut that makes the text an excerpt is checked against
+included, with the effort, the retry counts, the refusal rules and the patterns they read.
+The spec's `reach` and where the files sit do not count.
 `bench/fixtures/judge_fingerprints.json` pins the example spec's fingerprint as
 `claim_verifier`; a run writes its own on every row.
 

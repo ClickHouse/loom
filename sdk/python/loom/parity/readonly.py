@@ -16,16 +16,18 @@ from loom.transport import Transport
 
 VIEWER_TOKEN_HINT: Final = "make one with: loom token create --namespace-role <namespace>=viewer"
 _VIEWER: Final = ROLE_RANK["viewer"]
+_NEEDS_VIEWER: Final = "the replay needs a viewer token"
 
 
 class RefusedToken(Exception):
     """A token the replay will not run under, named by its principal label; `why` says
-    what is wrong with it in words that name no command."""
+    what is wrong with it in words that name neither the replay nor a command, and `need`
+    what the replay's message adds."""
 
-    def __init__(self, label: str, why: str) -> None:
+    def __init__(self, label: str, why: str, need: str = "") -> None:
+        said = f"{why}; {need}" if need else why
         super().__init__(
-            f"parity: the token for principal '{label}' is refused: {why}; the replay needs a "
-            f"viewer token it has checked; {VIEWER_TOKEN_HINT}"
+            f"parity: the token for principal '{label}' is refused: {said}; {VIEWER_TOKEN_HINT}"
         )
         self.label = label
         self.why = why
@@ -73,7 +75,11 @@ async def require_read_only(base_url: str, label: str, token: str) -> None:
     try:
         me = await _whoami(t)
     except LoomError as e:  # a 5xx or no answer after the retries, a 429 past its budget
-        raise RefusedToken(label, f"/v1/whoami could not be read ({type(e).__name__})") from e
+        raise RefusedToken(
+            label,
+            f"/v1/whoami could not be read ({type(e).__name__})",
+            "the replay runs only under a token it has checked",
+        ) from e
     finally:
         await t.close()
     if me.get("authenticated") is not True:
@@ -84,7 +90,7 @@ async def require_read_only(base_url: str, label: str, token: str) -> None:
             raise RefusedToken(label, f"/v1/whoami answered {name} that is not a list")
         if held := next((r for r in roles if _above_viewer(r)), None):
             role = str(held).lower()
-            raise RefusedToken(label, f"it holds the {role} role")
+            raise RefusedToken(label, f"it holds the {role} role", _NEEDS_VIEWER)
     for ns, role in _scoped_roles(label, me, token):
         if _above_viewer(role):
-            raise RefusedToken(label, f"it holds {role.lower()} on namespace '{ns}'")
+            raise RefusedToken(label, f"it holds {role.lower()} on namespace '{ns}'", _NEEDS_VIEWER)

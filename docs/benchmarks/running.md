@@ -527,7 +527,11 @@ replica serves the listing the spec pins.
 
 1. Copy `bench/fixtures/judge_trust/judge_spec.json` and set `reach` to the org and
    namespaces the verifier reads.
-2. Mint a viewer token with exactly that reach:
+2. Mint a viewer token with exactly that reach, for a subject that holds no grant in the
+   org: a token also reads, at the grant's role, where its subject holds a grant, and
+   `run` refuses a token that reads a namespace the spec does not declare or holds more
+   than viewer anywhere. A repository the org lets every member read stays readable under
+   any token of the org.
 
    ```bash
    loom mint-token --subject verifier --org <org> --namespaces <ns> --roles viewer
