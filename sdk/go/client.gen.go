@@ -4571,6 +4571,9 @@ type MemoryUserCorrectionsUndeclineInput = wire.MemoryUserCorrectionsUndeclineIn
 // MemoryUserCorrectionsUndeclineOutput is the response from memory.user_corrections.undecline.
 type MemoryUserCorrectionsUndeclineOutput = wire.MemoryUserCorrectionsUndeclineOutput
 
+// MemoryValiditySpan is a model used by Loom operations.
+type MemoryValiditySpan = wire.MemoryValiditySpan
+
 // MemoryVerifyInput is the request to memory.verify.
 type MemoryVerifyInput = wire.MemoryVerifyInput
 
@@ -16498,8 +16501,8 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.record.write":                    {{"if_record_version", ""}, {"audience", "audience"}},
 	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
 	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"audience", "audience"}},
-	"memory.update":                          {{"clear_valid_to", ""}, {"valid_at", ""}, {"valid_to", ""}},
-	"memory.update_by_id":                    {{"clear_valid_to", ""}, {"valid_at", ""}, {"valid_to", ""}},
+	"memory.update":                          {{"clear_valid_to", "span"}, {"valid_at", "span"}, {"valid_to", "span"}},
+	"memory.update_by_id":                    {{"clear_valid_to", "span"}, {"valid_at", "span"}, {"valid_to", "span"}},
 	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"ops.capabilities":                       {{"cursor", ""}},

@@ -1840,6 +1840,21 @@ class MemoryUpdateByIdInput(BaseModel):
         return self
 
 
+class MemoryValiditySpan(BaseModel):
+    """The `valid_at` and `valid_to` a version holds; None for a bound it does not have."""
+
+    valid_at: datetime | None = None
+    valid_to: datetime | None = None
+
+
+def validity_span_field() -> Any:
+    """The `span` field of an update's answer: the written version's validity, both bounds
+    None when nothing was written. A call that sends `valid_at`, `valid_to` or
+    `clear_valid_to` is answered it, and so is a committed replay; other answers leave it
+    out. A server that ignores those fields never sends it."""
+    return Field(default=None, exclude_if=lambda span: span is None)
+
+
 class MemoryUpdateByIdOutput(BaseModel):
     # False when memory_id has no live row in a namespace the caller can write that is
     # not soft-deleted, or the caller can write more than one holding a live row of it
@@ -1861,6 +1876,7 @@ class MemoryUpdateByIdOutput(BaseModel):
     # earlier send wrote, whose answer was lost: nothing is written again, and the
     # conflict fields are not recomputed. "" otherwise.
     idempotent_replay: str = ""
+    span: MemoryValiditySpan | None = validity_span_field()
     # Notes on terms this write used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and
     # left out of the answer, when the revision states no fact (a 'high' row) or wrote
@@ -2038,6 +2054,7 @@ class MemoryUpdateOutput(BaseModel):
     duplicate_of: str = ""
     # See MemoryUpdateByIdOutput.
     idempotent_replay: str = ""
+    span: MemoryValiditySpan | None = validity_span_field()
     # Notes on terms this write used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and
     # left out of the answer, when the revision states no fact (a 'high' row) or wrote

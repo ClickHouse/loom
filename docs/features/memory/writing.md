@@ -520,7 +520,9 @@ curl -s -X POST "$LOOM_BASE_URL/v1/memory.update" \
 `valid_to` or later answers `ended` ([past-time reads](./past-time-reads.md)). A
 `valid_to` in the future is allowed; a search drops the row once the time passes.
 `clear_valid_to: true` reopens the memory, so the new version has no end; send it or
-`valid_to`, not both (422).
+`valid_to`, not both (422). The answer to a call that sends any of the three carries
+`span`, the `valid_at` and `valid_to` of the written version, both null when nothing was
+written.
 
 A time with an offset is converted to UTC, and a time without one is read as UTC. The
 row stores whole seconds, so fractions of a second are cut. A time before

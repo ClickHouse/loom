@@ -746,7 +746,9 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
     revs = await conn.fetch(
         "SELECT DISTINCT ON (j.seq, j.org, j.namespace) j.namespace, j.seq, "
         "j.memory_id::text AS memory_id, "
-        "j.version, j.content_sha256, j.memory_key FROM loom.memory_journal j "
+        "j.version, j.content_sha256, j.memory_key, "
+        "j.payload->'row'->>'valid_at' AS valid_at, j.payload->'row'->>'valid_to' AS valid_to "
+        "FROM loom.memory_journal j "
         "JOIN unnest($1::text[], $2::text[], $3::bigint[]) AS k(org, namespace, seq) "
         "USING (org, namespace, seq) ORDER BY j.seq, j.org, j.namespace, j.committed_at DESC",
         [str(r[0]) for r in refs],
@@ -782,6 +784,9 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
             "updated": True,
             "new_version": first["version"],
             "content_sha256": first["content_sha256"],
+            # The bounds the revision holds: what shows a caller its validity fields
+            # were applied. The journal's row omits an unset bound.
+            "span": {"valid_at": revs[0]["valid_at"], "valid_to": revs[0]["valid_to"]},
         }
         if operation == "memory.update":
             body |= {"memory_id": first["memory_id"], "memory_key": first["memory_key"]}

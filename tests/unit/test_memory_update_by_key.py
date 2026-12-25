@@ -18,7 +18,11 @@ from fastapi import HTTPException
 from server.core import pg_lease
 from server.core.errors import ValidationError
 from server.core.hashing import served_content_sha256
-from server.memory.api.models_crud import MemoryUpdateByIdInput, MemoryUpdateInput
+from server.memory.api.models_crud import (
+    MemoryUpdateByIdInput,
+    MemoryUpdateInput,
+    MemoryValiditySpan,
+)
 from server.memory.app import handlers as mem_handlers
 from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
@@ -744,6 +748,7 @@ async def test_a_revisions_audit_row_names_the_caller_not_the_earlier_writer(
 # ---- a keyed update applies once ---------------------------------------------------
 
 _BOUND = ("scoped-key", "body-hash")
+_NO_BOUNDS = {"valid_at": None, "valid_to": None}
 
 
 @pytest.fixture
@@ -793,7 +798,7 @@ async def test_a_resend_answers_the_keyed_revision_and_writes_nothing(wired, key
     from server.core import request_work
 
     ch = wired([_cand(_ID_A)], _row())
-    keyed["revision"] = (120, "a" * 64, "body-hash")
+    keyed["revision"] = (120, "a" * 64, "body-hash", _NO_BOUNDS)
     bag = request_work.begin()
     # Its precondition held for the first send; the revision since moved the head past it.
     out = await update_mod.handle_memory_update(_update(if_match_sha256="b" * 64))
@@ -810,7 +815,7 @@ async def test_a_resend_with_another_body_is_refused(wired, keyed) -> None:
     from server.core.errors import IdempotentConflictError
 
     ch = wired([_cand(_ID_A)], _row())
-    keyed["revision"] = (120, "a" * 64, "other-body-hash")
+    keyed["revision"] = (120, "a" * 64, "other-body-hash", _NO_BOUNDS)
     with pytest.raises(IdempotentConflictError) as refused:
         await update_mod.handle_memory_update(_update())
     assert refused.value.status_code == 409 and ch.inserts == []
@@ -879,6 +884,7 @@ async def test_a_metadata_only_call_closes_the_span_and_keeps_the_rest(wired, by
         assert row["content_sha256"] == update_mod._content_sha256(_VALUE)
     assert version["value"] == f'"{_VALUE}"' and out.content_sha256 == version["content_sha256"]
     assert version["tags"] == ["closed"] and version["memory_id"] == _ID_A
+    assert out.span == MemoryValiditySpan(valid_at=_START, valid_to=_END)
 
 
 @_BOTH_OPS
@@ -940,7 +946,8 @@ async def test_clear_valid_to_reopens_the_row(wired, by_id: bool) -> None:
     # The row is expired too (`_END` is past), so the reopening also needs `revive`, which
     # clears the expiry on the version row and the search document alike.
     ch = wired([_cand(_ID_A)], _row(valid_at=_START, valid_to=_END, expires_at=_END))
-    assert (await _revise(by_id, clear_valid_to=True, revive=True)).updated
+    out = await _revise(by_id, clear_valid_to=True, revive=True)
+    assert out.updated and out.span == MemoryValiditySpan(valid_at=_START)
     version, document = _written(ch)
     assert [(r["valid_at"], r["valid_to"], r["expires_at"]) for r in (version, document)] == [
         (_START, None, None)
@@ -971,7 +978,8 @@ async def test_an_offset_bound_is_written_as_the_utc_instant(wired, by_id: bool)
 async def test_a_call_that_sends_no_validity_writes_the_row_s_own(wired, by_id: bool) -> None:
     held = _row(valid_at=_START, valid_to=_END)
     ch = wired([_cand(_ID_A)], held)
-    assert (await _revise(by_id, tags=["still-open"], value="Deploys happen on Thursday")).updated
+    out = await _revise(by_id, tags=["still-open"], value="Deploys happen on Thursday")
+    assert out.updated and "span" not in out.model_dump()
     version, document = _written(ch)
     assert [(r["valid_at"], r["valid_to"]) for r in (version, document)] == [(_START, _END)] * 2
 
@@ -1008,6 +1016,39 @@ async def test_a_closed_row_reads_half_open_through_the_past_time_rule(wired, by
     # Read as recorded before the close, the row had no end.
     unclosed = ask(after - 1, _END)
     assert (unclosed.verdict, unclosed.row) == ("value", held)
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_validity_update_that_writes_nothing_still_answers_a_span(
+    wired, by_id: bool
+) -> None:
+    """Fails when an answer that wrote nothing has no `span`: an SDK would raise its
+    not-applied error for a memory that is only missing."""
+    ch = wired([], None)
+    out = await _revise(by_id, valid_to=_END)
+    assert not out.updated and out.span == MemoryValiditySpan() and ch.inserts == []
+    assert "span" not in (await _revise(by_id, tags=["t"])).model_dump()
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_resend_of_a_keyed_validity_update_answers_the_committed_span(
+    wired, keyed, by_id: bool
+) -> None:
+    """Fails when the replay of a committed revision lacks the `span` the first send
+    answered: an SDK would raise its not-applied error for a write that applied."""
+    ch = wired([_cand(_ID_A)], _row(valid_at=_START))
+    first = await _revise(by_id, valid_to=_END)
+    version, _ = _written(ch)
+    bounds = {name: version[name] for name in ("valid_at", "valid_to")}
+    keyed["revision"] = (version["version"], version["content_sha256"], "body-hash", bounds)
+    wrote = len(ch.inserts)
+
+    again = await _revise(by_id, valid_to=_END)
+
+    assert again.idempotent_replay == "committed" and len(ch.inserts) == wrote
+    assert again.span == first.span == MemoryValiditySpan(valid_at=_START, valid_to=_END)
 
 
 @pytest.mark.asyncio

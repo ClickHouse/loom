@@ -260,6 +260,26 @@
       "headers": {},
       "answer": { "deleted": true },
       "raises": { "fields": ["expected_revision"], "stored": true }
+    },
+    {
+      "name": "an object proof whose members are null is present",
+      "op": "probe.write",
+      "read_only": false,
+      "applied": { "clear_valid_to": "span", "valid_to": "span" },
+      "payload": { "clear_valid_to": true },
+      "headers": {},
+      "answer": { "updated": true, "span": { "valid_at": null, "valid_to": null } },
+      "raises": null
+    },
+    {
+      "name": "an object proof left out, with no ignored field named",
+      "op": "probe.write",
+      "read_only": false,
+      "applied": { "clear_valid_to": "span", "valid_to": "span" },
+      "payload": { "valid_to": "2025-06-01T00:00:00Z" },
+      "headers": {},
+      "answer": { "updated": true, "idempotent_replay": "committed" },
+      "raises": { "fields": ["valid_to"], "stored": true }
     }
   ]
 }

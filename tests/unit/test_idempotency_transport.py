@@ -205,6 +205,8 @@ def test_a_committed_update_by_id_is_served_on_the_namespace_that_holds_its_row(
         "memory_id": "22222222-2222-2222-2222-222222222222",
         "version": 120,
         "content_sha256": "a" * 64,
+        "valid_at": None,
+        "valid_to": None,
     }
     conn = Mock(fetch=AsyncMock(return_value=[revision]))
     asked: list[tuple[str, str, Role, bool]] = []
@@ -237,6 +239,7 @@ def test_a_committed_update_by_id_is_served_on_the_namespace_that_holds_its_row(
             "updated": True,
             "new_version": 120,
             "content_sha256": "a" * 64,
+            "span": {"valid_at": None, "valid_to": None},
             "idempotent_replay": "committed",
         }
     else:  # runs as a call with no key: its handler hides a row the caller does not reach

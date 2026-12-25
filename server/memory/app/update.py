@@ -45,6 +45,7 @@ from server.memory.api.models_crud import (
     MemoryUpdateCandidate,
     MemoryUpdateInput,
     MemoryUpdateOutput,
+    MemoryValiditySpan,
 )
 from server.memory.app import (
     after_write,
@@ -251,7 +252,7 @@ async def handle_memory_update_by_id(
     else:
         namespace = await namespace_named(input.org, target_of(in_namespace), Role.WRITER)
     if namespace is None:
-        return MemoryUpdateByIdOutput(updated=False)
+        return MemoryUpdateByIdOutput(updated=False, span=_answered_span(input))
     refuse_wildcard_row(namespace)
     existing = await memory_repo.get_by_id(
         input.memory_id,
@@ -264,24 +265,36 @@ async def handle_memory_update_by_id(
         own_actor=own,
     )
     if existing is None:
-        return _no_live_row()
+        return _no_live_row(input)
     await gate_row("memory.update_by_id")
     (notes,) = await write_notes.for_writes(input.org, namespace, [input.relations])
     with _value_carried(input.value is not None):
         out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
     if not out.updated:
-        return _no_live_row()
+        return _no_live_row(input)
     if notes and out._states_facts:
         out.ontology_notes = write_notes.answered(notes)
     return out
 
 
-def _no_live_row() -> MemoryUpdateByIdOutput:
+def _answered_span(input: Any, row: Mapping[str, Any] | None = None) -> MemoryValiditySpan | None:
+    """The answer's `span` (`validity_span_field`): the bounds of the version row `row`,
+    none when nothing was written, and no `span` for a call that sent no validity field. An
+    SDK raises for a sent field with no `span` (`APPLIED_FIELDS`)."""
+    sent = input.valid_at is not None or input.valid_to is not None
+    if not sent and "clear_valid_to" not in input.model_fields_set:
+        return None
+    if row is None:
+        return MemoryValiditySpan()
+    return MemoryValiditySpan(valid_at=row["valid_at"], valid_to=row["valid_to"])
+
+
+def _no_live_row(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's answer for an id whose namespace the caller writes and that
     names no live row there. It is the answer for an id no namespace holds, so the call's
     ledger row names no namespace either (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
-    return MemoryUpdateByIdOutput(updated=False)
+    return MemoryUpdateByIdOutput(updated=False, span=_answered_span(input))
 
 
 async def revise_fetched_row(
@@ -379,7 +392,12 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     ch = get_client()
     candidates = await live_rows_for_key(input, ch)
     if not candidates:
-        return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
+        return MemoryUpdateOutput(
+            updated=False,
+            memory_key=input.memory_key,
+            reason="not_found",
+            span=_answered_span(input),
+        )
     if len(candidates) > 1:
         raise ambiguous_key(input.memory_key, input.namespace, candidates)
     memory_id = str(candidates[0]["memory_id"])
@@ -392,7 +410,12 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
         scope=WHOLE_NAMESPACE,
     )
     if existing is None:
-        return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
+        return MemoryUpdateOutput(
+            updated=False,
+            memory_key=input.memory_key,
+            reason="not_found",
+            span=_answered_span(input),
+        )
     assert_own_row(existing, op="memory.update")
     (notes,) = await write_notes.for_writes(input.org, input.namespace, [input.relations])
     with _value_carried(input.value is not None):
@@ -413,6 +436,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
         conflict_peers=out.conflict_peers,
         duplicate_of=out.duplicate_of,
         idempotent_replay=out.idempotent_replay,
+        span=out.span or _answered_span(input),
         ontology_notes=write_notes.answered(notes) if notes and out._states_facts else [],
     )
 
@@ -1123,7 +1147,7 @@ async def _replayed_revision(
         raise idempotency.unanswered() from None
     if prior is None:
         return None
-    version, content_sha256, recorded_hash = prior
+    version, content_sha256, recorded_hash, bounds = prior
     if recorded_hash != body_hash:
         idempotency.note(op, "conflict")
         raise IdempotentConflictError(idempotency.CONFLICT_MESSAGE)
@@ -1134,6 +1158,7 @@ async def _replayed_revision(
         new_version=version,
         content_sha256=content_sha256,
         idempotent_replay="committed",
+        span=MemoryValiditySpan(**bounds),
     )
 
 
@@ -1700,28 +1725,30 @@ async def _write_revision(
     follow()
     if pending is not None:
         raise pending
-    # The answer's hash is the next `if_match_sha256`, which is compared with the hash of
-    # the value as served; a kept value's stored hash can be of the stored text.
-    answered = new_sha if input.value is not None else served_content_sha256(existing.value)
-    return _revision_answer(memory_row, new_version, answered, conflict_result, duplicate_of_id)
+    return _revision_answer(input, existing, memory_row, new_sha, conflict_result, duplicate_of_id)
 
 
 def _revision_answer(
+    input: Any,
+    existing: MemoryRow,
     memory_row: dict[str, Any],
-    new_version: int,
     new_sha: str,
     conflict_result: Any,
     duplicate_of_id: str,
 ) -> MemoryUpdateByIdOutput:
     """The answer of a revision that wrote `memory_row`; its ontology notes are answered
     when the row states its relations (`graph_holders.states_graph_facts`)."""
+    # The answer's hash is the next `if_match_sha256`, which is compared with the hash of
+    # the value as served; a kept value's stored hash can be of the stored text.
+    answered = new_sha if input.value is not None else served_content_sha256(existing.value)
     out = MemoryUpdateByIdOutput(
         updated=True,
-        new_version=new_version,
-        content_sha256=new_sha,
+        new_version=int(memory_row["version"]),
+        content_sha256=answered,
         conflict_verdict=conflict_result.verdict if conflict_result is not None else "",
         conflict_peers=len(conflict_result.peers) if conflict_result is not None else 0,
         duplicate_of=duplicate_of_id,
     )
+    out.span = _answered_span(input, memory_row)
     out._states_facts = graph_holders.states_graph_facts(memory_row)
     return out

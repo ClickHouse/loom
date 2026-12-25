@@ -452,10 +452,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A release behind drops the entries' label fields without naming them, stores the
     # entries unlabelled and answers no `labels_applied`.
     "memory.bulk_set": _ENTRY_LABEL_FIELDS,
-    # A server a release behind writes the revision with the row's own span: `ignored_args`
-    # alone tells.
-    "memory.update": {"clear_valid_to": "", "valid_at": "", "valid_to": ""},
-    "memory.update_by_id": {"clear_valid_to": "", "valid_at": "", "valid_to": ""},
+    # A server a release behind writes the revision with the row's own span and answers no
+    # `span`, also in a committed replay, which names nothing in `ignored_args`.
+    "memory.update": {"clear_valid_to": "span", "valid_at": "span", "valid_to": "span"},
+    "memory.update_by_id": {"clear_valid_to": "span", "valid_at": "span", "valid_to": "span"},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.

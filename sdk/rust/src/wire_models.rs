@@ -3570,11 +3570,19 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "memory.update",
-        &[("clear_valid_to", ""), ("valid_at", ""), ("valid_to", "")],
+        &[
+            ("clear_valid_to", "span"),
+            ("valid_at", "span"),
+            ("valid_to", "span"),
+        ],
     ),
     (
         "memory.update_by_id",
-        &[("clear_valid_to", ""), ("valid_at", ""), ("valid_to", "")],
+        &[
+            ("clear_valid_to", "span"),
+            ("valid_at", "span"),
+            ("valid_to", "span"),
+        ],
     ),
     (
         "memory.set_from_messages",
@@ -115005,6 +115013,15 @@ pub struct MemoryUpdateCandidate {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoryValiditySpan {
+    #[serde(default = "default_memory_validity_span_valid_at")]
+    pub valid_at: Option<String>,
+    #[serde(default = "default_memory_validity_span_valid_to")]
+    pub valid_to: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryUpdateOutput {
     pub updated: bool,
     #[serde(default = "default_memory_update_output_memory_id")]
@@ -115027,6 +115044,8 @@ pub struct MemoryUpdateOutput {
     pub duplicate_of: String,
     #[serde(default = "default_memory_update_output_idempotent_replay")]
     pub idempotent_replay: String,
+    #[serde(default = "default_memory_update_output_span")]
+    pub span: Option<MemoryValiditySpan>,
     #[serde(default = "default_memory_update_output_ontology_notes")]
     pub ontology_notes: Vec<OntologyNote>,
 }
@@ -115304,6 +115323,8 @@ pub struct MemoryUpdateByIdOutput {
     pub duplicate_of: String,
     #[serde(default = "default_memory_update_by_id_output_idempotent_replay")]
     pub idempotent_replay: String,
+    #[serde(default = "default_memory_update_by_id_output_span")]
+    pub span: Option<MemoryValiditySpan>,
     #[serde(default = "default_memory_update_by_id_output_ontology_notes")]
     pub ontology_notes: Vec<OntologyNote>,
 }
@@ -172368,6 +172389,15 @@ fn default_memory_update_output_duplicate_of() -> String {
 fn default_memory_update_output_idempotent_replay() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_validity_span_valid_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_validity_span_valid_to() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_update_output_span() -> Option<MemoryValiditySpan> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_update_output_ontology_notes() -> Vec<OntologyNote> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -172388,6 +172418,9 @@ fn default_memory_update_by_id_output_duplicate_of() -> String {
 }
 fn default_memory_update_by_id_output_idempotent_replay() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_update_by_id_output_span() -> Option<MemoryValiditySpan> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_update_by_id_output_ontology_notes() -> Vec<OntologyNote> {
     serde_json::from_str("[]").expect("schema default")

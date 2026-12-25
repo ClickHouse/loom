@@ -9068,8 +9068,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].labels": "labels_applied",
         "audience": "audience",
     },
-    "memory.update": {"clear_valid_to": "", "valid_at": "", "valid_to": ""},
-    "memory.update_by_id": {"clear_valid_to": "", "valid_at": "", "valid_to": ""},
+    "memory.update": {"clear_valid_to": "span", "valid_at": "span", "valid_to": "span"},
+    "memory.update_by_id": {"clear_valid_to": "span", "valid_at": "span", "valid_to": "span"},
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
@@ -39290,6 +39290,7 @@ class MemoryUpdateOutput(TypedDict, total=False):
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
     idempotent_replay: NotRequired[str]
+    span: NotRequired[Optional["MemoryValiditySpan"]]
     ontology_notes: NotRequired[list["OntologyNote"]]
 
 
@@ -39300,6 +39301,13 @@ class MemoryUpdateCandidate(TypedDict, total=False):
     session_id: NotRequired[str]
     version: NotRequired[int]
     status: NotRequired[str]
+
+
+class MemoryValiditySpan(TypedDict, total=False):
+    "The `valid_at` and `valid_to` a version holds; None for a bound it does not have."
+
+    valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
 
 
 class MemoryUpdateByIdInput(TypedDict, total=False):
@@ -39348,6 +39356,7 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
     idempotent_replay: NotRequired[str]
+    span: NotRequired[Optional["MemoryValiditySpan"]]
     ontology_notes: NotRequired[list["OntologyNote"]]
 
 

@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from server.core import label_scope, pg
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
+from server.core.datetimes import to_naive_utc_second
 from server.core.hashing import hash_text
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -675,19 +677,20 @@ async def _status_before(
 
 async def revision_by_client_op(
     head: MemoryRow, key: str, *, since: int, ch: _CHClient | None = None
-) -> tuple[int, str, str] | None:
+) -> tuple[int, str, str, dict[str, datetime | None]] | None:
     """The first revision of `head`'s memory from version `since` on that a keyed write
     recorded under idempotency key `key` (`client_op_id` "<key>.<body hash>",
-    `idempotency.client_op_id`): its version, content hash and the body hash it recorded;
-    None when there is none. A decision statement read with sequential consistency:
-    missing the revision would apply the write twice."""
+    `idempotency.client_op_id`): its version, content hash, the body hash it recorded and
+    its `valid_at` and `valid_to`; None when there is none. A decision statement read with
+    sequential consistency: missing the revision would apply the write twice."""
     org, namespace, agent, user_id, session_id, memory_key = identity_key(head)
     prefix = f"{key}."
     ch = ch or _default_client()
     with own_write_reads(), decision_reads():
         found = await ch.query_one(
             """
-            SELECT version, content_sha256, client_op_id FROM loom.memory_versions
+            SELECT version, content_sha256, client_op_id, valid_at, valid_to
+            FROM loom.memory_versions
             WHERE org = {org:String} AND namespace = {ns:String} AND agent = {a:String}
               AND user_id = {u:String} AND session_id = {s:String}
               AND memory_key = {k:String} AND memory_id = {id:UUID}
@@ -709,7 +712,11 @@ async def revision_by_client_op(
     if not found:
         return None
     recorded_hash = str(found["client_op_id"])[len(prefix) :]
-    return int(found["version"]), hash_text(found["content_sha256"]), recorded_hash
+    bounds = {
+        name: None if found[name] is None else to_naive_utc_second(found[name])
+        for name in ("valid_at", "valid_to")
+    }
+    return int(found["version"]), hash_text(found["content_sha256"]), recorded_hash, bounds
 
 
 async def earliest_version_in_namespace(
