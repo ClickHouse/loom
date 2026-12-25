@@ -1235,8 +1235,8 @@ def test_a_hold_names_a_users_erasure_that_waits_on_it_by_its_reference(
 ) -> None:
     """The record of the held documents of a user's erasure writes, on each wait row,
     the reference the erasure was requested with, and the hold that keeps the documents
-    names the erasure by it: among its waiting erasures and as a document's waiting
-    erasure."""
+    names the erasure by it: among its waiting erasures, among the erasures its release
+    lets finish and as a document's waiting erasure."""
     from datetime import datetime
 
     from server.erasure.api.erasure import ErasureRequestInput
@@ -1292,10 +1292,15 @@ def test_a_hold_names_a_users_erasure_that_waits_on_it_by_its_reference(
         "state": "waiting",
         "finished_at": None,
     }
+    assert {r["reference"] for r in stored.values()} == {"req-made-up-1"}
 
     (hold,) = asyncio.run(legal_holds._active_holds(ORG, "team"))
     waiting = WaitingErasure(erasure_id=ERASURE, reference="req-made-up-1", documents=3, turns=0)
     assert asyncio.run(legal_holds.waiting_by_hold(ORG, [hold])) == {("team", 1): [waiting]}
+    # A release of the hold: the erasure it lets finish, by its id, reference and documents.
+    gone = [target_key(t) for t in hold.targets]
+    ((eid, reference, documents, _),) = asyncio.run(store.would_run_erasures(ORG, "team", 1, gone))
+    assert (eid, reference, documents) == (ERASURE, "req-made-up-1", 3)
     assert asyncio.run(store.waiting_erasure_of(ORG, ["team"], ["docs://listed"])) == {
         "docs://listed": "req-made-up-1"
     }
