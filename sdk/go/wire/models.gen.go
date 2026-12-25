@@ -3017,6 +3017,7 @@ type CodeEditContextInput struct {
 	UserID               *string          `json:"user_id,omitempty"`
 	Consumer             *string          `json:"consumer,omitempty"`
 	Name                 *string          `json:"name,omitempty"`
+	FlowTo               *string          `json:"flow_to,omitempty"`
 	Clues                *[]string        `json:"clues,omitempty"`
 	Names                *[]string        `json:"names,omitempty"`
 	IncludeRelatedSource *bool            `json:"include_related_source,omitempty"`
@@ -4933,6 +4934,7 @@ type CodeSymbolOutput struct {
 	NeighbourTokens     *int64                                   `json:"neighbour_tokens,omitempty"`
 	Presence            *[]map[string]json.RawMessage            `json:"presence,omitempty"`
 	Summary             *map[string][]string                     `json:"summary,omitempty"`
+	Flow                *map[string]json.RawMessage              `json:"flow,omitempty"`
 	EditBudget          *map[string]json.RawMessage              `json:"edit_budget,omitempty"`
 	EditTargets         *[]CodeEditContextTarget                 `json:"edit_targets,omitempty"`
 	AtCommit            *map[string]json.RawMessage              `json:"at_commit,omitempty"`

@@ -1,0 +1,344 @@
+"""A directed flow cites only current, uniquely owned call expressions."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolOutput
+from server.code.app.symbol import flow, handle_code_edit_context
+from server.code.domain.flow import inspect_body
+from server.code.domain.units import estimate_json_tokens
+from server.core.errors import ValidationError
+from tests.unit.code_edit_fakes import EditRepo, code_plane_on, edit_row
+
+SHA = "a" * 40
+OTHER = "b" * 40
+
+
+class Graph(EditRepo):
+    def __init__(self):
+        super().__init__([])
+        self.sources = {}
+        self.edges = []
+        self.reads = []
+        self.generation = 0
+        self.drift = False
+        self.stale = set()
+
+    def node(self, sid, code="    return 1", *, name=None, path=None):
+        name = name or sid
+        source = f"def {name}():\n{code}\n"
+        row = edit_row(sid, name, path or f"src/{sid}.py", end_line=9 + source.count("\n"))
+        self.rows.append(dict(row, indexed_commit=SHA))
+        self.sources[sid] = source
+
+    def link(self, a, b, line=11, *, kind="calls", tier="treesitter", confidence=1.0):
+        self.edges.append(
+            dict(
+                from_symbol_id=a,
+                to_symbol_id=b,
+                from_qualified_name=a,
+                to_qualified_name=b,
+                indexed_commit=SHA,
+                tier=tier,
+                edge_kind=kind,
+                line=line,
+                path=f"src/{a}.py",
+                confidence=confidence,
+            )
+        )
+
+    async def state_generation(self, org, ns):
+        assert (org, ns) == ("o", "n")
+        self.generation += 1
+        return self.generation if self.drift else 1
+
+    async def get_state(self, org, ns, key):
+        assert key == "git_head"
+        return SHA
+
+    async def symbols_by_ids(self, org, ns, ids):
+        assert (org, ns) == ("o", "n")
+        return [r for r in self.rows if r["symbol_id"] in ids]
+
+    async def file_rows_for_paths(self, org, ns, paths):
+        return {
+            p: dict(indexed_commit=SHA, blob_sha=OTHER, loc=2000, index_error="") for p in paths
+        }
+
+    async def scip_stale_paths(self, org, ns, paths):
+        return self.stale.intersection(paths)
+
+    async def edges_for_symbols(self, org, ns, ids, *, direction, edge_kinds, limit, with_revision):
+        assert with_revision and (org, ns) == ("o", "n")
+        self.reads.append((direction, ids))
+        key = "from_symbol_id" if direction == "callees" else "to_symbol_id"
+        return [e for e in self.edges if e[key] in ids and e["edge_kind"] in edge_kinds][:limit]
+
+
+@pytest.fixture
+def graph(monkeypatch):
+    code_plane_on(monkeypatch)
+    graph = Graph()
+    graph.node("sink")
+    monkeypatch.setattr(flow, "CodeRepo", lambda: graph)
+    monkeypatch.setattr(
+        flow, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=("src/",))
+    )
+    monkeypatch.setattr(flow, "schedule_code_trace", lambda **kw: graph.traces.append(kw))
+    monkeypatch.setattr(flow, "effective_budget_ms", lambda *_: 10000)
+
+    async def read(repo, org, ns, row, *, expected_commit):
+        assert (repo, org, ns, expected_commit) == (graph, "o", "n", SHA)
+        graph.bodies.append(row["symbol_id"])
+        return graph.sources[row["symbol_id"]]
+
+    monkeypatch.setattr(flow, "symbol_body", read)
+    return graph
+
+
+async def run(name="start", flow_to="sink", **kwargs):
+    query = CodeEditContextInput(name=name, flow_to=flow_to, **kwargs)
+    answer = await handle_code_edit_context(query)
+    assert answer.tokens_returned == estimate_json_tokens(answer.model_dump(mode="json"))
+    return answer.flow
+
+
+def test_ast_boundaries_keep_literals_and_ignore_comments_strings_and_nested_owners():
+    source = """def run():
+    # table["skip"]()
+    example = 'getattr(obj, "skip")'
+    def nested():
+        excluded()
+    getattr(target, "call")
+    importlib.import_module("pkg")
+    choose()()
+    table["job"]()
+    regular()
+"""
+    facts = inspect_body(edit_row("id", "run", "src/a.py", end_line=19), source)
+    assert [(s["line"], s["form"], s["key"]) for s in facts.boundaries] == [
+        (15, "reflection", "call"),
+        (16, "dynamic_import", "pkg"),
+        (17, "computed_call", ""),
+        (18, "keyed_dispatch", "job"),
+    ]
+    assert facts.boundaries[-1]["snippet"] == '    table["job"]()'
+    assert facts.calls == {(17, "choose"), (19, "regular")}
+
+
+async def test_path_keeps_direction_and_prefers_compiler_at_the_call(graph):
+    graph.node("start", "    log()\n    return middle()")
+    graph.node("middle", "    return sink()")
+    graph.node("log")
+    graph.link("start", "log")
+    graph.link("start", "middle", 12)
+    graph.link("middle", "sink")
+    graph.link("middle", "sink", tier="scip")
+    graph.link("sink", "log")
+    result = await run()
+    assert result["status"] == "found" and result["shortest"]
+    assert ("callers", ["sink"]) in graph.reads
+    assert [(h["caller"], h["callee"], h["tier"]) for h in result["hops"]] == [
+        ("start", "middle", "treesitter"),
+        ("middle", "sink", "scip"),
+    ]
+    assert (
+        result["symbols"][0]["source"]
+        == "10\tdef start():\n11\t    log()\n12\t    return middle()\n"
+    )
+    assert graph.bodies.count("middle") == 1
+    assert graph.traces[0]["route"] == "edit_context_flow"
+    assert (await run("sink", "start"))["status"] == "no_path"
+
+
+async def test_miss_scans_reachable_leaves_after_reverse_frontier_empties(graph):
+    graph.node("start", "    left()\n    right()")
+    graph.node("left", '    handlers["save"]()')
+    graph.node("right", "    start()")
+    graph.link("start", "left")
+    graph.link("start", "right", 12)
+    graph.link("right", "start")
+    result = await run()
+    assert result["status"] == "no_path" and result["hops"] == []
+    assert result["frontier"][0]["id"] == "left"
+    assert result["boundaries"][0]["key"] == "save"
+
+
+@pytest.mark.parametrize(
+    "code", ["    return sink", "    return sink, sink()", '    return "sink()"']
+)
+async def test_a_compiler_reference_is_not_a_call(graph, code):
+    graph.node("start", code)
+    graph.link("start", "sink", tier="scip")
+    result = await run()
+    assert result["status"] == "no_path"
+    assert result["boundaries"][0]["form"] == "invocation_unverified"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(line=1),
+        dict(indexed_commit=OTHER),
+        dict(path="src/other.py"),
+        dict(confidence=0.6),
+        dict(to_qualified_name="other::sink"),
+        dict(from_qualified_name="other::start"),
+    ],
+)
+async def test_mismatched_sites_and_weak_bindings_are_not_paths(graph, change):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    graph.edges[0].update(change)
+    assert (await run())["status"] == "no_path"
+
+
+async def test_hidden_and_overloaded_endpoints_do_not_start_a_walk(graph):
+    graph.node("start", path="outside/private.py")
+    hidden = await run()
+    assert hidden["status"] == "missing_endpoint" and not hidden["candidates"]
+    graph.node("one", name="start")
+    graph.node("two", name="start")
+    ambiguous = await run()
+    assert ambiguous["status"] == "ambiguous" and len(ambiguous["candidates"]) == 2
+    assert graph.reads == graph.bodies == []
+
+
+async def test_drift_and_deadline_withhold_paths(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    graph.drift = True
+    assert await run() == {"status": "drift", "stop": "index_changed"}
+    monkeypatch.setattr(flow, "effective_budget_ms", lambda *_: 0)
+    assert await run() == {"status": "deadline", "stop": "deadline"}
+
+
+@pytest.mark.parametrize("members", [2, 3])
+async def test_only_large_compiler_override_families_become_outlines(graph, members):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    for i in range(members):
+        graph.node(f"variant{i}")
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+    result = await run()
+    assert len(result["siblings"]) == members and result["symbols"][-1]["source"]
+    assert all(s["signature"] and ("source" in s) == (members < 3) for s in result["siblings"])
+    assert len(graph.bodies) == (2 if members >= 3 else 2 + members)
+
+
+async def test_edge_cap_can_hide_a_competing_binding_at_the_same_site(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    graph.link("start", "another")
+    graph.edges[-1]["to_qualified_name"] = "another::sink"
+    monkeypatch.setattr(flow, "MAX_EDGES", 1)
+    result = await run()
+    assert result["status"] == "limit" and not result["hops"]
+    assert result["stop"] == "edge_limit"
+
+
+async def test_budget_uses_complete_numbered_lines_and_charges_for_the_envelope(graph):
+    graph.node("start", "    sink()\n" + "    # café\n" * 200)
+    graph.link("start", "sink")
+    result = await run(token_budget=420)
+    first = result["symbols"][0]
+    assert first["source"].startswith("10\tdef start():\n11\t    sink()\n")
+    assert first["omitted_lines"] == [[15, first["end_line"]]]
+    assert "source" not in (await run(include_related_source=False))["symbols"][-1]
+    with pytest.raises(ValidationError, match="token_budget="):
+        await run(token_budget=5)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        dict(names=["x"]),
+        dict(diff="patch"),
+        dict(clues=["read"]),
+        dict(at_commit="abcd"),
+        dict(name=""),
+    ],
+)
+async def test_explicit_flow_is_distinct_from_existing_edit_inputs(graph, fields):
+    with pytest.raises(ValidationError, match="flow_to"):
+        await run(**fields)
+    assert graph.lookups == []
+    assert "flow" not in CodeSymbolOutput(definitions=[]).model_dump()
+
+
+async def test_reverse_walk_cannot_hide_conflicting_bindings(graph):
+    graph.node("start", "    one()\n    two()")
+    graph.node("one", "    sink()")
+    graph.node("two")
+    graph.node("other")
+    graph.link("start", "one")
+    graph.link("start", "two", 12)
+    graph.link("one", "sink")
+    graph.link("one", "other")
+    graph.edges[-1]["to_qualified_name"] = "another::sink"
+    result = await run()
+    assert result["status"] == "no_path"
+    assert any(b["form"] == "conflicting_targets" for b in result["boundaries"])
+
+
+async def test_stale_compiler_rows_do_not_suppress_current_parser_evidence(graph):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink", tier="scip")
+    graph.stale.add("src/start.py")
+    assert (await run())["status"] == "no_path"
+    graph.link("start", "sink")
+    assert (await run())["hops"][0]["tier"] == "treesitter"
+
+
+async def test_depth_and_source_limits_surface_instead_of_an_absence_claim(graph, monkeypatch):
+    for i in range(7):
+        name = f"step{i}"
+        target = f"step{i + 1}" if i < 6 else "sink"
+        graph.node(name, f"    {target}()")
+        graph.link(name, target)
+    result = await run("step0")
+    assert result["status"] == "limit" and result["stop"] == "depth_limit"
+    monkeypatch.setattr(flow, "_MAX_BODIES", 1)
+    result = await run("step0")
+    assert result["status"] == "limit" and result["stop"] == "source_limit"
+
+
+@pytest.mark.parametrize("pending", [True, False])
+async def test_unsettled_shipment_withholds_even_a_witnessed_path(graph, monkeypatch, pending):
+    from server.code.domain.index.state import SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY
+
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    monkeypatch.setattr(flow.shipments, "external", lambda *_: True)
+    receipts = iter(("one", "two"))
+
+    async def states(org, namespaces):
+        return {
+            "n": {
+                "git_head": {"value": SHA},
+                SHIPMENT_KEY: {"value": next(receipts)},
+                SHIPMENT_UNFINISHED_KEY: {"value": "active" if pending else ""},
+            }
+        }, 1
+
+    monkeypatch.setattr(graph, "state_with_clock", states, raising=False)
+    result = await run()
+    assert result["status"] == "drift" and "symbols" not in result
+    assert bool(graph.reads) is not pending
+
+
+async def test_receipts_include_each_served_flow_symbol_once(graph):
+    from server.code.app.read_receipts import unit_items
+    from server.memory.domain.read_receipts import CODE_UNIT, Item
+
+    graph.node("start", '    handlers["order"]()')
+    query = CodeEditContextInput(org="o", namespace="n", name="start", flow_to="sink")
+    result = await handle_code_edit_context(query)
+    assert result.flow["boundaries"][0]["owner"] == "start"
+    assert unit_items(query, result) == [
+        Item(CODE_UNIT, "n", "start", 0),
+        Item(CODE_UNIT, "n", "sink", 0),
+    ]

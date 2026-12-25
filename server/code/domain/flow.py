@@ -1,0 +1,179 @@
+"""A directed call needs an indexed binding and a call in the caller's own body."""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any
+
+from server.code.domain.anchor import bare_name
+from server.code.domain.declaration import Declarations, _name_node
+from server.code.domain.extract.edges_treesitter import _call_name
+from server.code.domain.extract.tree_walk import named_descendants
+from server.code.domain.symbol_body import retained_source_lines
+
+Row = dict[str, Any]
+MAX_HOPS = 6
+MAX_NODES = 512
+MAX_EDGES = 2048
+MAX_SITES = 8
+
+_FUNCTIONS = {
+    "function_definition",
+    "function_declaration",
+    "method_definition",
+    "method_declaration",
+    "function_item",
+    "function_expression",
+    "lambda",
+    "lambda_expression",
+    "arrow_function",
+    "func_literal",
+    "closure_expression",
+}
+_CALLS = {"call", "call_expression", "method_invocation"}
+
+
+@dataclass
+class Facts:
+    lines: dict[int, str] = field(default_factory=dict)
+    calls: set[tuple[int, str]] = field(default_factory=set)
+    boundaries: list[Row] = field(default_factory=list)
+    parsed: bool = False
+
+
+def _body(root: Any, name: str) -> Any:
+    """A slice with several declarations on one line must still identify one owner."""
+    matches = []
+    for node in named_descendants(root):
+        if node.type not in _FUNCTIONS:
+            continue
+        token = _name_node(node)
+        if token is None and node.parent.type == "variable_declarator":
+            token = _name_node(node.parent)
+        if token is not None and token.text.decode() == name:
+            matches.append(node.child_by_field_name("body"))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _literal(node: Any) -> str:
+    if node is None or node.type not in {"string", "string_literal", "interpreted_string_literal"}:
+        return ""
+    text = str(node.text.decode())
+    if 2 <= len(text) <= 130 and text[0] in {"'", '"'} and text[-1] == text[0]:
+        return text[1:-1]
+    return ""
+
+
+def _boundary(node: Any, name: str) -> tuple[str, str]:
+    fn = node.child_by_field_name("function")
+    if fn is None:
+        return "", ""
+    args = node.child_by_field_name("arguments")
+    values = args.named_children if args is not None else []
+    if name in {"getattr", "getMethod", "getDeclaredMethod"} or fn.text == b"Reflect.get":
+        index = 0 if name in {"getMethod", "getDeclaredMethod"} else 1
+        return "reflection", _literal(values[index]) if len(values) > index else ""
+    if name in {"__import__", "import_module"} or fn.type == "import":
+        return "dynamic_import", _literal(values[0]) if values else ""
+    if fn.type in {"subscript", "subscript_expression", "index_expression"}:
+        key = fn.child_by_field_name("subscript") or fn.child_by_field_name("index")
+        return "keyed_dispatch", _literal(key)
+    if fn.type in _CALLS or fn.type in {"pointer_expression", "parenthesized_expression"}:
+        return "computed_call", ""
+    return "", ""
+
+
+def inspect_body(row: Row, text: str) -> Facts:
+    """Walk call expressions only. Exclude declarations nested in the requested function."""
+    lines = retained_source_lines({**row, "content": text})
+    if not lines or "".join(lines) != text:
+        return Facts()
+    start = int(row["start_line"])
+    facts = Facts(lines=dict(enumerate(lines, start)))
+    parsed = Declarations.parse(row["path"], text.encode())
+    if parsed is None or parsed.root.has_error:
+        return facts
+    body = _body(parsed.root, bare_name(row["qualified_name"]))
+    if body is None:
+        return facts
+    facts.parsed = True
+    calls: Counter[tuple[int, str]] = Counter()
+    mentioned: Counter[tuple[int, str]] = Counter()
+    pending = [body]
+    while pending:
+        node = pending.pop()
+        if node.type in _FUNCTIONS:
+            continue
+        pending.extend(reversed(node.named_children))
+        line = start + node.start_point[0]
+        if node.type.endswith("identifier") and not node.named_child_count:
+            mentioned[line, node.text.decode()] += 1
+        if node.type not in _CALLS:
+            continue
+        name = bare_name(_call_name(node, parsed.source))
+        form, key = _boundary(node, name)
+        if form:
+            facts.boundaries.append(
+                dict(
+                    path=row["path"],
+                    line=line,
+                    form=form,
+                    key=key,
+                    snippet=facts.lines[line].rstrip("\r\n")[:200],
+                )
+            )
+        elif name:
+            calls[line, name] += 1
+    # The edge projection has no column. A second mention on the same line
+    # could be the compiler reference the row actually describes.
+    facts.calls = {key for key, count in calls.items() if count == mentioned[key] == 1}
+    return facts
+
+
+@dataclass
+class Walk:
+    """A layer at a time, with reverse paths stored in caller-to-callee order."""
+
+    start: str
+    end: str
+    front: list[set[str]] = field(init=False)
+    paths: list[dict[str, list[Row]]] = field(init=False)
+    depths: list[int] = field(default_factory=lambda: [0, 0])
+    chain: list[Row] = field(default_factory=list)
+    leaves: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.front = [{self.start}, {self.end}]
+        self.paths = [{self.start: []}, {self.end: []}]
+
+    def side(self) -> int:
+        # Finish the forward scan on a miss. Otherwise an empty reverse
+        # frontier can hide every reachable dispatch site.
+        return int(sum(self.depths) < MAX_HOPS and 0 < len(self.front[1]) < len(self.front[0]))
+
+    def advance(self, side: int, hops: list[Row]) -> None:
+        paths = self.paths[side]
+        following: set[str] = set()
+        expanded: set[str] = set()
+        for hop in hops:
+            source, target = hop["caller"], hop["callee"]
+            if side:
+                source, target = target, source
+            if source not in self.front[side]:
+                continue
+            expanded.add(source)
+            if target in paths:
+                continue
+            paths[target] = [hop, *paths[source]] if side else [*paths[source], hop]
+            following.add(target)
+        if not side:
+            self.leaves.update(self.front[0] - expanded)
+        self.front[side] = following
+        self.depths[side] += 1
+        meetings = following.intersection(self.paths[1 - side])
+        if meetings:
+            a, b = self.paths
+            meet = min(meetings, key=lambda n: (len(a[n]) + len(b[n]), n))
+            if len(a[meet]) + len(b[meet]) <= MAX_HOPS:
+                self.chain = a[meet] + b[meet]

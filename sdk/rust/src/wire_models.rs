@@ -24173,6 +24173,8 @@ pub struct CodeSymbolOutput {
     pub presence: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_symbol_output_summary")]
     pub summary: std::collections::HashMap<String, Vec<String>>,
+    #[serde(default = "default_code_symbol_output_flow")]
+    pub flow: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_symbol_output_edit_budget")]
     pub edit_budget: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_symbol_output_edit_targets")]
@@ -24277,6 +24279,12 @@ pub struct CodeEditContextInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub flow_to: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub clues: Option<Vec<String>>,
     #[serde(
         default,
@@ -24336,6 +24344,7 @@ impl CodeEditContextInput {
             user_id: None,
             consumer: None,
             name: None,
+            flow_to: None,
             clues: None,
             names: None,
             include_related_source: None,
@@ -24418,6 +24427,10 @@ impl CodeEditContextInput {
     }
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+    pub fn flow_to(mut self, flow_to: impl Into<String>) -> Self {
+        self.flow_to = Some(flow_to.into());
         self
     }
     pub fn clues(mut self, clues: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -158955,6 +158968,9 @@ fn default_code_symbol_output_presence() -> Vec<std::collections::HashMap<String
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_symbol_output_summary() -> std::collections::HashMap<String, Vec<String>> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_symbol_output_flow() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
 fn default_code_symbol_output_edit_budget() -> std::collections::HashMap<String, Value> {

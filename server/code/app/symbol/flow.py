@@ -1,0 +1,531 @@
+"""Read one directed call chain inside the addressed code namespace."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections import defaultdict
+
+from server.code.api.models_common import _safe_path
+from server.code.api.models_symbol import EDIT_NAME_CHARS, CodeEditContextInput, CodeSymbolOutput
+from server.code.app import shipments
+from server.code.app.common import (
+    new_trace_run_id,
+    resolve_code_identity,
+    schedule_code_trace,
+)
+from server.code.app.index.denylist import under_prefixes
+from server.code.app.spans import code_span, set_code_span_attributes
+from server.code.app.symbol.edit_budget import _price, _too_small
+from server.code.app.symbol.edit_calls import CALLEE_MIN_CONFIDENCE
+from server.code.app.symbol.edit_reads import _revision
+from server.code.app.symbol.edit_reads_gate import gather_edit_reads
+from server.code.app.symbol.resolve import (
+    _indexed_commit,
+    _parse_location,
+    _resolve_symbols,
+    symbol_body,
+)
+from server.code.domain.anchor import bare_name
+from server.code.domain.extract import bounded_parse
+from server.code.domain.flow import (
+    MAX_EDGES,
+    MAX_HOPS,
+    MAX_NODES,
+    MAX_SITES,
+    Facts,
+    Row,
+    Walk,
+    inspect_body,
+)
+from server.code.domain.index.repos import repo_for_namespace
+from server.code.domain.units import symbol_signature
+from server.code.store.index import CodeRepo
+from server.code.store.index.edges import EDGE_READ_IDS_MAX
+from server.code.store.index.symbols import FUNCTION_KINDS
+from server.core import request_work
+from server.core.ch import sequential_reads
+from server.core.errors import ValidationError
+from server.observability.budgets import effective_budget_ms
+from server.settings.catalog import OP_BUDGETS_P99_MS
+
+# Bound source reads independently of the graph. Each caller is parsed at most once.
+_MAX_BODIES = 24
+_MAX_SOURCE_CHARS = 64 * 1024
+
+
+class _Read:
+    def __init__(self, repo: CodeRepo, org: str, ns: str) -> None:
+        self.repo, self.org, self.ns = repo, org, ns
+        cfg = repo_for_namespace(org, ns)
+        self.prefixes = cfg.path_prefixes if cfg else ()
+        self.nodes: dict[str, Row] = {}
+        self.seen: set[str] = set()
+        self.files: dict[str, Row] = {}
+        self.facts: dict[str, Facts] = {}
+        self.gaps: dict[str, list[Row]] = defaultdict(list)
+        self.edges_read = 0
+        self.checked: set[str] = set()
+        self.stale: set[str] = set()
+        self.remaining_edges = MAX_EDGES
+        self.stop = ""
+
+    def allowed(self, path: str) -> bool:
+        return _safe_path(path) and "\0" not in path and under_prefixes(self.prefixes, path)
+
+    async def endpoint(self, name: str) -> list[str]:
+        rows = await _resolve_symbols(self.repo, self.org, self.ns, symbol_id="", name=name)
+        candidates = [r for r in rows if r["kind"] in FUNCTION_KINDS and self.allowed(r["path"])]
+        location = _parse_location(name)
+        if location and len(candidates) > 1:
+            a, b = candidates[:2]
+            if a["end_line"] - a["start_line"] < b["end_line"] - b["start_line"]:
+                candidates = [a]
+        # Never borrow a compiler ID lent to every overload by a location lookup.
+        ids = [str(r["symbol_id"]) for r in candidates]
+        await self.load(ids)
+        return [
+            sid
+            for sid, candidate in zip(ids, candidates, strict=True)
+            if (node := self.nodes.get(sid))
+            and node["path"] == candidate["path"]
+            and node["qualified_name"] == candidate["qualified_name"]
+            and (not location or node["start_line"] <= location[1] <= node["end_line"])
+        ]
+
+    async def load(self, ids: list[str]) -> None:
+        wanted = list(dict.fromkeys(sid for sid in ids if sid and sid not in self.seen))
+        if not wanted:
+            return
+        room = MAX_NODES - len(self.seen)
+        if len(wanted) > room:
+            self.stop = "node_limit"
+            wanted = wanted[:room]
+        self.seen.update(wanted)
+        rows = []
+        for i in range(0, len(wanted), EDGE_READ_IDS_MAX):
+            rows.extend(
+                await self.repo.symbols_by_ids(self.org, self.ns, wanted[i : i + EDGE_READ_IDS_MAX])
+            )
+        rows = [r for r in rows if r["kind"] in FUNCTION_KINDS and self.allowed(r["path"])]
+        paths = sorted({r["path"] for r in rows} - self.files.keys())
+        if paths:
+            self.files.update(await self.repo.file_rows_for_paths(self.org, self.ns, paths))
+        await self.current_compiler_paths(rows)
+        counts: dict[str, list[Row]] = defaultdict(list)
+        for row in rows:
+            counts[str(row["symbol_id"])].append(row)
+        for sid, matches in counts.items():
+            if len(matches) != 1 or sid not in wanted:
+                continue
+            row = matches[0]
+            file = self.files.get(row["path"])
+            if (
+                file
+                and (row["tier"] != "scip" or row["path"] not in self.stale)
+                and not file["index_error"]
+                and file["blob_sha"]
+                and _revision(row) == file["indexed_commit"]
+                and _revision(row)
+                and 1 <= row["start_line"] <= row["end_line"] <= file["loc"]
+            ):
+                self.nodes[sid] = row
+
+    async def sources(self, owners: list[str]) -> None:
+        missing = list(dict.fromkeys(s for s in owners if s not in self.facts))
+        room = _MAX_BODIES - len(self.facts)
+        if len(missing) > room:
+            self.stop = self.stop or "source_limit"
+            missing = missing[:room]
+
+        async def read(sid: str) -> Facts:
+            row = self.nodes[sid]
+            revision = _revision(row)
+            if row["end_line"] - row["start_line"] >= 4000:
+                return Facts()
+            body = await symbol_body(
+                self.repo,
+                self.org,
+                self.ns,
+                {**row, "_extent_commit": revision},
+                expected_commit=revision,
+            )
+            if not body or len(body) > _MAX_SOURCE_CHARS:
+                return Facts()
+            return await asyncio.to_thread(inspect_body, row, body)
+
+        answers = await gather_edit_reads(missing, read)
+        self.facts.update(zip(missing, answers, strict=True))
+
+    async def edges(self, frontier: set[str], side: int, kind: str) -> list[Row]:
+        ids = sorted(frontier)
+        if len(ids) > EDGE_READ_IDS_MAX:
+            ids = ids[:EDGE_READ_IDS_MAX]
+            self.stop = "node_limit"
+        room = self.remaining_edges
+        if kind == "overrides":
+            room = min(room, 64)
+        if not room or not ids:
+            return []
+        rows = await self.repo.edges_for_symbols(
+            self.org,
+            self.ns,
+            ids,
+            direction="callers" if side else "callees",
+            edge_kinds=[kind],
+            limit=room,
+            with_revision=True,
+        )
+        self.remaining_edges -= len(rows)
+        if len(rows) == room:
+            self.stop = "edge_limit"
+        scoped = [r for r in rows if r["edge_kind"] == kind and self.allowed(r["path"])]
+        self.edges_read += len(scoped)
+        # A truncated call list can hide a competing binding at the same site.
+        if kind == "calls" and len(rows) == room:
+            return []
+        return scoped
+
+    async def current_compiler_paths(self, rows: list[Row]) -> None:
+        paths = {row["path"] for row in rows if row["tier"] == "scip"} - self.checked
+        if paths:
+            self.stale.update(await self.repo.scip_stale_paths(self.org, self.ns, sorted(paths)))
+            self.checked.update(paths)
+
+    def owns(self, edge: Row) -> bool:
+        node = self.nodes.get(edge["from_symbol_id"])
+        return bool(
+            node
+            and (edge["tier"] != "scip" or edge["path"] not in self.stale)
+            and node["path"] == edge["path"]
+            and node["qualified_name"] == edge["from_qualified_name"]
+            and _indexed_commit(edge["indexed_commit"]) == _revision(node)
+            and node["start_line"] <= edge["line"] <= node["end_line"]
+        )
+
+    async def layer(self, walk: Walk, side: int) -> list[Row]:
+        rows = await self.edges(walk.front[side], side, "calls")
+        await self.load([r["from_symbol_id" if side else "to_symbol_id"] for r in rows])
+        if side:
+            # Incoming rows alone hide another target at this same call site.
+            # Inspect the caller's bindings before admitting a reverse hop.
+            owners = {r["from_symbol_id"] for r in rows if self.owns(r)}
+            rows = await self.edges(owners, 0, "calls")
+        await self.current_compiler_paths(rows)
+        current = [r for r in rows if self.owns(r)]
+        await self.sources([r["from_symbol_id"] for r in current])
+        sites: dict[tuple[str, int, str], list[Row]] = defaultdict(list)
+        for row in current:
+            key = row["from_symbol_id"], row["line"], bare_name(row["to_qualified_name"])
+            sites[key].append(row)
+        hops = []
+        for (owner, line, name), group in sites.items():
+            # Prefer the compiler at one site only. Conflicting bindings at
+            # that tier cannot be disambiguated by a line number.
+            best = [r for r in group if r["tier"] == "scip"] or group
+            edge = best[0]
+            if side and edge["to_symbol_id"] not in walk.front[side]:
+                continue
+            reason = self.gap(best, owner, line, name)
+            if reason:
+                self.gaps[owner].append(
+                    dict(owner=owner, path=edge["path"], line=line, form=reason)
+                )
+            else:
+                hops.append(
+                    dict(
+                        caller=owner,
+                        callee=edge["to_symbol_id"],
+                        path=edge["path"],
+                        line=line,
+                        tier=edge["tier"],
+                        confidence=edge["confidence"],
+                    )
+                )
+        return hops
+
+    def gap(self, rows: list[Row], owner: str, line: int, name: str) -> str:
+        if len({r["to_symbol_id"] for r in rows}) != 1:
+            return "conflicting_targets"
+        row = rows[0]
+        target = self.nodes.get(row["to_symbol_id"])
+        if not target or target["qualified_name"] != row["to_qualified_name"]:
+            return "unresolved"
+        if row["tier"] not in {"scip", "treesitter"} or row["confidence"] < CALLEE_MIN_CONFIDENCE:
+            return "weak_binding"
+        facts = self.facts.get(owner)
+        if facts is None or not facts.parsed:
+            return "source_unverified"
+        return "" if (line, name) in facts.calls else "invocation_unverified"
+
+    async def siblings(self, ids: list[str]) -> list[Row]:
+        """One family per exact base declaration. Never traverse overrides as calls."""
+        methods = {sid for sid in ids if self.nodes[sid]["kind"] == "method"}
+        rows = await self.edges(methods, 1, "overrides")
+        await self.load([r["from_symbol_id"] for r in rows])
+        await self.current_compiler_paths(rows)
+        families: dict[str, set[str]] = defaultdict(set)
+        for row in rows:
+            base = row["to_symbol_id"]
+            if (
+                base in methods
+                and row["tier"] == "scip"
+                and self.owns(row)
+                and self.nodes[base]["qualified_name"] == row["to_qualified_name"]
+            ):
+                families[base].add(row["from_symbol_id"])
+        siblings: list[Row] = []
+        for base, members in sorted(families.items()):
+            for sid in sorted(members - set(ids)):
+                if len(siblings) >= MAX_SITES:
+                    self.stop = "sibling_limit"
+                    return siblings
+                siblings.append(
+                    dict(
+                        self.outline(sid),
+                        overrides=base,
+                        outline_only=len(members) >= 3 or self.stop == "edge_limit",
+                    )
+                )
+        return siblings
+
+    def outline(self, sid: str) -> Row:
+        row = self.nodes[sid]
+        return dict(
+            id=sid,
+            name=row["qualified_name"],
+            path=row["path"],
+            start_line=row["start_line"],
+            end_line=row["end_line"],
+            indexed_commit=_revision(row),
+            signature=symbol_signature(row),
+        )
+
+    async def result(self, walk: Walk) -> Row:
+        ids = [walk.start, *(hop["callee"] for hop in walk.chain)]
+        if not walk.chain and walk.start != walk.end:
+            ids.append(walk.end)
+        flow: Row = dict(
+            status="found" if walk.chain else "no_path",
+            hops=walk.chain,
+            symbols=[self.outline(sid) for sid in ids],
+        )
+        if walk.start == walk.end:
+            flow["status"] = "same_endpoint"
+        elif walk.chain:
+            flow["shortest"] = not self.stop
+            if not self.stop:
+                flow["siblings"] = await self.siblings(ids)
+        else:
+            if walk.front[0] and not self.stop:
+                self.stop = "depth_limit"
+            leaves = sorted(walk.leaves | walk.front[0])
+            flow["frontier"] = [self.outline(sid) for sid in leaves[:MAX_SITES]]
+            flow["frontier_more"] = len(leaves[MAX_SITES:])
+            ids += leaves[:MAX_SITES]
+        await self.sources(
+            [*ids, *(r["id"] for r in flow.get("siblings", []) if not r["outline_only"])]
+        )
+        if self.stop and not walk.chain and walk.start != walk.end:
+            flow["status"] = "limit"
+        scoped = ids if walk.chain else list(walk.paths[0])
+        boundaries = [
+            dict(b, owner=sid)
+            for sid in scoped
+            if sid in self.facts
+            for b in self.facts[sid].boundaries
+        ]
+        boundaries.extend(b for sid in scoped for b in self.gaps[sid])
+        flow.update(
+            boundaries=boundaries[:MAX_SITES],
+            boundaries_more=len(boundaries[MAX_SITES:]),
+            stop=self.stop,
+            visited=len(self.nodes),
+            edges_read=self.edges_read,
+        )
+        return flow
+
+    async def find(self, input: CodeEditContextInput) -> Row:
+        endpoints = [await self.endpoint(name.strip()) for name in (input.name, input.flow_to)]
+        for role, ids in zip(("name", "flow_to"), endpoints, strict=True):
+            if len(ids) != 1:
+                return dict(
+                    status="ambiguous" if ids else "missing_endpoint",
+                    endpoint=role,
+                    candidates=[self.outline(sid) for sid in ids[:4]],
+                )
+        walk = Walk(endpoints[0][0], endpoints[1][0])
+        while (
+            walk.start != walk.end
+            and walk.front[0]
+            and not walk.chain
+            and not self.stop
+            and walk.depths[0] < MAX_HOPS
+        ):
+            side = walk.side()
+            walk.advance(side, await self.layer(walk, side))
+        return await self.result(walk)
+
+
+def _show(entry: Row, facts: Facts, focus: int, radius: int) -> Row:
+    first, last = entry["start_line"], entry["end_line"]
+    start, end = max(first, focus - radius), min(last, focus + radius)
+    visible = dict(entry, source="".join(f"{n}\t{facts.lines[n]}" for n in range(start, end + 1)))
+    visible["omitted_lines"] = [
+        pair for pair in ([first, start - 1], [end + 1, last]) if pair[0] <= pair[1]
+    ]
+    return visible
+
+
+def _pack(answer: CodeSymbolOutput, read: _Read, budget: int, related: bool) -> None:
+    """Keep all hop witnesses together, then try one window per definition before full bodies."""
+    flow = answer.flow
+    symbols = flow.get("symbols", [])
+    for entry in symbols + flow.get("siblings", []):
+        if entry.get("outline_only"):
+            continue
+        facts = read.facts.get(entry["id"])
+        entry["omitted_lines"] = [[entry["start_line"], entry["end_line"]]]
+        if not facts or not facts.lines:
+            entry["source_unavailable"] = True
+    for block in ("siblings", "frontier", "boundaries"):
+        while flow.get(block) and _price(answer) > budget:
+            flow[block].pop()
+            flow[block + "_more"] = flow.get(block + "_more", 0) + 1
+    if (needed := _price(answer)) > budget:
+        raise _too_small(needed)
+    focuses = {hop["caller"]: hop["line"] for hop in flow.get("hops", [])}
+    rows = symbols + flow.get("siblings", [])
+    if not related:
+        rows = rows[:1]
+    seen = set()
+    choices = []
+    for entry in rows:
+        identity = (entry["path"], entry["indexed_commit"], entry["start_line"], entry["end_line"])
+        if entry.get("outline_only") or entry.get("source_unavailable") or identity in seen:
+            continue
+        seen.add(identity)
+        choices.append(
+            (entry, read.facts[entry["id"]], focuses.get(entry["id"], entry["start_line"]))
+        )
+    for radius in (0, 3, _MAX_SOURCE_CHARS):
+        for entry, facts, focus in choices:
+            saved = entry.copy()
+            entry.update(_show(entry, facts, focus, radius))
+            if _price(answer) > budget:
+                entry.update(saved)
+                if "source" not in saved:
+                    entry.pop("source")
+    _price(answer)
+
+
+async def _snapshot(read: _Read, input: CodeEditContextInput) -> Row:
+    repo, org, ns = read.repo, read.org, read.ns
+    async with shipments.fan_out_round(repo, org, [ns]) as shipment:
+        if shipment is None:
+            return await _stable_read(read, input)
+        before = shipment.watch(ns)
+        if before.unread or before.unfinished:
+            return dict(status="drift", stop="shipment_unfinished")
+        with sequential_reads():
+            flow = await _stable_read(read, input)
+        await shipment.settle([ns])
+        after = shipments.watch_of(shipment.latest(ns))
+        if after.unread or before.moved(after) or flow.get("head") != after.head:
+            return dict(status="drift", stop="shipment_changed")
+        return flow
+
+
+async def _stable_read(read: _Read, input: CodeEditContextInput) -> Row:
+    repo, org, ns = read.repo, read.org, read.ns
+    generation = await repo.state_generation(org, ns)
+    head = await repo.get_state(org, ns, "git_head")
+    if not generation or not head:
+        return dict(status="drift", stop="unpublished")
+    flow = await read.find(input)
+    files = await repo.file_rows_for_paths(org, ns, sorted(read.files))
+    if files != read.files or await repo.state_generation(org, ns) != generation:
+        return dict(status="drift", stop="index_changed")
+    return dict(flow, head=head, epistemic="lower_bound")
+
+
+async def edit_flow(input: CodeEditContextInput) -> CodeSymbolOutput:
+    started = time.monotonic()
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    if (
+        input.clues
+        or input.names
+        or input.diff
+        or input.at_commit
+        or not input.flow_to.strip()
+        or not 0 < len(input.name.strip()) <= EDIT_NAME_CHARS
+    ):
+        raise ValidationError(
+            "flow_to needs one name at the indexed head without names, clues or diff"
+        )
+    op = "code.edit_context"
+    wall = effective_budget_ms(op, OP_BUDGETS_P99_MS[op]) / 1000
+    remaining = max(0.0, wall - request_work.age_s())
+    read = _Read(CodeRepo(), org, ns)
+    budget = input.token_budget or 2000
+    if input.reply_chars:
+        budget = min(budget, max(1, (input.reply_chars - 3) // 4))
+    run = new_trace_run_id()
+    wait = bounded_parse.LOCK_WAIT.set(bounded_parse.LockWait(remaining))
+    try:
+        with code_span("edit_context.flow"):
+            async with asyncio.timeout(remaining):
+                flow = await _snapshot(read, input)
+                answer = CodeSymbolOutput(
+                    definitions=[],
+                    flow=flow,
+                    trace_run_id=run,
+                    ambiguous=flow["status"] == "ambiguous",
+                )
+                _pack(answer, read, budget, input.include_related_source)
+                if time.monotonic() - started >= remaining:
+                    raise TimeoutError
+    except TimeoutError:
+        answer = CodeSymbolOutput(
+            definitions=[], flow=dict(status="deadline", stop="deadline"), trace_run_id=run
+        )
+        _pack(answer, read, budget, False)
+    finally:
+        bounded_parse.LOCK_WAIT.reset(wait)
+    flow = answer.flow
+    symbols = flow.get("symbols", [])
+    found = flow["status"] == "found"
+    set_code_span_attributes(
+        route="edit_context_flow",
+        results=len(symbols),
+        reason=flow["status"],
+        tokens_returned=answer.tokens_returned,
+        abstain=not found,
+    )
+    schedule_code_trace(
+        org=org,
+        ns=ns,
+        op=op,
+        query=f"{input.name} -> {input.flow_to}",
+        route="edit_context_flow",
+        returned_ids=[s["id"] for s in symbols],
+        returned_paths=[s["path"] for s in symbols],
+        returned_scores=[],
+        top_k=len(symbols),
+        tokens_returned=answer.tokens_returned,
+        abstain=not found,
+        retrieval_risk="low" if found else "abstain",
+        embedding_model="",
+        started_monotonic=started,
+        trace_run_id=run,
+        consumer=input.consumer,
+        agent=input.agent,
+        user_id=input.user_id,
+        reason=flow["status"],
+        args=dict(
+            edges_read=flow.get("edges_read", 0),
+            visited=flow.get("visited", 0),
+            token_budget=budget,
+        ),
+    )
+    return answer

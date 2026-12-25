@@ -262,6 +262,39 @@ expression can recover source from its qualified argument. It reports
 repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
 
+To trace a call between two known definitions in one indexed namespace, send
+`{"name":"src/orders.py:start","flow_to":"src/store.py:write","token_budget":1200}`.
+Both endpoints accept a name, `path:symbol` or `path:line`. Use one `name`
+without `names`, `clues`, `diff` or `at_commit`. This request returns
+`flow` and leaves `definitions` empty. It reads the index without calling a
+model or retrieving history or memory.
+
+- On `status: found`, follow `hops` in order. Each hop links the caller and
+  callee IDs in `symbols` and names the call's path, line, tier and confidence.
+  `shortest: true` means shortest among the eligible static calls. Each call
+  needs a current binding with confidence at least 0.8 and a matching call
+  expression in the caller's retained source. A parser match can still name
+  the wrong target. Coverage is a lower bound.
+- On `no_path` or `limit`, inspect `frontier` and `boundaries`. The latter lists
+  up to eight possible dispatch sites and gaps in the evidence. A literal key
+  can help locate the missing implementation. Neither status proves absence.
+  The walk stops at six hops, 512 symbol IDs, 2,048 edge rows or 24 source
+  reads. `stop` names a bound that cut the read. A deadline returns
+  `status: deadline`.
+- For `ambiguous` or `missing_endpoint`, qualify the indicated endpoint.
+  `same_endpoint` indicates a single definition. On `drift` the index has no
+  published head or changed during the read. Retry against a settled index.
+
+`flow.head` names the indexed head. Each symbol gives its own file's
+`indexed_commit`. Its `source` prefixes each physical line with its one-based
+line number and a tab. Use `code.read` with that commit as `expected_commit`
+for raw text or `omitted_lines`. `include_related_source: false` limits
+numbered source to the starting definition. Compiler overrides of a method
+on the path appear separately as `siblings`. Three or more implementations
+of one method get signatures only outside the path. A flow with no positive
+`token_budget` uses 2,000 estimated tokens. If the evidence alone exceeds
+the budget, the error gives the minimum.
+
 For one `name` or `clues` lookup, a positive `token_budget` counts the entire
 operation result as compact JSON, estimated at four characters per token.
 For example, request `{"name":"src/cart.py:80","token_budget":600}`.

@@ -2110,14 +2110,16 @@ export interface CodeEditContextInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** Name, path:symbol, path:line or clue file. */
+  /** Name, path:symbol or path:line. */
   name?: string;
+  /** Trace calls from name. */
+  flow_to?: string;
   clues?: string[];
   names?: string[];
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
-  /** Tokens for one reply or batch definitions, 0 uncapped. */
+  /** Reply or batch token cap. */
   token_budget?: number;
   include_per_item?: boolean | "own" | null;
 }
@@ -2217,6 +2219,7 @@ export interface CodeSymbolOutput {
   neighbour_tokens?: number;
   presence?: Array<Record<string, unknown>>;
   summary?: Record<string, string[]>;
+  flow?: Record<string, unknown>;
   edit_budget?: Record<string, unknown>;
   edit_targets?: CodeEditContextTarget[];
   at_commit?: Record<string, unknown>;

@@ -79,6 +79,15 @@ def unit_items(input: Any, out: Any) -> list[Item]:
         if (item := _unit_item(unit, namespace)) is not None:
             items.append(item)
         items += _lesson_items(unit.lessons)
+    # A flow carries its own numbered windows and outlines outside definitions.
+    if flow := getattr(out, "flow", None):
+        ids = [
+            row["id"]
+            for key in ("symbols", "siblings", "frontier", "candidates")
+            for row in flow.get(key, [])
+        ]
+        ids.extend(site["owner"] for site in flow.get("boundaries", []))
+        items.extend(Item(CODE_UNIT, namespace, sid, 0) for sid in dict.fromkeys(ids))
     return items + _lesson_items(getattr(out, "lessons", None) or ())
 
 

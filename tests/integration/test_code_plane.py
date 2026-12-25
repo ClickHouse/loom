@@ -2375,3 +2375,52 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         expected = ("gaps", ["uncovered_symbol", *unread])
         assert (out.verdict, out.verdict_causes) == expected, out.sections
         assert all(r["verdict"] == "uncovered" for r in claims.values())
+
+
+async def test_edit_flow_requires_current_call_sites_in_the_requested_scope(code_env, monkeypatch):
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+    from tests.integration._resources import unique_org
+
+    repo, _, ns = code_env
+    org = unique_org("flow")
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    path = "src/orders.py"
+    source = b"""def write():
+    return 1
+
+def save():
+    return write()
+
+def start():
+    return save()
+
+def send(table):
+    return table["orders"]()
+"""
+    await _ingest(repo, org, ns, source=source, path=path)
+    await repo.set_state(org, ns, "git_head", "a" * 40)
+    request = CodeEditContextInput(org=org, namespace=ns, name="start", flow_to="src/orders.py:1")
+    response = await handle_code_edit_context(request)
+    flow = response.flow
+    assert flow["status"] == "found" and flow["shortest"], flow
+    assert [hop["line"] for hop in flow["hops"]] == [8, 5]
+    assert flow["symbols"][1]["source"].splitlines() == [
+        "4\tdef save():",
+        "5\t    return write()",
+    ]
+    assert response.trace_run_id
+    gap = await handle_code_edit_context(request.model_copy(update={"name": "send"}))
+    assert gap.flow["status"] == "no_path" and not gap.flow["hops"]
+    assert gap.flow["boundaries"][0]["form"] == "keyed_dispatch"
+    assert gap.flow["boundaries"][0]["key"] == "orders"
+    assert gap.flow["boundaries"][0]["line"] == 11
+    for scope in (dict(org=unique_org("other")), dict(namespace=ns + "-other")):
+        other = request.model_copy(update=scope)
+        await repo.set_state(other.org, other.namespace, "git_head", "a" * 40)
+        missing = await handle_code_edit_context(other)
+        assert missing.flow["status"] == "missing_endpoint"
+        assert path not in missing.model_dump_json()
