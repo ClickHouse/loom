@@ -191,6 +191,7 @@ def test_pagination_without_limit_is_refused_before_read(method):
         ("get_runs", {"deserialize": False}),
         ("delete_run", {"run_id": "run"}),
         ("delete_runs", {"run_ids": ["run"]}),
+        ("record_source_read", {}),
     ],
 )
 def test_inherited_run_operations_refuse_without_another_store(method, kwargs):

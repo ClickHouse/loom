@@ -263,6 +263,7 @@ class LoomMemoryDb(BaseDb):
     get_trace = _unsupported
     get_trace_stats = _unsupported
     get_traces = _unsupported
+    record_source_read = _unsupported
     rename_eval_run = _unsupported
     rename_session = _unsupported
     upsert_knowledge_content = _unsupported
