@@ -158,10 +158,12 @@ item (its kind, its key, its state, the version its report named, the versions i
 served at, when it was last served, and with `--content` how the history names the
 revision and what happened to the item since) and the coverage sentence last. A revision
 every read of which carried a time field is marked `past-time read`. `--request-id ID`
-lists what one request served instead of a run. `--content` prints under each revision
-the text the run was served, where its history retains it, and under the item what it
-says now when that differs; a revision that is not retained, removed or withheld says so
-and prints no text. `--key` keeps the items with that key and may be repeated.
+lists what one request served instead of a run: your own receipts, and every reader's in
+a namespace you administer that is not another person's own. `--content` prints under
+each revision the text the run was served, where its history retains it, and under the
+item what it says now when that differs; a revision that is not retained, removed or
+withheld says so and prints no text. `--key` keeps the items with that key and may be
+repeated.
 `--served-key KEY` lists the runs that were served one item instead, with `run.list`: a
 memory key, or with `--kind` a document's source URI or a skill's name.
 `--also-namespace NS` also lists what the run was served from another namespace you can
@@ -1598,7 +1600,9 @@ def render_run(answer: Mapping[str, Any], *, content: bool, namespace: str = "")
     what happened since and its text, then the coverage sentence. An item that a
     namespace other than `namespace`, the run's, holds says which."""
     if not answer.get("found"):
-        return _sentence_last(answer, ["no run or request with this id in the namespace"])
+        return _sentence_last(
+            answer, ["no run or request with this id in the namespace, or none that you may list"]
+        )
     lines: list[str] = []
     for item in answer.get("items") or []:
         revisions = item.get("revisions") or []

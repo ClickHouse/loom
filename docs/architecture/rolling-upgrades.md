@@ -20189,6 +20189,62 @@ in ClickHouse as before.
      `tests/unit/test_live_search_ops.py` check N's side; the mixed-version gate does not
      check this rule.
 
+835. **Code search's text index split on spaces** (`413_code_chunks_lexeme_tokens.sql`): the
+     migration drops the `splitByNonAlpha` text index on `loom.code_chunks.lexemes` and adds
+     `idx_code_chunks_lexeme_tokens`, which splits on spaces, since a column takes one text
+     index; nothing is gated. N-1's lexical leg and its candidate count keep only rows whose
+     whole-token count is above zero, and when every token holds a character other than `_`
+     they first gate on `hasAnyTokens(lexemes, <tokens joined by spaces>)`; under the new
+     index, on a part with no index, or between the drop and the add, when the column has no
+     text index and the gate splits its string and the column on non-alphanumerics, that
+     gate admits every row that holds a token whole, so N-1 returns the rows it returned
+     before. N reports ready only once the migration applied. It looks each token up whole
+     with the index's tokenizer, from the index where a part carries it and from the column
+     where it does not, so its rows are the same on either part. A part written before the
+     migration has no index, and both builds read its `lexemes` until
+     `scripts/ops/materialize_partitions.py` builds it
+     ([upgrades](../operations/upgrades.md#code-searchs-text-index)). Nothing is written by
+     either read. A rollback leaves the new index, which N-1's gate reads as above.
+     `tests/unit/test_code_text_index.py` runs N's leg and N-1's gate on parts with and
+     without the index, N-1's gate on the column with none, and
+     `tests/unit/test_code_lexical_lookup_sql.py` runs N's leg over underscore identifiers;
+     the mixed-version gate does not check this rule.
+
+836. **A read by request id stays inside its caller's scope** (no migration; no wire field
+     added or removed). N's `run.reliance` with `request_id` lists the caller's own
+     receipts of the request, and every reader's only to a caller who administers the
+     namespace, by the rule the session reads hold; a request whose receipts are all
+     another reader's answers `found: false`, as an id that left no receipt does. N-1 lists
+     every reader's receipts of the request to any viewer of the namespace. N's
+     `memory.lineage` reads the audit chain of a shared memory among the events of the
+     memory's own organization and namespace, and leaves out an event that names a
+     labelled row the caller's label scope does not admit, as `audit.list` does, where
+     N-1 reads the chain by the promotion's id alone and serves its every event. A
+     dashboard tab on N-1's bundle prints N's `found: false` with its own sentence, which
+     names no reader, until it reloads. Nothing is stored in another form, so the builds
+     differ only in those answers until the upgrade ends, and a rollback needs no step.
+     `tests/unit/test_run_reliance.py`, `tests/unit/test_memory_lineage.py` and
+     `tests/unit/test_audit_repo.py` check N's side; the mixed-version gate does not check
+     this rule.
+
+837. **A tool observation can lose confidence without a deletion deadline**
+     (`414_capture_demote_days.sql`). A nullable interval on `loom.memory` and
+     `loom.memory_versions` travels through the version view. N schedules it only
+     when every live process has the column. An older worker cannot apply that
+     change, an older Postgres writer can lose the interval, and an older
+     ClickHouse edit can carry it onto new text. N-1 accepts `observe.record`
+     without scheduling the action and returns no `capture_demote_days`. N returns
+     null until the fleet is ready. Check that field before counting a timer as
+     set. Before rolling back under the Postgres authority, pause memory writes
+     including workers that can create a revision. Keep N's delivery workers
+     running. N-1 refuses a delivery that carries the new interval. Resolve any
+     parked deliveries on N. Check the Postgres primary with
+     `SELECT count(*) FROM loom.memory_deliveries WHERE NOT settled`.
+     Wait for zero. Keep writes paused until N-1 takes over. On rollback the
+     sweep leaves scheduled demotions pending. Table deletion still uses the
+     configured window. `tests/integration/test_memory_expiry.py` checks both
+     orders of capture and policy changes.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

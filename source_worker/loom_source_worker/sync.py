@@ -152,6 +152,7 @@ from .loom_client import (
 from .sync_binding import ReadsIdentities, SyncBackend, SyncBinding
 from .sync_types import (
     ONE_DOCUMENT,
+    ConfirmsAbsence,
     FollowsMoves,
     IdentityGroup,
     IdentityPage,
@@ -786,6 +787,10 @@ class _Turn(_Paced):
         self._fields_digest: str | None = None
         # The bound reader, when it may fetch a listed document under another id.
         self._mover: FollowsMoves | None = None
+        # The bound reader, when its complete listing may leave out a document that
+        # moved while it ran and a copy its listing does not name is retired: a listing
+        # whose absence retires nothing judges only the copies it named.
+        self._confirms: ConfirmsAbsence | None = None
         # The listed documents of a mover that hold no copy and got no put, in listing
         # order, each with the count that stopped its put (`_count_unsent`): where each
         # lives is asked only when a full listing needs it.
@@ -938,6 +943,8 @@ class _Turn(_Paced):
         self._absence_retires = reader.absence_retires
         if isinstance(reader, FollowsMoves) and reader.follows_moves():
             self._mover = reader
+        if reader.absence_retires and isinstance(reader, ConfirmsAbsence):
+            self._confirms = reader
         if self._declares:
             self._contract = self._backend.declared_contract(self._binding)
         if isinstance(reader, RevisionCarriesAccess) and reader.revision_carries_access:
@@ -1247,8 +1254,9 @@ class _Turn(_Paced):
         self._deadline += self._last_batch_s
         # Absence is evidence only after a full listing that the reader read whole, and
         # that named every document of the scope and at least one. Finding it reads every
-        # copy the source holds, once, and asks a mover where the documents it stored
-        # nothing for live.
+        # copy the source holds, once, asks a mover where the documents it stored nothing
+        # for live, and asks a reader that confirms absence which of the rest its
+        # upstream still holds.
         if self._full and complete and self._binding.selection == "listed" and seen:
             try:
                 copies = await self._stored()
@@ -1262,6 +1270,7 @@ class _Turn(_Paced):
                     if held not in seen and held not in self._excluded and held != probe
                 }
                 await self._locate(unnamed)
+                await self._confirm(unnamed)
                 if unnamed and reader.absence_retires and self._now() >= self._deadline:
                     raise _Spent  # no time is left to report them
             except _Spent:
@@ -1317,6 +1326,21 @@ class _Turn(_Paced):
                 unnamed.discard(moved)
                 if unsent == "over_cap":
                     self._counts["over_cap_moved"] += 1
+
+    async def _confirm(self, unnamed: set[str]) -> None:
+        """Drop from `unnamed` each id the bound reader's upstream still holds, when its
+        complete listing may leave out a document that moved while it ran: such a copy
+        is not absent. One of the reader's `held_batches` a step, in id order; raises
+        `_Spent` at the turn's deadline, as `_locate` does."""
+        confirms = self._confirms
+        if confirms is None:
+            return
+        for batch in confirms.held_batches(sorted(unnamed)):
+            if self._now() >= self._deadline:
+                raise _Spent
+            await self._step()
+            with self._bound():
+                unnamed -= await confirms.still_held(batch, deadline=self._deadline)
 
     @contextlib.contextmanager
     def _bound(self) -> Iterator[None]:

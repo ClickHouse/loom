@@ -104,7 +104,9 @@ class MemoryLineageOutput(AudienceEcho):
     # None for mechanism='auto' (bypasses the queue), GC'd queue rows, or a
     # missed timing window.
     candidate: _LineageCandidate | None = None
-    # Up to 100 audit rows carrying the promotion event as request id; empty without one.
+    # The audit rows of the memory's own organization and namespace that carry the
+    # promotion event as request id: of the first 100, those the caller's label scope
+    # admits; empty without one.
     audit_chain: list[_LineageAuditEvent] = Field(default_factory=list)
 
 

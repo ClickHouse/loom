@@ -77,11 +77,11 @@ vector search once the worker's walk over every memory reaches them, one slice o
      the target finds it again. The refusal names the erasures. Export the namespace
      once an admin whose reach holds it has previewed and confirmed the person's erasure
      again with the identifiers its first request gave, which judges each copy; an org
-     admin's confirmation reaches every namespace. A preview lists the copies an erasure
-     that named the person by upstream ids alone left only where it matches one of those
-     ids in a namespace it searches, as one holding a source of the id's kind, or for a
-     login a repository, does. The person's identifiers come from whoever asked for the
-     erasure, since the ledger keeps none in the clear;
+     admin's confirmation reaches every namespace. Copies left by an erasure that named
+     the person by upstream ids alone are listed only by a preview that matches one of
+     those ids in a namespace it searches, such as a namespace that holds a source of
+     the id's kind, or a repository namespace for a login. The person's identifiers come
+     from whoever asked for the erasure, since the ledger keeps none in the clear;
      `erasure.list` with `person_email` finds a person's erasures by an email.
    - Under the Postgres memory authority, a selected namespace has documents waiting for
      publication, or the upgrade's one-time steps have not passed (`loom migrate` runs

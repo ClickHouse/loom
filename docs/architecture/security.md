@@ -1273,10 +1273,11 @@ cannot read answers as an empty one. `-`, under which a row of no namespace is f
 namespace a claim names, so such a token reads no row filed under it.
 
 An audit row that names a row stored in a derived shadow, or one carrying a removal, holds
-that row's label (`row_labels`). `audit.list`, a namespace snapshot's audit tail and
-`erasure.export` list it only to a caller whose label scope admits the label, as a read of
-the row would, and no answer carries the label. A label that cannot be read lists the row
-to nobody, and a scope that cannot be loaded fails the call
+that row's label (`row_labels`). `audit.list`, a namespace snapshot's audit tail,
+`erasure.export` and the audit chain of `memory.lineage` list it only to a caller whose
+label scope admits the label, as a read of the row would, and no answer carries the label.
+A label that cannot be read lists the row to nobody, and a scope that cannot be loaded
+fails the call
 ([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
 
 `credentials.list` and `delegation.list` list rows that each name several namespaces, and
