@@ -344,7 +344,9 @@ def replaced_facts_sql(where_sql: str, names: str) -> str:
     The link is the successor's `memory_id`, stored on the replaced row of `loom.memory`.
     The two inner reads take no `FINAL`: they only pick keys. The outer one judges the newest
     version of each row, and the read that names the successor confirms the link
-    (`served_superseded.annotate_pool_superseded`)."""
+    (`served_superseded.annotate_pool_superseded`). The sets and the read take one snapshot
+    of the parts, and the condition cache is off: it keeps granules by part name, while the
+    sets' rows change."""
     return f"""
         SELECT {_HIT_COLUMNS}
         FROM loom.memory_embeddings AS e FINAL
@@ -361,6 +363,7 @@ def replaced_facts_sql(where_sql: str, names: str) -> str:
                       IN {{page:Array(Tuple(String, String, String, String, String))}}))
         ORDER BY e.version DESC, e.agent, e.user_id, e.session_id, e.memory_key
         LIMIT {{top_k:UInt32}}
+        SETTINGS enable_shared_storage_snapshot_in_query = 1, use_query_condition_cache = 0
     """
 
 

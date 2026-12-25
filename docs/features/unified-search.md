@@ -1082,7 +1082,8 @@ clear it, unless the namespace's `retrieval_defaults` set a `min_similarity` it 
 text can miss it. In a search with no time field the stored link finds it: the first `top_k` facts found, current or
 replaced, also bring the facts they replaced, one step back. Each ranks directly behind the fact that replaced it, unless
 it already ranks higher, and at most half of `top_k` facts move up this way. A fact the search's own filters or the
-caller's access leave out is not brought, and one kept for one user comes only behind a fact of that user.
+caller's access leave out is not brought, nor is one under a `min_similarity` the namespace's `retrieval_defaults` set,
+and one kept for one user comes only behind a fact of that user.
 
 A value its writer rewrote under the same key is read with `memory.history`. For what held on a day, send `as_of`, with
 `include_superseded: true` when the fact may have been replaced since; `known_as_of` answers what Loom served then
