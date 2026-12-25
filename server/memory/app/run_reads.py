@@ -57,6 +57,7 @@ from server.core.errors import (
     RunLabelUnavailableError,
     ScopeTooLargeError,
 )
+from server.core.principals import bot_of
 from server.core.request_work import Served
 from server.core.ttl_cache import MISS, TtlCache
 from server.memory.domain import labels
@@ -1086,7 +1087,7 @@ async def companion_of(org: str, parent_family: str, child_family: str) -> bool:
     """Whether the parent run's bot names the child's bot as its companion writer, read
     from the bot's row, never a cache. Raises `RunReadsUnavailable` when the row cannot be
     read: a link is never decided without it."""
-    name = labels.bot_name_of(parent_family)
+    name = bot_of(parent_family)
     if not name:
         return False
     try:

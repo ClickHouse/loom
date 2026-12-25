@@ -1070,6 +1070,37 @@ audit row records the call: the source, the number of copies stored, the writer 
 and by the hash of its address the label of each of the first 200 copies whose label is
 not computed from the writer's reads alone.
 
+**How the worker batches.** The sync engine of the source worker, run as the
+`loom-source-sync` service and beside an account host (`host.run_once`), queues a turn's
+uploads while the claim answer lists `put_batch` and sends them before each commit, so a
+checkpoint never passes an upload that was not answered: up to `batch_entries` uploads
+(500) and 16 MiB a call, half the default request cap, or the host channel's cap, and a
+document id that is already queued sends the queue first. The queue is also sent with
+the turn's first upload to an id with no copy and with its first past the claim's
+`remaining_documents`, so `over_budget` at the claim and `over_cap` stop the fetches of
+such documents as early as when each went by `put`; an embedding refusal that starts
+partway through a turn can still cost up to a batch of fetches more. When the queued
+uploads reach the turn's upload bound, the queue is sent and the bound read again, so a
+mirrored refresh spends none of it, as by `put`. A turn that sends batches stops
+listing and fetching sooner than a turn of puts, by the 180 s a batch may take or by
+half its reading time when that is less, so the batch its deadline cuts lands before the
+last commit's 30 s when it is answered at its first try; the absence check after a
+completed listing reads until those 30 s. A reader failure that ends the turn sends the
+queue too, except `reconnect_required` and `access_revoked`, whose last commit retires
+every copy of the source. A call's key is the first 32 hex digits of the claim's SHA-256
+and the call's number in the turn, so a key names no claim. The service waits
+180 s for a batch's answer, the op's own bound. A call whose connection failed goes
+again once under its key, and one answered `IDEMPOTENT_IN_PROGRESS` while its first copy
+still runs asks again at doubling waits for 180 s in all. A call refused whole with 413
+or 422, or an entry answered `BATCH_SPLIT`, is sent again in halves until the entry at
+fault goes alone and is counted as its `put` would be. An entry answered `failed` with a
+code that names its own document is counted `failed` and the rest go in the next call;
+one with `retry_after_s` is waited for once, and a second such wait, or one that would
+end after the turn stops reading, ends the turn as a rate limit does. A 404 for the op
+sends the queue, and the rest of the turn, by `put`, none past the turn's deadline. A
+batch of up to 500 uploads spends one token of the `source.worker.write` bucket, as one
+`put` does.
+
 **Throughput.** The default `source.worker.write` bucket admits a namespace 0.5 calls a
 second after a burst of 40, 1,800 calls an hour. 100,000 documents in `put_batch` calls
 of 500 entries take 200 calls and a commit a turn, which fit in that hour, where 100,000
@@ -1095,11 +1126,14 @@ addresses of a call reach every granule of it. The answer keeps the page bounds,
 `next` continues it among the same ids.
 
 The worker asks for the ids of each listing page before it decides what to upload and
-what to report removed, so a turn's `stored` calls follow what it lists: over a first
-import of N documents, 40 a turn, about N / 40 calls. It pages every copy once, in the
-turn that ends a full listing of a `listed` source, to find the copies the listing no
-longer names. That read stops 30 seconds before the claim ends: the turn then ends
-`partial` and reports no copy absent, so its last commit lands inside the claim. An
+what to report removed, so a turn's `stored` calls follow what it lists: one for every
+500 ids of a page it reads. A turn uploads up to `documents_per_turn` documents, 500 for
+the service and 40 beside an account host, and the page its bound cuts is listed again
+by the next turn, so a first import of N documents, in pages of up to 500 ids, makes
+about N / min(page size, `documents_per_turn`) `stored` calls. It pages every copy once,
+in the turn that ends a full listing of a `listed` source, to find the copies the
+listing no longer names. That read stops 30 seconds before the claim ends: the turn then
+ends `partial` and reports no copy absent, so its last commit lands inside the claim. An
 answer that holds a copy the call did not name came from a build that does not read
 `document_ids`: the worker then pages every copy once and keeps the list for the rest of
 the turn.
@@ -1142,7 +1176,12 @@ held. The copies are retired in one bulk delete under the turn's
 lease, with one `knowledge.delete` audit row that carries the source id, the count and
 the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
 removal that was not applied. The answer's `retired` is the number of copies retired,
-and the source's `sync.removed` is the total its turn's commits retired.
+and the source's `sync.removed` is the total its turn's commits retired. A worker
+reader whose upstream marks each document it deletes sends no `absent` observation at
+all, so a copy its listing no longer names stays: a table profile with
+`deletion_mode: column` ([the table reader](source-mapping.md#the-table-reader)). One
+with `deletion_mode: snapshot` reports absence only after a listing whose row counts held
+while it was read, under the share below.
 
 **A retirement over the share is held.** A listing that comes back short for a reason
 the reader cannot see, such as a filter changed at the host or an account that lost a
@@ -1173,7 +1212,10 @@ says that the turn's time ended inside it
 empty leaves it. A full listing that reaches its end in a call that resumed it from a
 checkpoint leaves it too: the engine takes such a listing as no evidence of absence,
 runs no check and sends no `absence_checked`. A worker that does not send the field
-leaves it in the same way, until a worker that does ends a listing whose check ran.
+leaves it in the same way, until a worker that does ends a listing whose check ran. The
+last commit of a turn whose reader retires no copy by absence, a `column` table, sets
+both to zero whatever its listing: it carries `absence_retires: false`, and no listing
+of that reader reports a held copy again, so nothing is left for a person to accept.
 
 `knowledge.source.sync_now` with `accept_absent` accepts the loss. It is taken from the
 callers that may remove the source, the subject that assigned it and a platform admin
@@ -1209,9 +1251,9 @@ counts.
   listing that completes without a held put of the document, because the document left
   the upstream or its upstream text is the stored copy's again; and, for every entry,
   a turn that ends `revoked`. `too_large`, `over_cap` and `over_budget` change nothing.
-- **The mark and the sweep.** A full listing spans turns of 40 uploads, so no turn id
-  says which entries a listing saw. A held put of a turn that lists everything marks
-  its entry (`listed`), and a held put never clears a mark. The commit that records a
+- **The mark and the sweep.** A full listing spans turns of `documents_per_turn`
+  uploads, so no turn id says which entries a listing saw. A held put of a turn that
+  lists everything marks its entry (`listed`), and a held put never clears a mark. The commit that records a
   completed full listing keeps the marked entries and clears their marks. A turn that
   ends `partial` or with an error sweeps nothing, so an entry marked by a listing that
   did not complete survives one completed listing more. A full listing that sends no
@@ -5631,9 +5673,11 @@ projects only. The turn is `source_sync_linear_teams`.
   `customer-request/<id>`; a project document lives at its own link, as a project item's
   do. An address names the organization and the node, never the team, so an issue moved
   between the source's teams keeps its copy. Each copy records its team (or data set) in
-  `source_container`, by which a turn counts and finds a team's copies, and an issue's
-  live comment count in `source_comment_count`; `list` and `inspect` answer the team
-  entries of the sync state, not these keys. Every write goes through
+  `source_container`, by which a turn counts and finds a team's copies, an issue's live
+  comment count in `source_comment_count`, and the newest change among its comments,
+  archived ones included, in `source_commented_at` ('' for none), which a fresh read
+  compares; `list` and `inspect` answer the team entries of the sync state, not these
+  keys. Every write goes through
   `native_write.write_native`, so speaker suppression and keep-out apply.
 - **Streams.** Issues are read newest change first. A team whose issues were never read
   whole has its own stream from the start; once that stream ends with nothing waiting,
@@ -5706,6 +5750,25 @@ projects only. The turn is `source_sync_linear_teams`.
   whose every slice is done records its time (`reconciled_at`), even when the pass ends
   with its last slice. A team never reconciled starts its period at its first turn, whose
   issues are read whole with their comments.
+- **A live read.** `knowledge.get` with `fresh` reads a cited issue now through the
+  source's credential (`read_item_native.linear_issue_item`), in one request: whether it
+  is in the trash or archived, its team, its last change and link, and its newest
+  comment's change time. An issue in a team whose issues the source does not read for its
+  readers, a private team it withholds included, reads `moved` with nothing else, and the
+  turn judges the copy. Its revision is the one a turn would stamp the copy with
+  (`kinds.linear.issue_revision`): the copy's own, until the issue's own change is later
+  than it or a comment's change is later than the copy's `source_commented_at`, as the
+  comment stream would move it. A turn reads a comment's time only off its comment stream,
+  so a copy a team's first turn stamped with the issue's own change, under a comment
+  changed later, reads unchanged; a comment posted since reads changed and asks the
+  source's sync. A copy without `source_commented_at`, written before the turn recorded
+  it or by a build that does not, compares the issue's own change alone, until its next
+  write records it. A deleted comment shows only to the comment reconcile. An issue in
+  the trash, or one the tracker does not find, reads `gone`, as does an archived issue on
+  a source set to `retire` them; on one set to `keep` it reads `present` with status
+  `archived`. A shared source's copy in the mirror reads `no_binding`, since the reader
+  reads no access list ([fresh reads](live-broker.md#fresh-reads)). Nothing is written.
+  A build with no issue reader answers `no_binding`.
 - **Private teams.** By default a team whose visibility is anything but public is
   withheld. The add-only `private_teams` option reads them instead: `access: "members"`
   keeps each private team's copies in the namespace's mirror for the team's members, and

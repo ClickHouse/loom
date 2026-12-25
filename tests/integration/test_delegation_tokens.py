@@ -32,15 +32,12 @@ from tests.integration._delegation import (
     FRONT_DOOR,
     ORIGIN,
     RETURN,
-    VERIFIER,
     World,
     add_namespace,
+    approved_code,
     call_op,
-    consent_link,
-    decide,
-    key_proof,
-    returned_query,
-    signed_in,
+    exchange,
+    redeem,
     stored_now,
 )
 from tests.integration._delegation import world as world  # the fixture
@@ -122,44 +119,6 @@ async def _keyed_bot(w: World, name: str, *also: str) -> str:
     return w.keys[name]
 
 
-async def _approved_code(w: World, bot: str) -> str:
-    """The code ada's approval of `bot` sends back to it."""
-    w.bot, kept = bot, w.bot
-    try:
-        page = await signed_in(w, await consent_link(w), w.ada)
-    finally:
-        w.bot = kept
-    approved = await decide(w, page, "approve")
-    assert approved.status_code == 303, approved.text[:400]
-    return returned_query(approved.headers["location"])["code"][0]
-
-
-async def _redeem(w: World, bot: str, key: str, code: str) -> httpx.Response:
-    form = {
-        "grant_type": "authorization_code",
-        "client_id": bot,
-        "code": code,
-        "redirect_uri": RETURN,
-        "code_verifier": VERIFIER,
-        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-        "client_assertion": key_proof(bot, key),
-    }
-    return await w.client.post("/oauth/token", data=form)
-
-
-async def _exchange(w: World, bot: str, key: str, grant: str, **extra: str) -> httpx.Response:
-    form = {
-        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
-        "client_id": bot,
-        "subject_token": grant,
-        "subject_token_type": "urn:ietf:params:oauth:token-type:refresh_token",
-        "actor_token": key_proof(bot, key),
-        "actor_token_type": "urn:ietf:params:oauth:token-type:jwt",
-        **extra,
-    }
-    return await w.client.post("/oauth/token", data=form)
-
-
 async def _grant_ada(w: World, ns: str, *, org: str = "", revoked: bool = False) -> None:
     """Grant ada writer on `ns`, or with `revoked` revoke her grant there at a later
     version, and drop the grants this process keeps."""
@@ -187,7 +146,7 @@ async def _search(w: World, token: str, ns: str, *, org: str = "") -> httpx.Resp
 
 
 async def _tokens(w: World, bot: str, key: str) -> tuple[str, str]:
-    r = await _redeem(w, bot, key, await _approved_code(w, bot))
+    r = await redeem(w, bot, key, await approved_code(w, bot))
     assert r.status_code == 200, r.text[:400]
     return str(r.json()["access_token"]), str(r.json()["refresh_token"])
 
@@ -216,8 +175,8 @@ async def test_a_consented_bot_reads_as_the_person_within_its_roles(world: World
     bot = f"desk{uuid.uuid4().hex[:6]}x"
     key = await _keyed_bot(w, bot)
     await _grant_ada(w, w.ordinary)
-    code = await _approved_code(w, bot)
-    r = await _redeem(w, bot, key, code)
+    code = await approved_code(w, bot)
+    r = await redeem(w, bot, key, code)
     assert r.status_code == 200, r.text[:400]
     token, grant = r.json()["access_token"], r.json()["refresh_token"]
     claims = pyjwt.decode(token, options={"verify_signature": False})
@@ -244,11 +203,11 @@ async def test_a_consented_bot_reads_as_the_person_within_its_roles(world: World
     assert restricted.status_code == missing.status_code != 200, restricted.text[:300]
     assert restricted.json()["detail"]["code"] == missing.json()["detail"]["code"]
 
-    nxt = await _exchange(w, bot, key, grant)
+    nxt = await exchange(w, bot, key, grant)
     assert nxt.status_code == 200, nxt.text[:400]
     exchanged = pyjwt.decode(nxt.json()["access_token"], options={"verify_signature": False})
     assert exchanged["delegation_id"] == claims["delegation_id"]
-    spent = await _redeem(w, bot, key, code)
+    spent = await redeem(w, bot, key, code)
     assert (spent.status_code, spent.json()["error"]) == (400, "invalid_grant")
 
 
@@ -489,7 +448,7 @@ async def test_an_ended_consent_bot_person_or_setting_refuses_the_next_request_a
             "setting": {"delegation_inactive"},
         }
         assert r.json()["detail"]["reason"] in reasons[ending], r.text[:300]
-        again = await _exchange(w, bot, key, grant)
+        again = await exchange(w, bot, key, grant)
         assert again.status_code in (400, 401) and "access_token" not in again.json(), again.text
     finally:
         if scim_user:
@@ -500,7 +459,7 @@ async def test_another_bot_cannot_exchange_the_persons_refresh_grant(world: Worl
     w = world
     bot, other = f"desk{uuid.uuid4().hex[:6]}x", f"desk{uuid.uuid4().hex[:6]}y"
     _, grant = await _tokens(w, bot, await _keyed_bot(w, bot))
-    r = await _exchange(w, other, await _keyed_bot(w, other), grant)
+    r = await exchange(w, other, await _keyed_bot(w, other), grant)
     assert (r.status_code, r.json()["error"]) == (400, "invalid_grant"), r.text[:300]
     assert "access_token" not in r.json()
 

@@ -25,7 +25,15 @@ ReaderCode = Literal[
     # The record does not have the shape the reader's field profile needs: none of it
     # left the worker.
     "profile_refused",
+    # The document carries no access list the reader can read, or one read upstream
+    # longer ago than the source's permission lag: none of it left the worker.
+    "access_missing",
+    "acl_stale",
 ]
+# The codes that concern one document: the engine counts it and goes on with the turn.
+ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
+    {"protocol", "too_large", "denied", "profile_refused", "access_missing", "acl_stale"}
+)
 
 
 class ReaderError(Exception):
@@ -171,6 +179,10 @@ class SourceReader(Protocol):
     # answers no rate limit to learn from, such as a database: the reader is paced only
     # when a namespace admin declared the source's rate, and paces itself otherwise.
     budgeted: ClassVar[bool]
+    # True: a document a complete full listing no longer names is reported absent, and
+    # its copy retired. False, for an upstream that marks each removed document and may
+    # drop a row it no longer keeps: only a document the upstream reports gone is.
+    absence_retires: bool
 
     def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
@@ -270,6 +282,16 @@ class Profiled(Protocol):
 
     fields_digest: str
     field_counts: FieldCounts
+
+
+@runtime_checkable
+class RevisionCarriesAccess(Protocol):
+    """A reader whose listed revision names when each document's access list was read
+    upstream, when `revision_carries_access` is True: a list read again is a new
+    revision, so a copy at the listed revision holds the newest list the upstream has,
+    and a mirrored turn never fetches it again only to read its list."""
+
+    revision_carries_access: bool
 
 
 @runtime_checkable
