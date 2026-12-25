@@ -13061,6 +13061,20 @@ in ClickHouse as before.
      command line prints as a refusal. Nothing waits for the fleet; the mixed-version
      gate checks that N answers it and that N-1 answers it 404.
 
+599. **A one-document Remove is confirmed with the address, which N-1 refuses** (no
+     migration; `erasure.suppressions_remove`'s `address`). N's op, given `address`,
+     takes one hash out of the entry's `added_sha256` and checks that `confirm` equals
+     the address, never the entry id (`confirm_is_entry_id`). N-1 ignores `address` and
+     refuses any `confirm` other than the entry id with 422 `CONFIRM_REQUIRED`, so a
+     request routed there removes nothing, where one confirmed with the entry id would
+     remove the whole entry. N's dashboard, CLI and Python SDK map that code, for a
+     request that carried an address, to "This server cannot remove one document yet;
+     nothing was removed." and never resend; N itself answers `VALIDATION_FAILED` for a
+     wrong confirmation, never that code. N-1 reads an entry N wrote as it reads any
+     version. A rollback needs no step. `tests/unit/test_keep_out_remove_address.py` and
+     `tests/unit/test_sdk_suppressions_remove.py` check N's side, and the mixed-version
+     gate checks the refusal (`one_document_remove_on_the_base`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -13159,6 +13173,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   no echo and the field in `ignored_args`, while this build narrows it, refuses the
   namespace as one that does not exist and reports `audience: pending`
   (`audience_across`, rule 594; skipped where the base build has the gate);
+- a one-document Remove of a keep-out entry, confirmed with the document's address, is
+  refused by a base build that does not know `address` with a 422 `CONFIRM_REQUIRED`,
+  the entry still holding the address, and this build then lets the document back while
+  the entry stays active (`one_document_remove_on_the_base`, rule 599; the base build's
+  part skipped where it knows `address`);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

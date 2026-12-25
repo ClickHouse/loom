@@ -438,10 +438,10 @@ _INSTEAD: dict[str, str] = {
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),
-    "erasure.suppressions_remove": (
-        "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
-        "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
-        "remove`: tell the user"
+    "erasure.suppressions_remove": person_decision(
+        "on the Erasures tab of Holds and erasures, under Words kept out after erasures, "
+        "where a namespace admin removes an entry or lets one document back in",
+        "`loom erasure suppressions remove` (`--address` for one document)",
     ),
     # Where the user sets each credential: no row names an op an agent could try instead.
     "knowledge.source.add": _credential_instead(

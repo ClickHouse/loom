@@ -1,0 +1,220 @@
+"""Letting one document a person erasure keeps out whole back in, on the real schema.
+
+An entry of a namespace keeps three synced pages out whole and the person's turns out of
+every later meeting, as an erasure that erased the pages leaves it, and holds a fourth
+page for the person's words alone; a second entry also holds the third page. Each page's
+next sync is kept out, and Check a link answers it `excluded` for the person with its
+holders. The namespace admin lets the first page back by its link typed with a query, as
+the words-kept-out list sends it, and the second by the address Check a link answered:
+each is stored at its next sync, the list counts two documents fewer, and a meeting
+written after still stores none of the person's turns. The third page, let back by the
+first entry, stays out while the second entry holds it, and Check a link then names that
+entry alone. The entry id as the confirmation, and the page the entry holds for the
+person's words alone, are refused and remove nothing.
+
+Entries are written in this process with `speaker_suppressions.insert_entry`, as an
+erasure that erased the pages whole writes them; the pages and the meeting are written
+in-process as their sources' syncs write them.
+
+A defect these fail on: a link resolved to another address than the one the entry hashed,
+a let-back after which the next sync is still kept out, one that lets the person's turns
+back or ends the entry, a document let back past another entry that still holds it, a
+list that counts a stored document as kept out, and a refused request that writes.
+
+Skips without LOOM_BASE_URL and LOOM_CH_HOST.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+
+from server.erasure.app import speaker_entries
+from server.erasure.domain.keep_out import Identifiers, form_sha256
+from server.erasure.domain.person_hash import person_hash
+from server.erasure.store import speaker_suppressions
+from server.knowledge.app import source_sync
+from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.discussion import Participant
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.domain.speaker_text import PLACEHOLDER
+from server.knowledge.store import sources as sources_store
+from server.memory.domain.provenance import pipeline_actor
+from tests.integration import _speakers
+from tests.integration._in_process import run
+from tests.integration._resources import unique_org
+from tests.integration._sources import NAME, seed_source
+
+EMAIL = "ana.ruiz@acme.test"
+ANA = Participant("Ana Ruiz", EMAIL, "zoom-ana")
+BEN = Participant("Ben Ortiz", "ben@acme.test", "zoom-ben")
+# Each page names the person, so an entry that erased it whole keeps every sync of it out.
+PAGE = f"Budget review\nowner: {EMAIL}\nreply: thanks, noted"
+SHIP = "We ship the export on Friday after the review."
+DEMO = "Then the demo moves to Monday morning."
+_LIVE = (
+    "SELECT content FROM loom.documents FINAL"
+    " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+    " AND superseded_at IS NULL"
+)
+
+
+def _call(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+    return httpx.post(
+        f"{url}/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=90
+    )
+
+
+def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    r = _call(url, token, op, body)
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
+    return r.json()
+
+
+def _page() -> str:
+    """A page's address as the Drive source stores it: its Docs link."""
+    return f"https://docs.google.com/document/d/1{uuid.uuid4().hex[:20]}/edit"
+
+
+async def _entry(org: str, ns: str, *, added: Sequence[str], units: Sequence[str] = ()) -> str:
+    """An active entry of one erasure of Ana in `ns`, as an erasure that erased the pages
+    at `added` whole, and her words in the pages at `units`, writes it; its id."""
+    erasure_id = str(uuid.uuid4())
+    entry_id = speaker_entries.entry_id_of(erasure_id, ns)
+    await speaker_suppressions.insert_entry(
+        org,
+        ns,
+        entry_id=entry_id,
+        erasure_id=erasure_id,
+        reference="T-9",
+        emails=[person_hash(org, "email", EMAIL)],
+        slack_ids=[],
+        names=[person_hash(org, "name", ANA.name)],
+        title_tokens=[],
+        retitled=[],
+        kept_titles=[],
+        selected={},
+        decision_reach=[ns],
+        include_naming_decisions=False,
+        retitle_later=False,
+        counts={"emails": 1, "slack_user_ids": 0, "speaker_names": 1},
+        added=[address_sha256(a) for a in added],
+        forms=form_sha256(org, Identifiers(emails=[EMAIL]), [ANA.name]),
+        units=[address_sha256(a) for a in units],
+    )
+    return entry_id
+
+
+async def _sync(org: str, ns: str, uri: str) -> bool:
+    """The page's next sync, as the Drive source's turn writes it: whether it was stored."""
+    src = await sources_store.get_source(org, ns, NAME)
+    assert src is not None
+    at = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
+    item = {
+        "id": uri.split("/")[-2],
+        "name": "Budget review",
+        "modifiedTime": at.isoformat(),
+        "webViewLink": uri,
+    }
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        written = await source_sync.write_document(
+            src, item, uri, PAGE, ingested_format="markdown", source_date=at.isoformat()
+        )
+    return bool(written)
+
+
+def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_stay_out(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    url = control_plane_url
+    org, ns = unique_org("let-back"), f"eng-{uuid.uuid4().hex[:8]}"
+    seed_source(ch_client, org, ns)
+    weekly = _speakers.source(org, ns, "Weekly planning", "recording")
+    typed, checked, shared, units = (_page() for _ in range(4))
+
+    async def seed() -> tuple[str, str]:
+        await sources_store.insert_source(weekly)
+        mine = await _entry(org, ns, added=[typed, checked, shared], units=[units])
+        return mine, await _entry(org, ns, added=[shared])
+
+    mine, other = run(seed)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    scope = {"org": org, "namespace": ns}
+
+    def stored(uri: str) -> bool:
+        params = {"org": org, "ns": ns, "uri": uri}
+        return bool(ch_client.query(_LIVE, parameters=params).result_rows)
+
+    def held_out() -> dict[str, int]:
+        listed = _post(url, admin, "erasure.suppressions_list", scope)
+        return {e["entry_id"]: e["documents_held_out"] for e in listed["entries"]}
+
+    def located(entry: str) -> dict[str, Any]:
+        answer = _post(url, admin, "knowledge.source.locate", {**scope, "entries": [entry]})
+        [match] = answer["entries"][0]["matches"]
+        return match
+
+    def let_back(entry_id: str, address: str, confirm: str | None = None) -> httpx.Response:
+        body = {**scope, "entry_id": entry_id, "address": address}
+        return _call(
+            url, admin, "erasure.suppressions_remove", {**body, "confirm": confirm or address}
+        )
+
+    for uri in (typed, checked, shared):
+        assert not run(lambda u=uri: _sync(org, ns, u)), uri
+        assert not stored(uri)
+    assert held_out() == {mine: 3, other: 1}
+    found = located(checked)
+    assert (found["address"], found["state"], found["reason"]) == (checked, "excluded", "person")
+    assert [(h["entry_id"], h["whole"]) for h in found["holders"]] == [(mine, True)]
+    assert {h["entry_id"] for h in located(shared)["holders"]} == {mine, other}
+
+    # Refused, each writing nothing: the entry id as the confirmation, and the page the
+    # entry holds for the person's words alone.
+    refused = let_back(mine, typed, confirm=mine)
+    assert refused.status_code == 422, refused.text[:500]
+    assert refused.json()["detail"]["reason"] == "confirm_is_entry_id"
+    refused = let_back(mine, units)
+    assert refused.status_code == 422, refused.text[:500]
+    assert refused.json()["detail"]["reason"] == "address_keeps_units"
+    assert held_out() == {mine: 3, other: 1}
+
+    # From the list: the link as a person pastes it resolves to the address the entry holds.
+    done = let_back(mine, f"{typed}?usp=sharing")
+    assert done.status_code == 200, done.text[:500]
+    assert (done.json()["removed"], done.json()["address"]) == (True, typed)
+    # From Check a link: the address its answer names.
+    done = let_back(mine, found["address"])
+    assert done.status_code == 200, done.text[:500]
+    assert (done.json()["removed"], done.json()["address"]) == (True, checked)
+    for uri in (typed, checked):
+        assert run(lambda u=uri: _sync(org, ns, u)), uri
+        assert stored(uri)
+    assert held_out() == {mine: 1, other: 1}
+    after = located(checked)
+    assert (after["state"], after["holders"]) == ("indexed", [])
+
+    # Another entry still holds the shared page: it stays out, and Check a link names it.
+    done = let_back(mine, shared)
+    assert done.status_code == 200, done.text[:500]
+    assert not run(lambda: _sync(org, ns, shared))
+    assert not stored(shared)
+    assert [h["entry_id"] for h in located(shared)["holders"]] == [other]
+    assert held_out() == {mine: 0, other: 1}
+
+    # The entry still keeps the person's turns out of a meeting written after.
+    meeting = run(
+        lambda: _speakers.meeting(
+            weekly,
+            "Weekly planning 2026-12-08",
+            [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)],
+            [ANA, BEN],
+        )
+    )
+    params = {"org": org, "ns": ns, "uri": meeting}
+    [(text,)] = ch_client.query(_LIVE, parameters=params).result_rows
+    assert SHIP not in text and DEMO in text and PLACEHOLDER in text, text

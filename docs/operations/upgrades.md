@@ -793,6 +793,16 @@ A client that builds the `speaker` request itself, and the SDK and CLI of an ear
 the old form, which that release refuses; the SDK's `speaker_request_from_preview`, the CLI and the
 dashboard of that release send the new one.
 
+## Letting one kept-out document back in
+
+`erasure.suppressions_remove` with `address` lets one document a keep-out entry holds whole back
+in, confirmed with the address. A build without it ignores `address` and refuses a `confirm` other
+than the entry id with `CONFIRM_REQUIRED`, removing nothing. While such a build serves, a request
+with `address` may answer that code: the dashboard, the CLI and the Python SDK say "This server
+cannot remove one document yet; nothing was removed." and do not resend. Resend once every replica
+runs the new build. Never resend with the entry id as `confirm`: an older build takes that as a
+removal of the whole entry, and the person's words come back in every later sync of the namespace.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is

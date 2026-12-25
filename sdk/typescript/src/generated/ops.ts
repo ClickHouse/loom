@@ -6303,6 +6303,9 @@ export interface SuppressionEntryOut {
   documents_dropped: number;
   last_dropped_at?: string | null;
   retitle_later: boolean;
+  documents_held_out?: number;
+  limited_to_added_rows?: boolean;
+  limited_line?: string;
 }
 
 export interface SuppressionIdentifierCounts {
@@ -6322,13 +6325,16 @@ export interface ErasureSuppressionsRemoveInput {
   namespace: string;
   /** The entry id from erasure.suppressions_list. */
   entry_id: string;
-  /** The entry id again; required. */
+  /** A link or a stored address: let only this document back, resolved as Check a link resolves it; omitted, the whole entry is removed. */
+  address?: string | null;
+  /** The entry id again; with address, the address again, never the entry id. */
   confirm?: string;
 }
 
 export interface ErasureSuppressionsRemoveOutput {
   removed: boolean;
   returns: string;
+  address?: string;
 }
 
 export interface TestedHypothesis {

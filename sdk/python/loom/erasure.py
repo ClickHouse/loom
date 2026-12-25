@@ -22,6 +22,8 @@ import json
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from loom.errors import LoomError, NotAppliedError
+
 if TYPE_CHECKING:
     from loom.agent import Agent
 
@@ -32,6 +34,25 @@ _NO_IDENTIFIER = (
     "Slack member id or a name, and the change-history rows and mirror copies the preview "
     "lists are for review only"
 )
+
+# The words of a one-document Remove (`suppressions_remove` with `address`), the same on
+# the dashboard and the CLI: what letting the document back does, asked before it runs.
+REMOVE_DIALOG = (
+    "Loom keeps this document out while its source's version holds the erased person's "
+    "identifiers or names, and stores it again by itself at its next sync once they are "
+    "gone. Letting it back now stores it at its next sync as it then reads, the person's "
+    "identifiers and names included, unless another erasure's entry also holds it, which "
+    "Check a link names. Agree this with your privacy owner first."
+)
+# The server's refusal of a one-document Remove confirmed with the entry id, which a
+# server that does not know `address` would take as a removal of the whole entry.
+CONFIRM_IS_ENTRY_ID = (
+    "A one-document Remove is confirmed with the document's address, not the entry id: "
+    "send the address as confirm. Nothing was removed."
+)
+# A server a release behind does not know `address`: it refuses the address as the
+# confirmation (`CONFIRM_REQUIRED`) and removes nothing.
+N1_REMOVE_WORDS = "This server cannot remove one document yet; nothing was removed."
 
 
 def _added(values: Sequence[str], more: Sequence[str]) -> list[str]:
@@ -336,21 +357,36 @@ class ErasureClient:
         return await self._agent.transport.post("/v1/erasure.suppressions_list", payload)
 
     async def suppressions_remove(
-        self, *, namespace: str, entry_id: str, confirm: str
+        self, *, namespace: str, entry_id: str, confirm: str = "", address: str | None = None
     ) -> dict[str, Any]:
         """Stop keeping one erased person's words out of `namespace`'s later syncs.
         `confirm` is the entry id again. Documents already rewritten stay as they are;
         the answer's `returns` says what comes back. `removed` is False for an entry
-        already removed."""
-        return await self._agent.transport.post(
-            "/v1/erasure.suppressions_remove",
-            {
-                "org": self._agent.org,
-                "namespace": namespace,
-                "entry_id": entry_id,
-                "confirm": confirm,
-            },
-        )
+        already removed.
+
+        With `address` (a link or a stored address), let only that document back in at
+        its next sync: the address is sent as the confirmation unless `confirm` gives one
+        (a typed confirmation, which the server compares with the address). The entry id
+        as `confirm` raises ValueError (`CONFIRM_IS_ENTRY_ID`) before any request, since a
+        server a release behind would remove the whole entry; that server's refusal of
+        the address (`CONFIRM_REQUIRED`) raises `NotAppliedError` in `N1_REMOVE_WORDS`,
+        nothing removed: resending with the entry id would remove the whole entry."""
+        body = {"org": self._agent.org, "namespace": namespace, "entry_id": entry_id}
+        if address is None:
+            return await self._agent.transport.post(
+                "/v1/erasure.suppressions_remove", {**body, "confirm": confirm}
+            )
+        if confirm == entry_id:
+            raise ValueError(CONFIRM_IS_ENTRY_ID)
+        try:
+            return await self._agent.transport.post(
+                "/v1/erasure.suppressions_remove",
+                {**body, "confirm": confirm or address, "address": address},
+            )
+        except LoomError as e:
+            if e.code == "CONFIRM_REQUIRED":
+                raise NotAppliedError(N1_REMOVE_WORDS, ("address",)) from e
+            raise
 
     # Last in the class: below it `list` names this method in annotations.
     async def list(
@@ -373,4 +409,11 @@ class ErasureClient:
         return await self._agent.transport.post("/v1/erasure.list", payload)
 
 
-__all__ = ["CHAT_KIND", "ErasureClient", "speaker_request_from_preview"]
+__all__ = [
+    "CHAT_KIND",
+    "CONFIRM_IS_ENTRY_ID",
+    "N1_REMOVE_WORDS",
+    "REMOVE_DIALOG",
+    "ErasureClient",
+    "speaker_request_from_preview",
+]
