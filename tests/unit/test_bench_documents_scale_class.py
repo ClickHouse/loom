@@ -667,39 +667,51 @@ def test_the_admission_block_reads_each_target_from_its_leg_row() -> None:
     assert got["other_vector_p95_ms"] == (105.0, True)
     # No leg of this harness measures it.
     assert got["knowledge_p95_ms"] == (None, False)
-    assert block["legs"] == dict.fromkeys(dsc.LEGS, "pass")
+    # The scan comparison runs at 100m only: a 10m block leaves it out.
+    assert block["legs"] == dict.fromkeys((leg for leg in dsc.LEGS if leg != "ivf-vs-scan"), "pass")
     assert block["admissible"] is False
     assert {k: block[k] for k in ("class", "shape")} == {"class": "10m", "shape": "reference"}
 
 
-def test_admission_needs_every_leg_passed_and_every_target_met(
+def test_admission_needs_every_leg_of_the_class_passed_and_every_target_met(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     met = {s.key: (lambda _legs, t=s.target: t) for s in capacity_class.SLOS}
     monkeypatch.setattr(dsc, "SOURCES", met)
     legs = _passing_legs()
-    assert dsc.admission({"class": "10m", "shape": "s", "legs": legs})["admissible"] is True
-    legs["ivf-vs-scan"]["documents"] = {"verdict": "withheld", "reason": "at class 10m"}
+    for cls in dsc.CAPACITY_CLASSES:
+        assert dsc.admission({"class": cls, "shape": "s", "legs": legs})["admissible"] is True
+    # The row the scan comparison writes at 10m: withheld by class, so a 10m block leaves
+    # the leg out and admits, while at 100m the leg is the class's own and keeps it out.
+    withheld = {"verdict": "withheld", "reason": dsc.ivf_vs_scan_withheld("10m")}
+    legs["ivf-vs-scan"] = {"comparison": withheld}
     block = dsc.admission({"class": "10m", "shape": "s", "legs": legs})
+    assert "ivf-vs-scan" not in block["legs"] and block["admissible"] is True
+    block = dsc.admission({"class": "100m", "shape": "s", "legs": legs})
     assert block["legs"]["ivf-vs-scan"] == "withheld" and block["admissible"] is False
+    # Any other leg withheld keeps either class out.
+    legs["concurrency"]["row"] = {"verdict": "withheld", "reason": "not built"}
+    for cls in dsc.CAPACITY_CLASSES:
+        block = dsc.admission({"class": cls, "shape": "s", "legs": legs})
+        assert block["legs"]["concurrency"] == "withheld" and block["admissible"] is False
     # A leg the run never reached reads withheld.
-    del legs["ivf-vs-scan"]
+    del legs["concurrency"]
     block = dsc.admission({"class": "10m", "shape": "s", "legs": legs})
-    assert block["legs"]["ivf-vs-scan"] == "withheld" and block["admissible"] is False
+    assert block["legs"]["concurrency"] == "withheld" and block["admissible"] is False
 
 
 def test_a_run_says_what_keeps_it_from_admitting_its_class() -> None:
     block = dsc.admission({"class": "10m", "shape": "s", "legs": _passing_legs()})
-    block["legs"] = {**block["legs"], "graph": "fail", "ivf-vs-scan": "withheld"}
+    block["legs"] = {**block["legs"], "graph": "fail", "concurrency": "withheld"}
     line = dsc.admission_line(block)
     assert line.startswith("not admissible: targets not met or not measured: knowledge_p95_ms, ")
     assert "memory_conflict_cpu_s" in line
-    assert line.endswith("; legs not passed: graph (fail), ivf-vs-scan (withheld)")
+    assert line.endswith("; legs not passed: graph (fail), concurrency (withheld)")
     # Every target met: the legs alone keep the class from being admitted.
     held = {**block, "targets": [{**t, "met": True} for t in block["targets"]]}
     assert dsc.admission_line(held) == (
         "not admissible: targets not met or not measured: none; "
-        "legs not passed: graph (fail), ivf-vs-scan (withheld)"
+        "legs not passed: graph (fail), concurrency (withheld)"
     )
     admitted = {**block, "admissible": True}
     assert dsc.admission_line(admitted) == "admit: set capacity_class to 10m through settings.set"
@@ -709,7 +721,7 @@ def test_the_conflict_bar_judges_a_writes_cpu_at_p95() -> None:
     class _Ch:
         def query(self, sql: str, parameters: dict[str, Any]) -> _Result:
             if "quantileExact" in sql:
-                return _Result([(300.0,)])
+                return _Result([(10, 300.0)])
             # Ten writes' statements took 1.5 CPU-s together: 0.15 a write.
             return _Result([(40, 0, 0, 0, 1_500_000)])
 
@@ -734,9 +746,32 @@ def test_a_calls_cpu_is_the_sum_of_its_statements_at_p95() -> None:
     class _Ch:
         def query(self, sql: str, parameters: dict[str, Any]) -> Any:
             sent.append((sql, parameters))
-            return _Result([(812.3456,)])
+            return _Result([(3, 812.3456)])
 
     assert dsc.call_cpu_p95(_Ch(), "knowledge.search", 10.0, 12.5) == 812.35
     ((sql, params),) = sent
     assert "splitByChar(' ', log_comment)[2] AS call" in sql and "GROUP BY call" in sql
     assert params == {"op": "knowledge.search ", "a": 10_000_000, "b": 12_500_000}
+
+
+def test_a_window_the_query_log_holds_no_call_of_measures_nothing() -> None:
+    class _Ch:
+        def query(self, sql: str, parameters: dict[str, Any]) -> _Result:
+            if "quantileExact" in sql:
+                # No call's statements in the window: the quantile of nothing.
+                return _Result([(0, float("nan"))])
+            return _Result([(0, 0, 0, 0, 0)])
+
+    assert dsc.call_cpu_p95(_Ch(), "memory.set", 1.0, 2.0) is None
+    writes = {"writes": 10, "failed": {}, "started": 1.0, "ended": 2.0}
+    got = dsc.conflict_row(_run(_Ch()), writes)
+    assert got["verdict"] == "withheld" and got["cpu_s_p95_per_write"] is None
+    assert got["reason"] == "the query log holds no statement of the writes"
+    # Neither the conflict p95 nor a graph cell's reads as a measurement of 0.
+    legs = _passing_legs()
+    legs["scoped"]["memory"]["conflict"] = got
+    legs["graph"]["documents"]["chosen"]["cpu_ms_p95"] = None
+    block = dsc.admission({"class": "10m", "shape": "s", "legs": legs})
+    got_targets = {t["key"]: (t["measured"], t["met"]) for t in block["targets"]}
+    assert got_targets["memory_conflict_cpu_s"] == (None, False)
+    assert got_targets["vector_warm_cpu_s"] == (None, False)

@@ -185,8 +185,8 @@ class Judgement:
     bound_used: BoundKind | None
     bound: int | None
     observed: Observed
-    # The first later class the deployment is not above that, past `NEAR_SHARE` of the
-    # bound used, raises that bound; None when no class does.
+    # The first later class whose bounds the deployment does not exceed and which, past
+    # `NEAR_SHARE`, raises the bound used; None when none does.
     next_class: ClassName | None
     next_built: bool
     # The bounds past `NEAR_SHARE` that the next class does not raise, so the deployment
@@ -207,7 +207,17 @@ def judge(admitted: str, seen: Observed) -> Judgement:
     """The deployment of size `seen` against class `admitted` ('' for none)."""
     bounds = BOUNDS.get(cast(ClassName, admitted))
     if bounds is None:
-        return Judgement(None, "none_admitted", None, None, None, seen, ORDER[0], True, ())
+        return Judgement(
+            admitted=None,
+            state="none_admitted",
+            share=None,
+            bound_used=None,
+            bound=None,
+            observed=seen,
+            next_class=ORDER[0],
+            next_built=True,
+            keeps=(),
+        )
     shares = _shares(bounds, seen)
     share, kind, bound = max(shares, key=lambda s: s[0])  # the first of a tie
     state: State = (
@@ -219,9 +229,9 @@ def judge(admitted: str, seen: Observed) -> Judgement:
         larger: int | None = getattr(BOUNDS[c], k)
         return larger is not None and larger > getattr(bounds, k)
 
-    # The next class is the first later one the deployment is not above; past
-    # `NEAR_SHARE` it must also raise the bound used: 100m keeps 10m's namespaces bound,
-    # so it is no remedy for a deployment near that bound. A bound a class leaves
+    # The next class is the first later one whose bounds the deployment does not exceed;
+    # past `NEAR_SHARE` it must also raise the bound used: 100m keeps 10m's namespaces
+    # bound, so it is no remedy for a deployment near that bound. A bound a class leaves
     # undefined, as 1b leaves the namespaces one, holds no deployment above it.
     nxt = next(
         (
@@ -232,10 +242,19 @@ def judge(admitted: str, seen: Observed) -> Judgement:
         ),
         None,
     )
-    if nxt is None:
-        return Judgement(bounds.name, state, share, kind, bound, seen, None, False, ())
-    keeps = tuple(k for s, k, _ in shares if s > NEAR_SHARE and not raises(nxt, k))
-    return Judgement(bounds.name, state, share, kind, bound, seen, nxt, BOUNDS[nxt].built, keeps)
+    return Judgement(
+        admitted=bounds.name,
+        state=state,
+        share=share,
+        bound_used=kind,
+        bound=bound,
+        observed=seen,
+        next_class=nxt,
+        next_built=nxt is not None and BOUNDS[nxt].built,
+        keeps=tuple(
+            k for s, k, _ in shares if s > NEAR_SHARE and nxt is not None and not raises(nxt, k)
+        ),
+    )
 
 
 def warns(j: Judgement) -> bool:

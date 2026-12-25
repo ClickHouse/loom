@@ -1090,9 +1090,12 @@ reference shape: the class's scopes loaded from a listed corpus at the sizes the
 sets ([results](./results.md#class-run)), beside the load mix's `full` corpus
 (`--shape full`, the default). The report's header and its `admission` block record the
 load mix's corpus as `shape`. The block lists each target the class publishes with its
-measured value, and each leg's verdict ([overview](./overview.md)). A target no leg
-measured reads `measured: null` and is not met, and sixteen targets have no leg in this
-harness (`SOURCES` in `bench/documents_scale_class.py` reads them as unmeasured):
+measured value, and the verdict of each leg that runs at the class
+([overview](./overview.md)): `ivf-vs-scan` runs at `100m` only, so a `10m` block leaves
+it out, and at `100m` it withholds its row without the tenant prefix, so that leg does
+not pass yet. A target no leg measured reads `measured: null` and is not met, and
+sixteen targets have no leg in this harness (`SOURCES` in
+`bench/documents_scale_class.py` reads them as unmeasured):
 `knowledge_p95_ms`, `knowledge_p99_ms`, `unfiltered_p95_ms`,
 `permission_filtered_p95_ms`, `link_depth1_ms`, `link_3hop_ms`, `sync_docs_per_hour`,
 `backfill_days`, `vector_cold_p95_ms`, `lexical_p95_ms`, `lexical_cpu_s`,

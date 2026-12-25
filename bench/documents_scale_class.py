@@ -18,10 +18,11 @@ start, the compute at `--compute-usd-per-hour` over the run's hours, and the cap
 the spend reaches `--spend-cap-usd` the leg in progress stops, and its row and every
 later one are withheld. With `--admission` the report also carries `admission`: each
 target a capacity class publishes (`server/core/capacity_class.py`) with the figure of
-the leg row that measured it (`SOURCES`) and whether it meets it, and each leg's
-verdict. It is admissible only when every leg passed and every target was measured and
-met; the run then prints the `capacity_class` value a platform admin sets, and otherwise
-the targets and legs that keep it from admitting its class. The bench never sets it.
+the leg row that measured it (`SOURCES`) and whether it meets it, and the verdict of
+each leg that runs at the class (`ivf-vs-scan` runs at `100m` only). It is admissible
+only when every one of those legs passed and every target was measured and met; the run
+then prints the `capacity_class` value a platform admin sets, and otherwise the targets
+and legs that keep it from admitting its class. The bench never sets it.
 
 The legs (`LEGS`), each a row per class or per measurement with a verdict:
 
@@ -1407,12 +1408,13 @@ def merge_cpu(run: ClassRun, table: str, rows: int) -> float:
     return round(float(cpu_us or 0) / 1e6 / max(1, int(merged or 0)) * 1e6, 3)
 
 
-def call_cpu_p95(ch: Any, op: str, since: float, until: float) -> float:
+def call_cpu_p95(ch: Any, op: str, since: float, until: float) -> float | None:
     """The p95 over the op's calls in the window of the ClickHouse CPU each call's
     statements used, in milliseconds: a call's statements share the request id that
-    follows the op in their `log_comment`."""
-    ((p95,),) = ch.query(
-        "SELECT if(count() = 0, 0, quantileExact(0.95)(cpu_ms)) FROM ("
+    follows the op in their `log_comment`. None when the query log holds no statement of
+    the op in the window, as on a replica that did not run the calls: no measurement."""
+    ((calls, p95),) = ch.query(
+        "SELECT count(), quantileExact(0.95)(cpu_ms) FROM ("
         "SELECT splitByChar(' ', log_comment)[2] AS call, "
         "sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1000 AS cpu_ms "
         "FROM system.query_log WHERE type != 'QueryStart' AND startsWith(log_comment, {op:String}) "
@@ -1420,7 +1422,7 @@ def call_cpu_p95(ch: Any, op: str, since: float, until: float) -> float:
         "AND fromUnixTimestamp64Micro({b:Int64}) GROUP BY call)",
         parameters={"op": op + " ", "a": int(since * 1e6), "b": int(until * 1e6)},
     ).result_rows
-    return round(float(p95 or 0), 2)
+    return round(float(p95), 2) if calls else None
 
 
 def graph_cell(run: ClassRun, bodies: list[dict[str, Any]], exact: list[dict[str, float]]) -> Row:
@@ -1867,18 +1869,22 @@ async def conflict_writes(run: ClassRun, namespace: str, n: int) -> dict[str, An
 
 def conflict_row(run: ClassRun, writes: dict[str, Any]) -> Row:
     """The writes against the conflict bar at the p95 over them of the CPU a write's
-    statements used, the figure `memory_conflict_cpu_s` reads; the mean is reported."""
+    statements used, the figure `memory_conflict_cpu_s` reads; the mean is reported.
+    Withheld, with no p95, when the query log holds none of the writes' statements."""
     since, until = writes["started"], writes["ended"]
     reads = op_reads(run.ch, "memory.set", since, until, writes["writes"])
-    cpu_s = call_cpu_p95(run.ch, "memory.set", since, until) / 1000
+    cpu_ms = call_cpu_p95(run.ch, "memory.set", since, until)
     figures = {
         "cpu_s_per_write": round(reads["clickhouse_cpu_ms_per_call"] / 1000, 3),
-        "cpu_s_p95_per_write": round(cpu_s, 3),
+        "cpu_s_p95_per_write": None if cpu_ms is None else round(cpu_ms / 1000, 3),
         "failed": writes["failed"],
         "reads": reads,
     }
     if writes["failed"]:
         return row("fail", f"writes failed: {writes['failed']}", **figures)
+    if cpu_ms is None:
+        return row("withheld", "the query log holds no statement of the writes", **figures)
+    cpu_s = cpu_ms / 1000
     if cpu_s <= CONFLICT_CPU_S:
         return row("pass", f"a write's statements take {cpu_s:.3f} CPU-s at p95", **figures)
     return row(
@@ -2144,19 +2150,21 @@ SOURCES: Final[Mapping[str, Callable[[Legs], float | None]]] = MappingProxyType(
 
 
 def leg_verdicts(result: Mapping[str, Any]) -> dict[str, Verdict]:
-    """Each leg's verdict, the worst of its rows; `withheld` for a leg the run did not
-    reach."""
+    """The verdict of each leg that runs at the run's class, the worst of its rows;
+    `withheld` for a leg the run did not reach. The scan comparison runs at `100m` only,
+    so a `10m` run leaves it out rather than read it withheld."""
     legs = result.get("legs") or {}
     return {
         leg: worst(r["verdict"] for r in legs[leg].values()) if legs.get(leg) else "withheld"
         for leg in LEGS
+        if leg != "ivf-vs-scan" or not ivf_vs_scan_withheld(result["class"])
     }
 
 
 def admission(result: Mapping[str, Any]) -> dict[str, Any]:
     """The report's admission block: per published target its measured value and whether
-    it meets it, and each leg's verdict. Admissible only when every leg passed and every
-    target was measured and met."""
+    it meets it, and the verdict of each leg that runs at the class. Admissible only when
+    every one of those legs passed and every target was measured and met."""
     legs = result.get("legs") or {}
     targets = []
     for slo in capacity_class.SLOS:
