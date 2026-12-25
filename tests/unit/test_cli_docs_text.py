@@ -41,6 +41,8 @@ KEYS = {
     "cli.location",
     "cli.location_document",
     "cli.scope_usage",
+    "cli.namespace_one",
+    "cli.namespace_none",
     "cli.stale_ahead",
     "cli.stale_refresh_hint",
     "cli.stale_refresh_refused",
