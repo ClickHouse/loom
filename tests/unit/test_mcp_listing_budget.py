@@ -957,6 +957,10 @@ def test_listing_budget_chars_over_four():
     # an agent asked how many items each value holds gets the counts in the search it
     # already makes. The coding and tasks listings leave them out, and the sentence with
     # them; the context listings list both with the same sentences (93 tokens).
+    # `loom_search`'s `include_superseded` (23 tokens), on every listing without a `context`
+    # part, the coding and tasks ones included: only the agent can tell that a question is
+    # about what held before, and the field lets it say so. The context listings, at their
+    # ceilings, leave it out.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
