@@ -13,15 +13,17 @@ erasure ScopeType). A mechanism that is added later adds its row and its case in
 change. Org move has no row: it has no design yet (docs/architecture/cells.md, "An org stays
 in its cell").
 
-Content shards add three triggers: every table the content-shard schema's migrations create,
-every lease kind a content module passes to server/core/leases.py, and every worker of
-server/workers/registry.py whose module is a content module or imports one. A content module
-is a module of server/ that imports the content directory, which every path to a shard reads.
-Each needs a fault case of the content profile that lists it (cases.py), or a row: one
-naming the change whose case will cover it (`owner`), or one saying why no case is needed
-(`reason`). A case replaces its mechanism's row, and a mechanism the plan gives to one owner
-(cases.OWNED) passes only on that owner's case or row. Several passes hold no lease of their
-own, so the worker list is what makes them visible.
+Content shards add three triggers: every table the content-shard schema's migrations create
+and no later one drops, every lease kind a content module declares in its `LEASE_KINDS`
+tuple, which a content module that imports server/core/leases.py must assign, and every
+worker of server/workers/registry.py whose module is a content module or imports one. A
+content module is a module of server/ that imports the content directory, which every path
+to a shard reads. Each needs a fault case of the content profile that lists it (cases.py),
+or a row: one naming the change whose case will cover it (`owner`), or one saying why no
+case is needed (`reason`). A case of the owner replaces an owner row. A mechanism the plan
+gives to one owner (cases.OWNED) needs that owner's case or row, and other owners' cases
+may list it too. Several passes hold no lease of their own, so the worker list is what
+makes them visible.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -400,34 +402,28 @@ CONTENT_MIGRATIONS = "schemas/content_migrations"
 # The content directory: a module of server/ that imports it is a content module.
 CONTENT_DIRECTORY = "server.core.content_directory"
 _LEASES = "server.core.leases"
-# The calls of server/core/leases.py whose first argument is a lease name or a name prefix,
-# and those whose first argument is a list of names.
-_NAMED = frozenset(
-    {
-        "Lease",
-        "RowLease",
-        "cluster_lease",
-        "has_live_holder",
-        "held_by",
-        "holder_row",
-        "live_rows",
-        "release_as",
-        "rows_renewed_within",
-        "take",
-        "take_presence",
-    }
-)
-_LISTED = frozenset({"any_live", "cluster_leases", "live_named", "take_free"})
-_SHARD_TABLE = re.compile(
-    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[`\w{}]+\.)?`?(\w+)`?", re.I
+# A content module that imports server/core/leases.py assigns this name a tuple of the lease
+# kinds it takes, each a lease name's text before its first ':'.
+LEASE_KINDS = "LEASE_KINDS"
+_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
+_SHARD_DDL = re.compile(
+    r"\b(CREATE|DROP)\s+(?:OR\s+REPLACE\s+)?TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?"
+    r"(?:(?:`[^`]+`|\{\w+\}|\w+)\.)?(?:`([^`]+)`|\"([^\"]+)\"|(\w+))",
+    re.I,
 )
 
 
 def shard_tables(root: Path) -> set[str]:
-    """The tables the content-shard schema's migrations create."""
+    """The tables the content-shard schema's migrations create and no later one drops."""
     found: set[str] = set()
     for path in sorted((root / CONTENT_MIGRATIONS).glob("*.sql")):
-        found.update(_SHARD_TABLE.findall(path.read_text()))
+        text = _COMMENT.sub("", path.read_text())
+        for verb, *names in _SHARD_DDL.findall(text):
+            name = next(n for n in names if n)
+            if verb.upper() == "CREATE":
+                found.add(name)
+            else:
+                found.discard(name)
     return found
 
 
@@ -447,6 +443,20 @@ def _imports(tree: ast.Module) -> set[str]:
     return names
 
 
+def _assigned(tree: ast.Module, name: str) -> ast.expr | None:
+    """The value a module assigns `name` at its top level, or None."""
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            target, value = node.target, node.value
+        else:
+            continue
+        if isinstance(target, ast.Name) and target.id == name:
+            return value
+    return None
+
+
 def content_modules(root: Path) -> dict[str, tuple[Path, ast.Module]]:
     """The modules of server/ that import the content directory, by dotted name."""
     found: dict[str, tuple[Path, ast.Module]] = {}
@@ -461,122 +471,42 @@ def content_modules(root: Path) -> dict[str, tuple[Path, ast.Module]]:
     return found
 
 
-def _lease_calls(tree: ast.Module) -> Iterator[tuple[ast.Call, str]]:
-    """Each call of server/core/leases.py in `tree`, with the function's name."""
-    modules = {"server.core.leases"}
-    direct: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "server.core" and not node.level:
-            modules.update(a.asname or a.name for a in node.names if a.name == "leases")
-        elif isinstance(node, ast.ImportFrom) and node.module == _LEASES and not node.level:
-            direct.update({a.asname or a.name: a.name for a in node.names})
-        elif isinstance(node, ast.Import):
-            modules.update(a.asname for a in node.names if a.name == _LEASES and a.asname)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if isinstance(func, ast.Attribute) and ast.unparse(func.value) in modules:
-            yield node, func.attr
-        elif isinstance(func, ast.Name) and func.id in direct:
-            yield node, direct[func.id]
-
-
-def _definitions(tree: ast.Module) -> dict[str, ast.expr]:
-    """A module's names that a lease name can be read through: each constant's value, and
-    each function's returned expression when its body is one return."""
-    found: dict[str, ast.expr] = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-            if isinstance(target, ast.Name):
-                found[target.id] = node.value
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            if node.value is not None:
-                found[node.target.id] = node.value
-        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            body = [n for n in node.body if not isinstance(n, ast.Expr)]
-            if len(body) == 1 and isinstance(body[0], ast.Return) and body[0].value is not None:
-                found[node.name] = body[0].value
-    return found
-
-
-def _prefix(node: ast.expr, defs: Mapping[str, ast.expr], depth: int = 0) -> str | None:
-    """A lease name's kind, the text before its first ':', read from the name's leading
-    text; None when the census cannot read it."""
-    if depth > 4:
-        return None
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value.split(":")[0] or None
-    if isinstance(node, ast.JoinedStr) and node.values:
-        first = node.values[0]
-        if isinstance(first, ast.FormattedValue):
-            return _prefix(first.value, defs, depth + 1)
-        return _prefix(first, defs, depth + 1)
-    if isinstance(node, ast.Name) and node.id in defs:
-        return _prefix(defs[node.id], defs, depth + 1)
-    if isinstance(node, ast.Call):
-        func = node.func
-        if isinstance(func, ast.Name) and func.id in defs:
-            return _prefix(defs[func.id], defs, depth + 1)
-        if isinstance(func, ast.Attribute) and func.attr == "format":
-            return _prefix(func.value, defs, depth + 1)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return _prefix(node.left, defs, depth + 1)
-    return None
-
-
-def _named(call: ast.Call, function: str) -> list[ast.expr]:
-    """The lease names a call passes: its first argument, or that list's elements."""
-    if not call.args:
-        return []
-    first = call.args[0]
-    if function in _NAMED:
-        return [first]
-    if isinstance(first, ast.List | ast.Tuple | ast.Set):
-        return list(first.elts)
-    if isinstance(first, ast.ListComp | ast.SetComp | ast.GeneratorExp):
-        return [first.elt]
-    return [first]
-
-
 def lease_kinds(
     root: Path, modules: Mapping[str, tuple[Path, ast.Module]]
 ) -> tuple[set[str], list[str]]:
-    """The lease kinds `modules` pass to server/core/leases.py, and each lease name the
-    census cannot read, by path and line."""
+    """The lease kinds `modules` declare in LEASE_KINDS, and what is wrong with a module's
+    declaration: missing where it imports server/core/leases.py, or not a tuple of kinds."""
     kinds: set[str] = set()
-    unread: list[str] = []
+    problems: list[str] = []
     for path, tree in modules.values():
-        defs = _definitions(tree)
-        for call, function in _lease_calls(tree):
-            if function not in _NAMED | _LISTED:
-                continue
-            for name in _named(call, function):
-                kind = _prefix(name, defs)
-                if kind is None:
-                    where = path.relative_to(root)
-                    unread.append(f"{where}:{name.lineno}: {ast.unparse(name)[:60]}")
-                else:
-                    kinds.add(kind)
-    return kinds, unread
+        where = path.relative_to(root)
+        value = _assigned(tree, LEASE_KINDS)
+        if value is None:
+            if _LEASES in _imports(tree):
+                problems.append(f"{where} imports {_LEASES} and assigns no {LEASE_KINDS}")
+            continue
+        try:
+            declared = ast.literal_eval(value)
+        except ValueError:
+            declared = None
+        if not isinstance(declared, tuple) or not all(
+            isinstance(k, str) and k and ":" not in k for k in declared
+        ):
+            problems.append(f"{where}:{value.lineno}: {LEASE_KINDS} is not a tuple of lease kinds")
+            continue
+        kinds.update(declared)
+    return kinds, problems
 
 
 def workers(root: Path) -> dict[str, str]:
     """The rows of server/workers/registry.py's `_WORKERS`: worker name -> its module."""
     tree = ast.parse((root / "server" / "workers" / "registry.py").read_text())
-    for node in tree.body:
-        target: ast.expr | None = node.target if isinstance(node, ast.AnnAssign) else None
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-        if isinstance(target, ast.Name) and target.id == "_WORKERS":
-            value = node.value if isinstance(node, ast.Assign | ast.AnnAssign) else None
-            assert isinstance(value, ast.Tuple)
-            rows = [e for e in value.elts if isinstance(e, ast.Call) and len(e.args) >= 2]
-            return {
-                str(ast.literal_eval(e.args[0])): str(ast.literal_eval(e.args[1])) for e in rows
-            }
-    raise AssertionError("server/workers/registry.py no longer assigns _WORKERS")
+    value = _assigned(tree, "_WORKERS")
+    if value is None:
+        raise AssertionError("server/workers/registry.py no longer assigns _WORKERS")
+    assert isinstance(value, ast.Tuple)
+    rows = [e for e in value.elts if isinstance(e, ast.Call) and len(e.args) >= 2]
+    return {str(ast.literal_eval(e.args[0])): str(ast.literal_eval(e.args[1])) for e in rows}
 
 
 def content_workers(root: Path, modules: Mapping[str, tuple[Path, ast.Module]]) -> set[str]:
@@ -593,14 +523,14 @@ def content_workers(root: Path, modules: Mapping[str, tuple[Path, ast.Module]]) 
 
 
 def content_mechanisms(root: Path) -> tuple[set[tuple[str, str]], list[str]]:
-    """The content mechanisms in the tree as (kind, name), and the lease names the census
-    cannot read."""
+    """The content mechanisms in the tree as (kind, name), and what is wrong with a content
+    module's lease kinds."""
     modules = content_modules(root)
-    kinds, unread = lease_kinds(root, modules)
+    kinds, problems = lease_kinds(root, modules)
     found = {("table", t) for t in shard_tables(root)}
     found |= {("lease", k) for k in kinds}
     found |= {("worker", w) for w in content_workers(root, modules)}
-    return found, unread
+    return found, problems
 
 
 def _content_keys(
@@ -618,34 +548,43 @@ def check_content(
     mechanisms: tuple[Mechanism, ...],
     registered: Iterable[content_cases.Case],
 ) -> list[str]:
-    """What the content census lacks: a content mechanism with no case or row, a row a case
-    replaced, and a case or row of another owner than the plan's."""
-    found, unread = content_mechanisms(root)
-    problems = [f"lease name the census cannot read: {u}" for u in unread]
+    """What the content census lacks: a content mechanism with no case or row, an owner row
+    that stands for no content mechanism, a row a case replaced, and an owner (the plan's
+    or the one its row names) with no case covering its mechanism."""
+    found, problems = content_mechanisms(root)
     by_case: dict[tuple[str, str], list[content_cases.Case]] = defaultdict(list)
     for case in registered:
         for key in _content_keys(case.tables, case.leases, case.workers):
             by_case[key].append(case)
     by_row: dict[tuple[str, str], list[Mechanism]] = defaultdict(list)
     for m in mechanisms:
-        for key in _content_keys(m.shard_tables, m.leases, m.workers):
+        keys = _content_keys(m.shard_tables, m.leases, m.workers)
+        for key in keys:
             by_row[key].append(m)
-        if m.owner and m.owner not in content_cases.PLAN:
+        if not m.owner:
+            continue
+        if m.owner not in content_cases.PLAN:
             problems.append(f"{m.name}: owner {m.owner} has no cases in the plan")
-        if m.owner and m.reason:
+        if m.reason:
             problems.append(f"{m.name}: names both an owner and a reason")
+        if not keys:
+            problems.append(f"{m.name}: names an owner but no shard table, lease kind or worker")
     for key in sorted(found | set(by_case) | set(by_row)):
         what = " ".join(key)
+        covering = by_case.get(key, [])
+        rows = by_row.get(key, [])
         owner = content_cases.OWNED.get(key)
-        for case in by_case.get(key, []):
-            if owner and case.owner != owner:
-                problems.append(f"{what}: case {case.name} of {case.owner}; {owner} owns it")
-        for row in by_row.get(key, []):
-            if key in by_case:
-                problems.append(f"{what}: covered by a case, so row {row.name} goes")
-            elif owner and row.owner != owner:
+        for row in rows:
+            if owner and row.owner != owner:
                 problems.append(f"{what}: row {row.name} must name {owner}, whose case covers it")
-        if key in found and key not in by_case and key not in by_row:
+        # Other owners' cases may list the mechanism too, beside one of its owner's.
+        owners = {owner} if owner else {row.owner for row in rows if row.owner}
+        if covering:
+            missing = sorted(o for o in owners if all(c.owner != o for c in covering))
+            problems += [f"{what}: {o} owns it and no case of {o} covers it" for o in missing]
+            if not missing:
+                problems += [f"{what}: covered by a case, so row {r.name} goes" for r in rows]
+        elif key in found and not rows:
             problems.append(f"{what} has no fault case or census row")
     return problems
 

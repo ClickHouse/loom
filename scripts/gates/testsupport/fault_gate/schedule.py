@@ -6,7 +6,8 @@ of F4 (`org_delete.stop_bound_s`) ends within the run.
 Four profiles, each a timeline of the faults its mode has: `postgres` (the Postgres
 authority beside two ClickHouse replicas), `clickhouse` (ClickHouse-only on the same two
 replicas), `lite` (Loom Lite, one process on embedded chDB) and `content` (the Postgres
-authority with its content shards, whose timeline adds the content cases, cases.py).
+authority with its content shards, whose timeline runs the registered content cases,
+cases.py).
 
 Pure: no I/O. The gate records the timeline and the seed in its artifact with the build.
 """
@@ -29,7 +30,7 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80, "content": 205}
+JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80, "content": 75}
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -308,15 +309,18 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
     )
 
 
-def _content(victim: int) -> tuple[Phase, ...]:
-    """The Postgres timeline on the deployment with content shards, whose three containers
-    setup starts first, and each registered content case's phase after F8, so a case meets
-    shards the gate's own faults have already reached."""
-    phases = list(_postgres(victim))
-    phases[0] = Phase("setup", 22)
-    at = next(i for i, p in enumerate(phases) if p.name == "quiesce 1")
-    phases[at:at] = [case.phase for case in content_cases.CASES.values()]
-    return tuple(phases)
+def _content(_: int) -> tuple[Phase, ...]:
+    """The registered content cases on the Postgres deployment with content shards, whose
+    containers setup starts too. The gate's own faults run in the postgres profile, and none
+    reaches a shard."""
+    return (
+        Phase("setup", 22),
+        Phase("preload", 8, (Step("preload"), Step("workload_start"))),
+        *(case.phase for case in content_cases.CASES.values()),
+        Phase("quiesce", 10, (Step("quiesce"),)),
+        Phase("oracle", 10, (Step("oracle"),)),
+        Phase("teardown", 2),
+    )
 
 
 def _lite(_: int) -> tuple[Phase, ...]:

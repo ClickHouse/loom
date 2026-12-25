@@ -468,6 +468,16 @@ class Deployment:
         Postgres authority's alone)."""
         return None
 
+    def search_reads(self) -> tuple[list[cold_reads.Statement], list[cold_reads.SourceRead]]:
+        """The content shards' search statements since the last call, with their reads from
+        the object store (I4); none without shards."""
+        return [], []
+
+    def plant_cold_read(self) -> str:
+        """The self-check's I4 plant on a content shard: the query id of a search statement
+        that read a scanned table from the object store; '' without shards."""
+        return ""
+
     # -- memory -----------------------------------------------------------------------------
 
     def _sample_memory(self) -> None:
@@ -688,6 +698,7 @@ class PostgresDeployment(ReplicatedDeployment):
         # The current primary and synchronous standby containers.
         self.primary = self.pg_name
         self.standby = f"{self.pg_name}-standby"
+        # Every container teardown removes: each Postgres node, and a profile's own.
         self.containers: list[str] = [self.primary, self.standby]
         self._standbys = 0
         self.pg_ip = ""
@@ -1079,6 +1090,7 @@ class ContentDeployment(PostgresDeployment):
             argv += ["-e", f"CLICKHOUSE_USER={CH_USER}", "-e", f"CLICKHOUSE_PASSWORD={CH_PASSWORD}"]
             argv += ["-v", f"{SHARD_CONFIG / 'storage.xml'}:{config}/config.d/shard-storage.xml:ro"]
             argv += ["-v", f"{SHARD_CONFIG / 'profile.xml'}:{config}/users.d/shard-profile.xml:ro"]
+            self.containers.append(name)
             self.run([*argv, "-p", "127.0.0.1::8123", image])
             address = self.run(["docker", "port", name, "8123/tcp"]).stdout.split()[0]
             self.shard_ports[shard] = int(address.rsplit(":", 1)[1])
@@ -1103,9 +1115,7 @@ class ContentDeployment(PostgresDeployment):
         finally:
             client.close()
 
-    def cold_reads(self) -> tuple[list[cold_reads.Statement], list[cold_reads.SourceRead]]:
-        """Each shard's search statements since the last call, with their reads from the
-        object store."""
+    def search_reads(self) -> tuple[list[cold_reads.Statement], list[cold_reads.SourceRead]]:
         since, self._read_at = self._read_at, int(time.time())
         statements: list[cold_reads.Statement] = []
         reads: list[cold_reads.SourceRead] = []
@@ -1125,8 +1135,6 @@ class ContentDeployment(PostgresDeployment):
         return statements, reads
 
     def plant_cold_read(self) -> str:
-        """The self-check's I4 plant: a search statement on the first shard that reads a
-        scanned table from the object store. Its query id."""
         shard = SHARDS[0]
         for sql in (
             "CREATE DATABASE IF NOT EXISTS fg_plant",
@@ -1143,12 +1151,6 @@ class ContentDeployment(PostgresDeployment):
         sql = "SELECT count() FROM fg_plant.vector_codes WHERE NOT ignore(b)"
         self.shard_query(shard, sql, settings)
         return query_id
-
-    def teardown(self) -> None:
-        super().teardown()
-        for shard in SHARDS:
-            name = self.shard_container(shard)
-            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 PROFILES: dict[str, type[Deployment]] = {

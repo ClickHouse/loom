@@ -6,10 +6,10 @@ name: Fault gate
 # on two ClickHouse replicas and three Keeper nodes with three Loom servers; the content
 # profile adds three single-replica content shards on a local object store behind a
 # filesystem cache (dev/clickhouse-shard/); Loom Lite runs its one process. The full
-# timelines run each night and on dispatch. A pull request that
-# changes the gate runs each profile's self-check instead: setup, a short workload, then a
-# planted violation of each invariant and of the store comparison the profile checks, each
-# of which the oracle must name.
+# timelines run each night and on dispatch. A pull request that changes the gate runs each
+# profile's self-check instead: setup, a short workload, then a planted violation of each
+# invariant and of the store comparison the profile checks, each of which the oracle must
+# name.
 on:
   schedule:
     - cron: "41 1 * * *"
@@ -73,8 +73,11 @@ jobs:
             timeout: 200
           - profile: clickhouse # 157 minutes
             timeout: 185
-          - profile: content # 175 minutes
-            timeout: 205
+          # Its self-check alone: each step skips it outside a pull request until a content
+          # case or the content workload lands (cases.py), with nothing else to judge.
+          - profile: content # 52 minutes
+            timeout: 75
+            self_check_only: true
     timeout-minutes: ${{ matrix.timeout }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"
@@ -83,21 +86,26 @@ jobs:
       LOOM_PG_IMAGE: postgres:16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !matrix.self_check_only || github.event_name == 'pull_request' }}
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ !matrix.self_check_only || github.event_name == 'pull_request' }}
         id: python
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: ${{ !matrix.self_check_only || github.event_name == 'pull_request' }}
         with:
           version: "0.12.19"
           enable-cache: false
       - name: Install Loom from uv.lock (dev, code extras)
+        if: ${{ !matrix.self_check_only || github.event_name == 'pull_request' }}
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
       - name: Run the gate
+        if: ${{ !matrix.self_check_only || github.event_name == 'pull_request' }}
         env:
           EVENT: ${{ github.event_name }}
           SEED: ${{ inputs.seed }}
@@ -108,7 +116,7 @@ jobs:
           if [ -n "${SEED:-}" ]; then args+=(--seed "$SEED"); fi
           .venv/bin/python -m scripts.gates.fault_gate "${args[@]}"
       - name: Upload the ledger, the timeline and the report
-        if: always()
+        if: ${{ always() && (!matrix.self_check_only || github.event_name == 'pull_request') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fault-gate-${{ matrix.profile }}

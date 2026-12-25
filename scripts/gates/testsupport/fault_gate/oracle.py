@@ -13,7 +13,7 @@ fails for good.
 I3 no cross-org read: every result carries only its reader's org's sentinels.
 A document read a content shard served, during faults too, returns the revision
 acknowledged before it began or a later one, never a head a restore replayed over a later
-revision, and never a document a narrowing took from the read's audience (I1, I2);
+revision (I1), and never a revision whose readers leave out the read's audience (I2);
 cold_reads.py judges I4.
 R the stores agree: every Postgres head is in ClickHouse at its version on every replica.
 Under ClickHouse-only, with one store: every replica holds replica 1's rows of what the
@@ -618,10 +618,9 @@ def during_reads(
 
 
 def replayed_documents(reads: Sequence[Read], writes: Sequence[Write], report: Report) -> None:
-    """A document a content shard's read returns holds the revision acknowledged before the
-    read began, a revision still open then, or a later one, so no head a restore replayed
-    serves over a later write; and none whose newest revision then left out the read's
-    audience, unless a write sent since may have let it back in."""
+    """A document a content shard's read returns reaches the read's audience, and holds a
+    revision still open when the newest one acknowledged before the read began was sent, or
+    one sent since, so no head a restore replayed serves over a later write or narrowing."""
     by_doc: dict[tuple[str, str, str], list[Write]] = defaultdict(list)
     by_sentinel: dict[str, Write] = {}
     for w in writes:
@@ -638,19 +637,24 @@ def replayed_documents(reads: Sequence[Read], writes: Sequence[Write], report: R
             if s in by_sentinel
         }
         for _, w in sorted(served.items()):
+            if r.audience and not _reaches(w, r.audience):
+                detail = f"served {w.sentinel} of {w.key} to {r.audience}, outside its readers"
+                report.add("I2", read_ref(r), detail)
             ws = by_doc[(w.org, w.namespace, w.key)]
             acked = [u for u in ws if u.acknowledged() and u.answered < r.sent]
             if not acked:
                 continue
             floor = max(acked, key=lambda u: u.sent)
-            # Any revision still open when the newest was sent may be the one that landed.
-            newest = [u for u in acked if u.answered >= floor.sent] + open_after(ws, floor)
-            since = [u for u in ws if floor.sent < u.sent < r.answered]
-            if w.id not in {u.id for u in (*newest, *since)}:
-                report.add(
-                    "I1", read_ref(r), f"served {w.sentinel} of {w.key} after {floor.sentinel}"
-                )
-            if r.audience and not any(_reaches(u, r.audience) for u in (*newest, *since)):
+            # Any revision still open when the floor was sent, or sent since, may have landed
+            # last.
+            candidates = [u for u in ws if u.answered >= floor.sent and u.sent < r.answered]
+            if w.id in {u.id for u in candidates}:
+                continue
+            report.add("I1", read_ref(r), f"served {w.sentinel} of {w.key} after {floor.sentinel}")
+            # A replay over a narrowing: no revision that may have landed last reaches the
+            # audience.
+            reached = [u for u in candidates if _reaches(u, r.audience)]
+            if r.audience and _reaches(w, r.audience) and not reached:
                 detail = f"served {w.key} to {r.audience} after {floor.sentinel} narrowed it"
                 report.add("I2", read_ref(r), detail)
 

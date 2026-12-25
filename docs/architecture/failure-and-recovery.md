@@ -1684,8 +1684,9 @@ org](cells.md#deleting-an-org)). Lite kills its one process during a bulk write 
 erasures sent with it have their saga rows, then starts it again on its directory. In the
 profiles that delete an org, setup holds every enabled worker's pass deadline at 900 s,
 lowering its max-pass setting or turning it off, so the org stop wait ends within the run.
-The `content` profile runs the Postgres timeline, then each registered content case (below)
-before the first quiesce.
+The `content` profile runs setup, the preload, each registered content case (below), a
+quiesce and the oracle. The gate's own faults run in the `postgres` profile, and none
+reaches a shard.
 
 The gate passes on zero violations of these checks:
 
@@ -1739,26 +1740,25 @@ already cover it and the gate's cases in each profile that covers it.
 case, names a profile the gate does not run or a case its profile's timeline does not run,
 or an unlogged Postgres table, a delivery table or an erasure scope type has no row, so a
 change that adds a mechanism adds its row and its case. A row may instead state why no case
-is needed. On content shards the census also lists each table of the content-shard schema,
-each lease kind a content module passes to `server/core/leases.py` (read from its calls, and
-a name it cannot read fails), and each worker a content module registers in
-`server/workers/registry.py`, where a content module is one that imports the content
-directory. Each needs a content case that covers it or a row; a row may name the change
-whose case will cover it until that case replaces it.
+is needed. On content shards the census also lists each table the content-shard schema
+creates, each lease kind a content module declares in its `LEASE_KINDS` tuple, which a
+content module that imports `server/core/leases.py` must assign, and each worker of
+`server/workers/registry.py` whose module is a content module or imports one. A content
+module is one that imports the content directory. Each needs a content case that covers it
+or a row; a row may name the change whose case will cover it until that case replaces it.
 
 `scripts/gates/testsupport/fault_gate/cases.py` registers the content cases. Each case has
 one owner, the change that adds the mechanism it faults, and lands with that change; the
 plan there names every case and its owner. The registry refuses a case registered twice, a
 case its owner's plan does not hold and a case that does not name what its fault acts on.
-Every case runs at every rung: in the nightly `content` profile on local containers, and on
-services of its own at each hosted rung, a case acting on Loom's side of a connection
-through the fault proxy at each.
+The `content` profile runs the registered cases on local containers.
 
 The full timelines run each night and on dispatch, from about one hour on Lite to about
-three under the Postgres authority; a pull request that changes the gate runs `--self-check`
-on each profile, which plants a violation of each invariant and of the store comparison the
-profile checks, a cold search included on content shards, and passes only when the gate
-names each of them and nothing else.
+three under the Postgres authority; the `content` profile's joins them once a content case
+is registered. A pull request that changes the gate runs `--self-check` on each profile,
+which plants a violation of each invariant and of the store comparison the profile checks,
+a cold search included on content shards, and passes only when the gate names each of them
+and nothing else.
 
 ### Hosted rungs
 

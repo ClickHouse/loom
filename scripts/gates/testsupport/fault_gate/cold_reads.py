@@ -1,24 +1,11 @@
-"""I4, the fault gate's fourth invariant, on content shards: no search reads a byte of a
-scanned table (`vector_codes`, `vector_centres`) from object storage, and none loads a mark
-or a primary index, outside the windows in which a member may read a scanned part cold. A
-search reads the keyed tables by key, a bounded number of rows a shard, through the cache:
-a source read of a keyed table's data file passes, since the statement reads its missed keys
-in one round.
+"""I4 on content shards: no search reads a byte of a scanned table (`vector_codes`,
+`vector_centres`) from object storage, and none loads a mark or a primary index, outside a
+`Window` a case recorded, in which a member may read a scanned part cold. Keyed reads may
+miss: a source read of a keyed table's data file passes.
 
-The windows: after an unplanned switch, the member that takes the inserts reads cold the
-scanned parts of merges and mutations made within its warmer's lag; a search-only member
-reads cold a batch's new part before the writer's warm read reaches it, and a merged or
-mutated part before its warmer fetches it. A case that opens one records it as a `Window`; a
-source read inside it is reported, not gated.
-
-A shard at the local rung keeps its data on a local object store behind a filesystem cache
-(dev/clickhouse-shard/), the layout ClickHouse Cloud uses, with the cache log on, so I4 is
-judged there on every search. `STATEMENTS` and `SOURCE_READS` read one shard: each search
-statement with its `MarkCacheMisses` and `LoadedPrimaryIndexFiles`, and each read the
-filesystem cache log says came from the object store, joined to `system.remote_data_paths`
-so it names its table and file.
-
-`judge` is pure: no I/O.
+A local shard keeps its data on a local object store behind a filesystem cache, with the
+cache log on (dev/clickhouse-shard/). `STATEMENTS` and `SOURCE_READS` read a shard's search
+statements and their reads from the object store; `judge` is pure.
 """
 
 from __future__ import annotations
@@ -55,7 +42,9 @@ WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing')
 SOURCE_READS = """
 SELECT log.query_id,
        any(tables.name) AS table,
-       splitByChar('/', paths.local_path)[-1] AS file,
+       -- A file no table holds now keeps the object's path, so the violation can name it.
+       if(paths.local_path = '', log.source_file_path, splitByChar('/', paths.local_path)[-1])
+           AS file,
        sum(log.size) AS bytes
 FROM system.filesystem_cache_log AS log
 LEFT JOIN system.remote_data_paths AS paths ON paths.remote_path = log.source_file_path
@@ -80,8 +69,8 @@ class Statement:
 
 @dataclass(frozen=True)
 class SourceRead:
-    """A read of one file from the object store. `table` is empty when the file left the
-    disk before the cache log was read."""
+    """A read of one file from the object store. When the file left the disk before the
+    cache log was read, `table` is empty and `file` is the object's path."""
 
     shard: str
     query_id: str
@@ -135,11 +124,12 @@ def judge(
     for s in statements:
         if s.op not in SEARCH_OPS:
             continue
-        found = [
-            f"{why}: {r.table or '?'}/{r.file} ({r.bytes} B)"
-            for r in by_query.get((s.shard, s.query_id), [])
-            if (why := cold(r))
-        ]
+        found: list[str] = []
+        for r in by_query.get((s.shard, s.query_id), []):
+            why = cold(r)
+            if why:
+                where = f"{r.table}/{r.file}" if r.table else r.file
+                found.append(f"{why}: {where} ({r.bytes} B)")
         if s.mark_misses:
             found.append(f"missed the mark cache {s.mark_misses} times")
         if s.primary_loads:

@@ -42,13 +42,7 @@ from pathlib import Path
 
 from scripts.gates.testsupport.fault_gate import census, hosted, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.child import SEALED_PLANT
-from scripts.gates.testsupport.fault_gate.deployment import (
-    PEAK_GB,
-    PROFILES,
-    ROOT,
-    ContentDeployment,
-    GateError,
-)
+from scripts.gates.testsupport.fault_gate.deployment import PEAK_GB, PROFILES, ROOT, GateError
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, write_artifact
 from scripts.gates.testsupport.fault_gate.workload import AGENT, Workload, sign_as_the_servers
 
@@ -220,10 +214,8 @@ async def _self_check(runner: Runner) -> list[str]:
         return [f"the cross-org plant answered {a}"]
     await wl.read(schedule.Op("memory.get", erased.org, namespace, "-", "-", "planted-foreign"))
     leak = wl.ledger.reads[-1]
-    # A search statement that reads a scanned table cold on a content shard.
-    cold = ""
-    if isinstance(runner.d, ContentDeployment):
-        cold = await asyncio.to_thread(runner.d.plant_cold_read)
+    # On content shards, a search statement that reads a scanned table cold.
+    cold = await asyncio.to_thread(runner.d.plant_cold_read)
     runner.phase = "self-check"
     await runner.oracle()
     found = runner.report["oracles"][-1]["violations"]
@@ -244,7 +236,10 @@ async def _self_check(runner: Runner) -> list[str]:
     elif len(runner.d.ch_ports) > 1:
         expected.append(("R", f" {'/'.join(lost.ident())}: "))
     if cold:
-        expected.append(("I4", f"statement {cold} on pooled-1"))
+        # Named for its object-store read: its mark cache miss alone would not show that the
+        # gate reads the cache log.
+        scanned = "read a scanned table: vector_codes/"
+        expected.append(("I4", f"statement {cold} on pooled-1 (knowledge.search): {scanned}"))
     missing = [
         f"{inv}: {ref}"
         for inv, ref in expected

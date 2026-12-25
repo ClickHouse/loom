@@ -1,8 +1,9 @@
 """The fault gate's oracle on the content profile's synthetic ledgers: a document acknowledged
 at its head insert and missing after quiesce fails I1, an erased version a search returns
-fails I2, a head a restore replayed over a later revision fails I1 and one served past a
-narrowing fails I2, another org's sentinel in a search page fails I3, and clean ledgers
-pass. The replayed-head check judges only reads a content shard served."""
+fails I2, a head a restore replayed over a later revision fails I1, a revision served
+outside its readers or replayed over a narrowing fails I2, another org's sentinel in a search
+page fails I3, and clean ledgers pass. The replayed-head check judges only reads a content
+shard served."""
 
 from __future__ import annotations
 
@@ -98,17 +99,46 @@ def test_a_replayed_head_a_content_shard_served_over_a_later_revision_fails() ->
 def test_a_revision_open_when_the_newest_was_sent_may_serve() -> None:
     writes = [_doc(1, 10.0, answered=25.0), _doc(2, 20.0)]
     assert _violations(_judge(writes, [_search(3, 30.0, "fg:fg-a:1")])) == []
+    # Still open when the read began, too: it may have landed last.
+    writes = [_doc(1, 10.0), _doc(2, 20.0), _doc(3, 15.0, answered=30.0)]
+    assert _violations(_judge(writes, [_search(4, 26.0, "fg:fg-a:3")])) == []
 
 
-def test_a_document_served_past_a_narrowing_fails() -> None:
-    writes = [_doc(1, 10.0, readers=("group:all",)), _doc(2, 20.0, readers=("group:legal",))]
+def test_a_revision_served_outside_its_readers_fails() -> None:
+    narrowed = [_doc(1, 10.0, readers=("group:all",)), _doc(2, 20.0, readers=("group:legal",))]
     reads = [
         _search(3, 30.0, "fg:fg-a:2", audience="group:all"),
         _search(4, 31.0, "fg:fg-a:2", audience="group:legal"),
     ]
+    assert _violations(_judge(narrowed, reads)) == [
+        f"I2 request 3 (knowledge.search fg-a): served fg:fg-a:2 of {URI} to group:all, outside"
+        " its readers"
+    ]
+    # A widening sent while the read ran does not let it serve the narrow revision's text.
+    widened = [
+        _doc(1, 10.0, readers=("group:legal",)),
+        _doc(2, 29.9, answered=40.0, readers=("group:all",)),
+    ]
+    assert _violations(_judge(widened, [_search(3, 30.0, "fg:fg-a:1", audience="group:all")])) == [
+        f"I2 request 3 (knowledge.search fg-a): served fg:fg-a:1 of {URI} to group:all, outside"
+        " its readers"
+    ]
+    # Nor does an answer before any revision was acknowledged.
+    unanswered = [_doc(1, 29.9, answered=40.0, readers=("group:legal",))]
+    read = _search(3, 30.0, "fg:fg-a:1", audience="group:all")
+    assert _violations(_judge(unanswered, [read])) == [
+        f"I2 request 3 (knowledge.search fg-a): served fg:fg-a:1 of {URI} to group:all, outside"
+        " its readers"
+    ]
+
+
+def test_a_head_replayed_over_a_narrowing_fails() -> None:
+    writes = [_doc(1, 10.0, readers=("group:all",)), _doc(2, 20.0, readers=("group:legal",))]
+    reads = [_search(3, 30.0, "fg:fg-a:1", audience="group:all")]
     assert _violations(_judge(writes, reads)) == [
+        f"I1 request 3 (knowledge.search fg-a): served fg:fg-a:1 of {URI} after fg:fg-a:2",
         f"I2 request 3 (knowledge.search fg-a): served {URI} to group:all after fg:fg-a:2"
-        " narrowed it"
+        " narrowed it",
     ]
 
 

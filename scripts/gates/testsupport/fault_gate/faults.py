@@ -21,7 +21,6 @@ from scripts.gates.testsupport.fault_gate import child, cold_reads, oracle, sche
 from scripts.gates.testsupport.fault_gate.deployment import (
     CH_PORTS,
     ROOT,
-    ContentDeployment,
     Deployment,
     GateError,
     PostgresDeployment,
@@ -717,9 +716,8 @@ class Runner:
             self.deleted,
             two_stores=self.d.two_stores,
         )
-        if isinstance(self.d, ContentDeployment):
-            statements, reads = await self.blocking(self.d.cold_reads)
-            cold_reads.judge(statements, reads, self.windows, report)
+        statements, reads = await self.blocking(self.d.search_reads)
+        cold_reads.judge(statements, reads, self.windows, report)
         marks = [t for _, _, t in self.marks]
         for line in await wl.visibility(marks, self.deleted):
             report.add("I1", "search", line)

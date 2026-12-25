@@ -6,8 +6,10 @@ claiming a case its profile's timeline does not run. The rows name the weaker gu
 ClickHouse-only documents, which its profile checks in its place.
 
 Content shards: a planted shard table, content lease kind or content worker fails until a
-content case lists it or a row names it; a row a case covers must go, and a mechanism the
-plan gives one owner passes only on that owner's case or row."""
+content case lists it or a row names it, and a content module that imports the leases
+declares its lease kinds in a tuple the census reads. A row its owner's case covers must go,
+a case of another owner does not replace it, and a mechanism the plan gives one owner needs
+that owner's case or row, beside which other owners' cases may list it."""
 
 from __future__ import annotations
 
@@ -116,7 +118,8 @@ def test_a_row_claiming_a_case_its_profile_does_not_run_fails(tree: Path) -> Non
 
 def test_every_profile_covers_rows_and_the_clickhouse_only_bound_is_named() -> None:
     for profile in schedule.PROFILES:
-        assert [m for m in census.MECHANISMS if profile in m.cases], profile
+        # The content profile covers the content mechanisms with its cases (cases.py).
+        assert profile == "content" or [m for m in census.MECHANISMS if profile in m.cases]
     by_name = {m.name: m for m in census.MECHANISMS}
     leases = by_name["fenced leases and the election fence"]
     assert "clickhouse" in leases.cases and "fencing token" in leases.bound
@@ -134,15 +137,21 @@ def _row(name: str, **fields: object) -> census.Mechanism:
 
 
 def _case(name: str, owner: str, **covers: tuple[str, ...]) -> Case:
-    return Case(name, owner, ("process",), schedule.Phase(name, 1), **covers)
+    return Case(name, owner, f"{name} is planted", ("process",), schedule.Phase(name, 1), **covers)
+
+
+def _plant_migration(tree: Path, name: str, sql: str) -> None:
+    migrations = tree / census.CONTENT_MIGRATIONS
+    migrations.mkdir(parents=True, exist_ok=True)
+    (migrations / name).write_text(sql)
 
 
 def _plant_table(tree: Path, table: str) -> None:
-    migrations = tree / census.CONTENT_MIGRATIONS
-    migrations.mkdir(parents=True, exist_ok=True)
-    (migrations / f"001_{table}.sql").write_text(
+    _plant_migration(
+        tree,
+        f"001_{table}.sql",
         f"CREATE TABLE IF NOT EXISTS {{database}}.{table} (org_id UInt64) ENGINE = MergeTree"
-        " ORDER BY org_id;\n"
+        " ORDER BY org_id;\n",
     )
 
 
@@ -170,6 +179,14 @@ def test_a_row_with_a_reason_and_no_case_passes_and_one_with_neither_fails(tree:
     assert census.check(tree, neither) == ["memory journal: no case of the gate covers it"]
 
 
+def test_an_owner_row_must_stand_for_a_content_mechanism(tree: Path) -> None:
+    first = census.MECHANISMS[0]
+    owed = (replace(first, cases={}, owner="content-writers"), *census.MECHANISMS[1:])
+    assert census.check(tree, owed) == [
+        "memory journal: names an owner but no shard table, lease kind or worker"
+    ]
+
+
 def test_the_census_takes_scope_types_from_scope_type() -> None:
     assert census.scope_types(ROOT) == set(get_args(ScopeType))
 
@@ -178,9 +195,9 @@ def test_planted_content_mechanisms_fail_for_want_of_a_case_or_row(tree: Path) -
     _plant_table(tree, "planted_rows")
     _plant_module(
         tree,
-        'LEASE = "planted-writer"\n\n\n'
-        "async def run_pass() -> None:\n"
-        '    async with leases.cluster_lease(f"{LEASE}:{1}", ttl_s=30):\n'
+        'LEASE_KINDS = ("planted-writer",)\n\n\n'
+        "async def run_pass(ns: str) -> None:\n"
+        '    async with leases.holding(f"planted-writer:{ns}", ttl_s=30):\n'
         "        pass\n",
     )
     _plant_worker(tree, "planted_pass")
@@ -200,7 +217,7 @@ def test_planted_content_mechanisms_fail_for_want_of_a_case_or_row(tree: Path) -
 
 
 def test_a_worker_whose_module_imports_a_content_module_is_a_content_worker(tree: Path) -> None:
-    _plant_module(tree, "")
+    _plant_module(tree, "LEASE_KINDS = ()\n")
     path = tree / "server/knowledge/workers/planted_pass.py"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("from server.knowledge.app import planted_content\n")
@@ -210,32 +227,61 @@ def test_a_worker_whose_module_imports_a_content_module_is_a_content_worker(tree
     ]
 
 
-def test_every_lease_call_shape_is_read_or_named_unreadable(tree: Path) -> None:
-    _plant_module(
-        tree,
-        "from server.core.leases import take_free\n\n"
-        'KIND = "planted-a"\n\n\n'
-        "def lease_name(org: str) -> str:\n"
-        '    return f"planted-b:{org}"\n\n\n'
-        "async def run_pass(org: str, names: list[str]) -> None:\n"
-        "    await leases.take(KIND + org, ttl_s=30)\n"
-        "    await leases.take(lease_name(org), ttl_s=30)\n"
-        '    await take_free([f"planted-c:{n}" for n in names], ttl_s=30)\n'
-        '    await leases.live_rows("planted-d:")\n'
-        "    await leases.take(names[0], ttl_s=30)\n",
-    )
-    rows = tuple(
-        _row(f"lease {k}", leases=(k,), reason="planted")
-        for k in ("planted-a", "planted-b", "planted-c", "planted-d")
-    )
-    assert census.check(tree, census.MECHANISMS + rows, registered=()) == [
-        f"lease name the census cannot read: {PLANTED}:17: names[0]"
+@pytest.mark.parametrize(
+    "imports",
+    [
+        "from server.core import content_directory, leases",
+        "from server.core import content_directory\nfrom server.core.leases import holding",
+        "import server.core.content_directory\nimport server.core.leases as lk",
+    ],
+)
+def test_a_content_module_that_imports_leases_declares_its_kinds(tree: Path, imports: str) -> None:
+    path = tree / PLANTED
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{imports}\n")
+    assert census.check(tree, registered=()) == [
+        f"{PLANTED} imports server.core.leases and assigns no LEASE_KINDS"
     ]
+    path.write_text(f"{imports}\nLEASE_KINDS: tuple[str, ...] = ()\n")
+    assert census.check(tree, registered=()) == []
+
+
+@pytest.mark.parametrize(
+    "declared", ['["planted-a"]', "(KIND,)", '("planted-a:x",)', '("",)', "tuple(KINDS)"]
+)
+def test_a_lease_kinds_declaration_the_census_cannot_read_fails(tree: Path, declared: str) -> None:
+    _plant_module(tree, f'KIND = "planted-a"\nLEASE_KINDS = {declared}\n')
+    assert census.check(tree, registered=()) == [
+        f"{PLANTED}:4: LEASE_KINDS is not a tuple of lease kinds"
+    ]
+
+
+def test_a_content_module_without_leases_needs_no_declaration(tree: Path) -> None:
+    path = tree / PLANTED
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("from server.core import content_directory\n")
+    assert census.check(tree, registered=()) == []
+
+
+def test_the_shard_tables_are_read_from_every_create_and_drop(tree: Path) -> None:
+    _plant_migration(
+        tree,
+        "001_init.sql",
+        "-- CREATE TABLE old_thing (x UInt8);\n"
+        "/* CREATE TABLE older_thing (x UInt8); */\n"
+        "CREATE TABLE IF NOT EXISTS {database}.heads (x UInt8) ENGINE = MergeTree ORDER BY x;\n"
+        "CREATE OR REPLACE TABLE {database}.segments (x UInt8) ENGINE = Memory;\n"
+        "create table `{database}`.`vector codes` (x UInt8) ENGINE = Memory;\n"
+        'CREATE TABLE "batch log" (x UInt8) ENGINE = Memory;\n'
+        "CREATE TABLE scratch (x UInt8) ENGINE = Memory;\n",
+    )
+    _plant_migration(tree, "002_drop.sql", "DROP TABLE IF EXISTS {database}.scratch SYNC;\n")
+    assert census.shard_tables(tree) == {"heads", "segments", "vector codes", "batch log"}
 
 
 @pytest.mark.parametrize("worker", ["content_space", "content_metering", "content_retired_purge"])
 def test_the_reason_rows_pass_their_workers(tree: Path, worker: str) -> None:
-    _plant_module(tree, "")
+    _plant_module(tree, "LEASE_KINDS = ()\n")
     _plant_worker(tree, worker)
     (row,) = [m for m in census.MECHANISMS if worker in m.workers]
     assert row.reason and not any(row.cases.values())
@@ -260,9 +306,9 @@ def test_an_owned_mechanism_passes_only_on_its_owners_case(
     if kind == "table":
         _plant_table(tree, name)
     elif kind == "lease":
-        _plant_module(tree, f'LEASE = "{name}"\nleases.take(LEASE, ttl_s=30)\n')
+        _plant_module(tree, f"LEASE_KINDS = ({name!r},)\n")
     else:
-        _plant_module(tree, "")
+        _plant_module(tree, "LEASE_KINDS = ()\n")
         _plant_worker(tree, name)
     covers = {"tables": (name,)} if kind == "table" else {f"{kind}s": (name,)}
     what = f"{kind} {name}"
@@ -275,9 +321,23 @@ def test_an_owned_mechanism_passes_only_on_its_owners_case(
     other = "content-writers" if owner != "content-writers" else "access-groups"
     stray = _case("writer-takeover-mid-batch", other, **covers)
     assert census.check(tree, registered=(stray,)) == [
-        f"{what}: case writer-takeover-mid-batch of {other}; {owner} owns it"
+        f"{what}: {owner} owns it and no case of {owner} covers it"
     ]
-    assert census.check(tree, registered=(_case(case, owner, **covers),)) == []
+    owners = _case(case, owner, **covers)
+    assert census.check(tree, registered=(owners,)) == []
+    # Another owner's case may list it too, beside one of its owner's.
+    assert census.check(tree, registered=(owners, stray)) == []
+
+
+def test_two_owners_cases_may_fault_the_writer_lease() -> None:
+    writer = _case("writer-takeover-mid-batch", "content-writers", leases=("content-writer",))
+    revocation = _case(
+        "lease-lost-during-revocation", "permission-feed-evidence", leases=("content-writer",)
+    )
+    assert census.check(ROOT, registered=(writer, revocation)) == []
+    assert census.check(ROOT, registered=(revocation,)) == [
+        "lease content-writer: content-writers owns it and no case of content-writers covers it"
+    ]
 
 
 def test_a_table_named_only_by_its_owners_row_passes_until_a_case_replaces_it(
@@ -291,6 +351,15 @@ def test_a_table_named_only_by_its_owners_row_passes_until_a_case_replaces_it(
         "table heads: covered by a case, so row shard table heads goes"
     ]
     assert census.check(tree, registered=(covering,)) == []
+
+
+def test_a_case_of_another_owner_does_not_replace_an_owner_row(tree: Path) -> None:
+    _plant_table(tree, "heads")
+    owed = (_row("shard table heads", shard_tables=("heads",), owner="content-writers"),)
+    stray = _case("shard-restored", "content-backup-restore", tables=("heads",))
+    assert census.check(tree, census.MECHANISMS + owed, registered=(stray,)) == [
+        "table heads: content-writers owns it and no case of content-writers covers it"
+    ]
 
 
 def test_a_row_naming_an_owner_outside_the_plan_or_two_answers_fails(tree: Path) -> None:

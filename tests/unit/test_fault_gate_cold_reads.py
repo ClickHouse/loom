@@ -75,10 +75,10 @@ def test_a_search_that_missed_the_mark_cache_or_loaded_a_primary_index_fails() -
     ]
 
 
-def test_a_source_read_of_a_file_no_table_holds_fails() -> None:
-    report = _judge([_search("q1")], [_read("q1", "", "data.bin")])
+def test_a_source_read_of_a_file_no_table_holds_fails_naming_its_object() -> None:
+    report = _judge([_search("q1")], [_read("q1", "", "/var/lib/clickhouse/objects/abc/def")])
     assert [v.detail for v in report.violations] == [
-        "read a file no table holds now: ?/data.bin (4096 B)"
+        "read a file no table holds now: /var/lib/clickhouse/objects/abc/def (4096 B)"
     ]
 
 
