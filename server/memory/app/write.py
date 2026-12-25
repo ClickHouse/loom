@@ -41,6 +41,7 @@ from server.memory.app import (
     graph_holders,
     kind_status,
     labels,
+    older_notes,
     pg_admission,
     pin_guard,
     private_notes,
@@ -305,8 +306,10 @@ def _pinned_dry_run_output(
 
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.set over the wire: the write's label is computed first (`handle_memory_set`
-    with `labelled`)."""
-    return await handle_memory_set(input, labelled=True)
+    with `labelled`), and the earlier notes near it are listed (`older_notes`)."""
+    near = input._near = [] if older_notes.wanted(input) else None
+    out = await handle_memory_set(input, labelled=True)
+    return await older_notes.beside(input, out, near) if near else out
 
 
 async def _write_label(input: MemorySetInput, op: str) -> LabelSet:

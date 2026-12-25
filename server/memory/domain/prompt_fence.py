@@ -402,6 +402,8 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "offers": frozenset({"claim", "instruction"}),
     # the start of a stored memory a write was compared with (`MemorySetPeer`)
     "peers": frozenset({"excerpt"}),
+    # and of an earlier note listed near a write (`OlderNote`)
+    "older": frozenset({"excerpt"}),
     # a session digest's first sentence on an outline (`_OutlineSession`)
     "sessions": frozenset({"headline"}),
 }

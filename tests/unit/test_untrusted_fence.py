@@ -1547,11 +1547,12 @@ def test_a_write_s_copied_peer_and_a_trace_row_s_composed_query_are_fenced(
     source_class: str,
 ) -> None:
     """The peers a write was compared with name a copied peer's class, so its excerpt is
-    fenced on `memory.set` and on each `memory.bulk_set` result; `memory.search_trace_log`
+    fenced on `memory.set` and on each `memory.bulk_set` result, and so is one of the earlier
+    memories `memory.set` lists as `older`; `memory.search_trace_log`
     names the class of a query composed from copied memories, and of a row written before
     the log stored one. What Loom wrote, a caller's own query included, is served as it is."""
     from server.memory.api.models_bulk import _BulkSetResult
-    from server.memory.api.models_common import MemorySetPeer
+    from server.memory.api.models_common import MemorySetPeer, OlderNote
     from server.memory.api.models_crud import MemorySetOutput
     from server.memory.api.models_search import SearchTraceLogOutput, _SearchTraceLogRow
 
@@ -1579,6 +1580,17 @@ def test_a_write_s_copied_peer_and_a_trace_row_s_composed_query_are_fenced(
         got, count = fence_untrusted(out, NONCE)
         assert count == 1
         assert (got if holder is out else got["results"][0]) == fenced
+
+    older = [
+        OlderNote(memory_key="k", excerpt=_SAID, stated="2026-01-01", source_class=c)
+        for c in (source_class, "")
+    ]
+    listed = MemorySetOutput(memory_id="m", version=1, older=older).model_dump(mode="json")
+    theirs, ours = listed["older"]
+    assert fence_untrusted(listed, NONCE) == (
+        listed | {"older": [theirs | {"excerpt": _fenced("excerpt", _SAID)}, ours]},
+        1,
+    )
 
     log = SearchTraceLogOutput(
         rows=[
