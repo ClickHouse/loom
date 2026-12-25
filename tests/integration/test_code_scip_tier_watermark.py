@@ -6588,22 +6588,25 @@ async def test_a_batch_whose_base_no_mirror_here_holds_marks_every_file_it_does_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("spelled", [40, 12], ids=["whole", "abbreviated-first"])
 async def test_a_batch_past_a_window_no_mirror_reads_marks_no_file_of_its_own_commit_s_build(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, spelled: int
 ) -> None:
-    """A Go producer's run at `b`, built from a base no mirror here holds, uploads a batch
-    per module. The first past the unread window marks every file it does not list; the
-    second finds the watermark at its own commit, so the file the first wrote is that
-    build's, and stays unmarked."""
+    """A Go producer's run at `b`, which the mirror here has not fetched, built from a base
+    no mirror holds, uploads a batch per module. The first past the unread window marks
+    every file it does not list; the second finds the watermark at its own commit, by
+    whichever spelling the first gave it, so the file the first wrote is that build's, and
+    stays unmarked."""
     git_dir, c, _blobs = _history(tmp_path, [GO_A, GO_B])
+    behind = _behind(Path(git_dir).parent, c["a"])
     org, ns = unique_org("scip-go-unheld-base"), "code-go-unheld-base"
-    _entry(monkeypatch, org, ns, git_dir)
+    _entry(monkeypatch, org, ns, str(behind))
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B, "c/z.go"], _ago(180))
     await _upload(repo, org, ns, c["base"], GO_A, GO_B, "c/z.go")
     await _apply_uploads(org, monkeypatch, _ago(150))
-    for path in (GO_A, GO_B):
-        delta = ScipDelta(commit=c["b"], base="e" * 40, files=[_go_file(path)])
+    for path, commit in ((GO_A, c["b"][:spelled]), (GO_B, c["b"])):
+        delta = ScipDelta(commit=commit, base="e" * 40, files=[_go_file(path)])
         await _stage(repo, org, ns, delta, producer="go")
         await _apply_uploads(org, monkeypatch, _ago(120))
     assert await repo.get_state(org, ns, "scip_commit_go") == c["b"]
@@ -6611,36 +6614,106 @@ async def test_a_batch_past_a_window_no_mirror_reads_marks_no_file_of_its_own_co
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("held", ["missing", "abbreviated"])
+async def test_a_batch_whose_base_spells_out_the_watermark_s_commit_marks_nothing(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No mirror is on this host, and the watermark holds `a` by the 12-character id its
+    upload gave. The next batch ran from `a`, which it names whole: no window lies between,
+    so it marks no file."""
+    _git_dir, c, _blobs = _history(tmp_path, [TS, "web/b.ts"])
+    org, ns = unique_org("scip-ts-short-base"), "code-ts-short-base"
+    _entry(monkeypatch, org, ns, str(tmp_path / "none.git"))
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, "web/b.ts"], _ago(180))
+    both = [_symbol_file(TS, "app"), _symbol_file("web/b.ts", "b")]
+    for minutes, delta in (
+        (150, ScipDelta(commit=c["a"][:12], files=both)),
+        (120, ScipDelta(commit=c["b"], base=c["a"], files=both[:1])),
+    ):
+        await _stage(repo, org, ns, delta, producer="scip-typescript")
+        await _apply_uploads(org, monkeypatch, _ago(minutes))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
+    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+    assert await repo.scip_stale_paths(org, ns, [TS, "web/b.ts"]) == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mirror", ["read", "behind", "none"])
+async def test_the_batch_before_the_watermark_s_ends_its_window_s_marks_with_no_mirror(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mirror: str
+) -> None:
+    """The batch of `b`, built from `a`, applies before `a`'s own, whose window it marks as
+    unknown where the mirror here has fetched neither, or there is none. The batch of `a`
+    ends those marks. The watermark's detail says `b`'s build ran from `a`, so of the files
+    `a`'s batch does not list it marks only the one that build wrote, and once `b`'s batch
+    applies again no file is stale, though no mirror ordered the two."""
+    root, other, third = tmp_path / "mirror", "pkg/b.ts", "lib/c.ts"
+    c = _commits(
+        root,
+        [
+            ("seed", {TS: "// app\n", other: "// b\n", third: "// c\n"}),
+            ("a", {TS: "// app 2\n"}),
+            ("b", {other: "// b 2\n"}),
+        ],
+    )
+    git_dir = {"read": root / ".git", "none": tmp_path / "none.git"}.get(mirror)
+    org, ns = unique_org("scip-ts-unordered"), "code-ts-unordered"
+    _entry(monkeypatch, org, ns, str(git_dir or _behind(root, c["seed"])))
+    repo = await _repo()
+    paths = [TS, other, third]
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180))
+    stale = []
+    for minutes, commit, base, files in (
+        (150, "seed", "", paths),
+        (120, "b", "a", [other]),
+        (90, "a", "seed", [TS]),
+        (60, "b", "a", [other]),
+    ):
+        listed = [_symbol_file(p, f"{p}@{commit}") for p in files]
+        delta = ScipDelta(commit=c[commit], base=c.get(base, ""), files=listed)
+        await _stage(repo, org, ns, delta, producer="scip-typescript")
+        await _apply_uploads(org, monkeypatch, _ago(minutes))
+        stale.append(await repo.scip_stale_paths(org, ns, paths))
+    if mirror == "read":  # the window changed `web/app.ts` alone, and the late move keeps `b`
+        assert stale == [set(), {TS}, set(), set()]
+    else:
+        assert stale == [set(), {TS, third}, {other}, set()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["missing", "abbreviated", "abbreviated-moved"])
 @pytest.mark.parametrize("producer", ["go", "scip-typescript"])
 async def test_a_batch_past_a_watermark_that_names_an_abbreviated_commit_applies(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, producer: str, held: str
 ) -> None:
-    """An upload may name its commit by a 12-character id, and its watermark then holds it.
-    The next batch, of `b`, changes the first file. Where the mirror holds one commit under
-    that id, `base`, the batch reads the window from it, which changed no file but the one
-    it lists, and marks none. Where it holds none, as after the branch was rewritten, the
-    window is unknown: the batch marks the file it does not list and applies, as a retry of
-    it would find no more."""
+    """An upload may name its commit by a 12-character id, and its watermark holds that id
+    where it applied with no mirror to spell it out. The next batch is of `b` and lists the
+    first file. Where the mirror holds one commit under that id, `base`, the batch reads
+    the window from it, and marks the second file where that window changed it. Where it
+    holds none, as after the branch was rewritten, the window is unknown: the batch marks
+    the file it does not list and applies, as a retry of it would find no more."""
     first, second = (GO_A, GO_B) if producer == "go" else (TS, "web/b.ts")
-    git_dir, c, _blobs = _history(tmp_path, [first, second], changes=("b",))
+    moved = held == "abbreviated-moved"
+    files, changes = ([second, first], ("a",)) if moved else ([first, second], ("b",))
+    git_dir, c, _blobs = _history(tmp_path, files, changes=changes)
     org, ns = unique_org("scip-short-mark"), "code-short-mark"
-    _entry(monkeypatch, org, ns, git_dir)
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [first, second], _ago(180))
-    short = c["base"][:12] if held == "abbreviated" else "0123456789ab"
+    short = "0123456789ab" if held == "missing" else c["base"][:12]
     seeded = ScipDelta(commit=short, files=[_symbol_file(p, "seed") for p in (first, second)])
+    _entry(monkeypatch, org, ns, str(tmp_path / "none.git"))
     await _stage(repo, org, ns, seeded, producer=producer)
     await _apply_uploads(org, monkeypatch, _ago(150))
     key = scip_apply.watermark_key_for(producer)
     assert await repo.get_state(org, ns, key) == short
+    _entry(monkeypatch, org, ns, git_dir)
     later = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(first, "b")])
     batch = await _stage(repo, org, ns, later, producer=producer)
     await _apply_uploads(org, monkeypatch, _ago(120))
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
     assert await repo.get_state(org, ns, key) == c["b"]
     marked = await repo.scip_stale_marks(org, ns, scip_apply.tier_for(producer), value=c["b"])
-    assert marked == ({second} if held == "missing" else set())
+    assert marked == (set() if held == "abbreviated" else {second})
     assert await repo.scip_stale_paths(org, ns, [first, second]) == marked
 
 
@@ -6648,42 +6721,168 @@ async def test_a_batch_past_a_watermark_that_names_an_abbreviated_commit_applies
 async def test_a_batch_that_spells_out_the_watermark_s_abbreviated_commit_is_not_late(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The watermark names `a` by 12 characters, and a batch of `a` names it whole: it is
-    the same commit, which no later one follows, so the batch applies the file the first
-    one wrote, where a late one would leave it stale."""
+    """The watermark names `a` by 12 characters, as its batch applied with no mirror here,
+    and a batch of `a` names it whole: it is the same commit, which no later one follows, so
+    the move keeps none beside it, as a late one would keep `a` as the later commit."""
     git_dir, c, blobs = _history(tmp_path, [TS])
     org, ns = unique_org("scip-ts-short-same"), "code-ts-short-same"
-    _entry(monkeypatch, org, ns, git_dir)
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["a"], blobs["a"])
-    for commit, name in ((c["a"][:12], "one"), (c["a"], "two")):
+    for mirror, commit, name in (
+        (str(tmp_path / "none.git"), c["a"][:12], "one"),
+        (git_dir, c["a"], "two"),
+    ):
+        _entry(monkeypatch, org, ns, mirror)
         delta = ScipDelta(commit=commit, files=[_symbol_file(TS, name)])
         await _stage(repo, org, ns, delta, producer="scip-typescript")
         await _apply_uploads(org, monkeypatch, _ago(120))
     assert await _names(repo, org, ns, TS) == {"two"}
-    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    entry = await repo.get_state_entry(org, ns, "scip_commit_ts") or {}
+    assert entry["value"] == c["a"]
+    assert moved_detail_of(entry["detail"])[2] == ""
     assert await repo.scip_stale_paths(org, ns, [TS]) == set()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("spelled", [40, 12], ids=["late-whole", "late-abbreviated"])
 async def test_a_late_batch_leaves_a_file_a_later_build_of_an_abbreviated_commit_wrote(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, spelled: int
 ) -> None:
-    """The build of `b`, uploaded by a 12-character id, wrote `web/app.ts`, so its rows and
-    the watermark name `b` so. A late batch of `a` leaves the file as `b`'s build wrote it,
-    stale, as it does where they name `b` whole."""
+    """The build of `b`, uploaded by a 12-character id, applied with no mirror here and
+    wrote `web/app.ts`, so its rows and the watermark name `b` so. A late batch of `a`, by
+    either spelling of its own commit, leaves the file as `b`'s build wrote it, stale, as
+    it does where they name `b` whole, and the watermark holds `a`'s full id."""
     git_dir, c, blobs = _history(tmp_path, [TS])
     org, ns = unique_org("scip-ts-short-later"), "code-ts-short-later"
-    _entry(monkeypatch, org, ns, git_dir)
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["b"], blobs["b"])
-    for commit, name in ((c["b"][:12], "app.b"), (c["a"], "app.a")):
+    for mirror, commit, name in (
+        (str(tmp_path / "none.git"), c["b"][:12], "app.b"),
+        (git_dir, c["a"][:spelled], "app.a"),
+    ):
+        _entry(monkeypatch, org, ns, mirror)
         delta = ScipDelta(commit=commit, files=[_symbol_file(TS, name)])
         await _stage(repo, org, ns, delta, producer="scip-typescript")
         await _apply_uploads(org, monkeypatch, _ago(120))
     assert await _names(repo, org, ns, TS) == {"app.b"}
     assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
     assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spelled", [40, 12], ids=["whole", "abbreviated"])
+async def test_a_batch_past_a_kept_commit_reads_its_rows_by_either_spelling(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, spelled: int
+) -> None:
+    """`b` changes `web/app.ts` and `c` puts `a`'s bytes back. A batch of `b` that applied
+    with no mirror here wrote the file's rows by the spelling it gave `b`, and a second,
+    which lists only `pkg/b.ts`, moved the watermark to `b`'s full id. A late batch of `a`
+    keeps that beside `a`. The next batch, of `d` from `c`, does not list `web/app.ts`: its
+    rows are of `b`, whose bytes `c` replaced, so they read stale, though `a` and `c` hold
+    the file alike."""
+    root, other = tmp_path / "mirror", "pkg/b.ts"
+    c = _commits(
+        root,
+        [
+            ("a", {TS: "// app\n", other: "// b\n"}),
+            ("b", {TS: "// app 2\n", other: "// b 2\n"}),
+            ("c", {TS: "// app\n"}),
+            ("d", {other: "// b 3\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-short-kept"), "code-ts-short-kept"
+    repo = await _repo()
+
+    async def upload(minutes: int, commit: str, base: str, *files: ScipFile, mirror: Path) -> None:
+        _entry(monkeypatch, org, ns, str(mirror))
+        delta = ScipDelta(commit=commit, base=base, files=list(files))
+        await _stage(repo, org, ns, delta, producer="scip-typescript")
+        await _apply_uploads(org, monkeypatch, _ago(minutes))
+
+    held, none = root / ".git", tmp_path / "none.git"
+    _fast_tier_writes(ch_client, org, ns, [TS, other], _ago(180))
+    both = (_symbol_file(TS, "app.b"), _symbol_file(other, "b.b"))
+    await upload(150, c["b"][:spelled], "", *both, mirror=none)
+    await upload(140, c["b"], c["a"], both[1], mirror=held)
+    await upload(130, c["a"], "", _symbol_file(other, "b.a"), mirror=held)
+    entry = await repo.get_state_entry(org, ns, "scip_commit_ts") or {}
+    assert moved_detail_of(entry["detail"])[2] == c["b"]
+    assert await repo.scip_row_commits(org, ns, [TS]) == {TS: {c["b"][:spelled]}}
+    await upload(60, c["d"], c["c"], _symbol_file(other, "b.d"), mirror=held)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["d"]
+    assert await _names(repo, org, ns, TS) == {"app.b"}
+    assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spelled", [40, 12], ids=["whole", "abbreviated"])
+async def test_a_late_batch_names_its_window_by_the_later_commit_s_full_id(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, spelled: int
+) -> None:
+    """The build of `b`, which changed a config, applied with no mirror here, so the
+    watermark names `b` as its upload did. A late batch of `a` writes `lib/c.ts`, which
+    `b`'s build did not list, and marks it with the window from `a` to `b` by both full
+    ids, the name the batch of that window ends it by."""
+    root, other, third = tmp_path / "mirror", "pkg/b.ts", "lib/c.ts"
+    config = "web/tsconfig.json"
+    c = _commits(
+        root,
+        [
+            ("a", {other: "// b\n", third: "// c\n", config: "{}\n"}),
+            ("b", {other: "// b 2\n", config: '{"compilerOptions": {}}\n'}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-short-late"), "code-ts-short-late"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [other, third], _ago(180))
+    for mirror, commit, path in (
+        (tmp_path / "none.git", c["b"][:spelled], other),
+        (root / ".git", c["a"], third),
+    ):
+        _entry(monkeypatch, org, ns, str(mirror))
+        delta = ScipDelta(commit=commit, files=[_symbol_file(path, path)])
+        await _stage(repo, org, ns, delta, producer="scip-typescript")
+        await _apply_uploads(org, monkeypatch, _ago(120))
+    window = f"window:{c['a']}..{c['b']}"
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=window) == {third}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spelled", [40, 12], ids=["whole", "abbreviated"])
+async def test_the_batch_of_a_window_ends_its_marks_by_either_spelling(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, spelled: int
+) -> None:
+    """A producer names its commits by 40 or by 12 characters. The batch of `b` applies
+    past the window `base..a`, which changed a config, and marks the files it does not
+    list. The batch of `a`, built over that window, ends the mark of `lib/c.ts`, which it
+    does not name."""
+    root, other, third = tmp_path / "mirror", "pkg/b.ts", "lib/c.ts"
+    config = "web/tsconfig.json"
+    c = _commits(
+        root,
+        [
+            ("base", {TS: "// app\n", other: "// b\n", third: "// c\n", config: "{}\n"}),
+            ("a", {config: '{"compilerOptions": {}}\n'}),
+            ("b", {other: "// b 2\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-short-window"), "code-ts-short-window"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [TS, other, third]
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180))
+    stale = []
+    for minutes, commit, base, files in (
+        (150, "base", "", paths),
+        (120, "b", "a", [other]),
+        (90, "a", "base", [TS]),
+    ):
+        listed = [_symbol_file(p, f"{p}@{commit}") for p in files]
+        ids = {"commit": c[commit][:spelled], "base": c.get(base, "")[:spelled]}
+        await _stage(repo, org, ns, ScipDelta(files=listed, **ids), producer="scip-typescript")
+        await _apply_uploads(org, monkeypatch, _ago(minutes))
+        stale.append(await repo.scip_stale_paths(org, ns, paths) - {other})
+    assert stale == [set(), {TS, third}, set()]
 
 
 @pytest.mark.asyncio

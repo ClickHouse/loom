@@ -616,6 +616,7 @@ async def _apply_held(
         apply_delta,
         later_build_base,
         mark_window_unbuilt,
+        spell_out,
         watermark_past,
         watermark_stamp,
         window_unbuilt,
@@ -624,7 +625,9 @@ async def _apply_held(
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         async with batch_held(tier, org, ns):
-            # the record may name the commit by a prefix the delta spells out (`_decode`)
+            # the record may name the commit by a prefix the delta spells out (`_decode`),
+            # and both by one the entry's mirror does
+            await spell_out(org, ns, delta)
             commit = delta.commit
             later = await watermark_past(repo, org, ns, tier, commit)
             # the base the later commit's build ran from, which a late move keeps beside it

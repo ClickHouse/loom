@@ -20141,8 +20141,8 @@ in ClickHouse as before.
      it, or for TypeScript any path it added or deleted or link it changed where the later
      commit holds a `package.json`, can reach, where N-1 marks
      none. N records in the move's detail the base the batch's build ran from (`base`),
-     but for a build that skipped a file or a Go batch, and, on a late move, the base the replaced detail recorded for the later commit's
-     build (`past_base`); N-1 reads neither key and writes neither, nor does an N native
+     but for a build that skipped a file or a Go batch, and, on a late move, the base the
+     replaced detail recorded for the later commit's build (`past_base`); N-1 reads neither key and writes neither, nor does an N native
      pass. Where the later build ran from the late batch's commit, the N late batch marks
      none of its window, and the next N batch after that move counts only the changes
      since the kept commit for a file the late batch did not write, and for one it wrote
@@ -20167,7 +20167,11 @@ in ClickHouse as before.
      batch of exactly that window ends each such mark of a file it does not name (a window
      two batches built, and a Go window, whose batches are one per module, leave their marks
      to a delta of each file or a full run), and a later unbuilt window marks the file at
-     its batch's commit in its place; where N-1 marks none and ends none. Each N delta records each file it
+     its batch's commit in its place; where the deployment mirrors the entry but no mirror
+     on the host can read that window, it marks every file of its tier with compiler rows
+     that it does not list; N-1 marks none and ends none. N writes the full id of a commit
+     its upload abbreviated where the host's mirror holds it, and N-1 the id as uploaded,
+     which N reads as the same commit. Each N delta records each file it
      deletes, or compiles to a document with no symbol or edge, its rows retired or none
      (`scip_dropped:`), a late one only where no later build
      recorded the file, which an N late batch reads as that build's and leaves, where N-1

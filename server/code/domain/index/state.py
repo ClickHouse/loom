@@ -78,7 +78,8 @@ SCIP_STALE_PREFIX = "scip_stale:"
 REVISION_MARK = "revision:"
 # A mark an uploaded batch whose base is not its tier's watermark's commit writes for each
 # file of its tier with compiler rows that it does not list and that a build input the
-# window between changed can reach: it holds this and that window, `<from>..<to>`, and the
+# window between changed can reach, or for every such file where no mirror here can read
+# that window: it holds this and the window, `<from>..<to>`, and the
 # batch of that window ends it for each file it does not name, but for the Go tier; a later
 # unbuilt window that reaches the file marks it at its batch's commit instead
 # (`scip_delta.window_unbuilt`, `mark_window_unbuilt`, `end_window_marks`).

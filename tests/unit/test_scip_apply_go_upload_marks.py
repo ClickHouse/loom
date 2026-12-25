@@ -2060,3 +2060,33 @@ async def test_a_native_pass_s_apply_claims_its_tiers_rows(monkeypatch: pytest.M
         with pytest.raises(entry_lock.EntryLockHeld):
             async with entry_lock.batch_held("go", "o", "n"):
                 pass
+
+
+@pytest.mark.asyncio
+async def test_an_abbreviated_commit_is_spelled_out_or_waits_for_a_mirror_read_that_works(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delta's commit and base take the full ids the mirror here holds, and one it lacks
+    stays as the upload spelled it. A read of the mirror that fails says nothing of either,
+    so the batch waits (`OrderUnread`). A delta that names both whole reads no mirror."""
+    from server.code.app.index import gitrepo, scip_delta
+    from server.code.app.index.scip_delta import OrderUnread, ScipDelta
+
+    answer: Any = ("/mirror", ["a" * 40, ""])
+
+    async def here(_org: str, _ns: str, *commits: str) -> Any:
+        assert commits == ("a" * 12, "b" * 12)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(scip_delta, "_commits_here", here)
+    delta = ScipDelta(commit="a" * 12, base="b" * 12)
+    await scip_delta.spell_out("o", "n", delta)
+    assert (delta.commit, delta.base) == ("a" * 40, "b" * 12)
+    answer = gitrepo.GitError("git cat-file timed out")
+    with pytest.raises(OrderUnread):
+        await scip_delta.spell_out("o", "n", ScipDelta(commit="a" * 12, base="b" * 12))
+    whole = ScipDelta(commit="a" * 40, base="b" * 40)
+    await scip_delta.spell_out("o", "n", whole)
+    assert (whole.commit, whole.base) == ("a" * 40, "b" * 40)

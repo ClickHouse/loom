@@ -3621,7 +3621,12 @@ moved any file (`is unknown` in the log, at info): the batch marks every file of
 with compiler rows that it does not list, with that window, which the batch of exactly it
 ends as above, or at the batch's commit where an end is abbreviated, after a late move
 back and for Go. A second batch of the commit the watermark already holds, as each further
-Go module's, marks none for it. Where a late
+Go module's, marks none for it, and a batch of the commit the watermark's build ran from,
+which applies after it where the mirror cannot order the two, marks only the files that
+build wrote. A mark at the batch's commit, and one with a window no batch builds, stays
+until a delta applies the file or the tier's next full run: the mirror catching up ends
+none. An apply writes the full id of a commit its upload abbreviated where the mirror here
+holds it, and the id as the upload spelled it elsewhere. Where a late
 batch's move kept a later commit, a file that commit's build wrote is read against that
 commit's bytes. A batch writes, retires and marks only the files of the tier it applies
 for, the one its producer names, or the C++ tier for a producer that names none. On a

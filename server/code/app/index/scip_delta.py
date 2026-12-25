@@ -756,6 +756,31 @@ async def _commits_here(org: str, ns: str, *commits: str) -> tuple[str | None, l
     return git_dir, ["" if ids[c] in lacks else ids[c] for c in commits]
 
 
+async def spell_out(org: str, ns: str, delta: ScipDelta) -> None:
+    """Give an uploaded `delta` the full ids of its commit and its base, as the entry's
+    mirror here holds them: the rows, the marks and the watermark its apply writes then name
+    each commit as every other build's do, and the order of two builds is read by the full
+    id. One the mirror lacks, or holds more than one commit under, stays as the upload
+    spelled it. No read where both are full. `OrderUnread` where a read of the mirror fails,
+    and the batch waits."""
+    short = [c for c in (delta.commit, delta.base) if c and not _FULL_SHA.fullmatch(c)]
+    if not short:
+        return
+    try:
+        _, ids = await _commits_here(org, ns, *short)
+    except _unread_mirror() as e:
+        raise OrderUnread(f"no read of the commit {short[0][:12]}: {caller_text(e)}") from e
+    whole = {c: full for c, full in zip(short, ids, strict=True) if full}
+    delta.commit = whole.get(delta.commit, delta.commit)
+    delta.base = whole.get(delta.base, delta.base)
+
+
+def _same_commit(one: str, other: str) -> bool:
+    """Whether two ids are spellings of one commit: equal, or either an abbreviation of the
+    other, as a build that applied where no mirror held its commit stored it."""
+    return bool(one and other) and (one.startswith(other) or other.startswith(one))
+
+
 async def _untied(
     git_dir: str, commit: str, revisions: dict[str, tuple[str, str]]
 ) -> set[str] | None:
@@ -823,7 +848,7 @@ async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
     # the kept commit first: a late move keeps one that follows the commit it moved to; an
     # abbreviation of `commit` is `commit`
     kept = moved_detail_of(entry.get("detail"))[2]
-    others = [c for c in (kept, held) if c and not commit.startswith(c)]
+    others = [c for c in (kept, held) if c and not _same_commit(c, commit)]
     if not held or not commit or not others:
         return ""
     try:
@@ -870,8 +895,9 @@ class Unbuilt(NamedTuple):
     """What `window_unbuilt` finds of a batch's window, or `_late_unbuilt` of the window
     past a late delta's commit: the files whose bytes the window between changed, marked at
     the batch's commit (`commit`), and, by path, the files a build input that window changed
-    can reach, each marked with `WINDOW_MARK` and the window no build covered for it
-    (`reached`)."""
+    can reach, each marked with `WINDOW_MARK` and the window no build covered for it, or
+    every file the batch does not list where no mirror here can read the window, with the
+    mark `_window_unknown` gives them (`reached`)."""
 
     paths: tuple[str, ...] = ()
     commit: str = ""
@@ -951,14 +977,15 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     if not held or (held == base and not kept):
         return Unbuilt()
     listed = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)
-    # the rows spell a commit as the watermark that moved to it does
-    spelled = (held, kept)
+    ran_from, kept_from = moved_bases_of(entry.get("detail"))
     try:
         git_dir, ids = await _commits_here(org, ns, held, kept, base, delta.commit)
         if git_dir is None:
             return Unbuilt()
         if not git_dir or not all((ids[0], ids[1] or not kept, ids[2])):
-            return await _window_unknown(repo, org, ns, tier, delta, (held, kept, base), listed)
+            return await _window_unknown(
+                repo, org, ns, tier, delta, (held, kept, base), listed, ran_from=ran_from
+            )
         held, kept, base, commit = ids
         if held == base and not kept:
             return Unbuilt()
@@ -994,7 +1021,7 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     if kept and asked:
         with own_write_reads():
             at = await repo.scip_row_commits(org, ns, asked)
-        asked = [p for p in asked if p in (since_kept if spelled[1] in at.get(p, ()) else changed)]
+        asked = [p for p in asked if p in (since_kept if _row_of(at, p, kept) else changed)]
     reached = await _window_reached(
         repo,
         org,
@@ -1004,11 +1031,16 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         changed - own_held,
         since_kept - own_kept,
         listed | set(asked),
-        spelled=spelled,
-        covered=bool(kept) and moved_bases_of(entry.get("detail"))[1] == held,
+        covered=bool(kept) and _same_commit(kept_from, held),
         moved=(reach_held - own_held, reach_kept - own_kept),
     )
     return Unbuilt(tuple(asked), delta.commit, reached)
+
+
+def _row_of(rows: dict[str, set[str]], path: str, commit: str) -> bool:
+    """Whether `rows` (`scip_row_commits`) hold one of `path` that a build at `commit`
+    wrote, by either's spelling of it (`_same_commit`)."""
+    return any(_same_commit(c, commit) for c in rows.get(path, ()))
 
 
 async def _window_unknown(
@@ -1019,6 +1051,8 @@ async def _window_unknown(
     delta: ScipDelta,
     commits: tuple[str, str, str],
     listed: set[str],
+    *,
+    ran_from: str,
 ) -> Unbuilt:
     """What `window_unbuilt` finds where no mirror here can read the window from the
     watermark's commit or the kept one to the batch's base (`commits`): each file of `tier`
@@ -1027,10 +1061,17 @@ async def _window_unknown(
     exactly it ends as it ends a read one's (`end_window_marks`), or the batch's commit
     where that window has no one name: after a late move back, whose two windows end at one
     base, for an end that is no full commit id, and for the Go tier, no batch of which ends
-    a window's mark. None where the watermark holds the batch's own commit: another batch
-    of its build, one Go module's, moved it there and marked the window."""
+    a window's mark.
+
+    Without a late move back, the ids answer three cases with no mirror. No file is marked
+    where the watermark holds the batch's base, nor where it holds the batch's commit:
+    another batch of its build, one Go module's, moved it there and marked the window.
+    Where the watermark's build ran from the batch's commit (`ran_from`, `moved_bases_of`),
+    only the files that build wrote are marked, at the batch's commit, as their rows are a
+    later commit's: the others hold the rows they held before it, and its own batch marked
+    those its base may have moved."""
     held, kept, base = commits
-    if not kept and held == delta.commit.strip().lower():
+    if not kept and (_same_commit(held, base) or _same_commit(held, delta.commit)):
         return Unbuilt()
     logger.info(
         "compiler tier: %s: no mirror here holds both %s and %s: the window before the"
@@ -1044,6 +1085,10 @@ async def _window_unknown(
     mark = f"{WINDOW_MARK}{held}..{base}" if named else delta.commit
     rowed = await repo.live_scip_rowed_paths(org, ns)
     asked = sorted(p for p in rowed - listed if owns_path(tier, p))
+    if not kept and _same_commit(ran_from, delta.commit):
+        with own_write_reads():
+            at = await repo.scip_row_commits(org, ns, asked)
+        return Unbuilt(tuple(p for p in asked if _row_of(at, p, held)), delta.commit)
     return Unbuilt((), delta.commit, tuple((p, mark) for p in asked))
 
 
@@ -1108,7 +1153,6 @@ async def _window_reached(
     since_kept: set[str],
     left_out: set[str],
     *,
-    spelled: tuple[str, str],
     covered: bool = False,
     moved: tuple[Collection[str], Collection[str]] = ((), ()),
 ) -> tuple[tuple[str, str], ...]:
@@ -1121,9 +1165,9 @@ async def _window_reached(
     since the kept one. Where that build ran from the watermark's commit (`covered`), it
     covered the window for those too: their rows hold at both commits, so one is marked
     only where a change of both windows reaches it, and the rest count only what changed
-    since the kept one. `commits` is the watermark's, the kept and the base, `spelled` the
-    first two as the rows name them, and `moved` the files each of the two windows added or
-    deleted, or changed where a link lies at either end (`gitrepo.diff_moved`)."""
+    since the kept one. `commits` is the watermark's, the kept and the base, and `moved` the
+    files each of the two windows added or deleted, or changed where a link lies at either
+    end (`gitrepo.diff_moved`)."""
     held, kept, base = commits
     modules, works = await _workspace_layout(repo, org, ns, tier, {*changed, *since_kept}, base)
     layout = {"modules": modules, "workspaces": works}
@@ -1139,7 +1183,7 @@ async def _window_reached(
             built = await repo.scip_row_commits(org, ns, candidates)
     reached = []
     for p in candidates:
-        late = spelled[0] in built.get(p, ()) and spelled[1] not in built.get(p, ())
+        late = _row_of(built, p, held) and not _row_of(built, p, kept)
         if not kept or (late and not covered):
             if _under(p, reach):
                 reached.append((p, f"{WINDOW_MARK}{held}..{base}"))
@@ -1186,13 +1230,15 @@ async def _late_unbuilt(
     marked, as `_written_past` does."""
     from server.code.app.index import gitrepo
 
-    if not written or tier in INDEXED_AT_TIERS or later_base == commit.strip().lower():
+    if not written or tier in INDEXED_AT_TIERS or _same_commit(later_base, commit):
         return Unbuilt()
     changed: set[str] = set()
     moved: list[str] = []
     try:
         git_dir = await _mirror_here(org, ns, commit)
         if git_dir:
+            # its full id, as the batch of the window names it (`end_window_marks`)
+            later = (await gitrepo.spelled_out(git_dir, [later]))[later] or later
             changed = set(await gitrepo.diff_name_only(git_dir, commit, later, limit=sys.maxsize))
             if tier == "typescript" and changed:
                 added_or_deleted, relinked = await gitrepo.diff_moved(git_dir, commit, later)
@@ -1449,7 +1495,7 @@ async def mark_window_unbuilt(
 ) -> None:
     """Mark stale each file `window_unbuilt` or `_late_unbuilt` found, `MARKS_PAGE` at a
     time: a file whose bytes the window changed, if it holds compiler rows, at the batch's
-    commit, and a file a build input reached with its window. A file with a mark in force
+    commit, and one of `reached` with the mark given there. A file with a mark in force
     keeps it, but for one holding another window's `WINDOW_MARK`, which this batch marks at
     its commit: the batch of that window would end it, though this window is still unbuilt.
     A `REVISION_MARK` gives way too, as a move whose read ties the file's row to the mark's
@@ -1505,7 +1551,7 @@ async def window_files_named(
     them. `OrderUnread` where a read of it fails, and the batch waits."""
     from server.code.app.index import gitrepo
 
-    if not held or held == commit:
+    if not held or _same_commit(held, commit):
         return []
     try:
         git_dir, (start, end) = await _commits_here(org, ns, held, commit)
