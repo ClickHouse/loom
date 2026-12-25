@@ -3833,7 +3833,10 @@ mirror here holds both commits (`the window is unknown` in the log), as one a fe
 the upload or one that lost the watermark's commit after the branch was rewritten, the
 batch marks each Go file with compiler rows that it does not list, and reads no module
 layout: the producer's batches of the commit's other modules apply their files and end
-those marks. A change neither read finds stays unmarked only where no entry mirrors the
+those marks. A module none of them builds, one `MODULES` or `MODULES_FILE` leaves out or
+one that fails to build, keeps its marks until a delta applies its files or a full run
+does, as no later batch reads that window again, so incoming answers in the namespace
+stay a lower bound until then. A change neither read finds stays unmarked only where no entry mirrors the
 namespace: one whose row the fast tier wrote before the previous move, and a deleted
 `go.mod` or `go.work`.
 

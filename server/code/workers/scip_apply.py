@@ -996,7 +996,9 @@ async def _mark_unbuilt_modules(
     one that lost the watermark's after the branch was rewritten, the window is unknown,
     and each Go file with compiler rows the batch does not list is marked, its layout
     unread: the producer's batches of the other modules of the commit apply theirs and end
-    those marks. Only where no entry mirrors the namespace does a change both reads miss
+    those marks, and a module none of them builds (one `MODULES` leaves out, or one that
+    fails to build) keeps its marks until a delta applies its files, as no later batch
+    reads that window again. Only where no entry mirrors the namespace does a change both reads miss
     stay unmarked: one whose row is older than the previous move's stamp, and a deleted
     manifest, as the rows' age reads live rows only. A file's module is the nearest
     `go.mod` above it (`_reaching`): a nested module whose own `go.mod` stayed is not
