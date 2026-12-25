@@ -283,21 +283,21 @@ documents default is `exact` or `codes_first`, the default is `hnsw` or `ivf` an
 namespace has no method row, or its `hnsw` index is not built) scores its vectors in the
 copy, codes first, or at full precision where its scan is `exact`, and reads only the
 hits' rows from `loom.chunks`; `vector_methods` still names the namespace `brute_force`,
-and `coverage.legs[].vector` names the copy's scan. The copies one search reads this way hold no more
-rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, the rows a clustered read's
-probes are cut to under the same time limit, taken in the order the request names the
-namespaces; the rest are scanned from `loom.chunks`. A copy's rows are counted when it
-becomes complete and again at its hourly check. A search scans `loom.chunks` instead
-when it has a filter other than the one that keeps the shared documents, reads at a past
-time, asks for hidden chunks or for brute force, or asks for a page past the candidate
-bound, and so does a namespace with a withheld source. The read of the copy applies the
-caller's label scope before it ranks, so a namespace whose rows the caller may not read
-is still scored in its copy. A search whose read of the copy fails scans the namespace
-too, and so does each search of it in the next 30 seconds; each names it in
-`vector_index_skipped` with `failed`. A search reads a copy in place of the chunks only
-once every server runs the release that adds the back-fill. An embedding rebuild empties
-every copy: it marks each copy incomplete first and waits out the searches that still
-read it as complete, about 30 seconds, before it publishes the emptied copies.
+and `coverage.legs[].vector` names the copy's scan. The copies one search reads this way
+hold no more rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, the rows a
+clustered read's probes are cut to under the same time limit, taken in the order the
+request names the namespaces; the rest are scanned from `loom.chunks`. A copy's rows are
+counted when it becomes complete and again at its hourly check. A search scans
+`loom.chunks` instead when it has a filter other than the one that keeps the shared
+documents, reads at a past time, asks for hidden chunks or for brute force, or asks for a
+page past the candidate bound, and so does a namespace with a withheld source. The read of
+the copy applies the caller's label scope before it ranks, so a namespace whose rows the
+caller may not read is still scored in its copy. A search whose read of the copy fails
+scans the namespace too, and so does each search of it in the next 30 seconds; each names
+it in `vector_index_skipped` with `failed`. A search reads a copy in place of the chunks
+only once every server runs the release that adds the back-fill. An embedding rebuild
+empties every copy: it marks each copy incomplete first and waits out the searches that
+still read it as complete, about 30 seconds, before it publishes the emptied copies.
 
 The documents class's `vector_copy` block holds the copy's `state` (`waiting` until every server
 runs the release that adds the back-fill, `queued`, `backfilling` or `ready`), `copied`
@@ -408,10 +408,10 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, the rows a clustered read's probes are cut to, and the most rows of the copies one search reads whole.                       |
 | `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The same for each other class. No read of this release uses them.                                                                                                                              |
 | `LOOM_VECTOR_HNSW_EF_SEARCH`                 | `256`         | The graph's candidate list while a search reads it, at least the candidates the read asks for.                                                                                                 |
-| `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`        | `8.0`         | The candidates an index read asks for per row of its page, at least 60, each rescored at full precision.                                                                                       |
+| `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`        | `8.0`         | The candidates a graph or clustered read asks for per row of its page, at least 60, each rescored at full precision.                                                                           |
 | `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`    | `0.3`         | The share of a namespace's rows a search's filters, or the caller's label removals, must keep for the index to serve it.                                                                       |
 | `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`        | `10.0`        | How many times its candidates a filtered index read asks for.                                                                                                                                  |
-| `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`        | `1000`        | The most candidates an index read asks for; a search that needs more is ranked by the scan.                                                                                                    |
+| `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`        | `1000`        | The most candidates a graph read asks for; a search that needs more is ranked by the scan, and reads no clusters or coded copy either.                                                         |
 | `LOOM_VECTOR_IVF_PROBES`                     | `64`          | Clusters a clustered read probes besides the fresh tier, unless its build's recall check raised them.                                                                                          |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`        | `10000`       | The rows a cluster is trained to hold.                                                                                                                                                         |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER`           | `50`          | Codes a clustered read rescores, as a multiple of its candidates, unless its build's recall check raised it.                                                                                   |

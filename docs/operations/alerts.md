@@ -1049,7 +1049,7 @@ Then the settings that bound each leg:
   `knowledge.vector_search_set` stored, else `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`
   ([document vector search method](../features/document-vector-search.md)). A brute-force
   read scores every vector the namespace holds, in `loom.chunks` or in its complete coded
-  copy; a codes-first read's shortlist is `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`
+  copy; a codes-first read's shortlist is `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_DOCUMENTS`
   times the page. `hnsw`, which a namespace may set once it holds
   `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks, reads a graph. An `ivf` copy is
   clustered past `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, and a search then
@@ -1060,7 +1060,8 @@ Then the settings that bound each leg:
 - `knowledge_literal`: a `contains` or every-word filter, or the literal leg, reads the
   chunks that hold the literal; a literal that most chunks hold reads most of them.
 - `memory_vector`: the fact leg scans a scope's vectors, codes first with a shortlist of
-  `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` times the page, and
+  `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_MEMORY` times the page, or at full precision when
+  `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` is `exact` or its table holds patch parts, and
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` pins its threads.
 - `memory_lexical`: the lexical pool reads the scope's rows that hold a query word.
 

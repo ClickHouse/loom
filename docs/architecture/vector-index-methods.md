@@ -63,10 +63,10 @@ default, and `hnsw` or `ivf` there by the class's scan
 ([a search through the index](clickhouse.md#a-search-through-the-index)). An `exact`
 memory default turns the codes-first read of a memory search's main fact leg off, and a
 write's conflict check candidate read takes the memory default in a namespace with no
-`method` row. No search reads the other classes' defaults. Only a platform admin changes a default (`/v1/admin/settings.set`);
-an org admin who asks is refused with a 403 that names the setting as a platform setting,
-and so is one who asks to change the memory budget, the org share or any other deployment
-setting.
+`method` row. No search reads the other classes' defaults. Only a platform admin changes
+a default (`/v1/admin/settings.set`); an org admin who asks is refused with a 403 that
+names the setting as a platform setting, and so is one who asks to change the memory
+budget, the org share or any other deployment setting.
 
 ## Scopes and their state rows
 

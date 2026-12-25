@@ -1403,8 +1403,8 @@ class ClickHouseSettings(BaseModel):
     vector_codes_first_multiplier_tracker: Annotated[float, LIVE] = Field(
         default=5.0, ge=1.0, le=100.0
     )
-    # Shortlist of a codes-first scan of categories, query nodes and events, 1 to 100,
-    # as for documents.
+    # Shortlist of a codes-first scan of categories and query nodes, 1 to 100, as for
+    # documents.
     vector_codes_first_multiplier_other: Annotated[float, LIVE] = Field(
         default=5.0, ge=1.0, le=100.0
     )
@@ -3574,8 +3574,9 @@ class KnowledgeSettings(BaseModel):
     # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
     # asks for more candidates keeps that many.
     vector_hnsw_ef_search: Annotated[int, LIVE] = Field(default=256, ge=16, le=10_000)
-    # Candidates a search through an HNSW graph asks for per row it serves, 1 to 100,
-    # and at least 60, each rescored at full precision.
+    # Candidates a search through an HNSW graph, or through an `ivf` namespace's
+    # clusters, asks for per row it serves, 1 to 100, and at least 60, each rescored at
+    # full precision.
     vector_hnsw_rescore_multiplier: Annotated[float, LIVE] = Field(default=8.0, ge=1.0, le=100.0)
     # Share of a namespace's graph rows, above 0 and at most 1, that a search's filters
     # and the label removals it does not hold must leave for the graph to serve it; a
@@ -3584,8 +3585,9 @@ class KnowledgeSettings(BaseModel):
     # How many times its candidates, 1 to 100, a graph read under a filter, or under label
     # removals counted to hide rows, asks for.
     vector_filter_fetch_multiplier: Annotated[float, LIVE] = Field(default=10.0, ge=1.0, le=100.0)
-    # Most candidates a search asks of an HNSW graph, 100 to 10,000. A search that needs
-    # more for its page is ranked by the scan; a filtered read asks for at most this many.
+    # Most candidates a search asks of an HNSW graph, 100 to 10,000; a filtered read asks
+    # for at most this many. A search whose page needs more is ranked by the scan, and
+    # reads no `ivf` namespace's clusters and no namespace's coded copy either.
     vector_index_candidate_ceiling: Annotated[int, LIVE] = Field(default=1000, ge=100, le=10_000)
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the

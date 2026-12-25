@@ -674,8 +674,9 @@ async def _removals(org: str) -> tuple[Removal, ...] | None:
     except Exception as e:  # noqa: BLE001 — an unread summary hides every row that carries a removal
         if failed is None:
             log.warning(
-                "label removals of org %s unread: every row carrying one is hidden, and"
-                " document search scans every vector index namespace: %s",
+                "label removals of org %s unread: every row carrying one is hidden; document"
+                " search reads each graph under that condition and scans a namespace whose"
+                " page it leaves short, and every clustered one: %s",
                 log_value(org),
                 error_summary(e),
             )
@@ -1540,8 +1541,9 @@ async def _load_removals(org: str) -> tuple[Removal, ...] | None:
             rows = await ch.get_client().query_all(_REMOVALS_SQL, {"org": org, "cap": cap})
     if len(rows) >= cap:
         log.info(
-            "label removals: org %s holds more than %d; every row carrying one is hidden,"
-            " and document search scans every vector index namespace",
+            "label removals: org %s holds more than %d; every row carrying one is hidden;"
+            " document search reads each graph under that condition and scans a namespace"
+            " whose page it leaves short, and every clustered one",
             log_value(org),
             settings.label_removals_max,
         )

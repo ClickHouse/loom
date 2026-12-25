@@ -14,9 +14,9 @@ under another reason than the one it scans for; an unread removal summary that s
 every graph to its scan, that over-fetches every graph read, or under which the filter
 count counts rows the caller cannot read; a status that depends on its reader's
 removals; a filter count kept under a value that changes at every search; a graph read
-past the candidate ceiling, or one the ceiling did not cut logged as cut; a page too
-large for any graph read through one; and coverage that does not name each namespace's
-path and skip.
+past the candidate ceiling, one it cut that the answer does not name, or one it did not
+cut logged as cut; a page too large for any graph read through one; and coverage that
+does not name each namespace's path and skip.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.past_time import record_bound_ns
-from server.core.read_envelope import VectorLeg
+from server.core.read_envelope import Applied, VectorLeg
 from server.core.vectors import patch_parts
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
@@ -554,7 +554,8 @@ async def test_with_nothing_unheld_the_plan_is_unchanged(world: _World) -> None:
 
 async def test_a_filtered_read_past_the_ceiling_is_cut(world: _World) -> None:
     """top_k 30 at a rescore multiplier of 8 is 240 candidates; the over-fetch of 10 asks
-    for 2,400, which the ceiling cuts to 1,000."""
+    for 2,400, which the ceiling cuts to 1,000, and the answer's `applied` names the cut
+    once for both namespaces."""
     assert settings.vector_hnsw_rescore_multiplier == 8.0
     assert settings.vector_filter_fetch_multiplier == 10.0
     world.on("h", _method("hnsw"))
@@ -565,6 +566,16 @@ async def test_a_filtered_read_past_the_ceiling_is_cut(world: _World) -> None:
 
     assert {leg.count for leg in plan.graph()} == {1000}
     assert {leg.fallback for leg in plan.graph()} == {"filtered"}
+    with vector_index_read.reporting() as report:
+        vector_index_read.record(plan)
+    assert report.applied() == [
+        Applied(
+            field="candidates",
+            requested=2400,
+            served=1000,
+            setting="vector_index_candidate_ceiling",
+        )
+    ]
 
 
 @pytest.mark.parametrize(("ceiling", "cut"), [(800, False), (700, True)])
@@ -585,6 +596,7 @@ async def test_only_a_read_the_ceiling_cuts_is_logged_as_cut(
         leg = (await _plan(_q("h", tags=["policy"]))).leg("h")
 
     assert leg.count == min(800, ceiling)
+    assert leg.cut == ((800, 700) if cut else None)
     cuts = [r for r in caplog.records if "to the ceiling of" in r.getMessage()]
     assert len(cuts) == cut
 

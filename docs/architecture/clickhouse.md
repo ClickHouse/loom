@@ -1659,14 +1659,14 @@ nothing.
 
 The vector leg of a document search (`hybrid_search` in
 `server/knowledge/app/search.py`) ranks each namespace by its method: the scan's
-statement on `chunks` for `exact` and `codes_first`, one statement for each, the graph
-for `hnsw` and the clusters for `ivf` ([clusters of the coded copy](#clusters-of-the-coded-copy)).
-A namespace a scan ranks reads its complete coded copy in place of `chunks` where the
-request carries no filter but `shared_only` and needs no more candidates than the
-ceiling, named as the copy's scan reads. The methods come from one read of the org's slots
-(`methods.method_from`), so a state that cannot be read costs one statement and one
-warning whatever the number of namespaces, and ranks each by its scan. A scan is named
-as it reads: `codes_first` reads full precision, and is named `exact`, while
+statement on `chunks` for `exact` and `codes_first`, one statement for each, the graph for
+`hnsw` and the clusters for `ivf` ([clusters of the coded
+copy](#clusters-of-the-coded-copy)). A namespace a scan ranks reads its complete coded copy
+in place of `chunks` where the request carries no filter but `shared_only` and needs no
+more candidates than the ceiling, named as the copy's scan reads. The methods come from one
+read of the org's slots (`methods.method_from`), so a state that cannot be read costs one
+statement and one warning whatever the number of namespaces, and ranks each by its scan. A
+scan is named as it reads: `codes_first` reads full precision, and is named `exact`, while
 `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` is false or `chunks` holds patch parts. A namespace
 with no `method` row takes `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`; one whose method is
 `hnsw` and whose graph is not built is ranked by the scan its column takes
@@ -1721,27 +1721,27 @@ at most 1. Below `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3), or when the co
 fails, the namespace is ranked by its scan, named `filtered`. A count that stops early
 undercounts, which only sends more reads to the scan. At or above it the graph read asks
 for `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most the
-ceiling. A read cut at the ceiling changes no option of the request: its page is a whole
-graph page or its namespaces fall back to the scan, so `applied` names no cut. The keyed
-read below applies the leg's whole `WHERE`, its filters included, so a filter added
-later only costs recall until the count is taught it. The label removals a request does
-not hold filter the same way, and are counted first, by the same count under the label
-condition of the namespace's own rows: under the cut, or when the count fails, the
-namespace is ranked by its scan, named `permission`, and its filters are not counted.
-The filter count of a namespace they narrow runs under that condition too, so the share
-it plans on is what both leave. The count is of chunk rows, the graph's own unit; the
-label summary's estimates count the heads of every labelled table, and one document is
-many chunk rows. When the summary could not be read, or the org holds more removals than
-`LOOM_LABEL_REMOVALS_MAX`, there is no entry to count: the graph read takes every row as
-kept and asks for the candidates it would with no removal, so its rescoring estimate is
-unchanged; the label predicate hides each row that carries an entry the request does not
-hold, and a page it leaves short takes the refill below, then falls back. The filter
-count runs under that predicate too, so a row the request cannot read never decides
-which path ranks the namespace. Removals whose count leaves every row are read the same
-way. The status of an index plans without the reader's removals, so it says what the
-namespace serves whoever asks. The copies of an assigned source that are withheld are
-left out by a term the plan cannot count, so a namespace that holds a withheld source is
-scanned while it does.
+ceiling. A read the ceiling cuts, and whose page the graph serves, is named in `applied`:
+`field` `candidates`, the candidates it wanted and the ceiling it asked for, and `setting`
+`vector_index_candidate_ceiling`. The keyed read below applies the leg's whole `WHERE`, its
+filters included, so a filter added later only costs recall until the count is taught it.
+The label removals a request does not hold filter the same way, and are counted first, by
+the same count under the label condition of the namespace's own rows: under the cut, or
+when the count fails, the namespace is ranked by its scan, named `permission`, and its
+filters are not counted. The filter count of a namespace they narrow runs under that
+condition too, so the share it plans on is what both leave. The count is of chunk rows, the
+graph's own unit; the label summary's estimates count the heads of every labelled table,
+and one document is many chunk rows. When the summary could not be read, or the org holds
+more removals than `LOOM_LABEL_REMOVALS_MAX`, there is no entry to count: the graph read
+takes every row as kept and asks for the candidates it would with no removal, so its
+rescoring estimate is unchanged; the label predicate hides each row that carries an entry
+the request does not hold, and a page it leaves short takes the refill below, then falls
+back. The filter count runs under that predicate too, so a row the request cannot read
+never decides which path ranks the namespace. Removals whose count leaves every row are
+read the same way. The status of an index plans without the reader's removals, so it says
+what the namespace serves whoever asks. The copies of an assigned source that are withheld
+are left out by a term the plan cannot count, so a namespace that holds a withheld source
+is scanned while it does.
 
 The plan also refuses a set of graph reads whose rescoring estimates reach the
 rescoring bound. The build records each estimate for a read of 160 candidates, and
@@ -1783,12 +1783,12 @@ filled again. A filtered read whose page is short asks the graph once more at th
 ceiling, when the rows its namespaces rescore there stay under the rescoring bound, and
 reads every key of that answer the first read did not, so no chunk the first read found
 is served ahead of a nearer one only the refill returned; still short, or with no such
-refill, its namespaces are ranked by their scan, named `filtered` (or `permission` when only label
-removals filter it), and their indexes are read again by the next search. Otherwise, and
-when either statement fails or passes its limit, the scan runs for those namespaces and
-the process leaves their indexes alone for 30 s. The two lists merge by distance: both
-tables store a chunk's vector as `Array(BFloat16)`, so both statements compute the same
-cosine distance for a key.
+refill, its namespaces are ranked by their scan, named `filtered` (or `permission` when
+only label removals filter it), and their indexes are read again by the next search.
+Otherwise, and when either statement fails or passes its limit, the scan runs for those
+namespaces and the process leaves their indexes alone for 30 s. The two lists merge by
+distance: both tables store a chunk's vector as `Array(BFloat16)`, so both statements
+compute the same cosine distance for a key.
 
 Tenant isolation does not rest on the index. The candidate statement is scoped by the
 token's org and the namespaces the gate admitted, both partition-key columns, and the
@@ -1819,17 +1819,17 @@ its indexes off (`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0) does the same.
 
 `knowledge.search` and `search.query` answer `vector_methods` (`brute_force` for either
 scan, of `chunks` or of a coded copy, `hnsw`, `ivf`, or more than one across a request's
-namespaces), `vector_index_skipped` and `coverage.legs[].vector` (each namespace with
-the path that ranked it, `exact`, `codes_first`, `hnsw` or `ivf`, and its reason), from a record the leg keeps for the request
-(`vector_index_read.reporting`). The record is by namespace, and a later leg
-over a namespace replaces the earlier one: a search that fetches a deeper page of the
-same namespaces serves that page alone. The note is
+namespaces), `vector_index_skipped` and `coverage.legs[].vector` (each namespace with the
+path that ranked it, `exact`, `codes_first`, `hnsw` or `ivf`, and its reason), from a
+record the leg keeps for the request (`vector_index_read.reporting`). The record is by
+namespace, and a later leg over a namespace replaces the earlier one: a search that fetches
+a deeper page of the same namespaces serves that page alone. The note is
 `knowledge: vector_index_fallback (<reason>)`, recorded without counting against a
-provider: one namespace's index does not mark the deployment. Another caller of the
-leg gets the same read and keeps no record. A graph that is not loaded on the replica
-a search reaches can pass the one-second limit once: the search is answered by the
-scan, and the build's own read, under its 60 s limit, loads the graph. A process one
-release behind scans every namespace and names `brute_force` in `ignored_args`.
+provider: one namespace's index does not mark the deployment. Another caller of the leg
+gets the same read and keeps no record. A graph that is not loaded on the replica a search
+reaches can pass the one-second limit once: the search is answered by the scan, and the
+build's own read, under its 60 s limit, loads the graph. A process one release behind scans
+every namespace and names `brute_force` in `ignored_args`.
 
 | Bound                                  | Value          | Where                                                    |
 | -------------------------------------- | -------------- | -------------------------------------------------------- |

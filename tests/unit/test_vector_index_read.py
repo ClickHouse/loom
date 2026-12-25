@@ -733,9 +733,17 @@ async def test_the_cut_read_through_an_index_counts_a_copy_whatever_its_state(
     assert tally.withheld == {"audience": {("cut", copy)}}
 
 
-def test_the_keyed_reads_of_a_page_are_one_for_each_64_keys() -> None:
-    """What the cut read reserves in the pool beside its scan (`search._cut_slots`)."""
-    assert [vector_index_read.keyed_reads(k) for k in (2, 54, 55, 125)] == [1, 1, 2, 3]
+def test_the_page_reads_count_each_group_s_keyed_reads() -> None:
+    """What the cut read reserves in the pool for its graph reads (`search._cut_slots`):
+    the plain group's keyed reads, one for each 64 keys up to eight, and eight for each of
+    the two groups a short page sends to the rest of their candidates."""
+    assert [vector_index_read.page_reads(k) for k in (2, 54, 55, 125, 1000)] == [
+        17,
+        17,
+        18,
+        19,
+        24,
+    ]
 
 
 @pytest.mark.parametrize(
@@ -822,6 +830,13 @@ async def test_a_filtered_read_past_the_ceiling_is_cut(clock: ManualClock) -> No
     assert params["c"] == 1000 and settings is not None
     assert settings["max_limit_for_vector_search_queries"] == 1000
     assert report.ranked == {"docs": "hnsw"}
+    [applied] = report.applied()
+    assert (applied.field, applied.requested, applied.served, applied.setting) == (
+        "candidates",
+        2400,
+        1000,
+        "vector_index_candidate_ceiling",
+    )
 
 
 async def test_a_short_filtered_page_is_refilled_once_then_scanned(clock: ManualClock) -> None:
@@ -842,6 +857,18 @@ async def test_a_short_filtered_page_is_refilled_once_then_scanned(clock: Manual
         ("docs", "filtered")
     ]
     assert degradations.current() == [] and len(vector_index_read._skips) == 0
+
+
+async def test_a_cut_read_that_falls_to_the_scan_names_no_cut(clock: ManualClock) -> None:
+    """A filtered read of 30 rows cut at the ceiling whose page stays short is the scan's:
+    the answer's `applied` names no cut."""
+    _hold(_state(detail={"rows": 1000}))
+    ch = _filtered_index(live=3)
+
+    _hits, report = await _search(_q(tags=["policy"], top_k=30), ch)
+
+    assert ch.of("candidates")[1]["c"] == 1000
+    assert report.ranked == {"docs": SCAN} and report.applied() == []
 
 
 @pytest.mark.parametrize(
@@ -1983,6 +2010,30 @@ async def test_a_short_or_failed_copy_page_scans_and_says_failed(clock: ManualCl
     hits, report = await _search(_q(namespaces=("kc",)), ch)
     assert [h.source_uri for h in hits] == ["doc://c"]
     assert report.vector_index_skipped() == [("kc", vi.SKIP_FAILED)]
+
+
+async def test_a_failed_copy_read_falls_to_the_namespace_s_own_scan(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace whose scan reads codes first reads its copy at full precision where the
+    copy's codes do not apply; when that read fails, `loom.chunks` is scanned codes first,
+    as the namespace's own scan reads, not at the copy's full precision."""
+    monkeypatch.setattr(
+        vector_index_read, "codes_first_applies", lambda *, table: table == "loom.chunks"
+    )
+    _hold()
+    _hold_copied("kb")
+    ch = _CH(clustered_error=RuntimeError("timeout"), scan=[_scanned("doc://k", 0.3, "kb")])
+
+    hits, report = await _search(_q(namespaces=("kb",)), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://k"]
+    copied, _params, _ = ch.of("clustered")
+    scanned, _params, _ = ch.of("scan")
+    assert "vector_search_use_quantized_codes" not in copied
+    assert "vector_search_use_quantized_codes = 1" in scanned
+    assert report.ranked == {"kb": "codes_first"}
+    assert report.vector_index_skipped() == [("kb", vi.SKIP_FAILED)]
 
 
 async def test_no_copy_is_read_until_every_replica_runs_the_gate_migration(

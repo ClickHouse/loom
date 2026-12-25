@@ -875,7 +875,8 @@ class LabelScope:
 
     def leaves_out(self, target: str) -> bool:
         """Whether the condition leaves out rows of `target` itself, beyond its name: a
-        vector index read, which filters only the rows its graph returned, scans it."""
+        read through a namespace's clusters, whose probed clusters are the query's nearest
+        whatever the reader may see in them, scans it."""
         return self.summary_unread or bool(self.unheld.get(target))
 
     @property

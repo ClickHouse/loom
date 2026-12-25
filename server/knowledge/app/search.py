@@ -534,13 +534,20 @@ async def _scans(
     return [hit for page in pages for hit in page]
 
 
+# The scans of `loom.chunks` one read plan sends, one per scan method (`Plan.by_method`):
+# `exact` and `codes_first`.
+_SCAN_METHODS = 2
+
+
 def _cut_slots(q: HybridSearchQuery) -> int:
-    """The statements `_cut_nearest` sends at once at most: the scan of the cut namespaces
-    read without an index beside the keyed reads of those read through one."""
+    """The statements `_cut_nearest` sends at once at most: the graph reads of the cut
+    namespaces read through an index (`vector_index_read.page_reads`), beside one scan
+    for each scan method, exact and codes first, and the scan of their readable shadows.
+    Its plan's counts, before them, send fewer."""
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
 
-    return 1 + vector_index_read.keyed_reads(int(q.top_k))
+    return vector_index_read.page_reads(int(q.top_k)) + _SCAN_METHODS + 1
 
 
 async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:

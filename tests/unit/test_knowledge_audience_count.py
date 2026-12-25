@@ -459,8 +459,9 @@ async def test_a_count_beside_a_page_is_bounded_and_never_fails_it(
 async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The cut read asks for a slot for its scan and each keyed read of an index read it
-    sends at once; with no room it is not sent, and the page is served."""
+    """The cut read asks for a slot for each statement it can send at once: a scan per
+    scan method, the scan of the readable shadows and the keyed reads of its index reads;
+    with no room it is not sent, and the page is served."""
     _nothing_withheld(monkeypatch)
     rooms: list[int] = []
 
@@ -476,8 +477,10 @@ async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
         page = await search.hybrid_search(q, ch=ch)
     assert [(h.namespace, h.source_uri) for h in page] == [("k", "a")]
     assert [statement.params["nss"] for statement in ch.calls] == [["k"]]
-    # A page of 125 rows reads its 135 candidate keys in three keyed reads.
-    assert rooms == [4] and tally.audience_uncounted
+    # A page of 125 rows reads its 135 candidate keys in three keyed reads, and each of
+    # the two groups a short page sends to the rest of their candidates in up to eight,
+    # beside the exact scan, the codes-first scan and the shadows' scan.
+    assert rooms == [22] and tally.audience_uncounted
 
 
 def test_the_cut_rows_at_or_nearer_than_the_last_hit_are_counted() -> None:
