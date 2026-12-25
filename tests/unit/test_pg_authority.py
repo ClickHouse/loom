@@ -2895,7 +2895,9 @@ async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(
     )
 
     def _folded(session: str, *, pooled: bool) -> Any:
-        rows = {ChunkId("a", "u", "long", 2, "sha"): SetChunkRow(("a", "u", session), 7, ())}
+        rows = {
+            ChunkId("a", "u", "long", 2, "sha"): SetChunkRow(("a", "u", session), 7, (), "", False)
+        }
         row = replace(chunk, memory_key="long", source="fact", parent_memory_key="")
         row = replace(row, identity=("a", "u", session), version=7, memory_type="semantic")
         (made,) = fold_set_chunks(
@@ -6456,12 +6458,13 @@ async def test_a_boot_without_migrations_lists_the_postgres_files_it_skips(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_profile, "start", _start)
+    from server.core import hourly_partitions
     from server.memory.store import pg_journal, restore_backlog
 
-    async def _no_partitions() -> None:
+    async def _no_partitions(*table: str) -> None:
         return None
 
-    monkeypatch.setattr(pg_journal, "prepare", _no_partitions)
+    monkeypatch.setattr(hourly_partitions, "prepare", _no_partitions)
     monkeypatch.setattr(pg_journal, "require_commit_times", _no_partitions)
 
     async def _no_leftover(ch: object) -> None:
@@ -9194,6 +9197,32 @@ async def test_a_commits_audit_row_names_the_caller_not_the_rows_earlier_writer(
         request_id_var.reset(rid)
     [audit] = audits
     assert audit["actor"] == actor
+
+
+@pytest.mark.parametrize("refused", [False, True])
+async def test_a_commit_is_accepted_once_it_returns_and_a_refused_one_is_not(
+    monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    """loom.write_trace's acceptance: stamped when the Postgres commit returned."""
+    from server.core import request_work
+    from server.memory.store import pg_publish
+
+    async def _commit_versions(*_a: Any, **_k: Any) -> Any:
+        if refused:
+            raise pg.PostgresUnavailableError("the commit was refused")
+
+    monkeypatch.setattr(pg_memory, "policy_generations", AsyncMock(return_value={}))
+    monkeypatch.setattr(pg_memory, "commit_versions", _commit_versions)
+    row = {"org": "o", "namespace": "n", "memory_key": "k", "memory_id": "m", "version": 2}
+    row |= {"tombstoned_at": datetime(2026, 1, 1)}
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        if refused:
+            with pytest.raises(pg.PostgresUnavailableError):
+                await pg_publish.commit([row])
+        else:
+            await pg_publish.commit([row])
+    assert (bag.accepted_at is None) is refused
 
 
 async def test_a_commit_in_a_process_never_wired_is_refused(

@@ -40,11 +40,13 @@ import pytest
 import pytest_asyncio
 
 from server.auth import machines, namespace_labels
+from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import ch, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationPendingError
 from server.erasure.store import census, steps_labels, steps_ledgers
 from server.erasure.store import mutations as erasure_mutations
+from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.domain.run_reads import ServedEntry
@@ -59,7 +61,9 @@ pytestmark = pytest.mark.asyncio
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
 P1 = principal_of(Claims("p1", token_id="jti-p1", person="p1"))
-EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental")
+EXPERIMENTAL = SimpleNamespace(
+    name="knowledge.upsert", maturity="experimental", input_model=KnowledgeUpsertInput
+)
 
 
 async def _no_machine(name: str, **_: Any) -> None:
@@ -127,13 +131,14 @@ async def test_a_persons_run_labels_their_write_where_the_target_asks(
     await run_reads.begin(org, "p0", PERSON)
     await _read(org, "run:p0", PERSON, "r1")
     assert (await _label(org, PERSON, target=target)).entries == ()
-    await namespace_labels.put_settings(org, target, set_by="admin", label_person_writes=True)
+    person_writes = NamespaceLabelFacts(label_person_writes=True)
+    await namespace_labels.put_settings(org, target, person_writes, set_by="admin")
     assert (await _label(org, PERSON, target=target)).entries == ("r1#0",)
     await run_reads._mark_incomplete(_recording(org, PERSON, "run:p0"))
     with pytest.raises(DerivationPendingError):
         await _label(org, PERSON, target=target)
     # Turned off, the run is not read: neither its reads nor what it lost.
-    await namespace_labels.put_settings(org, target, set_by="admin", label_person_writes=False)
+    await namespace_labels.put_settings(org, target, NamespaceLabelFacts(), set_by="admin")
     assert (await _label(org, PERSON, target=target)).entries == ()
 
 
@@ -146,7 +151,8 @@ async def test_a_bots_write_for_one_person_carries_that_persons_entry(client: An
 
 async def test_a_working_namespace_passes_on_its_default_label(client: Any) -> None:
     org = unique_org("labels")
-    await namespace_labels.put_settings(org, "w", working_for=("x",), default_label=("k",))
+    working = NamespaceLabelFacts(default_label=("k",), working_for=("x",))
+    await namespace_labels.put_settings(org, "w", working)
     assert await run_reads._entries(org, {"w"}, bot="x") == [ServedEntry("k", 0)]
     assert await run_reads._entries(org, {"w"}, bot="y") == [
         ServedEntry("k", 0),
@@ -582,7 +588,7 @@ async def test_a_personal_agent_that_declares_nothing_is_refused_where_people_ar
         "derivation_required",
         "label_person_writes",
         [],
-        labels.PERSONAL_AGENT_TEXT,
+        labels.PERSONAL_AGENT_TEXT.format(fields="derived_from, derived_from_run"),
     )
     assert await w.rows("loom.memory", "memory_key", "standup_moved") == []
     # A declaration says what it read: stored, labelled from it.

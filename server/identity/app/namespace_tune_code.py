@@ -20,7 +20,7 @@ from functools import partial
 from typing import Any, Final
 
 from server.code.app import domain_types, memory_links
-from server.code.app.repo_scope import Repository, readable_repository
+from server.code.app.repo_scope import Repository
 from server.identity.api.models_namespace_catalog import NamespaceListOntologyInput
 from server.identity.api.models_namespace_tune import (
     NamespaceTuneOutput,
@@ -144,7 +144,7 @@ async def _repositories(run: TuneRun, out: NamespaceTuneOutput) -> list[Reposito
     i = run.inp
     if i.code_repos:
         found = await asyncio.gather(
-            *(readable_repository(i.org, repo=r, namespace="") for r in i.code_repos)
+            *(code_refs.readable_kept_repository(i.org, r) for r in i.code_repos)
         )
         named: dict[str, Repository] = {}
         for entry, f in zip(i.code_repos, found, strict=True):
@@ -152,7 +152,7 @@ async def _repositories(run: TuneRun, out: NamespaceTuneOutput) -> list[Reposito
                 line = f"repository {entry} is unknown or not readable"
                 _skip(run, out, "repository_unknown", line, entry)
             else:
-                named.setdefault(f.repository.repo_id, f.repository)
+                named.setdefault(f.repo_id, f)
         return list(named.values())
     listed = await code_refs.namespace_repositories(i.org, i.namespace)
     readable = await code_refs.readable_repo_ids(i.org, (r.repo_id for r in listed))

@@ -165,6 +165,7 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     # Bound here, not on first use, so every task the request spawns shares one memo.
     namespace_labels.scope_memo.set(None if auth is None else (auth, {}))
     namespace_labels.reach_memo.set(None if auth is None else {})
+    namespace_labels.reads_memo.set(None if auth is None else (auth, {}))
     namespace_labels.reader_memo.set({})
     # every ClickHouse query of this request draws the caller's own quota bucket
     set_quota_key(quota_key_for(auth))
@@ -277,17 +278,10 @@ async def resolve_my_namespaces(
 
     candidates = jwt_namespaces | grant_namespaces
     if auth is None:
-        # No gate runs here, so what it refuses is left out by hand: a reserved name and a
-        # namespace with a default label.
-        hidden = set(await namespace_labels.hidden_names(org))
-        return sorted(ns for ns in candidates if not is_reserved_name(ns) and ns not in hidden)
+        # No gate runs to refuse a mirror or a code store here, so its name is left out by hand.
+        return sorted(ns for ns in candidates if not is_reserved_name(ns))
     others = sorted(ns for ns in candidates if not sharing.is_collection(ns))
     readable = await _gate_readable(auth, org, others, gate)
-    if shared:
-        # The collections' resolver takes no label step: one with a default label is left
-        # out here, as the gate leaves out the other namespaces.
-        hidden = set(await namespace_labels.hidden_names(org))
-        shared = [ns for ns in shared if ns not in hidden]
     return [*sorted(await _with_branches(auth, org, readable, gate)), *shared]
 
 
@@ -453,18 +447,13 @@ async def restricted_namespaces_hidden_from(org: str) -> list[str]:
 async def listing_hidden_from(org: str) -> list[str]:
     """What a listing of `org`'s namespaces leaves out by name for the current caller: the
     restricted namespaces hidden from it (`restricted_namespaces_hidden_from`) and the
-    namespaces the gate refuses for their label settings, sorted; `["*"]` when the
-    restricted set cannot be told. An erasure's own check takes the restricted set alone:
-    an org admin may erase a namespace with a default label."""
-    return await _and_label_hidden(org, await restricted_namespaces_hidden_from(org))
-
-
-async def _and_label_hidden(org: str, hidden: list[str]) -> list[str]:
-    """`hidden` and the namespaces the gate refuses for their label settings
-    (`namespace_labels.hidden_names`), sorted; `["*"]` as it is."""
+    namespaces whose default label the request does not hold
+    (`namespace_labels.hidden_names`), sorted; `["*"]` when the restricted set cannot be
+    told. Raises `LabelStateUnavailable` when the label state cannot be read."""
+    hidden = await restricted_namespaces_hidden_from(org)
     if hidden == ["*"]:
         return hidden
-    labelled = await namespace_labels.hidden_names(org)
+    labelled = await namespace_labels.hidden_names(current_auth(), org)
     return sorted({*hidden, *labelled}) if labelled else hidden
 
 
@@ -708,34 +697,31 @@ async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
 
 async def org_wide_read_hidden(org: str) -> list[str]:
     """What an org-wide read by the current caller leaves out by name: the restricted
-    namespaces hidden from it (`restricted_namespaces_hidden_from`) and the repositories
-    its reach does not cover (`repositories_hidden`), sorted; `["*"]` when either cannot be
-    told. A user or speaker erasure's own check keeps the repositories: deleting a
-    person's rows reads none of them."""
+    namespaces hidden from it (`restricted_namespaces_hidden_from`), the repositories
+    its reach does not cover (`repositories_hidden`) and the namespaces whose default label
+    the request does not hold (`namespace_labels.hidden_names`), sorted; `["*"]` when
+    either of the first two cannot be told. A user or speaker erasure's own check keeps
+    the repositories: deleting a person's rows reads none of them. Raises
+    `LabelStateUnavailable` when the label state cannot be read."""
     hidden = await restricted_namespaces_hidden_from(org)
     auth = current_auth()
     if hidden == ["*"] or auth is None:
         return hidden
     repositories = await repositories_hidden(auth, org)
-    return ["*"] if repositories == ["*"] else sorted(set(hidden) | set(repositories))
-
-
-async def org_wide_hidden_names(org: str) -> list[str]:
-    """What an org-wide read of rows by the current caller leaves out by name:
-    `org_wide_read_hidden`'s names and the namespaces the gate refuses for their label
-    settings, auth off too, sorted; `["*"]` when the first cannot be told. An erasure's own
-    check keeps `org_wide_read_shows`: an org admin may erase a namespace with a default
-    label."""
-    return await _and_label_hidden(org, await org_wide_read_hidden(org))
+    if repositories == ["*"]:
+        return ["*"]
+    return sorted({*hidden, *repositories, *await namespace_labels.hidden_names(auth, org)})
 
 
 async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     """Whether an org-wide read by `gate.auth` shows `ns`, decided for that one name as
     `org_wide_read_hidden` decides the whole org: a restricted namespace only where the
-    restricted gate admits a viewer, a repository only where the token without its own
-    reach is admitted or it `_reads_repository_unasked`. None when a grant or the restricted
-    set could not be read. Raises `ClassificationUnavailable` when the repository registry
-    cannot be read and `BackendUnavailableError` when a grant map cannot."""
+    restricted gate admits a viewer, a namespace with a default label only where the
+    request holds every namespace the label names, a repository only where the token
+    without its own reach is admitted or it `_reads_repository_unasked`. None when a grant,
+    a label namespace's reach included, or the restricted set could not be read. Raises
+    `ClassificationUnavailable` when the repository registry cannot be read and
+    `BackendUnavailableError` when a grant map or the label state cannot."""
     from server.auth.authz import restricted_verdict
     from server.operations.base import Role
 
@@ -747,6 +733,9 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
                 return verdict
     except ClassificationUnavailable:
         return None
+    held = await namespace_labels.admits(gate.auth, org, ns)
+    if not held:
+        return held
     if _reads_repository_unasked(gate.auth, org, ns):
         return True
     if not await directory().is_repository(org, ns, self_service_off_too=True):
@@ -759,13 +748,13 @@ async def every_namespace_scope(
 ) -> OrgScopeFilter:
     """WHERE fragment for a caller that reads every namespace of `org`
     (`reads_every_namespace`): all of them EXCEPT the restricted namespaces
-    it holds no grant + claim for and the repositories an org admin's reach
-    leaves out and the namespaces the gate refuses for their label settings
-    (`org_wide_hidden_names`), the namespaces its claim names that the gate refuses (a
+    it holds no grant + claim for, the repositories an org admin's reach
+    leaves out and the namespaces whose default label the request does not hold
+    (`org_wide_read_hidden`), the namespaces its claim names that the gate refuses (a
     claim capped at a revoked grant), the collections it cannot read, and every mirror,
     code store and derived shadow. A read of a labelled table (`labelled`) takes the label
     scope's org-wide condition for its namespace term."""
-    hidden = await org_wide_hidden_names(org)
+    hidden = await org_wide_read_hidden(org)
     if hidden == ["*"]:
         return OrgScopeFilter(accessible=False, where="", params={})
     auth = current_auth()
@@ -862,7 +851,7 @@ async def resolve_org_scope(
     """WHERE fragment scoping an org-wide read to the namespaces the caller
     may see. A caller that reads the org whole (`reads_every_namespace`) gets
     `every_namespace_scope`'s exclusions, the auth-off path every namespace but the
-    reserved names and those with a default label (`namespace_labels.hidden_names`);
+    reserved names;
     everyone else is constrained to `resolve_my_namespaces`,
     and a caller with no accessible namespaces yields ``accessible=False`` to
     short-circuit. A read of a labelled or dependent table passes `labelled`: its
@@ -880,11 +869,9 @@ async def resolve_org_scope(
     """
     auth = current_auth()
     # Unscoped only where no context is bound; a bound one takes the role or member branch
-    # below. The gate refuses a namespace with a default label with auth off too, so the
-    # scope leaves it out by name, as `every_namespace_scope` leaves out its own.
+    # below.
     if auth is None:
-        hidden = await namespace_labels.hidden_names(org)
-        unscoped = await _org_wide(org, "", {}, column, hidden, labelled=labelled)
+        unscoped = await _org_wide(org, "", {}, column, (), labelled=labelled)
         return await _for_audience(org, unscoped, column)
     if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column, labelled=labelled)
@@ -961,7 +948,6 @@ __all__ = [
     "flat_star_claim",
     "listing_hidden_from",
     "named_claims",
-    "org_wide_hidden_names",
     "org_wide_read_hidden",
     "org_wide_read_shows",
     "readable_collections",

@@ -5104,7 +5104,8 @@ async def test_what_two_names_over_one_remote_share_is_what_the_confirmation_say
 ) -> None:
     """Fails when a sentence of `_require_name_confirmed` stops being true: documents and
     decisions are read in each name's own namespace, a memory's tag is the same for both,
-    and a lookup by the id or by either name answers one of the two, the first listed."""
+    a lookup by the id or by the remote answers one of the two, the first listed, and one by
+    a name its own."""
     from server.code.app import memory_links, repo_scope
 
     first, second = sorted([("code-widgets", "acme/widgets"), (lite, "acme/widgets-lite")])
@@ -5122,9 +5123,14 @@ async def test_what_two_names_over_one_remote_share_is_what_the_confirmation_say
         tags.add(await repo_scope.session_repo_tag(ORG, "team-notes"))
     (tag,) = tags
     assert tag.startswith("repo:")
-    for named in (tag, "acme/widgets", "acme/widgets-lite"):
+    for named, own in (
+        (tag, first),
+        ("https://github.com/acme/widgets.git", first),
+        (first[1], first),
+        (second[1], second),
+    ):
         found = repo_scope.resolve_repository(ORG, named)
-        assert found is not None and (found.code_namespace, found.name) == first
+        assert found is not None and (found.code_namespace, found.name) == own
     assert memory_links.namespace_for_tags(ORG, [tag]) == first[0]
 
 

@@ -26,6 +26,7 @@ from server.memory.app import context_pack, for_file, read_receipts, search_page
 from server.memory.app import definition_disputes as disputes
 from server.memory.app.context_pack import _PackState, _render_checked_pack
 from server.memory.app.search import dispute_mark, guidance
+from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import MEMORY, Item, Notes, receipts
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.use_guidance import (
@@ -145,8 +146,11 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 def _put(namespace: dict[str, Any], *pairs: tuple[str, Any], **over: Any) -> None:
+    """Heads written in Loom, unless `over` names another class: a text prints such a
+    head as another claim unfenced."""
     for key, value in pairs:
-        namespace["heads"][key] = _head(key, value, **{"actor": f"agent:{key[-1]}", **over})
+        head = {"actor": f"agent:{key[-1]}", "source_class": "asserted", **over}
+        namespace["heads"][key] = _head(key, value, **head)
 
 
 def _hit(key: str, *, version: int = 1, memory_type: str = "definition") -> _MemorySearchHit:
@@ -238,6 +242,37 @@ async def test_a_served_definition_with_a_differing_claim_reads_unresolved_and_c
     }
     assert namespace["order"] == ["located", "names", "heads", "exceptions"]
     assert hit.model_dump()["use_guidance"]["definition_dispute"]["others"][0]["memory_key"] == B
+
+
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [
+        ("", "imported"),
+        ("a-class-of-a-later-build", "imported"),
+        ("external", "external"),
+        ("asserted", "asserted"),
+    ],
+    ids=["unclassed", "unknown", "external", "asserted"],
+)
+async def test_a_claim_is_served_under_the_class_a_reader_fences_it_by(
+    namespace: dict[str, Any], stored: str, served: str
+) -> None:
+    """A reader fences a claim by the class it is served under, in the structured half of
+    an answer too. Fails when a claim whose head stores no class, or one this build does
+    not know, is served under a class a reader does not fence."""
+    _put(namespace, (A, THIRTY))
+    _put(namespace, (B, NINETY), source_class=stored)
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    [other] = hit.use_guidance.definition_dispute.others
+    assert other.source_class == served
+    answer, fenced = prompt_fence.fence_untrusted(hit.model_dump(mode="json"), "nonce")
+    body = answer["use_guidance"]["definition_dispute"]["others"][0]["body"]
+    if served == "asserted":
+        assert (body, fenced) == (NINETY["body"], 0)
+    else:
+        assert fenced == 2  # the body and the term
+        assert body.startswith("<<data body nonce>>") and NINETY["body"] in body
 
 
 async def test_declared_scopes_read_none_and_carry_both_scopes(namespace: dict[str, Any]) -> None:
@@ -1160,6 +1195,54 @@ async def searched(namespace: dict[str, Any], key: str) -> UseGuidance:
     [hit] = await _attach(_hit(key, version=namespace["heads"][key].version))
     assert hit.use_guidance is not None
     return hit.use_guidance
+
+
+# The states under which a text that lists rows prints a definition with no word of a
+# dispute: no other definition holds its name, or another does and both stand.
+QUIET = ("none", "allowed", "alternatives")
+# What the item of another claim of the definition under `A` starts with.
+LEAD_A = (
+    'DISPUTED with definition/a (name "active%20user"): none is preferred, so show both '
+    "or ask which applies."
+)
+LEAD_B = LEAD_A.replace(A, B)
+
+
+def put_quiet(namespace: dict[str, Any], state: str) -> None:
+    """The definition under `A` in one of the `QUIET` states, with the other definition
+    of its name under `B` in the two where both stand."""
+    scoped = state == "alternatives"
+    _put(namespace, (A, {**THIRTY, "applies_to": {"team": "Growth"}} if scoped else THIRTY))
+    if state != "none":
+        _put(namespace, (B, {**NINETY, "applies_to": {"team": "Finance"}} if scoped else NINETY))
+    if state == "allowed":
+        _allow(namespace, THIRTY, NINETY)
+
+
+def narrow_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's token is narrowed to one user: a read that lists rows compares no
+    definition under it, so each reads `unknown` and carries no other claim."""
+    one_user = ReadFilters(scope="user", user_id="u", session_id=None)
+    monkeypatch.setattr(dispute_mark, "request_scope", lambda: one_user)
+
+
+async def search_text_disputes(namespace: dict[str, Any], *keys: str) -> list[list[str]]:
+    """What the `loom_search` text prints of the disputes of the definitions under `keys`,
+    served as its hits in that order. By hit: the lead its line starts with ("" for
+    none), then each line printed under it, without its indent. A text that lists the
+    same revisions prints the same."""
+    from server.transport.mcp_tools import _memory_section_lines
+
+    hits = await _attach(*(_hit(key, version=namespace["heads"][key].version) for key in keys))
+    lines = _memory_section_lines({}, [h.model_dump() for h in hits], len(hits), namespace="n")
+    said: list[list[str]] = []
+    for line in lines[1:]:
+        if line.startswith("      "):
+            said[-1].append(line.strip())
+        else:
+            # A hit's line: `- [<key>] (ns=-) <lead> <excerpt> …`.
+            said.append([line.split("(ns=-) ", 1)[1].split("served text", 1)[0].strip()])
+    return said
 
 
 def dispute_fields(guidance: UseGuidance | None) -> tuple[Any, ...]:

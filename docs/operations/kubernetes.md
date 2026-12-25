@@ -34,6 +34,7 @@ cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
 | Optional `<release>-egress-<name>`    | The destinations `networkPolicy.components.<name>` lists, for the `web` or `workers` pods ([below](#per-component-egress)).                                                                                                        |
 | Optional `<release>-egress-any`       | With a component listed, the any-address egress rule for every other release pod ([below](#per-component-egress)).                                                                                                                 |
 | Optional `<release>-alerts`           | The PrometheusRule holding every alert group (`alerts.prometheusRule.enabled`, [below](#alert-rules)); the Postgres and delivery groups only with `postgres.host`.                                                                 |
+| Optional `<release>-fault-gate`       | Test cells only: fault proxy sidecars in the web and workers pods, and the hosted fault gate's ServiceAccount and Role (`faultProxy.enabled`, [below](#fault-proxy)).                                                              |
 | Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                                                                                          |
 
 ## Before you install
@@ -1060,6 +1061,39 @@ orgs platform sign-ins may create in an hour.
 on](./monitoring.md#what-to-alert-on) that links its runbook, on a
 [Watch](./monitoring.md#watch) row without its reason, and on a dashboard alert that is
 neither a rule nor a Watch row.
+
+## Fault proxy
+
+`faultProxy.enabled: true` is for a test cell only: the cell the hosted fault gate runs
+against ([hosted rungs](../architecture/failure-and-recovery.md#hosted-rungs)), which
+`.github/workflows/fault-gate-hosted.yml` upgrades with the block on. It adds native
+sidecars (Kubernetes 1.29 or later) to the web and workers pods, never to the hook Jobs or
+the analytics export: ClickHouse's always, Postgres's with `postgres.host`. The ClickHouse
+sidecar takes plain HTTP from Loom on the pod's loopback at `faultProxy.clickhousePort`,
+which the chart gives those pods as `LOOM_CH_PORT` with `LOOM_CH_HOST=127.0.0.1` and
+`LOOM_CH_SECURE=false`, and opens TLS to the service. hostAliases maps `postgres.host` to
+the pod, where the Postgres sidecar listens on `postgres.port` and relays the bytes, so Loom
+still checks the certificate against the provider's name and sends it as SNI; the Postgres
+sidecar resolves the name through DNS at each connection, under resolv.conf's search list
+too, which follows a failover.
+
+Each sidecar takes its mode only from its poll of `faultProxy.controlUrl`, the gate's
+Service, every second, and passes everything through after 10 s without an answer, until
+the gate answers again. It starts only with the token in `faultProxy.tokenSecret`, which
+every poll carries. The block also renders the ServiceAccount
+`faultProxy.gateServiceAccount` and a Role that lets it scale the release's workloads,
+suspend the analytics export, delete pods, raise the HPA's floor and run the reconcile Job.
+The sidecar image is built from `deploy/fault-proxy/Dockerfile`; no release publishes it.
+
+The workflow upgrades the release with `--reset-then-reuse-values`, so a block the release
+was installed without takes the chart's defaults, which `--reuse-values` alone leaves out.
+With the block on, the chart refuses to render when `faultProxy.clickhousePort` or
+`faultProxy.tokenSecret.key` is unset. The gate's Job mounts `postgres.caSecret` at
+`/etc/loom/pg-ca`, where the DSN in its env file names the CA bundle as the chart's DSN
+does. The cell's embedding base URL names the gate's Service, so the gate can take the
+embedder down. With `networkPolicy.enabled`, list the gate's pods, labelled
+`app.kubernetes.io/name=loom-fault-gate`, in `networkPolicy.ingressFrom`, and add a
+`networkPolicy.extraEgress` rule to them on ports 8790 and 8791.
 
 ## Checks
 

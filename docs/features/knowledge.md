@@ -350,9 +350,11 @@ operation.
   reads leave out admits nobody and answers `copy_withheld`: its source's connection went
   unverified past the bound
   ([unverified copies](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
-  a switch to `access: mirrored` left it in the namespace until it is retired, or its
+  a switch to `access: mirrored` left it in the namespace until it is retired, its
   source is set to withhold and its deletion clock is past its bound
-  ([a source past its deletion bound](../architecture/document-sources.md#a-source-past-its-deletion-bound)).
+  ([a source past its deletion bound](../architecture/document-sources.md#a-source-past-its-deletion-bound)),
+  or it is any mirrored copy while sign-in is off, or a connected or crawl source's copy
+  while `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off.
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
   in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
   Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
@@ -767,7 +769,10 @@ namespace admin who is not the owner does not: the server answers that preview `
 the list stops offering it once a review finds that the server knows no preview.
 
 Anyone else gets no menu, except on an assigned source that holds a retirement, where
-every reader gets that one item. A place that takes no new source offers Retire alone.
+every reader gets that one item, and on a `live` registration shared with the team, whose
+row adds, before Retire, the items that link and unlink a member's own account
+([document sources](dashboard.md#document-sources)). A place that takes no new source
+offers the unlinks of such a registration and Retire, and nothing else.
 Pause, Resume and a registration's Sync now show only when the list entry carries
 `paused`, and a registration's only when the entry carries its `worker` block: a worker
 row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
@@ -1162,8 +1167,10 @@ collection that has no source yet too. The dialog lists each approved profile by
 worker and profile ids, with its approved modes, whether team reads are approved, and
 whether the member's account is connected. **Connect my account**, on a profile a
 person authorizes, opens the authorization server's page; "Connecting is not available
-here" means the server refused the start. A profile an operator provisions shows the `worker-enroll` command
-for the connection the operator gives. The browser returns to the
+here" means the server refused the start. A profile an operator provisions takes the
+connection's ID and generation the operator gives, unless its worker enrolls no account,
+where the row says to ask the operator, and **Enroll connection** enrolls it, as
+`loom knowledge source worker-enroll` does. From a profile a person authorizes, the browser returns to the
 collection on the Documents page, whose Sources section says once how the attempt ended: "Your account is
 connected.", "You declined; nothing was connected." or "The account could not be
 connected." A collection that has no source yet shows the section for that sentence,
@@ -1425,7 +1432,8 @@ Members who linked this source must link it again.
 ```
 
 The second line is printed for a source shared with the team: a member's link is made
-for one selection, so each member links again (`loom knowledge source worker-link`). The
+for one selection, so each member links again (`loom knowledge source worker-link`, or
+**Read with my account…** in the source's row menu on the dashboard). The
 registration prints what becomes of the stored copies: "1 stored copies will be
 removed; the rest are kept.", "Stored copies are kept." or "Nothing is stored for this
 source." The source's next sync turn removes the copies of the resources taken out and
@@ -2663,13 +2671,14 @@ name, then registrations, then repository sets), the waiting channels (the longe
 waiting first), the described items, the other items (each the most documents first),
 the summary lines, and the pushed sets (per namespace, the most documents first). A page
 holds at most 5,000 entries and, under a reply budget (`reply_chars`, or an MCP
-connection's), the entries that fit; over HTTP with no `reply_chars` it is the whole
-answer up to 5,000 entries. A cut page is `truncated`: `cut` names why (`reply_budget`,
-`transport_ceiling`, or `cap` at 5,000 entries) and how many entries remain, and `next`,
-the same call as `cut.next`, reads on with the request's own fields and a `cursor`. A
-page takes the entries after the cursor in order and stops at the first that does not
-fit, so following `next` to the end serves each entry once while no page says
-`set_changed` (below). An entry too long for a
+connection's), the entries that fit, each measured as dumped with a live operation's
+`example` as the connection calls it (through `loom_op` it is longer than its dump);
+over HTTP with no `reply_chars` it is the whole answer up to 5,000 entries. A cut page
+is `truncated`: `cut` names why (`reply_budget`, `transport_ceiling`, or `cap` at 5,000
+entries) and how many entries remain, and `next`, the same call as `cut.next`, reads on
+with the request's own fields and a `cursor`. A page takes the entries after the cursor
+in order and stops at the first that does not fit, so following `next` to the end serves
+each entry once while no page says `set_changed` (below). An entry too long for a
 cursor to name, such as a pushed set whose tag runs to thousands of characters, is left
 out of every answer. An item or waiting channel whose card the page does not serve
 brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
@@ -3427,7 +3436,10 @@ states it in `access_rule`, as codes:
   email and the source's `audience_groups`, read when the copy is written, and the
   source's listing is current while its turns keep opening the meeting store and an
   account stays within the user bound ([a recording source](#a-recording-source)). With
-  sign-in or mirrored sources off it answers `unavailable` with `mirrored_sources_off`.
+  sign-in off it answers `unavailable` with `auth_off`.
+  `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` turned off after its add leaves it
+  `source_permission_checked`: its copies are still read through their lists and its
+  turns run, as a shared chat or tracker source's are.
 - `stores_copy`: whether the source stores copies of what it reads; `null` when the
   policy is `not_stated`. It stays `true` on an `unavailable` connected, crawl or
   shared mirrored source, whose copies are kept and not served. A connected source's
@@ -5169,16 +5181,24 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   recording source keeping the store's own meeting
   transcripts (`transcripts: all`, with the credential's scope for them) answers
   `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is
-  written from that transcript and not transcribed, so its hours are at most the figure.
-  A count stopped at 2,000 files or meetings, by the time bound
-  or a rate limit, by a search the store did not finish, or at a recursive folder's
-  subfolders, which it does not walk, answers `cut: true`: like an estimated one, its
-  hours are a floor. A Drive source whose copies are not derived again (strict mode, or a
-  source that is not rolling) transcribes each file once, as it is new or changed: its
-  `audio_hours_per_window` and `window_days` are null, `fits` is true, and only the first
-  sync is projected. A read that fails otherwise answers no `transcription` and
-  `transcription_unread: true`; the dry run or check answers as it would without it. A
-  connected source answers none.
+  written from that transcript and not transcribed, so its hours are at most the figure
+  ("at most").
+  A count stopped at 2,000 files or meetings, by the time bound or a rate limit, by a
+  search or listing the store did not finish, or at a recursive folder's subfolders, which
+  it does not walk, answers `cut: true`, its hours a floor ("at least"); so does a file or
+  meeting the store gives neither a length nor a size for, which counts as none, and a
+  recording scope none of whose people were read. A recording scope's hours scaled from
+  the people read answer `estimated: true` and never `cut`, whatever stopped the listings:
+  the people not read may hold more or less than those read. Like lengths estimated from
+  file size, they are an estimate ("about"), not a floor, and a recording source keeping
+  the store's meeting transcripts whose hours are estimated says "about" too. A recording
+  source's window and backfill are projected from the newest window read, and "at least",
+  "about" and "at most" qualify that projection. A Drive source whose copies are not
+  derived again (strict mode, or a source that is not rolling) transcribes each file once,
+  as it is new or changed: its `audio_hours_per_window` and `window_days` are null, `fits`
+  is true, and only the first sync is projected. A read that fails otherwise answers no
+  `transcription` and `transcription_unread: true`; the dry run or check answers as it
+  would without it. A connected source answers none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after the
   answer, `loom knowledge source check` after its text, and the dashboard under the
   check's result, a quota the window passes as a warning.
@@ -5966,9 +5986,11 @@ returns, and `--json` prints the `live` section as the server sent it. The comma
 exits 0 whatever the outcomes. It exits 1 with "This server does not search live sources
 by name." when the answer holds no `live` section, and 1 when the call is refused: a
 call that declares no session protection is refused with 409
-`SESSION_PROTECTION_REQUIRED` while mirrored sources are on, and the command then says
-that a host that enforces session protection sets `LOOM_SESSION_PROTECTION=v1`. A call
-at a terminal declares it.
+`SESSION_PROTECTION_REQUIRED` while the session refusal holds, from the first time
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until the latch is cleared
+([the session rule](../architecture/document-sources.md#the-session-rule)), and the
+command then says that a host that enforces session protection sets
+`LOOM_SESSION_PROTECTION=v1`. A call at a terminal declares it.
 
 In the dashboard, the Documents page's **Find a passage** panel lists **Live sources**: the
 person's own connected sources that keep no copy, of a kind with a search of its own
@@ -7944,8 +7966,9 @@ that still did not fit, names no continuation or `cut.remaining`, leaves out the
 `hidden_passages` and `bidi_controls` it no longer holds and says `complete: false`. When
 the transport cuts one of the answer's lists instead, `cut.dropped` counts the entries
 left out and the page's text, `range`, `cut.next` and `complete` stay as they were. An HTTP call that sends no `reply_chars` gets the whole span in one
-answer, and a budget too small for any text is refused with
-`reason: "reply_budget_too_small"` and the least budget that serves a page.
+answer. A budget that leaves a page less than 256 characters of room, as the reply
+escapes the text, is refused with `reason: "reply_budget_too_small"` and the least budget
+that serves a page, unless the rest of the span fits in that room.
 
 ```bash
 loom docs cat docs/runbook.md --chars 100:200
@@ -9179,7 +9202,9 @@ upload of the same bytes may be about to name it. A re-upload that fails after s
 its bytes keeps the document's current download: no write deletes the original a
 document names. Under the Postgres authority the sweep keeps an original a committed
 write names while its live document row is still owed to ClickHouse, parked included,
-and a user's erasure keeps one that another user's such commit names.
+and a user's erasure keeps one that another user's such commit names. Under either
+authority the sweep keeps an original that an open ingestion job names: the file it was
+uploaded with, the transcript it reads and the artifact it stored.
 
 With a bucket, the min age must outlast a write from the start of its upload to its row
 landing, since the store may date an object from the start of its upload. The settings
@@ -9514,6 +9539,10 @@ and before `not_found` when no row is left. A removal a legal hold deferred answ
 nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
 
+Under the Postgres authority a delete that a restore of ClickHouse older than the restore
+horizon brought back has no text left in either store, so it answers `not_restorable`
+([backups](../operations/backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)).
+
 Restore asks for the signature a delete leaves (chunks of the document's revision,
 listed as retired at the row's own `superseded_at`) and reads the erasure ledger
 (`loom.erasure_requests`) before and after it writes, so it never brings back what an
@@ -9679,7 +9708,10 @@ leaves the documents where they are.
 `knowledge.move` moves up to 50 documents a call from `namespace` to `to_namespace` in the
 same org: a collection, `@me` (an end user's own collection) or a namespace. The caller
 needs writer on both; one it cannot write answers `found: false` and moves nothing, so the
-answer never says whether a collection it cannot reach exists. Each document is written in
+answer never says whether a collection it cannot reach exists. With sign-in on, a
+`namespace` with a [default label](../architecture/labels.md#default-label) moves nothing
+out, refused with 422 `VALIDATION_FAILED`, reason `source_labelled`: a moved document keeps
+its own label, which never names the namespace it leaves. Each document is written in
 the new place with its chunks and their vectors (nothing is embedded again), its original
 file and its extraction artifact (stored again there: an original belongs to its namespace's
 sweep and erasure), its tables, a meeting's or chat's turn map, its title, description,
@@ -9699,6 +9731,12 @@ Each source answers on its own: `moved: true`, or a `reason`:
 | `busy`       | Another write of the source or the place holds it or took it since it was read, a publication or an ingest of it is still to land, its original was refused by the object store, its claim was cut off, or its copy did not finish and was taken back; a cut-off can leave it in both places; try again shortly.                                                                                                                               |
 | `erased`     | An erasure that has not finished may reach the document or the place it goes, or an erasure that skipped a document under legal hold still waits on the document's address or on the one it would take ([documents under legal hold](#documents-under-legal-hold)); the document stays where it was.                                                                                                                                           |
 | `suppressed` | The place it goes keeps out a person's words this meeting or chat holds ([a speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words)): the copy would need its text or title changed, which a move cannot do. A document of any kind is refused too when an erasure there deleted the document at its source whole and its text still names the person. `suppression_entry` names the entry; the document stays where it was. |
+
+A document with a label set, entries or any removal refuses the whole call with 422
+`LABELLED_COPY_REFUSED`, and nothing moves: its copy would be stored in `to_namespace`
+itself and served to every reader there, whatever its label allows. The refusal names each
+such document (`labelled`). A document stored in the namespace's derived shadow answers
+`not_found`: the move reads only `namespace` ([labels](../architecture/labels.md)).
 
 A move takes the source's claim in both namespaces, as a restore does in one. It writes the
 new place first and deletes the old one last, so a move cut off between the two leaves the
@@ -10549,16 +10587,18 @@ The reporter, the read checks, the states and their erasure are in
 reports, facts or documents records the investigation as a
 [correction](../architecture/corrections.md) with `knowledge.corrections.open`.
 
-### Asking to remove a meeting, a thread or your words
+### Asking to remove a meeting, a thread, a page or your words
 
-A person who reads a meeting transcript, a chat thread or a decision mined from one asks
-the namespace's admins to remove it with `knowledge.reports.request_removal`, which takes
-the viewer role: `remove_what` `item` keeps the meeting or thread out of Loom, and
-`my_words` removes the requester's words from it. The target is the item's address, a
-Slack or Drive link to it, or a decision's memory id, read as the caller reads it; one
-they cannot read answers as not found. The request is a report of kind `remove`, and it
-reaches the admins with the requester's name and verified email. Asking again returns
-the same request, and a declined one opens again with the new note.
+A person who reads a meeting transcript, a chat, issue, change request or email thread,
+a page whose turn map names who wrote its blocks, or a decision mined from a meeting or a
+chat asks the namespace's admins to remove it with `knowledge.reports.request_removal`,
+which takes the viewer role: `remove_what` `item` keeps the meeting, thread or page out of
+Loom, and `my_words` removes the requester's words from it. Those are the documents a
+person erasure acts on. The target is the item's address, a Slack or Drive link to it, or
+a decision's memory id, read as the caller reads it; one they cannot read answers as not
+found. The request is a report of kind `remove`, and it reaches the admins with the
+requester's name and verified email. Asking again returns the same request, and a
+declined one opens again with the new note.
 
 An admin resolves it with what was done, sent as `resolution_action` on
 `knowledge.reports.update`: `excluded`, `deleted_for_good`, `rule_added` (with the rule's
@@ -10566,7 +10606,9 @@ id) or `speaker_erasure` (with the erasure's id), or declines it with a reason t
 requester reads. A request reads `taken` until what was done has finished: the item is
 removed, or the erasure completes with nothing waiting on a legal hold. A speaker erasure
 started with `report_id` takes the request until it finishes. The requester reads what
-was done in **Reports you filed**, and never reads why it waits
+was done in **Reports you filed** and with `loom reports show`, and never reads why it
+waits; the line of a request a speaker erasure resolved ends with what happens to the
+copies a legal hold keeps
 ([removal requests](../architecture/knowledge-reports.md#removal-requests)).
 
 From a terminal, `loom reports request-removal --namespace <ns> --document <address or
@@ -10575,7 +10617,7 @@ admins), `loom reports resolve <id> --namespace <ns> --removal rule_added --remo
 r_12` records what was done, `loom reports dismiss <id> --namespace <ns> --reason ...` on
 a removal request declines it, and `loom erasure speaker erase --report <id>` starts a
 speaker erasure that answers one. In the dashboard, **Ask to remove…** sits in the
-Documents page's preview of the namespace's own copy of a meeting or a thread, in the row menu
+Documents page's preview of the namespace's own copy of a meeting, a thread or a page, in the row menu
 of a transcript of one of the namespace's recording sources and of a Slack thread, and in
 a decision's **More** menu.
 

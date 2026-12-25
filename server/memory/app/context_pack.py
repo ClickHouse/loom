@@ -75,6 +75,7 @@ from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
 from server.memory.app.scope_ended import scoped_ended
+from server.memory.app.scratchpad import carried, note_served_blocks
 from server.memory.app.search import taken_up
 from server.memory.app.search.guidance import hit_trust_row
 from server.memory.app.search.payload import _get_call
@@ -103,6 +104,8 @@ from server.memory.domain.context_layout import (
     DATA_NOTE,
     RECALLED_SECTIONS,
     STACK_ROW_LAYERS,
+    DisputeItem,
+    ListedDispute,
     _ordered_section_names,
     _own_bookmark,
     _procedure_line,
@@ -110,19 +113,22 @@ from server.memory.domain.context_layout import (
     _section_budget,
     _stable_prefix,
     _tokens_estimate,
-    _trim,
     added_chars,
     author_label,
+    dispute_item_line,
+    dispute_of,
     disputed,
     escape_data,
     fence_room,
     guide_item,
     home_tokens,
     label_part,
+    listed_disputes,
     one_item,
     place_dispute_items,
     served_item_counts,
     served_rows,
+    trim_kept,
 )
 from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import memory_value, states_reason
@@ -282,7 +288,7 @@ def _has_words(input: ContextPackInput, name: str) -> bool:
 
 
 async def _advisory_health(
-    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
+    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., object]
 ) -> None:
     """The store tells the agent when its namespace is being used as something other than a
     memory, at session start, without being asked. Cached per (org, namespace); nothing
@@ -345,7 +351,7 @@ async def _pack_namespace_guide(st: _PackState) -> None:
 
 
 async def _advisory_mentor(
-    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
+    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., object]
 ) -> None:
     """The store names the plane this agent is not using, from its own ledger profile, at
     session start. Cached per (org, namespace, agent) and calling token; nothing rendered
@@ -510,7 +516,7 @@ class _PackState:
         discussion: list[DiscussionHit | None] | None = None,
         extra_chars: int = 0,
         copied: bool = False,
-    ) -> None:
+    ) -> int:
         """`receipts` names what a read receipt records for each item line, in line
         order: a row of `rows` at the version its line was printed from, or the document
         passage a line holds. A section that passes none names its rows by key, for the
@@ -521,11 +527,13 @@ class _PackState:
         budget with them, and the pack to its own (`_added_budget`). `copied` says the
         section holds text copied from outside Loom or read live (`UNTRUSTED_CLASSES`): its
         body is escaped, cut to leave its fence the room it takes (`fence_room`), and marked
-        `copied` in its meta, so the rendered pack fences it (`_render_pack`)."""
+        `copied` in its meta, so the rendered pack fences it (`_render_pack`). Answers how
+        many leading characters of `body`, escaped where the section escapes it, the
+        section keeps after its cut (`trim_kept`)."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
-            return
+            return 0
         self.item_rows[name] = list(rows or [])
         self.item_receipts[name] = (
             [Item(MEMORY, *row) if row else None for row in self.item_rows[name]]
@@ -561,7 +569,8 @@ class _PackState:
             _section_budget(input, name, default_section_tokens.get(name, 300)) + extra_chars
         )
         room = fence_room(name) if copied else 0
-        trimmed, was_truncated = _trim(body, _budget_chars - room)
+        trimmed, kept = trim_kept(body, _budget_chars - room)
+        was_truncated = kept < len(body)
         self.sections[name] = trimmed
         self.truncated = self.truncated or was_truncated
         self.extra_chars[name] = extra_chars
@@ -580,6 +589,7 @@ class _PackState:
         if extra_meta:
             meta.update(extra_meta)
         self.section_meta[name] = meta
+        return kept
 
     def wanted(self, name: str) -> bool:
         return not self.input.only_sections or name in self.input.only_sections
@@ -689,8 +699,9 @@ def _governed_names(hit: Any) -> frozenset[str]:
 
 @dataclass(frozen=True)
 class _SlotMemories:
-    """The memories slot 1 prints, in the pack's namespace, by id and by key: they leave
-    the pack's own sections, so each prints once. Empty for no slot."""
+    """The memories slot 1 prints, in the pack's namespace, by id and by key: they are no
+    row of the pack's own sections, where one prints only as another claim of a
+    definition a section prints. Empty for no slot."""
 
     ids: frozenset[str]
     keys: frozenset[str]
@@ -714,14 +725,18 @@ async def _pack_working_memory(st: _PackState) -> None:
     input = st.input
     if not st.wanted("working_memory"):
         return
-    blocks, rendered = await _working_memory_layers(input)
-    if rendered:
-        st.put(
-            "working_memory",
-            rendered,
-            citations=[f"working_memory:{b.block_key}" for b in blocks],
-            source_count=len(blocks),
-        )
+    blocks, lines = await _working_memory_layers(input)
+    if not blocks:
+        return
+    kept = st.put(
+        "working_memory",
+        "\n".join(lines),
+        citations=[f"working_memory:{b.block_key}" for b in blocks],
+        source_count=len(blocks),
+    )
+    # A block the section's cut leaves out reached no reader, so its label stays out of
+    # the run's record and off the run's later writes.
+    note_served_blocks(b._row for b in carried(blocks, lines, kept, sep="\n"))
 
 
 async def _pack_memory_stack(st: _PackState, plan: ReadPlan) -> CheckedStack | None:
@@ -757,11 +772,83 @@ async def _pack_memory_stack(st: _PackState, plan: ReadPlan) -> CheckedStack | N
 _SLOT_STACK_LAYERS = frozenset({"pinned", "recent_recall"})
 
 
+def _claim_item(claim: DisputeItem, read: bool, writer: Callable[[Any], str] = author_label) -> str:
+    """Another claim of a disputed definition as a section that lists rows prints it: an
+    item of its own after its definition's, as the section of a search prints it. Its
+    body is whole, and `one_item` indents the body's later lines under the item, so a
+    line of a stored value, which is indented too, cannot pass as a claim. The body
+    loses the space it ends with: a line break there would put what ends the item, the
+    read or the closing note, on a line of its own. `writer` labels the claim's writer
+    as the section labels its rows'."""
+    whole = replace(claim, body=claim.body.rstrip())
+    return dispute_item_line(whole, body_chars=None, read=read, writer=writer)
+
+
+def _stored_item(text: str) -> int:
+    """The characters of `text`, an item or a part of an item's first line, as a section
+    stores it: escaped, with each later line indented (`one_item`)."""
+    return len(escape_data(one_item(text)))
+
+
+def _beside_claims[T](rows: list[T | None], listed: list[ListedDispute]) -> list[T | None]:
+    """`rows`, what a section keeps beside each row it lists, with None after each for
+    every other claim printed after that row (`ListedDispute.items`): a claim's item
+    is no row of the section and has no receipt, guidance or kind of its own. The
+    read's receipt names the claim through its definition's guidance."""
+    return [x for row, d in zip(rows, listed, strict=True) for x in (row, *[None] * len(d.items))]
+
+
+def _past_budget(plain: str, full: str, room: int) -> int:
+    """The characters a list of rows holds past its budget `room` for what its lines say
+    of their definitions' disputes: `full` is the list with that and `plain` without.
+    The other claims' lines are inside the budget (`listed_disputes`), so this is what
+    the leads and the notes need past what the rows left. The section holds it past
+    its own budget (`_PackState.put`), so a definition's dispute costs no row its
+    line."""
+    stored = len(escape_data(full))
+    return max(0, min(stored - len(escape_data(plain)), stored - room))
+
+
+def _stack_lines(
+    own: list[tuple[str, str]], disputes: list[tuple[str, Any, str]], room: int, fence: int
+) -> tuple[list[str], list[ListedDispute], int]:
+    """The stack section's item lines, each entry's with what it says of its
+    definition's dispute as a search text does and then the items of its other claims
+    (`listed_disputes`); what was printed for each entry; and what the lines hold past
+    `room` (`_past_budget`). `own` is each entry's line in two parts, up to its value
+    and the value, and `disputes`, beside it, the entry as `listed_disputes` takes a
+    row: its key, its dispute object and its memory id. `room` is what the section's
+    budget holds for these lines: the entries' own take it first, and the other claims'
+    items are printed in what they leave, the first that holds copied text with the
+    section's fence (`fence`)."""
+    plain = "\n".join(one_item(head + value) for head, value in own)
+    listed = listed_disputes(
+        [(key, detail) for key, detail, _ in disputes],
+        ids=[memory_id for _, _, memory_id in disputes],
+        room=room - len(escape_data(plain)),
+        line=_claim_item,
+        size=_stored_item,
+        fence=fence,
+    )
+    lines = [
+        one_item(line)
+        for (head, value), d in zip(own, listed, strict=True)
+        # A note ends the value on its last line: a line break before it prints none.
+        for line in (
+            f"{head}{f'{d.lead} ' if d.lead else ''}{value.rstrip() if d.note else value}{d.note}",
+            *d.items,
+        )
+    ]
+    return lines, listed, _past_budget(plain, "\n".join(lines), room)
+
+
 def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     input = st.input
     if not out.entries:
         return
-    lines: list[str] = []
+    own: list[tuple[str, str]] = []  # each entry's line: up to its value, and the value
+    # Beside `own`: the entry's key, its dispute object and its memory id (`_stack_lines`).
+    disputes: list[tuple[str, Any, str]] = []
     citations: list[str] = []
     rows: list[tuple[str, str] | None] = []
     # Beside `rows`: a stored row by its key, a knowledge entry by its document passage.
@@ -772,14 +859,17 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     labels: list[str] = []  # the label each line prints, "" for none
     writer_shown = False  # a labelled line is a teammate's (its flag names a writer)
     copied = False  # a line prints a row or passage copied from outside Loom
-    printed = _slot_memories(st.out_of_date_slot)  # slot 1's memories print there alone
+    # A memory slot 1 prints is no entry here, but one that is another claim of an entry's
+    # definition still prints as that claim, as it does in the `memories` section.
+    printed = _slot_memories(st.out_of_date_slot)
     for entry in out.entries:
         layer = entry.section
-        if (
-            layer in _SLOT_STACK_LAYERS
-            and (entry.namespace or input.namespace) == input.namespace
-            and printed.holds(getattr(entry, "_memory_id", ""), entry.memory_key)
-        ):
+        # A memory the namespace lists: slot 1 may print it, and only it can be a claim
+        # of the namespace's definitions.
+        home_memory = (
+            layer in _SLOT_STACK_LAYERS and (entry.namespace or input.namespace) == input.namespace
+        )
+        if home_memory and printed.holds(getattr(entry, "_memory_id", ""), entry.memory_key):
             continue
         if layer not in layers:
             layers.append(layer)
@@ -787,6 +877,13 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         citations.append(cite)
         use_guidance = getattr(entry, "use_guidance", None)
         guidance.append(use_guidance)
+        disputes.append(
+            (
+                entry.memory_key if home_memory else "",
+                dispute_of(use_guidance),
+                getattr(entry, "_memory_id", ""),
+            )
+        )
         kinds.append(getattr(entry, "kind_state", None))
         # A stack entry names its row's or document's class in its guidance.
         copied = copied or _copied(use_guidance)
@@ -814,19 +911,34 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         # Every stored line prints `by=`, the caller's own too: the flag says whose it is.
         writer_shown = writer_shown or bool(event and event.writer)
         lead = served_label.lead(label)
-        lines.append(one_item(f"- [{cited}{author}{gone}] {lead}{entry.value}"))
+        own.append((f"- [{cited}{author}{gone}] {lead}", str(entry.value)))
     legend = served_label.legend(labels, writer_shown=writer_shown)
+    # What the section's budget holds for its item lines, as `put` cuts it: beside the
+    # legend, and the fence when an entry's own line holds copied text.
+    room = _section_budget(
+        input, "memory_stack", st.default_section_tokens.get("memory_stack", 300)
+    )
+    room -= len(escape_data(legend)) + 1 if legend else 0
+    room -= fence_room("memory_stack") if copied else 0
+    lines, listed, past = _stack_lines(
+        own, disputes, room, 0 if copied else fence_room("memory_stack")
+    )
     st.put(
         "memory_stack",
         # The legend line is no item (no `- `), so the items stay aligned with `rows`.
         "\n".join([legend, *lines] if legend else lines),
-        citations=citations,
-        rows=rows,
-        receipts=receipts,
-        guidance=guidance,
-        kinds=kinds,
-        source_count=len(citations),
-        copied=copied,
+        citations=[
+            cited
+            for cite, d in zip(citations, listed, strict=True)
+            for cited in (cite, *(f"memory:{input.namespace}/{key}" for key in d.keys))
+        ],
+        rows=_beside_claims(rows, listed),
+        receipts=_beside_claims(receipts, listed),
+        guidance=_beside_claims(guidance, listed),
+        kinds=_beside_claims(kinds, listed),
+        source_count=len(lines),
+        copied=copied or any(d.copied for d in listed),
+        extra_chars=past,
         extra_meta={
             "stack_layers": layers,
             "tokens_used": out.tokens_used,
@@ -935,13 +1047,62 @@ async def _listed_guidance(org: str, rows: list[Any], namespace: str = "") -> Re
     )
 
 
+def _with_disputes(
+    packed: PackedEvidence, home: str, row_of: dict[str, tuple[str, str]], room: int, fence: int
+) -> tuple[PackedEvidence, bool, int]:
+    """`packed`, the rows a pack with no query lists inside `room`, with what each line
+    says of its definition's dispute as a search text does and the items of its other
+    claims after it (`listed_disputes`); whether such an item holds text copied from
+    outside Loom; and what the list holds past `room` (`_past_budget`). `row_of` is each
+    row's key and memory id by its citation, in the pack's namespace `home`. The rows
+    are the ones the list prints with no dispute to show: the other claims' items are
+    printed in the room those rows left, the first that holds copied text with the
+    section's fence (`fence`). A claim's item follows its definition's in the list and
+    its citations (`EvidenceItem.follows`), labelled with its citation and its writer
+    as the section's item of a search is (`_writer_label`: no `by=` on the caller's own
+    write), with no guidance or kind of its own."""
+
+    def cited_item(claim: DisputeItem, read: bool) -> str:
+        cited = replace(claim, memory_key=f"memory:{home}/{claim.memory_key}")
+        return _claim_item(cited, read, writer=_writer_label)
+
+    rows = [row_of[item.citation] for item in packed.kept]
+    listed = listed_disputes(
+        [
+            (key, dispute_of(item.use_guidance))
+            for (key, _), item in zip(rows, packed.kept, strict=True)
+        ],
+        ids=[memory_id for _, memory_id in rows],
+        room=room - len(escape_data(packed.rendered)),
+        line=cited_item,
+        size=_stored_item,
+        fence=fence,
+    )
+    if all(d == ListedDispute() for d in listed):
+        return packed, False, 0
+    lines: list[EvidenceItem] = []
+    for item, d in zip(packed.kept, listed, strict=True):
+        # A note ends the text on its last line: a line break before it prints none.
+        text = (item.text.rstrip() if d.note else item.text) + d.note
+        lines.append(replace(item, text=f"{d.lead} {text}" if d.lead else text))
+        lines.extend(
+            EvidenceItem(f"memory:{home}/{key}", line, follows=item.citation, as_given=True)
+            for key, line in zip(d.keys, d.items, strict=True)
+        )
+    # The rows and the claims are chosen: this call prints each of them.
+    whole = replace(pack_evidence(lines, char_budget=sys.maxsize), truncated=packed.truncated)
+    past = _past_budget(packed.rendered, whole.rendered, room)
+    return whole, any(d.copied for d in listed), past
+
+
 async def _pack_startup_recall(st: _PackState) -> None:
     """Zero-query startup recall: at session start an agent wants cheap
     pins + recency, not a paid semantic search. Pull pinned memories first,
     then the most-recent active ones (recency-ordered), read their code links
     as a search does, dedup, and render the memories block — no embedding
     round-trip. Fires only for mode='startup' with no query; real queries still
-    go through search."""
+    go through search. A listed definition that is left in disagreement with another
+    of its name says so as a search text does (`_with_disputes`)."""
     input = st.input
     default_section_tokens = st.default_section_tokens
     import server.memory.store as memory_repo
@@ -1039,16 +1200,23 @@ async def _pack_startup_recall(st: _PackState) -> None:
         )
         for r in [h.row]
     ]
-    packed = pack_evidence(
-        evidence,
-        char_budget=_section_budget(
-            input,
-            "memories",
-            default_section_tokens.get("memories", 300),
+    room = _section_budget(input, "memories", default_section_tokens.get("memories", 300))
+    room -= _fence_reserve("memories", evidence)
+    # Each listed row by its citation: its key and its memory id.
+    row_of = {
+        f"memory:{input.namespace}/{h.memory_key}": (
+            h.memory_key,
+            str(getattr(h.row, "memory_id", "") or ""),
         )
-        - _fence_reserve("memories", evidence),
+        for h in hits
+    }
+    packed, claims_copied, past = _with_disputes(
+        pack_evidence(evidence, char_budget=room),
+        input.namespace,
+        row_of,
+        room,
+        0 if _any_copied(evidence) else fence_room("memories"),
     )
-    row_of = {f"memory:{input.namespace}/{h.memory_key}": h.memory_key for h in hits}
     meta: dict[str, Any] = {
         "recall_mode": "startup_pins_recency",
         "query_free": True,
@@ -1061,11 +1229,17 @@ async def _pack_startup_recall(st: _PackState) -> None:
         "memories",
         packed.rendered,
         citations=packed.citations,
-        rows=[(input.namespace, row_of[c]) for c in packed.citations],
+        # Another claim's item is no row of the list (`_with_disputes`), whether or not
+        # the listing read the row it names.
+        rows=[
+            None if item.follows else (input.namespace, row_of[item.citation][0])
+            for item in packed.kept
+        ],
         guidance=[item.use_guidance for item in packed.kept],
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
-        copied=_any_copied(packed.kept),
+        copied=_any_copied(packed.kept) or claims_copied,
+        extra_chars=past,
         extra_meta=meta,
     )
 
@@ -2322,9 +2496,7 @@ class _MemoryLines:
         home = self.home
         # Only a hit of the pack's namespace can be a claim of its definitions.
         keys = [h.memory_key if (h.namespace or home) == home else "" for h in self.hits]
-        details = [
-            getattr(getattr(h, "use_guidance", None), "definition_dispute", None) for h in self.hits
-        ]
+        details = [dispute_of(getattr(h, "use_guidance", None)) for h in self.hits]
         leads, under = place_dispute_items(list(zip(keys, details, strict=True)))
         cited: dict[str, str] = {}
         for key, item in zip(keys, self.items, strict=True):
@@ -3137,11 +3309,13 @@ def _render_checked_pack(
 def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     """The pack's coverage in the summary view: one leg per section it lists
     (`_listed`), in pack order (`_pack_leg`); the sources of the namespaces its knowledge
-    section searched; and the copies that section's reads left out for their state and
-    the chunks they left out for the audience (`st.tally`). `empty` says no section
-    rendered anything. When the request lost a namespace to its audience, every leg reads
-    partly searched for it but the knowledge leg, whose reads counted what the audience
-    cost them: that one reads so when part of it went uncounted."""
+    section searched; the copies that section's reads left out for their state and the
+    chunks they left out for the audience (`st.tally`); and the namespaces the request
+    withheld for their default label, counted apart from any copy
+    (`reach.withheld_counts`). `empty` says no section rendered anything. When the request
+    lost a namespace to its audience, every leg reads partly searched for it but the
+    knowledge leg, whose reads counted what the audience cost them: that one reads so when
+    part of it went uncounted."""
     cut = reach.audience_cut()
     legs = [
         audience_marked(
@@ -3156,7 +3330,7 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     return present_coverage(
         legs,
         sources=sources,
-        withheld=st.tally.counts() if served else None,
+        withheld=(st.tally.counts() if served else {}) | reach.withheld_counts(),
         empty=empty,
         view="summary",
         narrowed=reach.narrowed(),
@@ -3374,8 +3548,10 @@ async def handle_context_pack(input: ContextPackInput) -> ContextPackOutput:
     return output
 
 
-async def _working_memory_layers(input: Any) -> tuple[list[Any], str]:
-    """The pack's working memory, narrowest scope first, one block per key.
+async def _working_memory_layers(input: Any) -> tuple[list[Any], list[str]]:
+    """The pack's working-memory blocks, narrowest scope first, one per key, and the line
+    each renders as. None is noted for the run's record here: the section notes the blocks
+    its text carries (`_pack_working_memory`).
 
     A pack for a RUN also carries the session's blocks (run `-`). A pack for a SESSION also
     carries the agent's blocks (session `-`, run `-`), where the plugin's "where was I" note
@@ -3413,9 +3589,9 @@ async def _working_memory_layers(input: Any) -> tuple[list[Any], str]:
         blocks.extend(b for b in out.blocks if b.block_key not in seen and _own_bookmark(b, mine))
     # Each block is rendered whole, so a multi-line note (the plugin's session state) keeps
     # its body.
-    rendered = "\n".join(
+    lines = [
         f'<working-memory block="{_esc(b.block_key, quote=True)}">'
         f"{escape_data(b.content)}</working-memory>"
         for b in blocks
-    )
-    return blocks, rendered
+    ]
+    return blocks, lines

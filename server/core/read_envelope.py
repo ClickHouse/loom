@@ -77,6 +77,7 @@ WithheldReason = Literal[
     "acl_stale",
     "audience",
     "label",
+    "labelled_namespace",
     "changed_since_page",
     "unplaceable",
     "recheck_unavailable",
@@ -184,6 +185,7 @@ _WITHHELD_WORDS: Final = {
     "acl_stale": "with a stale access list",
     "audience": "not readable by the audience",
     "label": "labelled for other readers",
+    "labelled_namespace": "namespaces labelled for other readers",
     "changed_since_page": "changed since the page was made",
     "unplaceable": "outside their source's scope",
     "recheck_unavailable": "whose access could not be rechecked live",
@@ -194,7 +196,11 @@ _TRIMMED_WORDS: Final = {
     "no_created_at": "without a creation date",
     "archived": "archived",
 }
-_ONE_WORDS: Final = {"unverified_copy": "unverified copy", "stale_copy": "stale copy"}
+_ONE_WORDS: Final = {
+    "unverified_copy": "unverified copy",
+    "stale_copy": "stale copy",
+    "labelled_namespace": "namespace labelled for other readers",
+}
 # The lead of each source note's clause; the names and their links follow.
 NOTE_WORDS: Final[dict[NoteReason, str]] = {
     "source_withheld": "Withheld until an admin acknowledges what the source exposes",
@@ -591,7 +597,8 @@ def coverage_add_leg(cov: Coverage, leg: LegCoverage) -> None:
 
 
 def coverage_withhold(cov: Coverage, reason: WithheldReason, n: int) -> None:
-    """Count `n` items withheld for `reason`; a count below one changes nothing."""
+    """Count `n` withheld for `reason`: items, but namespaces under `labelled_namespace`;
+    a count below one changes nothing."""
     if n > 0:
         cov.withheld[reason] = cov.withheld.get(reason, 0) + n
 
@@ -1000,6 +1007,13 @@ def principal_set_digest(
 # What bound a reply budget: the call's `reply_chars`, the connection's `?reply_chars=`,
 # or the transport's ceiling (`mcp_reply_max_chars`).
 BoundBy = Literal["call", "connection", "transport_ceiling"]
+# not a setting: the room a reply fitted to its budget (a document's page, a catalogue
+# page, a live.query reply) keeps for what the sent reply adds and its measure leaves out:
+# the mentor's hint, a note or knowledge.get's `include_per_item` count taken after the
+# reply is planned and, for an answer measured as dumped (HTTP, an item of a read of
+# several), `ignored_args`, the audience echoed, the `include_per_item` entry and the
+# request's notes, which an answer measured as sent counts (`ReplyBudget.as_sent`)
+PAGE_MARGIN_CHARS: Final = 512
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1014,6 +1028,10 @@ class ReplyBudget:
     # Whether the transport fences copied text and adds the note on the markers (MCP, for
     # every client); a handler that fits its own answer measures it fenced only then.
     fences_copied_text: bool = False
+    # Whether the transport writes the coverage sentence of a read at another time on a line
+    # before its JSON. MCP sets it beside `fences_copied_text`: `lean_results.tool_text`
+    # writes both.
+    writes_coverage_line: bool = False
     # How the transport writes an answer's JSON-mode dump before it sends it (`as_sent`):
     # MCP's, with the empty values it leaves out dropped, for a call that does not keep the
     # full output; None for an answer sent with every null (HTTP, `explain`).
@@ -1028,13 +1046,24 @@ class ReplyBudget:
         from the request (`sent_adds`) and the clamp of the call's `reply_chars`
         (`with_clamp`). What a handler that fits its own answer measures. Only a whole
         answer: whether MCP drops an answer's empty values turns on all of it, so a part
-        measured apart is measured as dumped, which is never shorter."""
+        measured apart is measured by `part_as_sent`."""
         out = answer if self.sent_form is None else self.sent_form(answer)
         if not isinstance(out, dict):
             return out
         if self.sent_adds is not None:
             out = self.sent_adds(out)
         return out if self.clamped_from is None else with_clamp(out, self)
+
+    def part_as_sent(self, key: str, part: Any) -> Any:
+        """`part`, the JSON-mode dump of what an answer holds at `key`, measured apart from
+        the rest of the answer: as dumped, which the sent form only shortens, with each
+        continuation in it as the transport names it (`sent_adds`). MCP names a tool
+        there, so a continuation can be longer than its dump: 34 characters through
+        `loom_op`. `key` is one the transport writes nothing at but continuations, such as
+        `graph`; at any other key the measure includes whatever `sent_adds` puts there."""
+        if self.sent_adds is None:
+            return part
+        return self.sent_adds({key: part})[key]
 
     @property
     def cut_reason(self) -> BudgetCutReason:

@@ -817,6 +817,8 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
             consent.ADMIN_GROUP,
             consent.OPT_OUT,
         ),
+        # the classes `label_settings._journalled` writes `declassify_role` as
+        ("loom.namespace_label_settings", "declassify_role"): ("admin", "group"),
     }
 
 

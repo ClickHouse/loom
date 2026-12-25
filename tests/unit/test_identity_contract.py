@@ -17,20 +17,40 @@ SERVER = ROOT / "server"
 HELPER = "server.memory.app.identity"
 
 # The modules whose statements name the map: its store, the one-time pass's repair
-# (which reads every stored join version), the erasure steps and census, the insights
-# table list and the partition layout.
+# (which reads every stored join version) and the erasure steps.
 MAP_STATEMENTS = frozenset(
     {
         "server/memory/store/entity_identity.py",
         "server/memory/store/entity_repair.py",
-        "server/erasure/app/saga_steps.py",
-        "server/erasure/store/census.py",
-        "server/erasure/store/stamped.py",
         "server/erasure/store/steps_memory.py",
-        "server/insights/app/ops.py",
-        "server/core/schema/partition_layout.py",
     }
 )
+
+# Every other literal that names the table, by module. Each module holds an inventory
+# that lists the table and spells no statement on it. Another literal in one of them
+# fails, a statement that spells the table out included; a statement built from an
+# inventory's own entry adds no literal.
+MAP_NAMES = {
+    # the `decision.purge` journal path's table set
+    "server/core/governance_journal.py": ["loom.entity_canonical_map"],
+    # the tables that carry no label columns
+    "server/core/label_scope.py": ["loom.entity_canonical_map"],
+    # the tenant-partitioned tables
+    "server/core/schema/partition_layout.py": ["entity_canonical_map"],
+    # the namespace erasure's steps
+    "server/erasure/app/saga_steps.py": ["entity_canonical_map.tombstone"],
+    # the erasure census: the table and its step
+    "server/erasure/store/census.py": [
+        "loom.entity_canonical_map",
+        "entity_canonical_map.tombstone",
+    ],
+    # the tables an older build's erasure stamped
+    "server/erasure/store/stamped.py": ["loom.entity_canonical_map"],
+    # the schema check's required columns
+    "server/insights/app/ops.py": ["entity_canonical_map"],
+    # the purge's table list
+    "server/memory/store/decision_purge.py": ["loom.entity_canonical_map"],
+}
 
 # The name-matching reads, and the aggregate readers that sum names per cluster
 # (`namespace.summary` and `memory.outline` through `graph_entities`): each resolves its
@@ -113,7 +133,6 @@ def _defined(tree: ast.Module) -> set[str]:
 
 
 def test_only_the_identity_store_names_the_map_in_a_statement() -> None:
-    # These inventories name the table once. A second mention or a query still fails.
     mentions = {}
     for path, tree in _modules().items():
         if path in MAP_STATEMENTS:
@@ -121,11 +140,7 @@ def test_only_the_identity_store_names_the_map_in_a_statement() -> None:
         names = [s for s in _strings(tree) if "entity_canonical_map" in s]
         if names:
             mentions[path] = names
-    assert mentions == {
-        "server/core/governance_journal.py": ["loom.entity_canonical_map"],
-        "server/core/label_scope.py": ["loom.entity_canonical_map"],
-        "server/memory/store/decision_purge.py": ["loom.entity_canonical_map"],
-    }
+    assert mentions == MAP_NAMES
 
 
 def test_every_name_matching_read_resolves_through_the_helper() -> None:

@@ -536,9 +536,9 @@ remote have apart and in common:
   under another name `code.repo.set_documents` refuses any ([writing the documents into a
   collection](#writing-the-documents-into-a-collection)).
 - The `repo:<id>` tag is one: a memory that carries it counts as about either repository.
-- A lookup by that id, by the remote or by either name answers one repository only, the
-  first listed: an operator's entry before one added here, then by namespace. A new name can
-  come first.
+- A lookup by that id or by the remote answers one repository only, the first listed: an
+  operator's entry before one added here, then by namespace. A new name can come first. A
+  lookup by a name answers that name's repository.
 
 - The name decides the namespace's stem (`code-<last part of the name>`, unless `name`
   gives one), which branches are the repository's, its trunk, whose namespace holds the

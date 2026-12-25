@@ -113,6 +113,7 @@ Batched ingestion: many documents in one CH round-trip.
 | `outcomes` | `list[_KnowledgeBulkEntryOutcome] \| None` | One per entry, in input order: what was done with it. |
 | `sources_linked` | `int \| None` | The documents the `derived_from` lists of the entries written or rebuilt name. |
 | `replaces_linked` | `int \| None` | The documents the `replaces` lists of the entries written or rebuilt name. |
+| `labels_applied` | `int \| None` | How many entries sent `labels` and had their label computed from them. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
 
@@ -1517,7 +1518,7 @@ The namespace's report queue, newest change first: every report for an admin, th
 
 ## `knowledge.reports.request_removal`
 
-Ask this namespace's admins to remove a meeting or thread, or your words in it.
+Ask this namespace's admins to remove a meeting, a thread (a chat, issue, change request or email thread) or a page, or your words in it.
 
 `POST /v1/knowledge.reports.request_removal` · MCP `loom_knowledge_reports_request_removal` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -1526,7 +1527,7 @@ Ask this namespace's admins to remove a meeting or thread, or your words in it.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `target` | `RemovalTarget` | required |  |
-| `remove_what` | `Literal['item', 'my_words']` | required | item keeps the meeting or thread out of Loom; my_words removes your words from it. |
+| `remove_what` | `Literal['item', 'my_words']` | required | item keeps the meeting, thread or page out of Loom; my_words removes your words from it. |
 | `note` | `str` | `''` | An optional note for the admins. |
 
 | Output field | Type | Meaning |
@@ -2628,6 +2629,8 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `payload` | `str` | required | The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. |
 | `payload_encoding` | `Literal['identity', 'gzip']` | `'identity'` | How `payload` carries the text. |
 | `access` | `AccessListIn \| None` | `None` | Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. |
+| `labels` | `list[str] \| None` | `None` | Namespaces the document's content came from beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads the document derives from; they join its label. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
 
@@ -3365,7 +3368,7 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone; refused 422 declares_derivation_required from any other writer. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -3382,7 +3385,7 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 | `draft_id` | `str` | With `draft`: the draft that holds this write; with a conflict over your open draft, that draft. '' otherwise. |
 | `content_sha256` | `str` | That draft's content_sha256: send it as expected_draft_sha256 on your next write of this document. |
 | `last_decision` | `LastDecisionOut \| None` | Under Agent drafts: what became of your last draft of this document within 30 days (published, rejected with the person's note, or outdated); null for none. |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
 | `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |

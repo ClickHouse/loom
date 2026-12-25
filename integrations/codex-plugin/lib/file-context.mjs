@@ -348,7 +348,7 @@ function fileRulesGuidance(has, { rel = "", teamNamespace = "" } = {}) {
  * A file's answer without the rows the session holds: `answer` is
  * lookupFileContext's, `held(row)` says whether a row it prints was handed
  * already. Returns {rendered, rows}: the server's text with each held row's
- * line taken out, and the rows it still prints. `rendered` is "" when every
+ * lines taken out, and the rows it still prints. `rendered` is "" when every
  * row it printed is held and it names none it left out: a block with nothing
  * new is not sent. The sentence on what was compared, after the header,
  * goes when no row left says a code state (a legend of labels there stays).
@@ -360,10 +360,12 @@ export function withoutHeld(answer, held) {
   const lines = answer.rendered.split("\n");
   const out = [];
   for (const row of answer.rows) {
-    // The header is never a row's line.
-    const at = held(row) ? lines.indexOf(row.line, 1) : -1;
+    // A row with check lines, or a disputed definition with the other definitions
+    // under it, prints on several lines, which go with it.
+    const own = row.line.split("\n");
+    const at = held(row) ? linesAt(lines, own) : -1;
     if (at < 1) continue;
-    lines.splice(at, 1);
+    lines.splice(at, own.length);
     out.push(row);
   }
   if (!out.length) return answer;
@@ -373,6 +375,15 @@ export function withoutHeld(answer, held) {
   const rendered = lines.join("\n");
   const has = footerLines(rendered);
   return { rendered: rows.length || has.more || has.whole ? rendered : "", rows };
+}
+
+/** Where `own` stands whole in `lines`, after the header, which is never a
+ *  row's line; -1 when it does not. */
+function linesAt(lines, own) {
+  for (let at = lines.indexOf(own[0], 1); at >= 1; at = lines.indexOf(own[0], at + 1)) {
+    if (own.every((line, i) => lines[at + i] === line)) return at;
+  }
+  return -1;
 }
 
 /** `text` without the sentence on the markers of copied text. */

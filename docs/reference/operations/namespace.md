@@ -233,6 +233,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `deny` when facet counts and facets group_by over person-typed fields are refused here (a stored value this build does not know reads as deny), else `allow`; None when not found. |
 | `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads (`label_person_writes`); None when not found, or when the label settings could not be read. |
+| `label_settings` | `LabelSettingsOut \| None` | The label settings; null when each holds its default, or when they could not be read, which the answer's degraded notes name (label_settings_unread). |
 | `created_at` | `datetime \| None` | When the namespace was first registered (UTC). |
 | `updated_at` | `datetime \| None` | When the registry row was last written (UTC). |
 
@@ -635,9 +636,13 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `None` | `deny` refuses facet counts and facets group_by over person-typed fields in this namespace, while a filter on one person still works; a new namespace allows them, and null keeps the stored value. |
-| `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. |
+| `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list, `default_label`, `working_for`) with its `preview_sha256`; write nothing. |
 | `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
+| `default_label` | `list[str] \| None` | `None` | The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. |
+| `working_for` | `list[str] \| None` | `None` | The bots this namespace works for, at most 16: their writes from what they read here carry its default label in place of the namespace. |
+| `declassify_role` | `str \| None` | `None` | Who may declassify labelled rows here: `admin` (the default), or on a collection `group:<id>` for a group that reads it. |
 | `label_person_writes` | `bool \| None` | `None` | Label people's writes in this namespace or collection from their runs' reads too. |
+| `declassify_review` | `bool \| None` | `None` | List labelled rows written here for review by who may declassify them. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -652,6 +657,8 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused']` | The automatic clean-up stored by this write; '' is off. |
 | `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo`, `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise. |
 | `attribution_preview` | `AttributionPreview \| None` | The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
+| `label_preview` | `LabelPreview \| None` | The counts of a change of `default_label` or `working_for`: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
+| `label_settings` | `LabelSettingsOut \| None` | The label settings as this call stores them (a dry run: as stored now) when it sends a label field; null when it sends none or each holds its default. |
 | `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); None when the call did not name `label_person_writes`. |
 
 ## `namespace.register_category`
@@ -702,6 +709,7 @@ Register an entity type or relation verb for a namespace.
 | `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |
 | `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
 | `entity` | `EntitySpec \| None` | `None` | entity_type only: the entity kind's identity spec (key pattern, match keys, name fields, context, tie rule). |
+| `parent_type` | `str \| None` | `None` | entity_type only: the entity type this one is a kind of, '' for a top-level type; null keeps the stored one. |
 | `derived` | `DerivedIn \| None` | `None` | relation_verb only: make this entry a rule computed at read from a path of stored relations, with no relation fields. |
 | `if_match_sha256` | `str \| None` | `None` | The sha256 list_ontology served for the term, or 'absent' for a term the namespace sets nothing of: the save is refused (409) when the term changed since; null checks nothing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -1060,7 +1068,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `warnings` | `int` | Rows flagged by warning-severity checks, summed across findings. |
 | `infos` | `int` | Rows flagged by info-severity checks, summed across findings. |
 | `findings` | `list[_NamespaceValidateFinding]` | One entry per check that ran, including checks whose count is 0. |
-| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), then rules that do not apply here (`event_stale` where no reference can mark), as "name: reason". |
+| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), then rules that do not apply here (`event_stale` where no reference can mark, `ontology_warnings` on a report scoped to `keys`), as "name: reason". |
 | `keys_scoped` | `int` | How many keys the report was scoped to (0 = whole namespace), so a caller can tell a per-task report from a full one. |
 | `coverage` | `ReportCoverage` | Which rules ran and which were skipped: the checks and the evidence read. |
 | `checked_at` | `datetime` | When the report started (UTC, to the second): a cited revision updated at or after it may have changed mid-report. |

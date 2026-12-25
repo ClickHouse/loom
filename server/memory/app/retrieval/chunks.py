@@ -10,13 +10,14 @@ import re
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
-from server.core import pg
+from server.core import pg, request_work
 from server.core.datetimes import to_naive_utc_second
 from server.core.tag_sql import excluded_where, required_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain.fact_scope import SAME_REPOSITORY_SQL
 from server.memory.domain.passage_trim import trim_chunk_excerpt
+from server.memory.domain.provenance import chunk_class
 from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_sql import hard_tag_filter, names_key_sql, names_sql, read_bounds
@@ -26,6 +27,8 @@ from server.memory.domain.search_types import (
     _CHClient,
     hit_sort_key,
     row_identity,
+    row_label,
+    row_namespace,
 )
 from server.memory.domain.sensitivity import reads_high
 from server.memory.domain.temporal_sql import served_statuses
@@ -240,13 +243,19 @@ _PARENT_KEYS = "memory_key IN {pd_keys:Array(String)}"
 
 def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str = "") -> str:
     """The parent-date side over the parents the read serves (`names_sql`), keyed by
-    `keys` ('' reads the namespace's)."""
+    `keys` ('' reads the namespace's): the newest dates of each parent key's live rows, the
+    classes they store (`provenance.chunk_class`), and whether one of them is an `external`
+    row no attestation covers (`verified`), which probation reads for the chunk; a chunk
+    whose parent the read finds no row of joins 0."""
     keyed = f"\n              AND {keys}" if keys else ""
     return f"""
         LEFT JOIN (
             SELECT memory_key AS pd_memory_key,
                    max(temporal_anchor) AS temporal_anchor,
-                   max(valid_at) AS valid_at
+                   max(valid_at) AS valid_at,
+                   groupUniqArray(source_class) AS parent_classes,
+                   countIf(source_class = 'external' AND verified = 0) > 0
+                       AS parent_unattested_external
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
               AND {names_sql(q, params, alias="")}
@@ -292,6 +301,14 @@ _CHUNK_SESSION_DATE_JOIN_KEYED = """
         ) AS ss ON ss.ss_session_id = c.session_id"""
 
 
+# What a chunk statement selects of its parent's classes and attestation
+# (`_parent_date_join`); a chunk whose parent the read finds no row of joins `[]` and 0.
+_PARENT_SIDE = (
+    "pd.parent_classes AS parent_classes,\n"
+    "            pd.parent_unattested_external AS parent_unattested_external"
+)
+
+
 def _chunk_date_sql(
     q: SearchQuery,
     params: dict[str, Any],
@@ -300,7 +317,10 @@ def _chunk_date_sql(
     keyed: bool = False,
     neighbors: bool = False,
 ) -> tuple[str, str]:
-    """SELECT expressions and JOIN clauses that date a verbatim chunk.
+    """SELECT expressions and JOIN clauses that date a verbatim chunk and carry its parent
+    side: the classes its parent key's live rows store (`parent_classes`) and whether one of
+    them is an `external` row no attestation covers (`parent_unattested_external`), `[]` and
+    0 for a chunk whose parent the read finds no row of.
 
     `session` (default): the conversation date — the session digest's
     `valid_at`, which the ingest set from `observation_date` — with the parent
@@ -310,9 +330,9 @@ def _chunk_date_sql(
     ''. The clauses use the `org` / `ns` query parameters every chunk query
     already binds, and bind the namespace condition of the parents' read in `params`.
 
-    Under Postgres the parent's dates come from its key's heads (`_ParentHeads.date`), so
-    the statement joins no parent dates and selects the session digest's date alone, as
-    `session_date` (empty under `parent`).
+    Under Postgres the parent's dates, classes and attestation come from its key's heads
+    (`_ParentHeads.fill`), so the statement joins no parent side and selects the session
+    digest's date alone, as `session_date` (empty under `parent`).
     """
     if source is None:
         source = str(settings.memory_search_chunk_date_source)
@@ -331,14 +351,16 @@ def _chunk_date_sql(
     if source == "parent":
         select = (
             "toString(coalesce(pd.temporal_anchor, toDateTime(0))) AS temporal_anchor,\n"
-            "            toString(coalesce(pd.valid_at, toDateTime(0))) AS valid_at"
+            "            toString(coalesce(pd.valid_at, toDateTime(0))) AS valid_at,\n"
+            f"            {_PARENT_SIDE}"
         )
         return select, pd_join
     select = (
         "toString(coalesce(ss.session_date, pd.temporal_anchor, toDateTime(0)))"
         " AS temporal_anchor,\n"
         "            toString(coalesce(ss.session_date, pd.valid_at, toDateTime(0)))"
-        " AS valid_at"
+        " AS valid_at,\n"
+        f"            {_PARENT_SIDE}"
     )
     return select, ss_join + pd_join
 
@@ -439,6 +461,7 @@ def _chunk_stage2_one_trip_sql(
                 """
     cand_branch = f"""
             (SELECT
+                c.namespace AS namespace,
                 c.agent AS agent,
                 c.user_id AS user_id,
                 c.session_id AS session_id,
@@ -446,6 +469,9 @@ def _chunk_stage2_one_trip_sql(
                 c.content_sha256 AS content_sha256,
                 c.created_at AS created_at,
                 c.parent_memory_key AS parent_memory_key,
+                c.source_url AS source_url,
+                c.label_set_id AS label_set_id,
+                c.reach_removed AS reach_removed,
                 c.content AS content,
                 {distance_select} AS distance,
                 {overlap_count_select} AS entity_overlap_count,
@@ -462,6 +488,7 @@ def _chunk_stage2_one_trip_sql(
         nb_branch = f"""
             UNION ALL
             (SELECT
+                c.namespace AS namespace,
                 c.agent AS agent,
                 c.user_id AS user_id,
                 c.session_id AS session_id,
@@ -469,6 +496,9 @@ def _chunk_stage2_one_trip_sql(
                 c.content_sha256 AS content_sha256,
                 c.created_at AS created_at,
                 c.parent_memory_key AS parent_memory_key,
+                c.source_url AS source_url,
+                c.label_set_id AS label_set_id,
+                c.reach_removed AS reach_removed,
                 c.content AS content,
                 cosineDistance(c.embedding, {{q:Array(Float32)}}) AS distance,
                 0 AS entity_overlap_count,
@@ -483,6 +513,7 @@ def _chunk_stage2_one_trip_sql(
             'episodic' AS memory_type,
             substring(c.content, 1, 1200) AS content_excerpt,
             c.content AS content_full,
+            c.namespace AS namespace,
             c.agent AS agent,
             c.user_id AS user_id,
             c.session_id AS session_id,
@@ -490,6 +521,9 @@ def _chunk_stage2_one_trip_sql(
             c.content_sha256 AS content_sha256,
             c.created_at AS created_at,
             c.parent_memory_key AS parent_memory_key,
+            c.source_url AS source_url,
+            c.label_set_id AS label_set_id,
+            c.reach_removed AS reach_removed,
             c.distance AS distance,
             c.entity_overlap_count AS entity_overlap_count,
             c.is_neighbor AS is_neighbor,
@@ -587,7 +621,7 @@ def _ch_text(value: Any) -> str:
     return to_naive_utc_second(value).strftime("%Y-%m-%d %H:%M:%S") if value else ""
 
 
-_UNDATED = pg_memory.KeyDates(None, None)
+_UNREAD = pg_memory.KeyHeads(None, None, (), False)
 
 
 class _ParentHeads:
@@ -595,8 +629,9 @@ class _ParentHeads:
     They decide what `NOT IN loom.memory FINAL` decides on ClickHouse, by the parent's
     whole identity: a chunk whose parent has a head the read would not serve is dropped,
     and one whose parent has none (session-only evidence, a memory.set chunk) stays. A
-    chunk whose session has no digest takes the newest dates over its parent key's live
-    heads under any identity, as ClickHouse's parent-date join gives them."""
+    chunk takes the classes of its parent key's live heads under any identity, whether one
+    of them is an `external` head no attestation covers, and, when its session has no
+    digest, their newest dates, as ClickHouse's parent-date join gives them."""
 
     def __init__(self, q: SearchQuery) -> None:
         self._q = q
@@ -606,7 +641,7 @@ class _ParentHeads:
             include_proposed=q.include_proposed,
         )
         self._served: dict[_Parent, bool] = {}
-        self._dates: dict[str, pg_memory.KeyDates] = {}
+        self._keys: dict[str, pg_memory.KeyHeads] = {}
 
     async def keep(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """`rows` less those of an unserved parent, reading only the parents not read yet."""
@@ -617,25 +652,29 @@ class _ParentHeads:
 
     async def _read_heads(self, parents: Sequence[_Parent]) -> None:
         keys = [k for p in parents if p[3] for k in _stored(p)]
-        new_keys = sorted({p[3] for p in parents if p[3]} - self._dates.keys())
+        new_keys = sorted({p[3] for p in parents if p[3]} - self._keys.keys())
         read = await pg_memory.parent_heads(self._q.org, self._q.namespace, keys, new_keys)
         for parent in parents:
             found = [read.heads[k] for k in _stored(parent) if k in read.heads]
             self._served[parent] = all(not h.deleted and h.status in self._statuses for h in found)
         for key in new_keys:
-            self._dates[key] = read.dates.get(key, _UNDATED)
+            self._keys[key] = read.key_heads.get(key, _UNREAD)
 
-    def date(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """`rows` (already kept) with their `temporal_anchor` and `valid_at`: the session
-        digest's date, else their parent key's, as ClickHouse's date joins give them."""
+    def fill(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """`rows` (already kept) with their parent key's `parent_classes` and
+        `parent_unattested_external`, and their `temporal_anchor` and `valid_at`: the
+        session digest's date, else their parent key's, as ClickHouse's parent and date
+        joins give them."""
         for r in rows:
+            parent = self._keys.get(str(r.get("parent_memory_key") or ""), _UNREAD)
+            r["parent_classes"] = list(parent.classes)
+            r["parent_unattested_external"] = parent.unattested_external
             session = _iso_date(str(r.get("session_date") or ""))
             if session:
                 r["temporal_anchor"] = r["valid_at"] = session
                 continue
-            dates = self._dates.get(str(r.get("parent_memory_key") or ""), _UNDATED)
-            r["temporal_anchor"] = _ch_text(dates.temporal_anchor)
-            r["valid_at"] = _ch_text(dates.valid_at)
+            r["temporal_anchor"] = _ch_text(parent.temporal_anchor)
+            r["valid_at"] = _ch_text(parent.valid_at)
         return rows
 
 
@@ -677,13 +716,13 @@ async def _stage_one(
 async def _kept_by_heads(
     heads: _ParentHeads | None, rows: list[dict[str, Any]], dropped: str
 ) -> list[dict[str, Any]]:
-    """Under Postgres (`heads`), `rows` less those of an unserved parent, dated; on
-    ClickHouse their statement did both. A failed read drops every row, noted as
-    `dropped` in the search's `degraded`."""
+    """Under Postgres (`heads`), `rows` less those of an unserved parent, dated and with
+    their parent's classes; on ClickHouse their statement did all three. A failed read
+    drops every row, noted as `dropped` in the search's `degraded`."""
     if heads is None:
         return rows
     try:
-        return heads.date(await heads.keep(rows))
+        return heads.fill(await heads.keep(rows))
     except Exception as e:  # noqa: BLE001 — the fact leg answers without the chunk rows
         _heads_read_failed(dropped, e)
         return []
@@ -790,7 +829,11 @@ def _chunk_primary_hit(
         parent_memory_key=str(r.get("parent_memory_key") or ""),
         session_id=str(r.get("session_id") or ""),
         identity=row_identity(r),
+        row_namespace=row_namespace(r),
+        label=row_label(r),
         chunk_sha256=_chunk_row_sha(r),
+        source_class=chunk_class(r),
+        repeats_unattested_external=bool(r.get("parent_unattested_external")),
         score_components={
             "semantic": max(0.0, 1.0 - distance),
             "chunk_parent_boost": float(boost),
@@ -869,7 +912,11 @@ def _chunk_neighbor_hit(r: dict[str, Any], q: SearchQuery, q_tokens: set[str]) -
         parent_memory_key=str(r.get("parent_memory_key") or ""),
         session_id=str(r.get("session_id") or ""),
         identity=row_identity(r),
+        row_namespace=row_namespace(r),
+        label=row_label(r),
         chunk_sha256=_chunk_row_sha(r),
+        source_class=chunk_class(r),
+        repeats_unattested_external=bool(r.get("parent_unattested_external")),
         score_components={
             "semantic": max(0.0, 1.0 - distance),
             "token_density": float(density_bonus),
@@ -1083,7 +1130,9 @@ def _served(hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[S
     """The first `n` hits whose chunk text does not read as high. A chunk written
     as one has no vector and never gets here; this holds back one an earlier build embedded.
     Every embedded version of a key the read returned is checked: a hit is held back when
-    any of them reads as high, whichever one the hit came from."""
+    any of them reads as high, whichever one the hit came from. The run's record takes the
+    namespace and label columns of each hit kept: memory.ask can hand the model a chunk
+    its results leave out, which no receipt then names."""
     versions: dict[str, list[str]] = {}
     for r in rows:
         versions.setdefault(str(r["memory_key"]), []).append(str(r["content_full"]))
@@ -1093,6 +1142,12 @@ def _served(hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[S
             break
         if not any(reads_high(text) for text in versions[hit.memory_key]):
             served.append(hit)
+            label = hit.label
+            request_work.note_served_row(
+                hit.row_namespace,
+                label_set_id=None if label is None else label[0],
+                reach_removed=None if label is None else label[1],
+            )
     return served
 
 
@@ -1140,10 +1195,14 @@ def _chunk_neighbor_sql(
                 substring(c.content, 1, 1200) AS content_excerpt,
                 c.content AS content_full,
                 cosineDistance(c.embedding, {{q:Array(Float32)}}) AS distance,
+                c.namespace AS namespace,
                 c.agent AS agent,
                 c.user_id AS user_id,
                 c.session_id AS session_id,
                 c.parent_memory_key AS parent_memory_key,
+                c.source_url AS source_url,
+                c.label_set_id AS label_set_id,
+                c.reach_removed AS reach_removed,
                 c.content_sha256 AS content_sha256,
                 {date_select}
             FROM loom.memory_chunks AS c FINAL

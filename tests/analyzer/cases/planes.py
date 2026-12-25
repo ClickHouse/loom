@@ -183,9 +183,9 @@ _SKIP_HANDLERS = {
     "handle_memory_record_write",
     "handle_blacklist_sweep",
     "handle_memory_stack",
-    "handle_working_memory_set",
-    "handle_working_memory_append",
-    "handle_working_memory_replace",
+    "handle_working_memory_set_op",
+    "handle_working_memory_append_op",
+    "handle_working_memory_replace_op",
     "handle_context_offload",
     "handle_run_begin",
     "handle_memory_resolve_orphan_duplicates",
@@ -1667,14 +1667,18 @@ async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _namespace_register_applied(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    """namespace.register applied: the filled drive's `dry_run` answers the preview before the
-    inbox checks. The filled input sends no opt-out list (each dummy fails its length check),
-    so the drive reaches the inbox ownership read and ends at its refusal: the stub holds none."""
+    """namespace.register applied: the filled drive stops before the inbox checks, at its
+    `dry_run` preview or, with a label field, at the fleet check (`machines.require_fleet`),
+    which the stub's empty heartbeat read refuses. This input sends no opt-out list (each
+    dummy fails its length check) and no label field, so the drive reaches the inbox
+    ownership read and ends at its refusal: the stub holds none."""
     from server.identity.api.models import NamespaceRegisterInput
+    from server.identity.api.models_labels import LABEL_FIELDS
     from server.identity.app.namespace import handle_namespace_register
 
     filled = make_input(NamespaceRegisterInput, filled=True)
-    await handle_namespace_register(filled.model_copy(update={"dry_run": False}))
+    unlabelled = dict.fromkeys(LABEL_FIELDS)
+    await handle_namespace_register(filled.model_copy(update={"dry_run": False, **unlabelled}))
 
 
 async def _inbox_notice_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -2219,12 +2223,14 @@ async def _ontology_code_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _ontology_vocabulary(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The vocabulary cache's reads: whether a namespace may hold a deliverable entry, the
-    deliverable entries a build compiles, and the state of each of their code refs."""
+    deliverable entries a build compiles, the state of each of their code refs, and the
+    accepted entity types the type tree of their parent types is built from."""
     from server.identity.store import ontology, ontology_refs
 
     await ontology.any_vocabulary(ORG, NS, ch=ch)
     await ontology.read_vocabulary(ORG, NS, chars=640, cap=5_000, ch=ch)
     await ontology_refs.delivery_states(ORG, NS, ch=ch)
+    await ontology.read_type_parents(ORG, NS, ch=ch)
 
 
 async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2652,7 +2658,9 @@ async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The readers of the graph beside the `facts` operations in a namespace the relink
     pass has gone past: the expansion hop of a search now and at the query's date, its
     triple match, the entities a summary and an outline verify, the pairs of the
-    communities pass, the export and the memories a backlink lists."""
+    communities pass, the export, the memories a backlink lists and the classes of their
+    keys."""
+    from server.memory.app.curation import _key_classes
     from server.memory.store import graph_reads
 
     params = {"org": ORG, "ns": NS}
@@ -2685,6 +2693,7 @@ async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     sharing = graph_reads.sharing_memories_sql(supported=True)
     await ch.query_all(sharing, params={**params, "k": "k1", "lim": 20})
+    await _key_classes(ch, ORG, NS, ["k1", "k2"])
 
 
 async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:

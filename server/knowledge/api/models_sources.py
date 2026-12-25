@@ -1203,8 +1203,9 @@ class KnowledgeSourceCheck(BaseModel):
 class KnowledgeSourceTranscription(BaseModel):
     """What transcribing a source's audio and video would take, projected from a listing
     bounded by the probe's time: hours of audio, the namespace's daily quota, and the
-    first sync's or backfill's hours, days and cost. A floor when `cut` or `estimated`
-    is set, and a ceiling when `meeting_transcripts` alone is; it never blocks an add."""
+    first sync's or backfill's hours, days and cost. A floor when `cut` is set, an
+    estimate when `estimated` is set without `cut`, and a ceiling when
+    `meeting_transcripts` alone is; it never blocks an add."""
 
     audio_hours_per_window: float | None = Field(
         default=None,
@@ -1237,12 +1238,16 @@ class KnowledgeSourceTranscription(BaseModel):
     )
     estimated: bool = Field(
         default=False,
-        description="Some lengths were estimated from file size, or were not given.",
+        description="The hours are an estimate: some lengths were estimated from file size, "
+        "or a recording scope's count was scaled from the people read.",
     )
     cut: bool = Field(
         default=False,
-        description="The listing stopped at its bound or at the probe's time limit, or a "
-        "recording scope's count was scaled from the people listed; the hours are a floor.",
+        description="The hours are a floor: the count stopped at its bound, the probe's time "
+        "limit, a rate limit or a store search or listing that did not finish, or it left out "
+        "a recursive folder's subfolders, a file or meeting the store gave no length or size "
+        "for, or a recording scope's people when none were read; never set on a count scaled "
+        "from the people read.",
     )
     backfill_hours: float = Field(
         description="Hours of audio the first sync (a Drive source) or the first backfill (a "

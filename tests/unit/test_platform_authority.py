@@ -983,7 +983,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/code/app/repo_admin.py:_require_reach_admin": ("org reach and directories",),
     "server/code/app/repo_groups.py:_require_admin": ("repository group edit",),
     "server/code/app/search_fanout.py:authorize": ("code search fan-out",),
-    "server/erasure/app/handlers.py:handle_erasure_export": (
+    "server/erasure/app/handlers.py:_export_shown": (
         "export of a user",
         "export of a namespace list",
     ),

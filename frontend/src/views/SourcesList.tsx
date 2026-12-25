@@ -187,6 +187,9 @@ const WorkerProfilesDialog = lazy(() =>
 const WorkerCapabilitiesDialog = lazy(() =>
   import("../flows/WorkerCapabilities").then((m) => ({ default: m.WorkerCapabilitiesDialog })),
 );
+const WorkerSourceLinkDialog = lazy(() =>
+  import("../flows/WorkerSourceLinkDialog").then((m) => ({ default: m.WorkerSourceLinkDialog })),
+);
 const WorkerSourceEditDialog = lazy(() =>
   import("../flows/WorkerSourceEdit").then((m) => ({ default: m.WorkerSourceEditDialog })),
 );
@@ -248,6 +251,7 @@ type State =
 // `edit` edits a native source's items; `edit-selection` a registered worker source's
 // selection; `edit-assignment` an assigned source's documents and document limit;
 // `accept-absent` accepts the loss of the copies an assigned source's held retirement keeps;
+// `link`, `unlink` and `unlink-reader` open a team source's dialogs for a member's account;
 // `stop-deletion` stops a pending change and `privacy` opens Privacy and retention…, which
 // also saves retention settings or exclusion rules Loom couldn't read again; `rate` sets a
 // source's declared upstream rate.
@@ -262,6 +266,9 @@ type Verb =
   | "edit"
   | "edit-selection"
   | "edit-assignment"
+  | "link"
+  | "unlink"
+  | "unlink-reader"
   | "pause"
   | "resume"
   | "hold"
@@ -895,7 +902,7 @@ function ScopedSourcesList({
     // selection is edited by its owner and an assigned one's assignment by the subject that
     // assigned it, and the loss of the copies an assigned one's held retirement keeps is
     // accepted; nothing else of it is changed here. `sourceActions` says which of them
-    // this caller is offered.
+    // this caller is offered, with a team source's link to a member's account and its unlinks.
     if (isWorkerSource(s)) {
       const item: Record<SourceAction["action"], RowMenuItem> = {
         "edit-assignment": { label: "Edit assignment", icon: "pencil", onSelect: act("edit-assignment") },
@@ -904,6 +911,14 @@ function ScopedSourcesList({
         resume: { label: "Resume", icon: "play", onSelect: act("resume") },
         sync,
         "accept-absent": { label: ACCEPT_ABSENT_LABEL, icon: "warning", danger: true, onSelect: act("accept-absent") },
+        link: { label: "Read with my account…", icon: "connect", onSelect: act("link") },
+        unlink: { label: "Stop reading with my account…", icon: "cross", danger: true, onSelect: act("unlink") },
+        "unlink-reader": {
+          label: "End a reader's link…",
+          icon: "cross",
+          danger: true,
+          onSelect: act("unlink-reader"),
+        },
         retire,
       };
       const offered = sourceActions(s, caller);
@@ -1445,6 +1460,15 @@ function ScopedSourcesList({
               source={acting.source}
               onOpenChange={close}
               onRequested={reload}
+            />
+          )}
+          {(acting.verb === "link" || acting.verb === "unlink" || acting.verb === "unlink-reader") && (
+            <WorkerSourceLinkDialog
+              org={org}
+              namespace={namespace}
+              source={acting.source}
+              verb={acting.verb}
+              onClose={() => setActing(null)}
             />
           )}
           {acting.verb === "edit-selection" && (

@@ -2146,14 +2146,15 @@ def test_an_own_export_leaves_out_the_chunks_an_import_wrote_and_those_memory_se
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Fails when an own export writes a raw chunk that carries an import's mark or a chunk
-    of a `memory.set:` session, an own row's included, or leaves out a chunk this Loom
-    wrote: one whose source its writer named, and one stored with the default source,
-    which reads `okf-import` and is no mark."""
+    """Fails when an own export writes a raw chunk that carries an import's mark, the
+    `okf-import` source an import stored on a chunk sent with none (which
+    memory.export_evidence names `imported`), or a chunk of a `memory.set:` session, an own
+    row's included, or leaves out a chunk that carries no mark: one the extraction
+    pipeline wrote (`memory.set_from_messages:`)."""
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
     _stored(loom, "me", "plan")
     sources = {
-        "sess-named": "transcript:sess-named",
+        "sess-named": "memory.set_from_messages:sess-named",
         "sess-default": "okf-import",
         "sess-copied": "okf:evidence/sess-copied/00000.md",
         "memory.set:plan": "memory.set:plan",
@@ -2166,14 +2167,50 @@ def test_an_own_export_leaves_out_the_chunks_an_import_wrote_and_those_memory_se
     _export(repo, "--own", evidence=True)
     exported, _digests = okf_ev.parse_files(okf_lint.read_bundle(repo))
     assert {c.session_id: c.source_url for c in exported} == {
-        "sess-named": "transcript:sess-named",
-        "sess-default": "okf-import",
+        "sess-named": "memory.set_from_messages:sess-named",
     }
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith(f"wrote 1 concepts, 2 raw chunks, 0 session digests to {repo} (")
+    assert out[0].startswith(f"wrote 1 concepts, 1 raw chunks, 0 session digests to {repo} (")
     assert out[0].endswith(", 0 rows left out as copies (--own)")
     assert out[1] == (
-        "  --own left out 2 raw chunk(s) an import wrote or memory.set derived from a value"
+        "  --own left out 3 raw chunk(s) an import wrote or memory.set derived from a value"
+    )
+
+
+def test_an_own_export_leaves_home_every_chunk_an_import_stored_whatever_source_it_sent(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a raw chunk `memory.import_evidence` stored travels in an own export: the
+    import stores a source that does not start with `okf:` behind it
+    (`okf_evidence.imported_trace`), one that reads as copied or names the mark later in it
+    included, so every such chunk carries the mark the export leaves home."""
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    _stored(loom, "me", "plan")
+    sent = [
+        "curated_doc://handbook",
+        "memory:other/plan",
+        "memory.set_aside:okf:evidence/s/00000.md",
+        "amend:okf:evidence/s/00000.md",
+        " okf:evidence/s/00000.md",
+        "transcript:s",
+        "okf:import",
+    ]
+    loom.chunks = [
+        {"session_id": f"s{i}", "content": f"text {i}", "source_url": okf_ev.imported_trace(url)}
+        for i, url in enumerate(sent)
+    ]
+    assert all(c["source_url"].startswith("okf:") for c in loom.chunks)
+    repo = tmp_path / "own"
+    _export(repo, "--own", evidence=True)
+    assert okf_ev.parse_files(okf_lint.read_bundle(repo)) == ([], [])
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith(f"wrote 1 concepts, 0 raw chunks, 0 session digests to {repo} (")
+    assert out[1] == (
+        f"  --own left out {len(sent)} raw chunk(s) an import wrote or memory.set derived "
+        "from a value"
     )
 
 
@@ -3741,6 +3778,49 @@ def test_the_evidence_line_names_the_digests_not_sent_apart_from_the_skipped() -
         "  evidence: 0/0 raw chunks (0 links), 1/4 session digests re-embedded by the "
         "server, 2 digest(s) not sent, 1 skipped"
     )
+
+
+def test_an_export_writes_the_class_each_item_names_and_an_import_sends_none(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `loom export` writes in a raw chunk's or a session digest's `loom:`
+    block another class than the server named, '' for Loom's own included, or writes one
+    for an item the server named none (a server a release behind), or when `loom import`
+    sends a class back: the class tells a reader of the bundle, and the target stores
+    each chunk under the mark of its file (`okf:<file>`), which reads as imported."""
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    _stored(loom, "me", "plan")
+    named = {"own": "", "copied": "imported", "older": None}
+
+    def classed(item: dict[str, Any], cls: str | None) -> dict[str, Any]:
+        return item if cls is None else item | {"source_class": cls}
+
+    loom.chunks = [
+        classed({"session_id": s, "chunk_index": 0, "content": f"{s} text"}, cls)
+        for s, cls in named.items()
+    ]
+    loom.digests = [
+        classed({"session_id": s, "summary_text": f"{s} digest.", "derived_from": ["plan"]}, cls)
+        for s, cls in named.items()
+    ]
+    repo = tmp_path / "out"
+    _export(repo, evidence=True)
+    bundle = okf_lint.read_bundle(repo)
+    chunks, digests = okf_ev.parse_files(bundle)
+    assert {c.session_id: c.source_class for c in chunks} == named
+    assert {d.session_id: d.source_class for d in digests} == named
+    blocks = [text for path, text in bundle.items() if "older" in path]
+    assert len(blocks) == 2 and not any("source_class" in text for text in blocks)
+    loom.calls.clear()
+    args = argparse.Namespace(namespace="dst", agent="okf-sync", user_id="-")
+    asyncio.run(cli_okf._import_evidence(loom, "acme", args, chunks, digests))  # type: ignore[arg-type]
+    bodies = [body for op, body in loom.calls if op == "memory.import_evidence"]
+    sent = [item for body in bodies for item in (body.get("chunks") or [])]
+    assert {c["session_id"]: c["source_url"] for c in sent} == {
+        c.session_id: f"okf:{c.file}" for c in chunks
+    }
+    sent += [item for body in bodies for item in (body.get("digests") or [])]
+    assert len(sent) == 6 and not any("source_class" in item for item in sent)
 
 
 def _sent_digests(loom: _FakeLoom) -> list[tuple[str, list[str]]]:

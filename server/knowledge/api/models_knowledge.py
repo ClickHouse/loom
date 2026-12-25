@@ -1270,7 +1270,7 @@ KNOWLEDGE_HIT_FIELDS: frozenset[str] = frozenset().union(
 )
 
 
-class _KnowledgeBulkEntry(BaseModel):
+class _KnowledgeBulkEntry(LabelFields):
     content: str
     source_uri: str
     title: str = ""
@@ -1358,12 +1358,19 @@ class _KnowledgeEntryRefusal(BaseModel):
     refused_action: str = ""
     # With `refused_action` `replaces`: that entry of `replaces`, as sent.
     declared: str = ""
+    # That error's message, for an entry refused for its label or written alone for it
+    # (an invalid field named first, as `field: message`); '' for the batch's own
+    # refusals, which the code and reason name.
+    message: str = ""
 
 
-class _KnowledgeBulkEntryOutcome(BaseModel):
+class _KnowledgeBulkEntryOutcome(LabelReply):
     source_uri: str
     # As `knowledge.add`'s `outcome`, or `refused`: the entry was not written, and
-    # `refused` says why.
+    # `refused` says why (`VALIDATION_FAILED` with the label's reason, such as
+    # `derivation_required`, for an entry whose label a write of it alone would refuse,
+    # or `labelled_entries_over_limit` for one to be written alone for its label past the
+    # first 200 of the call, which another call writes).
     outcome: BulkOutcome
     # The entry's live revision after the call; 0 when none is live.
     revision: int
@@ -1435,6 +1442,9 @@ class KnowledgeBulkAddOutput(AudienceEcho):
     # The documents the `replaces` lists of the entries written or rebuilt name. Null from
     # a server that does not read `replaces`.
     replaces_linked: int | None = None
+    # How many entries sent `labels` and had their label computed from them. Null from a
+    # server that does not take per-entry labels.
+    labels_applied: int | None = None
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
@@ -2595,7 +2605,11 @@ class KnowledgeMoveInput(BaseModel):
     Each keeps its chunks and their vectors, its original file, its tables, its title,
     description and tags, its author and its date, and takes the sharing of the place it
     goes to. Where it was, it is deleted, and `knowledge.restore` there answers `moved`: it is
-    restored, or moved back, from the place it went to. Needs writer on both namespaces."""
+    restored, or moved back, from the place it went to. Needs writer on both namespaces. A
+    document with a label set, entries or any removal refuses the whole call (422
+    `LABELLED_COPY_REFUSED`, naming each such document), and nothing moves. A document
+    stored in the namespace's derived shadow answers `not_found`: the move reads only
+    `namespace`."""
 
     org: str
     # Where the documents are.

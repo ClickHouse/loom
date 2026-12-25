@@ -1707,8 +1707,10 @@ export interface KnowledgeSourceTranscription {
   daily_quota_hours: number;
   fits: boolean;
   files_counted: number;
-  /** Some lengths were estimated, or the listing stopped short: the hours are a floor. */
+  /** The hours are an estimate: some lengths were estimated from file size, or a
+   *  recording scope's count was scaled from the people read. */
   estimated: boolean;
+  /** The hours are a floor: the count stopped short or left something out. */
   cut: boolean;
   backfill_hours: number;
   /** A recording source's backfill in days; null for a Drive source. */
@@ -5235,9 +5237,10 @@ const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_c
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
  *  (recording) hours, days and cost, and a warning when the quota does not cover a window;
  *  in place of them one warning when no transcriber, or no price, would take the media.
- *  "At least" in place of "about" for a floor, else "at most" for a recording source that
- *  keeps the store's own meeting transcripts, with a line saying why. With none, the one
- *  line saying it could not be read (`unread`), else []. */
+ *  "At least" in place of "about" for a floor (`cut`), "about" for an estimate
+ *  (`estimated`), else "at most" for a recording source that keeps the store's own meeting
+ *  transcripts, with a line saying why. With none, the one line saying it could not be
+ *  read (`unread`), else []. */
 export function transcriptionLines(
   t: KnowledgeSourceTranscription | null | undefined,
   unread = false,
@@ -5272,7 +5275,7 @@ export function transcriptionLines(
         warning: true,
       },
     ];
-  const about = t.cut || t.estimated ? "at least" : t.meeting_transcripts ? "at most" : "about";
+  const about = t.cut ? "at least" : t.meeting_transcripts && !t.estimated ? "at most" : "about";
   const window = projectedDays(t.window_days ?? 0);
   const quota = `this namespace transcribes up to ${projectedHours(t.daily_quota_hours)} a day.`;
   const lines: TranscriptionLine[] = [
@@ -5785,7 +5788,17 @@ export interface SourceCaller {
 
 /** One item of a worker source's row menu. `reason`: why it cannot be used now. */
 export interface SourceAction {
-  action: "edit-assignment" | "edit-selection" | "pause" | "resume" | "sync" | "accept-absent" | "retire";
+  action:
+    | "edit-assignment"
+    | "edit-selection"
+    | "pause"
+    | "resume"
+    | "sync"
+    | "accept-absent"
+    | "link"
+    | "unlink"
+    | "unlink-reader"
+    | "retire";
   reason?: string;
 }
 
@@ -5807,8 +5820,9 @@ export function acceptAbsentOnly(managedBy: string): string {
 }
 
 /** The items a worker source's row offers this caller, in menu order; none for any other
- *  source, and for a caller with no standing on a source that holds no retirement. It
- *  decides only what to offer: the server authorizes each call and its refusal is shown.
+ *  source, and for a caller with no standing on a source that holds no retirement and is
+ *  no team source. It decides only what to offer: the server authorizes each call and its
+ *  refusal is shown.
  *  - A source worker's registration, to its owner holding the writer role or to the
  *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire. To
  *    that owner alone, Edit selection first, when the entry carries the registration's
@@ -5825,9 +5839,17 @@ export function acceptAbsentOnly(managedBy: string): string {
  *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
  *    sends none does not serve them. A registration's also need its `worker` block: a
  *    worker row the server reads as neither kind carries none, and is only removed.
- *  - A closed place: Retire alone. */
+ *  - A team source, which is a registration that reads live and whose `access_rule`
+ *    states `current_team_access`, before Retire: Link and Unlink to every caller the
+ *    entry does not name as its owner, and Unlink a reader to the place's administrator,
+ *    the owner included. No answer says whether the caller holds a link, so both are
+ *    listed. A paused registration states another rule, so its row lists none of them.
+ *  - A closed place: Retire, after a team source's two unlinks. */
 export function sourceActions(
-  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by" | "owned_by_caller" | "paused" | "worker" | "sync">,
+  s: Pick<
+    KnowledgeSource,
+    "kind" | "worker_subject" | "managed_by" | "owned_by_caller" | "paused" | "worker" | "sync" | "access_rule"
+  >,
   caller: SourceCaller,
 ): SourceAction[] {
   const kind = workerKind(s);
@@ -5837,8 +5859,16 @@ export function sourceActions(
     kind === "assigned"
       ? registrant || caller.platformAdmin
       : caller.admin || (s.owned_by_caller === true && caller.writer);
-  const retire: SourceAction[] = retires ? [{ action: "retire" }] : [];
-  if (caller.closed) return retire;
+  const team =
+    kind === "registered" && s.worker?.mode === "live" && s.access_rule?.reader_policy === "current_team_access";
+  const member = team && s.owned_by_caller !== true;
+  const unlinks: SourceAction[] = [
+    ...(member ? [{ action: "unlink" } as const] : []),
+    ...(team && caller.admin ? [{ action: "unlink-reader" } as const] : []),
+  ];
+  // What a closed place still serves, and every menu's end.
+  const last: SourceAction[] = [...unlinks, ...(retires ? [{ action: "retire" } as const] : [])];
+  if (caller.closed) return last;
   const pauses =
     typeof s.paused === "boolean" &&
     (kind === "assigned" ? registrant && (s.paused ? caller.admin : caller.writer) : retires && !!s.worker);
@@ -5854,7 +5884,8 @@ export function sourceActions(
     ...(pauses ? [{ action: s.paused ? "resume" : "pause" } as const] : []),
     ...(syncs ? [{ action: "sync", ...(reason ? { reason } : {}) } as const] : []),
     ...(held ? [{ action: "accept-absent", ...(acceptReason ? { reason: acceptReason } : {}) } as const] : []),
-    ...retire,
+    ...(member ? [{ action: "link" } as const] : []),
+    ...last,
   ];
 }
 

@@ -470,8 +470,11 @@ learned it. `memory.promote` copies a row into it, with a rationale and an optio
 approver, and `memory.demote` retires it (the response says whether that happened
 inside the promotion's `reversible_for_days` window, default 7, up to 90). A search with
 `scope="shared"` reads that layer, and `memory.lineage` walks a shared row back to its
-promotion. `memory.promote` and `memory.demote` need `admin`. `memory.cross_promote`
-copies a row into another namespace, with provenance, for a caller who is admin on both.
+promotion. `memory.promote` and `memory.demote` need `admin`. A row written from reads of
+other namespaces, which is served only to a reader of all of them, or one that carries a
+removal ([labels](../architecture/labels.md)), is not promoted (422
+`LABELLED_COPY_REFUSED`): the shared layer carries no label. `memory.cross_promote` copies a
+row into another namespace, with provenance, for a caller who is admin on both.
 
 A `definition` is promoted only:
 
@@ -545,8 +548,9 @@ string, so two definitions that say the same in another case or spacing do not d
 Each dispute carries its `names` (names held by the same definitions are one dispute), its
 `state` and its `claims` in key order: each definition's key, id, version, content hash,
 term, aliases, `body` and `applies_to`, then where it came from (`actor`, `source_class`
-and `source_resource_id`, as its current version stores them) and the open reports that
-ask for its correction (`reports`, at most twenty, and `reports_incomplete` when more
+and `source_resource_id`, as its current version stores them, with `imported` for a
+version that stores no class or one Loom does not know) and the open reports that ask
+for its correction (`reports`, at most twenty, and `reports_incomplete` when more
 exist). An administrator of the namespace reads every open report on a claim's current
 text and anyone else the ones they filed; `reports_unread` on the answer is true when
 the reports could not be read, and every `reports` is then empty

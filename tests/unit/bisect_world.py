@@ -76,9 +76,10 @@ class BisectSource:
         self.scan: dict[str, Any] | None = None
         self.calls: list[str] = []
         self.rels: Any = None
+        self.repo_names = ["ClickHouse/ClickHouse"]
 
-    def repos(self) -> list[str]:
-        return ["ClickHouse/ClickHouse"]
+    async def repos(self) -> list[str]:
+        return list(self.repo_names)
 
     async def items_by_number(
         self, org: str, ns: str, nums: list[int]

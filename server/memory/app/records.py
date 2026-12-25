@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core import label_scope, pg, pg_lease
+from server.core import label_scope, pg, pg_lease, request_work
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
 from server.core.errors import PreconditionFailedError, ValidationError
@@ -49,6 +49,7 @@ from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
+from server.memory.domain.labels import Pair
 from server.memory.domain.record_kinds import (
     ASSESSED_FIELDS,
     ASSESSMENT,
@@ -70,6 +71,7 @@ from server.memory.store import (
 )
 from server.memory.store import records as record_store
 from server.memory.store.record_query import _build_record_query, active_record_tally
+from server.observability.otel import traced
 
 if TYPE_CHECKING:
     from server.knowledge.app.findings import Finding
@@ -754,13 +756,17 @@ async def _write_in_clickhouse(
     served, and every active record of the key under its target and the target's derived
     shadow superseded."""
     ch = get_client()
-    pair = (
-        await labels.record_pair(
-            input.org, input.namespace, input.schema_name, memory_key, identity=_own(input), ch=ch
-        )
-        if memory_key
-        else None
-    )
+    pair: Pair[ActiveRecord] | None = None
+    if memory_key:
+        with traced("records.prior"):
+            pair = await labels.record_pair(
+                input.org,
+                input.namespace,
+                input.schema_name,
+                memory_key,
+                identity=_own(input),
+                ch=ch,
+            )
     served = None if pair is None else pair.served
     _check_record_version(input, None if served is None else served.version)
     # The write folds onto the record it is served under the namespace itself. One
@@ -783,23 +789,10 @@ async def _write_in_clickhouse(
     # (valid_to := new fact's valid_at, or now() when world-time is unknown) so
     # as-of reads still see it. `pair` is read for every keyed write.
     if pair is not None:
-        await supersede_active_record(
-            input.org,
-            input.namespace,
-            input.schema_name,
-            memory_key,
-            close_at=input.valid_at or now,
-            version=version,
-            now=now,
-            identity=_own(input),
-            ch=ch,
-        )
-        # The key's active records under the derived shadow, served or not, go too: the
-        # key has one active record across both names.
-        for name in sorted({r.namespace for r in pair.others(input.namespace)}):
+        with traced("records.supersede"):
             await supersede_active_record(
                 input.org,
-                name,
+                input.namespace,
                 input.schema_name,
                 memory_key,
                 close_at=input.valid_at or now,
@@ -808,29 +801,47 @@ async def _write_in_clickhouse(
                 identity=_own(input),
                 ch=ch,
             )
+            # The key's active records under the derived shadow, served or not, go too: the
+            # key has one active record across both names.
+            for name in sorted({r.namespace for r in pair.others(input.namespace)}):
+                await supersede_active_record(
+                    input.org,
+                    name,
+                    input.schema_name,
+                    memory_key,
+                    close_at=input.valid_at or now,
+                    version=version,
+                    now=now,
+                    identity=_own(input),
+                    ch=ch,
+                )
 
-    await get_client().insert(
-        "loom.memory_records",
-        [
-            _record_row(
-                input,
-                schema_id=schema_id,
-                memory_key=memory_key,
-                record_id=record_id,
-                record_json=record_json,
-                status="active",
-                version=version,
-                now=now,
-            )
-        ],
-    )
+    with traced("records.insert"):
+        await get_client().insert(
+            "loom.memory_records",
+            [
+                _record_row(
+                    input,
+                    schema_id=schema_id,
+                    memory_key=memory_key,
+                    record_id=record_id,
+                    record_json=record_json,
+                    status="active",
+                    version=version,
+                    now=now,
+                )
+            ],
+        )
+    request_work.note_accepted()
     rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     rows = await _carry_folded_fields(
         input, rows, fold, record_id=record_id, version=version, now=now
     )
-    await get_client().insert("loom.memory_record_fields", rows)
+    with traced("records.fields"):
+        await get_client().insert("loom.memory_record_fields", rows)
     if fold.conflict_rows:
-        await get_client().insert("loom.memory_record_conflicts", fold.conflict_rows)
+        with traced("records.conflicts"):
+            await get_client().insert("loom.memory_record_conflicts", fold.conflict_rows)
     return _write_output(
         fold,
         record_id=record_id,
@@ -984,23 +995,26 @@ async def _write_in_postgres(
         return pg_records.Written(row, rows, fold.conflict_rows, fold)
 
     retired = False
-    if memory_key:
-        job, written, retired = await pg_records.write(
-            build,
-            org=input.org,
-            namespace=input.namespace,
-            schema_name=input.schema_name,
-            memory_key=memory_key,
-            writer=(input.agent, input.user_id, input.session_id),
-            close_at=input.valid_at or now,
-            now=now,
-            retire_unless_live=retire_unless_live,
-        )
-    else:
-        written = build(None, next_version())
-        job = await pg_records.write_anonymous(written)
+    with traced("records.commit"):
+        if memory_key:
+            job, written, retired = await pg_records.write(
+                build,
+                org=input.org,
+                namespace=input.namespace,
+                schema_name=input.schema_name,
+                memory_key=memory_key,
+                writer=(input.agent, input.user_id, input.session_id),
+                close_at=input.valid_at or now,
+                now=now,
+                retire_unless_live=retire_unless_live,
+            )
+        else:
+            written = build(None, next_version())
+            job = await pg_records.write_anonymous(written)
+    request_work.note_accepted()
     try:
-        await record_publish.send_held(job, record_id=record_id)
+        with traced("records.publish"):
+            await record_publish.send_held(job, record_id=record_id)
     except pg_lease.PublicationPending:
         if raise_pending:
             raise

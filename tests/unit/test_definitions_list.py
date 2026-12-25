@@ -324,11 +324,13 @@ async def test_each_definition_is_named_by_the_class_of_the_source_that_holds_it
     """An entry carries its source head's copied class while the head holds the
     definition's text, `""` for one written in Loom, and `imported` otherwise, so the fence
     reads a copy whose origin is unknown as copied text. A source another reason lapses is
-    named by its class while it holds the text. Fails when an entry carries no class: the
-    fence then serves a restored definition's names as the namespace's own."""
-    monkeypatch.setattr(settings, "memory_shared_definitions_max", 6)
+    named by its class while it holds the text, and `imported` once edited. Fails when an
+    entry carries no class: the fence then serves a restored definition's names as the
+    namespace's own; or when a source another reason lapses is named by its class after
+    an edit, which no longer vouches for the copy's text."""
+    monkeypatch.setattr(settings, "memory_shared_definitions_max", 7)
     mrr, rate, gone = {"term": "MRR"}, {"term": "Run rate"}, {"term": "Gone"}
-    ended, dropped = {"term": "Ended"}, {"term": "Dropped"}
+    ended, dropped, edited = {"term": "Ended"}, {"term": "Dropped"}, {"term": "Edited"}
     namespace["rows"] = [
         _row(KEY, VALUE, NOW),
         _row("definition/mrr", mrr, NOW - timedelta(days=1)),
@@ -336,7 +338,8 @@ async def test_each_definition_is_named_by_the_class_of_the_source_that_holds_it
         _row("definition/gone", gone, NOW - timedelta(days=3)),
         _row("definition/ended", ended, NOW - timedelta(days=4)),
         _row("definition/dropped", dropped, NOW - timedelta(days=5)),
-        _row("definition/old", {"term": "OLD"}, NOW - timedelta(days=6)),
+        _row("definition/edited", edited, NOW - timedelta(days=6)),
+        _row("definition/old", {"term": "OLD"}, NOW - timedelta(days=7)),
     ]
     past = datetime(2026, 1, 1, tzinfo=UTC)
     namespace["heads"] = {
@@ -351,6 +354,10 @@ async def test_each_definition_is_named_by_the_class_of_the_source_that_holds_it
         "definition/dropped": _head(
             "definition/dropped", dropped, source_class="asserted", expires_at=past
         ),
+        # An expired source edited since its promotion: it holds the copy's text no more.
+        "definition/edited": _head(
+            "definition/edited", {"term": "Edit"}, source_class="asserted", expires_at=past
+        ),
     }
     out = await _list()
     assert [(e.memory_key, e.lapse_reason, e.source_class) for e in out.definitions] == [
@@ -360,8 +367,28 @@ async def test_each_definition_is_named_by_the_class_of_the_source_that_holds_it
         ("definition/gone", "gone", "imported"),
         ("definition/ended", "expired", "external"),
         ("definition/dropped", "expired", ""),
+        ("definition/edited", "expired", "imported"),
         ("definition/old", None, ""),  # capped: no names served
     ]
+
+
+async def test_the_sources_attested_on_their_text_are_named(namespace: dict[str, Any]) -> None:
+    """`source_reasons` names each definition whose source holds its text under an
+    attestation that binds that text, which the term leg serves as the hit's `verified`;
+    an attestation of other text, or none, names none."""
+    sha = "a" * 64
+    rows = [_row(KEY, VALUE, NOW), _row("definition/mrr", {"term": "MRR"}, NOW)]
+    namespace["heads"] = {
+        KEY: _head(KEY, VALUE, verified_by="human:r", verified_sha256=sha, content_sha256=sha),
+        "definition/mrr": _head(
+            "definition/mrr", {"term": "MRR"}, verified_by="human:r", verified_sha256=sha
+        ),
+    }
+    attested: set[str] = set()
+    listed = [definitions._shared(r) for r in rows]
+    reasons = await definitions.source_reasons("o", "n", listed, attested=attested)
+    assert reasons == {KEY: None, "definition/mrr": None}
+    assert attested == {KEY}
 
 
 async def test_a_source_that_names_no_class_is_named_imported(namespace: dict[str, Any]) -> None:

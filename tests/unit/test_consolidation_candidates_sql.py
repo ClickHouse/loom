@@ -203,13 +203,15 @@ _HELD = {
     "lock_mode": "'no_delete'",
     "sensitivity": "'high'",
     "tombstoned_at": "now()",  # deleted
+    "source_class": "'external'",
 }
 
 
 def test_a_named_row_that_is_held_or_under_review_is_not_read() -> None:
-    """Rows put under review, pinned, locked, labelled `high` or deleted after a preview.
-    Fails when the read that names such a row's id and key answers it: an apply would
-    take it as a member still as previewed and retire it."""
+    """Rows put under review, pinned, locked, labelled `high` or deleted after a preview,
+    and an external row, which a preview another build made may name. Fails when the read
+    that names such a row's id and key answers it: an apply would take it as a member
+    still as previewed and retire it."""
     ids = tuple(f"{n}0000000-0000-4000-8000-000000000000" for n in range(1, len(_HELD) + 1))
     held = [
         _row(f"k_{column}", 100, _ONES, ["bowie"], memory_id, **{column: value})
@@ -222,6 +224,38 @@ def test_a_named_row_that_is_held_or_under_review_is_not_read() -> None:
     # The rows are there to be read: the one beside them that nothing holds is answered.
     (read,) = _candidates(*held, free, ids=(*ids, _DOG_NAME), keys=(*keys, "free"))
     assert (read["memory_key"], read["memory_id"]) == ("free", _DOG_NAME)
+
+
+def _external(key: str, age_s: int, attested_sha: str = "") -> list[str]:
+    """An external row of `_ONES` and entity `bowie` whose text hashes to 'abc', attested
+    to bind `attested_sha`, or nobody's when it is ''."""
+    by = "'reviewer'" if attested_sha else "''"
+    return _row(
+        key,
+        age_s,
+        _ONES,
+        ["bowie"],
+        source_class="'external'",
+        content_sha256="'abc'",
+        verified_by=by,
+        verified_sha256=f"'{attested_sha}'",
+    )
+
+
+@pytest.mark.parametrize("attested_sha", ["", "old", "abc"])
+def test_an_external_row_is_never_merged(attested_sha: str) -> None:
+    """An asserted row beside an external one of the same vector and entity, the external
+    one attested by nobody, attested for other text, or attested for its text. Fails when
+    the external row is read: its summary would be an external row nobody attested, which
+    memory.ask holds out of its pool."""
+    asserted = _row("dog_name", 100, _ONES, ["bowie"], source_class="'asserted'")
+    external = _external("dog_food", 200, attested_sha)
+    rows = _candidates(asserted, external)
+    assert [(r["memory_key"], r["source_class"]) for r in rows] == [("dog_name", "asserted")]
+    # Named by an apply, as a preview another build made before it left external rows out.
+    assert [
+        r["memory_key"] for r in _candidates(asserted, external, keys=("dog_name", "dog_food"))
+    ] == ["dog_name"]
 
 
 def _tags(values: list[str]) -> str:

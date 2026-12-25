@@ -94,8 +94,9 @@ configuration may name a namespace that held memories before the index.
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
 directory. A lookup of one entry (its classification, its trunk, whether it is a
 repository) derives them all. These calls and passes make one for every entry, memory,
-search hit, directory row, grant, changed file, fix, namespace a token names or code name
-a document mentions, and run that loop inside `repos.derived_once()`:
+search hit, directory row, grant, changed file, fix, namespace a token, a removal or a
+label set names, or code name a document mentions, and run that loop inside
+`repos.derived_once()`:
 
 - `code.repos`, whose gate reads each entry's classification;
 - `code_link_reads.stale_links` and `repo_scope.repo_names`, which ask each entry for its
@@ -109,6 +110,9 @@ a document mentions, and run that loop inside `repos.derived_once()`:
   `current_links`), which ask each memory for its repository's trunk, and
   `annotate_hits`' gate for each link's repository;
 - `namespace.browse`, which asks each code row for its entry;
+- a request's label scope (`namespace_labels.request_scope`, through
+  `directory.code_entries_once`), which asks the gate about each namespace a removal or a
+  label set names;
 - the lessons of a code answer (`result_lessons.lessons_for`), which ask the namespace
   searched, each lesson namespace and each linked memory for their trunk;
 - the link worker's pass (`memory/workers/code_links.py`), which asks each queued memory

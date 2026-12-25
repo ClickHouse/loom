@@ -1070,8 +1070,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.source.worker_enroll": ("sdk_method",),
-    "knowledge.source.worker_link": ("sdk_method",),
+    "knowledge.source.worker_enroll": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.source.worker_link": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_preview": (
         "sdk_method",
         "dashboard",
@@ -1088,7 +1094,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.source.worker_unlink": ("sdk_method",),
+    "knowledge.source.worker_unlink": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.suites.add_draft": ("sdk_method",),
     "knowledge.suites.dismiss_drafts": (
         "sdk_method",
@@ -2156,6 +2165,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "tracker.source.set_mapping": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "tracker.test_signal": ("sdk_method",),
@@ -2186,11 +2196,18 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "working_memory.delete": ("sdk_method",),
-    "working_memory.get": ("sdk_method",),
-    "working_memory.render": ("sdk_method",),
+    "working_memory.get": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "working_memory.render": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "working_memory.replace": ("sdk_method",),
     "working_memory.set": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
     ),
 }

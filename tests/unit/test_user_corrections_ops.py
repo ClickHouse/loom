@@ -557,7 +557,7 @@ async def test_a_copied_offer_is_named_so_and_its_accept_writes_it_copied(
     know, and an accept writes the instruction with that class, so a memory pinned from a
     copied correction is fenced as the correction is; an offer of the capture's own turns
     writes `derived`. A `me` accept that copies a stated memory's words writes that
-    memory's class."""
+    memory's copied class, `imported` for one that names no class."""
     from server.memory.app.user_corrections_ops import handle_user_corrections_list
 
     _caller(monkeypatch)
@@ -572,12 +572,13 @@ async def test_a_copied_offer_is_named_so_and_its_accept_writes_it_copied(
         await _accept(apply_to)
         ((written, _),) = writes.sets
         assert written.source_class == (named or "derived")
-    _stated(table, writes, _row("staging url", ["scope:session"], source_class="external"))
-    writes.sets.clear()
-    table.inserted.clear()
-    await _accept(apply_to)
-    ((written, _),) = writes.sets
-    assert written.source_class == ("external" if apply_to == "me" else "derived")
+    for stated, copied in (("external", "external"), ("", "imported")):
+        _stated(table, writes, _row("staging url", ["scope:session"], source_class=stated))
+        writes.sets.clear()
+        table.inserted.clear()
+        await _accept(apply_to)
+        ((written, _),) = writes.sets
+        assert written.source_class == (copied if apply_to == "me" else "derived")
 
 
 async def test_stated_own_person_row(

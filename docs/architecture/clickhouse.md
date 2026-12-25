@@ -41,7 +41,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                                    | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                                                   |
 | Runs, tasks, briefs          | `agent_runs`, `run_state`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `session_brief_marks`, `context_blobs` and neighbours                                                                 | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
 | Namespaces, auth, governance | `namespaces`, `namespace_grants`, `namespace_policies`, `namespace_types`, `namespace_snapshots`, `namespace_calibration_*`, `service_accounts`, `user_state`, `revoked_tokens`, `signing_keys`, `auth_attempts`, `runtime_overrides`, `oauth_state`, `idempotency`, `policy_decisions` and neighbours          | `namespace.*`, `grants.*`, sign-up and claim flows, `recalibration`, the idempotency cache                                                     |
-| Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `memory_exposures`, `read_receipts`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                                        | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                                                   |
+| Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `write_trace`, `memory_exposures`, `read_receipts`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                         | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                                                   |
 | Service levels               | `loom_telemetry.sli_minute` (its own database: telemetry Loom derives from its tables lives outside `loom`)                                                                                                                                                                                                     | `sli_minute_refresh`, once a minute over the `agent_events` request rows with an SLO class                                                     |
 | Erasure                      | `erasure_requests`, `erasure_reversals`                                                                                                                                                                                                                                                                         | `erasure.request`, `erasure_recovery`, `memory.restore`                                                                                        |
 | Provider caches              | `embedding_cache`, `llm_response_cache`                                                                                                                                                                                                                                                                         | The embedder and LLM client wrappers                                                                                                           |
@@ -433,14 +433,17 @@ After the identity prefix, a sort key serves the table's dominant read:
 | `task_events`       | `(org, inbox, seq)`                                                                | An inbox's events in order.                                                                         |
 
 A read of `memory` by a memory id or a key name alone narrows the sort key only to the
-namespace, so `FINAL` merges every head of the namespace. The `graph_relink` worker reads
-the heads of a page of rows in two steps (`heads_sql` in `server/memory/store/sql.py`), in
-its own reads and in the write path's judgement it calls on a page with candidates: the sort
-keys of the stored versions that match, without `FINAL`, then the heads of those keys under
-`FINAL` with the keys in `PREWHERE`, so the merge covers only their granules. A key's head
-can carry another id than an older version of that key, so a condition on ids is tested
-again after `FINAL`. A write keeps one `FINAL` read (`final_sql`) for its own few rows: two
-steps measured slower for them in a small namespace, the chain read included.
+namespace, so `FINAL` merges every head of the namespace. The heads behind a set of ids or
+key names can be read in two steps instead: the sort keys of the stored versions that match,
+without `FINAL` (`final_reads.keys_holding` builds that term), then the heads of those keys
+under `FINAL`. With the keys in `PREWHERE`, as in `dedup.canonical_rows_by_ids` and
+`heads_sql` in `server/memory/store/sql.py`, `FINAL` merges only those keys' rows and reads
+the other columns only in the granules they sit in. `heads_sql` serves the `graph_relink`
+worker's reads of a page of rows and the write path's judgement the worker calls on a page
+with candidates. A key's head can carry another id than an older version of that key, so a
+condition on ids is tested again after `FINAL`. A write keeps one `FINAL` read (`final_sql`)
+for its own few rows: two steps measured slower for them in a small namespace, the chain
+read included.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
@@ -547,17 +550,17 @@ conversations and the graph have no TTL. They leave only by an explicit delete, 
 writer-set expiry (`ttl_seconds`, applied by `memory_expiry_sweep` per the row's
 `on_expire`) or erasure. Tables with a schema TTL hold telemetry, caches or runner state:
 
-| Window     | Tables                                                                                                                                                      |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 60 minutes | `code_search_memo`                                                                                                                                          |
-| 3 days     | `memory_webhook_outbox`, `memory_webhook_attempts`                                                                                                          |
-| 7 days     | `llm_response_cache`, `code_scip_parts`, `code_paths_parts`                                                                                                 |
-| 30 days    | `events`, `embedding_cache`, `memory_drops`, `memory_extraction_queue`, `memory_ask_precedents`, `worker_status`, `code_scip_batches`, `code_paths_batches` |
-| 90 days    | `erasure_requests`, `oauth_state`, `policy_decisions`                                                                                                       |
-| 180 days   | `search_trace_log`, `memory_exposures`, `memory_exposure_breadth_hourly`, `consolidation_runs`, `code_search_trace`, `code_search_outcome`                  |
-| 400 days   | `loom_telemetry.sli_minute`                                                                                                                                 |
-| 5 years    | `erasure_reversals`                                                                                                                                         |
-| other      | `idempotency` (at `expires_at`), `revoked_tokens` (10 days past token expiry), `context_blobs` (1 day past `expires_at`)                                    |
+| Window     | Tables                                                                                                                                                                     |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 60 minutes | `code_search_memo`                                                                                                                                                         |
+| 3 days     | `memory_webhook_outbox`, `memory_webhook_attempts`                                                                                                                         |
+| 7 days     | `llm_response_cache`, `code_scip_parts`, `code_paths_parts`                                                                                                                |
+| 30 days    | `events`, `embedding_cache`, `memory_drops`, `memory_extraction_queue`, `memory_ask_precedents`, `worker_status`, `write_trace`, `code_scip_batches`, `code_paths_batches` |
+| 90 days    | `erasure_requests`, `oauth_state`, `policy_decisions`                                                                                                                      |
+| 180 days   | `search_trace_log`, `memory_exposures`, `memory_exposure_breadth_hourly`, `consolidation_runs`, `code_search_trace`, `code_search_outcome`                                 |
+| 400 days   | `loom_telemetry.sli_minute`                                                                                                                                                |
+| 5 years    | `erasure_reversals`                                                                                                                                                        |
+| other      | `idempotency` (at `expires_at`), `revoked_tokens` (10 days past token expiry), `context_blobs` (1 day past `expires_at`)                                                   |
 
 Operators can add retention to `audit_log`, `agent_events`, `memory`, `memory_embeddings`,
 `conversations`, `chunks` and `documents` with `LOOM_RETENTION_<TABLE>_DAYS`, and tiering
@@ -3026,14 +3029,24 @@ and the lineage links `assert_lineage_links` erases.
   `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete only masks rows, and a part
   masked before an upgrade can keep them in its projection.
   `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
-  `DELETE FROM` that names such a table, in the statement or through a constant its
-  module assigns or imports, and on one whose table it cannot name (a caller passes it
-  in, a loop picks it) unless the test lists that statement with its reason. It does not
-  check a listed statement's tables, so a table given a projection fails it too until the
-  test's `_PROJECTED` names the table. Nor does it see the table a caller passes to a
-  listed helper (`run_lightweight_delete`) or to a function that passes it on to one
-  (`delete_counted`), nor a table added to a list a listed loop walks
-  (`decision_purge._AFTER_GRAPH`), so none of those may be a table of `_PROJECTED`.
+  `DELETE FROM` that names such a table, in the statement, through a constant its module
+  assigns or imports, or by a loop over such constants, and on one whose table it cannot
+  name (a caller passes it in, a loop picks it from a list the test does not follow)
+  unless the test lists that statement with its reason. It does not check a listed
+  statement's tables, so a table given a projection fails it too until the test's
+  `_PROJECTED` names the table. A module-level function whose statement deletes from the
+  table its caller passes is a helper (`run_lightweight_delete`), and so is one that
+  passes its own table on to a helper, as it took it or as `f"loom.{table}"`
+  (`delete_counted`), unless it does so only under
+  `if table in LIGHTWEIGHT_PURGE_TABLES` (`count_then_mutate`, which sends any other
+  table a mutation; the test reads only the guard). The test fails on a call that
+  passes a helper a table that carries a projection when it can read the table: a
+  constant, a loop over constants, the helper's default. It fails on a call whose table
+  it cannot read (a parameter of a method or a nested function, a loop over a list it
+  does not follow) unless the test's `_UNREAD_HELPER_CALLS` lists the call with its
+  reason, and on a listed call it now reads or that is gone. It does not check a listed
+  call's tables, nor a table added to a list a listed loop walks
+  (`decision_purge._DERIVED_DELETES`), so none of those may be a table of `_PROJECTED`.
 
 - **The one-time identity pass** (`entity_redecide`) deletes the link rows of
   `loom.entity_edge_rows` and `loom.entity_triple_rows` that hold an endpoint it
@@ -3926,8 +3939,10 @@ one is written over a revoked one (`agents._granted`, `jit._ever_granted`), an o
 row, which decides its create, update, delete and claim (`local_orgs`), the listing of
 idle bench namespaces, whose names the collector erases without a recheck
 (`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
-lookup of a memory update resend and the read of the instance transfers' org index a
-reconcile after a Postgres restore ends a transfer by
+lookup of a memory update resend, the read of the instance transfers' org index a
+reconcile after a Postgres restore ends a transfer by, and the byte step of a user's
+erasure (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the
+user's own originals and whose counts decide which originals and rows are deleted
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the
@@ -3944,20 +3959,21 @@ Postgres authority):
 | the active rows a host's sweeps list                            | the mirrors, checkouts and caches the sweeps keep                                                                                                                                                     |
 | the namespaces the registry or the directory classes restricted | `loom sql-access` refuses a grant whose scope names one                                                                                                                                               |
 
-Other reads keep the cache, except the fact leg's statement, which turns it off for a reason
-of its own ([the fact leg's head test](#the-fact-legs-head-test)). A sequential read is not
-a decision read, so the mirror candidate stream, whose every candidate still passes the
-permission check, keeps what the cache skips. Two registry reads keep it too: the repository
-counts of a quota report and the join policy the retirement row of an operator entry keeps.
-Of the reads of legal holds that only fill an answer, those with a statement of their
-own keep it (the holds an admin's document and source reads show, a hold's counts by
-source and by repository, the pages of the hold ops, the head tags of the document
-targets in the answer of a get, a list or a release that writes no hold row), and so
-does the version of a namespace's holds, which only tells a leg where to look again; the
-head tags of the document targets in the answer of a place, an update or a release that
-writes one, the title of the one document an admin's refusal names and, for the
-documents a hold lists, the erasures waiting on them and the other holds that keep them
-are read through the reads above and are decision statements with them.
+Other reads keep the cache, except the fact leg's statement and the canonical rows read
+(`dedup.canonical_rows_by_ids`), which turn it off for a reason of their own
+([the fact leg's head test](#the-fact-legs-head-test)). A sequential read is not a decision
+read, so the mirror candidate stream, whose every candidate still passes the permission
+check, keeps what the cache skips. Two registry reads keep it too: the repository counts of
+a quota report and the join policy the retirement row of an operator entry keeps. Of the
+reads of legal holds that only fill an answer, those with a statement of their own keep it
+(the holds an admin's document and source reads show, a hold's counts by source and by
+repository, the pages of the hold ops, the head tags of the document targets in the answer
+of a get, a list or a release that writes no hold row), and so does the version of a
+namespace's holds, which only tells a leg where to look again; the head tags of the document
+targets in the answer of a place, an update or a release that writes one, the title of the
+one document an admin's refusal names and, for the documents a hold lists, the erasures
+waiting on them and the other holds that keep them are read through the reads above and are
+decision statements with them.
 No statement under
 `server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
 or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`

@@ -121,9 +121,11 @@ without what an import wrote:
   row's own agent. A row written with `memory.set` under an import's agent carries its
   writer's trace, so it is this Loom's own.
 - **Raw chunks.** A chunk an import wrote carries the mark as its `source_url` and stays
-  home. So does every chunk of a `memory.set:` session, the chunks `memory.set` derives
-  from a long value, a copy's value included: the importing Loom derives them again when
-  it writes the row.
+  home, as every chunk `memory.import_evidence` writes does. So does a chunk whose
+  `source_url` is exactly `okf-import`, the source some stored imported chunks carry,
+  which the evidence export names `imported`. So does every chunk of a `memory.set:`
+  session, the chunks `memory.set` derives from a long value, a copy's value included:
+  the importing Loom derives them again when it writes the row.
 - **Session digests.** A digest repeats the rows it was built from: those under its own
   agent, user and session at the keys its `derived_from` names. The export writes it
   only when each of them is a row this Loom wrote, and a digest that names no row stays
@@ -368,6 +370,18 @@ keep the value the chunk had where it was written, and an export of the importin
 writes the mark in the chunk's file. Every import writes every chunk of its bundle, so a
 bundle that comes back to the namespace it was exported from marks that namespace's own
 chunks too: pass `--no-evidence` to leave them as they were written.
+Each evidence and digest file names the class of its text in its `loom:` block, for a
+reader of the bundle: `source_class: ''` for text written in Loom, and `imported` for text
+copied from outside Loom, as the export read it from the memories the chunk or digest is
+linked to ([provenance](../provenance.md#copied-text-reaching-a-model)). A chunk or digest
+linked to no memory is named `imported`. The import does not send the class, and the
+server ignores one an item names: it stores every chunk `memory.import_evidence` writes,
+from `loom import` or any other caller, with a `source_url` that starts with `okf:`,
+which reads as imported and which an own export leaves home. It keeps one that starts so,
+such as the mark, and stores any other behind `okf:` (`okf:transcript:sess-a`,
+`okf:curated_doc://handbook`); a chunk sent with none is stored as `okf:import`. A digest is
+stored only where it repeats the current text of the rows it names, so it is as copied as
+those rows.
 A session digest travels with its rows, into a session the target did not write in. The
 importing Loom stores a digest only where it finds the rows the digest repeats: under the
 agent of the call, the user the import names with `--user-id` or else the digest's own,

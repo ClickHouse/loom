@@ -30,7 +30,7 @@ from typing import Any, Final, Literal
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.field_classes import FIELD_CLASSES_MIGRATION
 from server.core.ifc import HOLD_COLUMNS_MIGRATION
-from server.core.label_scope import LABEL_MIGRATION
+from server.core.label_scope import LABEL_MIGRATION, LABEL_READER_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -157,8 +157,9 @@ _INHERITANCE_SINCE: Final = 339
 _REPO_AUDIENCE_SINCE: Final = 354
 # schemas/migrations/365_source_pause_gate.sql, from which a native source's pause is stored.
 _SOURCE_PAUSE_SINCE: Final = 365
-# schemas/migrations/407_code_repo_entry_settings.sql, which adds a repository's `org_readable`.
-_ORG_READABLE_SINCE: Final = 407
+# schemas/migrations/411_code_repo_entry_settings.sql, which adds a repository's `org_readable`.
+_ORG_READABLE_SINCE: Final = 411
+_LABELS = "loom.namespace_label_settings"
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -232,6 +233,31 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ),
     ("loom.namespaces", "active"): FieldRule(
         "flag_off_restrictive", "namespace", _NS_REDO, default=True
+    ),
+    # -- a namespace's label settings, written once every replica applies default labels:
+    # a namespace added to the default label restricts who reads the rows, a bot added to
+    # working_for widens what its writes read as; declassify_role by its class, as the
+    # label settings journal it. A collection's are made again by collection.settings_set,
+    # since namespace.register refuses a collection's name (the journal page says so).
+    (_LABELS, "default_label"): FieldRule(
+        "set_diff", "namespace", _NS_REDO, added_restricts=True, since=LABEL_READER_MIGRATION
+    ),
+    (_LABELS, "working_for"): FieldRule(
+        "set_diff", "namespace", _NS_REDO, since=LABEL_READER_MIGRATION
+    ),
+    (_LABELS, "declassify_role"): FieldRule(
+        "per_value",
+        "namespace",
+        _NS_REDO,
+        values={"admin": "restrictive", "group": "widening"},
+        default="admin",
+        since=LABEL_READER_MIGRATION,
+    ),
+    (_LABELS, "label_person_writes"): FieldRule(
+        "flag_on_restrictive", "namespace", _NS_REDO, default=False, since=LABEL_READER_MIGRATION
+    ),
+    (_LABELS, "declassify_review"): FieldRule(
+        "flag_on_restrictive", "namespace", _NS_REDO, default=False, since=LABEL_READER_MIGRATION
     ),
     ("loom.namespaces", "owner_email"): FieldRule("any_restrictive", "namespace", default=""),
     ("loom.namespaces", "conversation_logging_enabled"): FieldRule(
@@ -713,6 +739,8 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.namespace_grants", _BOOK, "granted_at", "granted_by", "version"),
     **_ordinary("loom.namespace_grants", _PENDING, "pending_role", "pending_since"),
     **_ordinary("loom.namespaces", _KEY, "org", "namespace"),
+    **_ordinary(_LABELS, _KEY, "org", "namespace"),
+    **_ordinary(_LABELS, _BOOK, "set_by", "set_at", "version"),
     **_ordinary("loom.namespaces", _LABEL, "description", "title", "tags", "kind"),
     **_ordinary(
         "loom.namespaces",
@@ -1048,6 +1076,9 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.legal_holds": TableKey(
         (("org", "String"), ("namespace", "String"), ("hold_no", "UInt32"))
     ),
+    _LABELS: TableKey(
+        (("org", "String"), ("namespace", "String")), defaults={"declassify_role": "admin"}
+    ),
     "loom.revoked_tokens": TableKey((("jti", "String"),)),
     "loom.collections": TableKey((("org", "String"), ("namespace", "String")), in_postgres=True),
     "loom.knowledge_source_rules": TableKey(
@@ -1194,11 +1225,12 @@ REDO: Final[Mapping[str, Redo]] = {
         "a namespace admin removes the rule again (`knowledge.source.set_rules`)",
     ),
     "knowledge_sources": Redo(
-        "source opened, resumed or kept",
+        "source opened, resumed, kept or designated the org's identity source",
         "Document sources",
         "a namespace admin sets the source's access again, or resumes it "
         "(`knowledge.source.update`); a source whose removal the restore made again is added "
-        "again (`knowledge.source.add`)",
+        "again (`knowledge.source.add`); an org admin designates the org's identity source "
+        "again (`org.set_identity_source`)",
     ),
     "knowledge_group_members": Redo(
         "source group member added",

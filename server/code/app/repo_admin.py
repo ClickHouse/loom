@@ -714,7 +714,7 @@ def _require_name_confirmed(org: str, repo: str, git_remote: str, confirm: str) 
         "be a repository of its own: its documents and decisions are kept in its own "
         "namespace, for that namespace's readers. What goes by the remote stays common to "
         "both: a memory tagged with the repository's id (repo:<id>) counts as about either, "
-        "and a lookup by that id or by either name answers only one of them, which may be "
+        "and a lookup by that id or by the remote answers only one of them, which may be "
         "the new one. Only the name the remote itself gives can have its documents in a "
         "collection. To add a branch to the repository already here, use "
         "code.repo.add_branch; to go on, send the new name in `confirm`",

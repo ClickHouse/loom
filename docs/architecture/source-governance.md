@@ -230,7 +230,12 @@ rolling source is never mined: `mine_decisions: true` is refused for one (reason
 refuses a copy of one before any model call. Nothing else is kept apart from a copy:
 a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped
 or not, or one whose row was not read) skips the LLM response cache and stores no
-precedent, and the curator drafts no answer from such a copy (`rolling_source`).
+precedent, and the curator drafts no answer from such a copy (`rolling_source`). The
+search trace log keeps to its 180-day TTL a query Loom composed from records, such as an
+entity `memory.ask` follows, which a rolling copy's words can reach. It writes the query
+only when both gates are on: the log itself (`search_trace_log_enabled`, off by default)
+and query capture, which a namespace's `capture_generation_io` sets, else
+`langfuse_capture_io_level` (off by default).
 `knowledge.restore` and the hold answers read the removal cause `rolling_expired`, a
 copy removed at the end of its window.
 
