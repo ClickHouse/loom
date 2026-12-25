@@ -517,6 +517,8 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
     "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
+    # A namespace erasure's unread samples, on `TABLE`, loom.knowledge_source_unread.
+    "server/knowledge/store/source_unread.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
     # The reconcile pass's backstop for a retired code namespace's vocabulary refs, on
     # `TABLE`, loom.ontology_code_refs.
     "server/identity/store/ontology_refs.py": {

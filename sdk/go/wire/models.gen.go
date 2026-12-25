@@ -13963,6 +13963,7 @@ type KnowledgeSourceEntry struct {
 	Rate                    Optional[KnowledgeSourceRate]          `json:"rate,omitempty"`
 	Progress                Optional[KnowledgeSourceProgress]      `json:"progress,omitempty"`
 	LastGoodPass            *[]KnowledgeSourcePass                 `json:"last_good_pass,omitempty"`
+	Unread                  Optional[KnowledgeSourceUnread]        `json:"unread,omitempty"`
 	AccessMissing           Optional[int64]                        `json:"access_missing,omitempty"`
 	AccessStale             Optional[int64]                        `json:"access_stale,omitempty"`
 	WithheldN1              Optional[int64]                        `json:"withheld_n1,omitempty"`
@@ -14220,6 +14221,7 @@ type KnowledgeSourceInspectOutput struct {
 	Rate                    Optional[KnowledgeSourceRate]               `json:"rate,omitempty"`
 	Progress                Optional[KnowledgeSourceProgress]           `json:"progress,omitempty"`
 	LastGoodPass            *[]KnowledgeSourcePass                      `json:"last_good_pass,omitempty"`
+	Unread                  Optional[KnowledgeSourceUnread]             `json:"unread,omitempty"`
 	ArchiveImports          *[]KnowledgeSourceArchiveImport             `json:"archive_imports,omitempty"`
 	AccessMissing           Optional[int64]                             `json:"access_missing,omitempty"`
 	AccessStale             Optional[int64]                             `json:"access_stale,omitempty"`
@@ -14817,6 +14819,17 @@ type KnowledgeSourceTraversal struct {
 	PartitionedQueries *int64  `json:"partitioned_queries,omitempty"`
 	Excluded           *int64  `json:"excluded,omitempty"`
 	AncestryUnknown    *int64  `json:"ancestry_unknown,omitempty"`
+}
+
+// KnowledgeSourceUnread is a model used by Loom operations.
+type KnowledgeSourceUnread struct {
+	ListingID   string            `json:"listing_id"`
+	At          string            `json:"at"`
+	Counts      *map[string]int64 `json:"counts,omitempty"`
+	Uncounted   *[]string         `json:"uncounted,omitempty"`
+	Truncated   *bool             `json:"truncated,omitempty"`
+	Items       *[]UnreadItem     `json:"items,omitempty"`
+	PrivateOnly *bool             `json:"private_only,omitempty"`
 }
 
 // KnowledgeSourceUnresolved is a model used by Loom operations.
@@ -30987,6 +31000,18 @@ type UnfurledSection struct {
 	FetchedAt   string        `json:"fetched_at"`
 	Range       UnfurledRange `json:"range"`
 	SourceClass *string       `json:"source_class,omitempty"`
+}
+
+// UnreadItem is a model used by Loom operations.
+type UnreadItem struct {
+	Reason    string  `json:"reason"`
+	Address   *string `json:"address,omitempty"`
+	RuleID    *string `json:"rule_id,omitempty"`
+	ItemKey   *string `json:"item_key,omitempty"`
+	SeenAt    *string `json:"seen_at,omitempty"`
+	EntryID   *string `json:"entry_id,omitempty"`
+	CreatedAt *string `json:"created_at,omitempty"`
+	Count     *int64  `json:"count,omitempty"`
 }
 
 // UnresolvedGroup is a model used by Loom operations.

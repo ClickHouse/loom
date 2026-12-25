@@ -202,3 +202,10 @@ def as_utc_instant(value: Any) -> Any:
     if isinstance(value, dict):
         return {as_utc_instant(k): as_utc_instant(v) for k, v in value.items()}
     return value
+
+
+def iso_seconds(value: Any) -> str:
+    """A datetime as ISO 8601 to the second with its offset, a naive one (read back from
+    ClickHouse) as UTC; '' for anything that is not a datetime."""
+    at = as_aware_utc(value)
+    return at.isoformat(timespec="seconds") if at is not None else ""

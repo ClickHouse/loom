@@ -614,9 +614,23 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 # A purge's step 0 finds one address with one older version, one parse, one chunk
 # version and one dataset, and the original stays needed; a whole purge finds one item
-# set holding the address. So every delete renders.
+# set holding the address, and one below a revision finds one retracted key in each
+# owner-keyed table (step 8c), which the residue counts no longer hold. So every delete
+# renders but the originals' (`blobs.delete`).
 _PURGE_ROWS = rows_by_substring(
     {
+        # First: the residue count's SQL wraps the retracted-key reads below, so it must match
+        # before them.
+        "SELECT owner AS source_uri, count() AS n FROM (": [],
+        "AS top FROM loom.item_links": [
+            {"owner": "doc://a", "k": [NS, "doc://a", "stated:text", "mentions", 11, 12], "top": 6}
+        ],
+        "AS top FROM loom.address_alias_owners": [
+            {"owner": "doc://a", "k": [21, NS, "doc://b", "doc://a"], "top": 6}
+        ],
+        "AS top FROM loom.document_facet_items": [
+            {"owner": "doc://a", "k": [NS, "team", "core", "doc://a"], "top": 6}
+        ],
         # No pre-copy exists: the marker read answers its one aggregate row, empty, so the
         # drive carries on to the residue counts after the purge.
         "FROM loom.authority_copy": [{"m": []}],

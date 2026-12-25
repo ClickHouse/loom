@@ -16,7 +16,8 @@ a mirror or code store left unanswered, a continuation with other identifiers or
 namespaces accepted, an org-wide continuation refused a namespace its first call answered
 or reading across the org again, a row listed to a caller who no longer reads its
 namespace, a first call's added row labelled before the call's own rows are written, an
-added row the hash does not cover, a page that cannot be followed, a later page that reads
+added row taken as covered by a recorded row the per-item check hides or one built only
+from the person's copies, an added row the hash does not cover, a page that cannot be followed, a later page that reads
 the whole record again, a cursor or a carried leave-out that names a row its caller is
 not shown, a page of such rows that ends the list, an added document labelled while its
 namespace's holds cannot be read or refused as a bare server error, or a namespace or
@@ -49,7 +50,7 @@ from server.erasure.api.models_speaker import (
     ErasureSpeakerPreviewInput,
     SpeakerIdentifiersInput,
 )
-from server.erasure.app import speaker_added, speaker_preview
+from server.erasure.app import speaker_added, speaker_derived, speaker_preview
 from server.erasure.domain import added_rows as ar
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
@@ -972,6 +973,43 @@ async def test_a_first_call_labels_its_added_rows_after_its_own_rows_are_written
     [row] = out["added_rows"]
     # A leave-out of a covered row would change nothing: the row says it is not erased.
     assert (row.key, row.label, row.erases) == (sheet, "covered_by_selection", False)
+
+
+@pytest.mark.parametrize(
+    ("state", "label"),
+    [
+        ("kept", "covered_by_selection"),
+        ("listed", "covered_by_selection"),
+        (speaker_derived.HIDDEN_PER_ITEM, "erased_whole"),
+        (speaker_derived.MIRRORED, "erased_whole"),
+    ],
+)
+async def test_a_row_hidden_or_built_only_from_copies_covers_no_added_row(
+    world: World, state: str, label: str
+) -> None:
+    """A document of a namespace the requester reads, which the preview recorded as a
+    derived row the per-item check hides (per-item only through a copy among its sources)
+    or as one built only from the person's copies behind a mirror line, covers no added
+    row of its key: the key is labelled as one the preview never recorded, so the label
+    tells nothing of the hidden row, and `speaker.added` erases it whole. A recorded row
+    the requester is shown or the confirmation keeps on its listed sources still covers
+    it."""
+    sheet = "drive://eng/sheet"
+    unrecorded = await speaker_preview.speaker_preview(
+        _input(added_rows=[AddedRowsPage(namespace=NS, documents=[sheet])]), caller=None
+    )
+    value = speaker_items.dumps({"kind": "document", "state": state, "basis": "quotes"})
+    world.item_store[
+        (PREVIEW_ID, speaker_items.PREVIEW_DERIVED, NS, derived_rows.document_key(NS, sheet))
+    ] = value
+    out = await speaker_preview.speaker_preview(
+        _input(added_rows=[AddedRowsPage(namespace=NS, documents=[sheet])]), caller=None
+    )
+    [row] = out.added_rows
+    assert (row.key, row.label) == (sheet, label)
+    assert (label in ar.ERASING) is (state in speaker_derived.NOT_COVERING)
+    if state in speaker_derived.NOT_COVERING:
+        assert out.added_rows == unrecorded.added_rows
 
 
 async def test_documents_are_read_a_page_at_a_time(

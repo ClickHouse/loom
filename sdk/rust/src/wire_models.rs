@@ -75780,6 +75780,43 @@ pub struct KnowledgeSourcePass {
     pub withheld: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UnreadItem {
+    pub reason: String,
+    #[serde(default = "default_unread_item_address")]
+    pub address: String,
+    #[serde(default = "default_unread_item_rule_id")]
+    pub rule_id: String,
+    #[serde(default = "default_unread_item_item_key")]
+    pub item_key: String,
+    #[serde(default = "default_unread_item_seen_at")]
+    pub seen_at: String,
+    #[serde(default = "default_unread_item_entry_id")]
+    pub entry_id: String,
+    #[serde(default = "default_unread_item_created_at")]
+    pub created_at: String,
+    #[serde(default = "default_unread_item_count")]
+    pub count: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceUnread {
+    pub listing_id: String,
+    pub at: String,
+    #[serde(default = "default_knowledge_source_unread_counts")]
+    pub counts: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_source_unread_uncounted")]
+    pub uncounted: Vec<String>,
+    #[serde(default = "default_knowledge_source_unread_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_knowledge_source_unread_items")]
+    pub items: Vec<UnreadItem>,
+    #[serde(default = "default_knowledge_source_unread_private_only")]
+    pub private_only: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceInspectOutputLinkFieldRuleTo {
@@ -76860,6 +76897,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub progress: Option<KnowledgeSourceProgress>,
     #[serde(default = "default_knowledge_source_inspect_output_last_good_pass")]
     pub last_good_pass: Vec<KnowledgeSourcePass>,
+    #[serde(default = "default_knowledge_source_inspect_output_unread")]
+    pub unread: Option<KnowledgeSourceUnread>,
     #[serde(default = "default_knowledge_source_inspect_output_archive_imports")]
     pub archive_imports: Vec<KnowledgeSourceArchiveImport>,
     #[serde(default = "default_knowledge_source_inspect_output_access_missing")]
@@ -77235,6 +77274,8 @@ pub struct KnowledgeSourceEntry {
     pub progress: Option<KnowledgeSourceProgress>,
     #[serde(default = "default_knowledge_source_entry_last_good_pass")]
     pub last_good_pass: Vec<KnowledgeSourcePass>,
+    #[serde(default = "default_knowledge_source_entry_unread")]
+    pub unread: Option<KnowledgeSourceUnread>,
     #[serde(default = "default_knowledge_source_entry_access_missing")]
     pub access_missing: Option<Integer>,
     #[serde(default = "default_knowledge_source_entry_access_stale")]
@@ -170303,6 +170344,45 @@ fn default_knowledge_source_pass_withheld() -> Integer {
 fn default_knowledge_source_inspect_output_last_good_pass() -> Vec<KnowledgeSourcePass> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_unread_counts() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_source_unread_uncounted() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_unread_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_unread_item_address() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_unread_item_rule_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_unread_item_item_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_unread_item_seen_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_unread_item_entry_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_unread_item_created_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_unread_item_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_unread_items() -> Vec<UnreadItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_unread_private_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_unread() -> Option<KnowledgeSourceUnread> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_archive_imports() -> Vec<KnowledgeSourceArchiveImport> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -170802,6 +170882,9 @@ fn default_knowledge_source_entry_progress() -> Option<KnowledgeSourceProgress> 
 }
 fn default_knowledge_source_entry_last_good_pass() -> Vec<KnowledgeSourcePass> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_entry_unread() -> Option<KnowledgeSourceUnread> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_access_missing() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
