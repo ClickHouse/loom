@@ -329,7 +329,7 @@ status reports each class's block with its `default` and `exact_tables`:
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `exact`       | A full-precision scan.                                                                                                                                         |
 | `codes_first` | A scan of the column's Quantized codes, rescored at full precision. A table whose vector column carries no codec is read exactly, and `exact_tables` names it. |
-| `hnsw`        | A graph index. Documents and memory.                                                                                                                           |
+| `hnsw`        | A graph index. Every class.                                                                                                                                    |
 | `ivf`         | A codes-first scan of the coded copy's clusters nearest the query. Documents only.                                                                             |
 
 A document search reads the documents default: a namespace keeps the method its row
@@ -343,10 +343,14 @@ does a write's conflict check candidate read: `exact` keeps the fact statement o
 codes, and `hnsw` is ranked by the scan, since a graph is built only for a namespace whose
 memory `method` row says `hnsw`
 ([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
-No search reads the other defaults. A default is changed
-by a platform administrator (`/v1/admin/settings.set`; an org admin is refused with a
-sentence that names it a platform setting), and a method this release does not serve for
-the class is refused.
+A code, conversation or session-digest search, an entity boost, a tracker similarity
+read and a category search each rank a namespace with no `method` row of their class by
+the class's default, and an `hnsw` default by the class's scan, since a graph is built
+only for a namespace whose own `method` row says `hnsw`
+([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)).
+A default is changed by a platform administrator (`/v1/admin/settings.set`; an org admin
+is refused with a sentence that names it a platform setting), and a method this release
+does not serve for the class is refused.
 
 A namespace whose stored method is `ivf` is read through its clusters
 ([below](#namespaces-read-through-clusters)). A later release can store a method this

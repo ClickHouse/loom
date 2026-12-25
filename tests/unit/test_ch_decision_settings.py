@@ -2562,9 +2562,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "group consent listing": lambda c: consent.admin_listing("acme", view=None, limit=10),
     # The namespaces whose vector index an erasure drops: those holding a row of the
     # user, and the namespace of an erased session when its conversation graph holds a turn.
+    # Then the partitions of those namespaces it drops.
     "erased user's index namespaces": lambda c: steps_index_vectors.namespaces_of_user(
         "acme",
         "ada",
+        table="loom.conversations_hnsw",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erased namespaces' index partitions": lambda c: steps_index_vectors.drop_index_by_namespace(
+        "acme",
+        ["team"],
         table="loom.conversations_hnsw",
         ch=c,  # type: ignore[arg-type]
     ),

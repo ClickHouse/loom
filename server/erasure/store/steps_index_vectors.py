@@ -201,11 +201,14 @@ async def _drop_partitions(
     keep: Collection[str] = (),
 ) -> int:
     """Drop every partition of `table` that holds a row under `where`, but those whose
-    id `keep` names; the rows they held. With no row in scope it issues no `ALTER`, so a
-    step that runs again costs one read."""
+    id `keep` names; the rows they held. The listing decides what is dropped, so a
+    decision read. With no row in scope it issues no `ALTER`, so a step that runs again
+    costs one read."""
     drop = _DROPS[table]
     ch = ch or _default_client()
-    rows = await ch.query_all(_PARTITIONS.format(table=table, where=where), params=params)
+    rows = await ch.query_all(
+        _PARTITIONS.format(table=table, where=where), params=params, settings=decision_settings()
+    )
     partitions = [
         (str(row["partition_id"]), int(row["n"]))
         for row in rows

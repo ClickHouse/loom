@@ -195,7 +195,8 @@ async def test_a_page_counted_in_other_units_than_rows_weighs_its_share_in_them(
 ) -> None:
     """30 edges of 3 entities, for 10 entities asked: at 320 candidates the ceiling's
     1,000 would keep about 9 entities, so the read scans without asking for them. Counted
-    as rows, the page would look full enough to ask."""
+    as rows, the 30 edges would answer the first read as complete, with 3 of the 10
+    entities."""
     graph["found"] = 10_000
     keyed: list[bool] = []
 
