@@ -1575,6 +1575,8 @@ async def _commit(
         _refuse_absence_cut(
             turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
         )
+        # Before anything is written: a card a later build wrote refuses the commit.
+        mail_state = await _mailboxes_reported(src, detail, input)
         whole = _whole_listing(turn, input, full=full)
         # Whether every copy the listing did not name was judged: a listing whose
         # absence check did not run, as one resumed from a checkpoint, judged none.
@@ -1642,7 +1644,7 @@ async def _commit(
             ),
             **report,
             **_contract_report(input, turn.config.profile_digest, now),
-            **await _mailboxes_reported(src, detail, input),
+            **mail_state,
         )
         recorded = _turn_progress(
             turn, after, state, input, full=full, same_turn=same_turn, held=absent.held, now=now
@@ -1905,7 +1907,10 @@ async def _mailboxes_reported(
     src: KnowledgeSource, detail: Mapping[str, Any], input: KnowledgeSourceWorkerCommitInput
 ) -> dict[str, Any]:
     """The sync state's mailbox entries of a mail source, decided on the evidence a turn's
-    last commit reports (`mail_guard.reported`); {} for another commit or source."""
+    last commit reports (`mail_guard.reported`); {} for another commit or source. A card
+    a later build wrote answers 503 `rollout_incomplete`, so `_commit` reads it before
+    any write: the refused commit leaves the turn, its lease and its copies as they
+    were."""
     if not input.done or input.mailbox_evidence is None:
         return {}
     entries = await mail_guard.reported(src, detail, input.mailbox_evidence)

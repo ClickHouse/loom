@@ -380,11 +380,16 @@ def journal_changes(
 # -- a pass ------------------------------------------------------------------------------------
 
 
-async def config_of(src: KnowledgeSource) -> MailConfig | None:
-    """`src`'s mail fields from its card, None for a source that is no mail source; a
-    decision read. A column this build cannot read raises MailUnreadable."""
+async def _card_mail(src: KnowledgeSource) -> str:
+    """The `mail` column of `src`'s card as stored, '' for none; a decision read."""
     raw = await catalog_store.read_mail(src.org, src.namespace, [(src.name, src.source_id)])
-    return rules.mail_config(raw.get((src.name, src.source_id), ""))
+    return raw.get((src.name, src.source_id), "")
+
+
+async def config_of(src: KnowledgeSource) -> MailConfig | None:
+    """`src`'s mail fields from its card, None for a source that is no mail source. A
+    column this build cannot read raises MailUnreadable."""
+    return rules.mail_config(await _card_mail(src))
 
 
 async def claim_mailboxes(
@@ -428,8 +433,9 @@ async def reported(
     """The sync state's mailbox entries once a turn's last commit reported `evidence`:
     each mailbox the report names with its evidence (a failed read keeps the stored one),
     one it leaves out as unmapped, each decided on fresh facts. None for a source that is
-    no mail source, whose state keeps no entry."""
-    config = await config_of(src)
+    no mail source, whose state keeps no entry. A card a later build wrote answers 503
+    `rollout_incomplete` (`stored_config`), as the calls that write mail fields do."""
+    config = stored_config(await _card_mail(src))
     if config is None:
         return None
     before = stored_entries(detail)

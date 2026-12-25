@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.auth import machines
+from server.core.errors import LoomServerError
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerMailboxEvidence
 from server.knowledge.app import mail_guard, source_draw
@@ -20,7 +21,8 @@ from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.mail_guard import UNREADABLE, Facts, MailboxEvidence, MailConfig
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
-from tests.unit.test_source_worker_ops import _claim, _done, _World
+from tests.unit.test_source_worker_ops import _claim, _done, _Library, _World
+from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -296,6 +298,52 @@ def test_a_turn_names_its_mailboxes_and_its_last_commit_stores_their_evidence(
     _done(answer.claim, mailbox_evidence=evidence)
     entries = world.detail()[mail_guard.STATE_KEY]
     assert (entries[A]["verdict"], entries[B]["rule"]) == ("ok", "mailbox_unmapped")
+
+
+def test_a_last_commit_whose_card_a_later_build_wrote_is_refused_before_any_write(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn's last commit for a mail source whose card a later build wrote
+    (a rollback while the turn ran) answers anything but 503 `rollout_incomplete`, or
+    writes anything first: the sync state, a retirement of a copy it reports gone, or
+    the turn's end, which gives up its lease. Once the card reads again the same commit
+    lands."""
+    src = world.assign()
+    card = {"mail": MailConfig(rules.SHAPE, (A,)).as_json()}
+
+    async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
+        return {(src.name, src.source_id): card["mail"]}
+
+    async def facts_for(org: str, boxes: Any) -> Facts:
+        return Facts()
+
+    monkeypatch.setattr(catalog_store, "read_mail", read_mail)
+    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
+    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
+    machines._fleet.clear()
+    answer = _claim()
+    assert [m.address for m in answer.source.mailboxes] == [A]
+    uri = library.seed(src.source_id, "page-1")
+    card["mail"] = json.dumps({"shape": "later_shape"})
+    before = (world.state_writes, dict(world.states), dict(world.leases), list(world.queued))
+    commit = {
+        "mailbox_evidence": [{"address": A, "type": "shared", "credential_scope": "mailboxes"}],
+        "observations": [{"document_id": "page-1", "kind": "gone"}],
+    }
+    with pytest.raises(LoomServerError) as refused:
+        _done(answer.claim, **commit)
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["code"]) == (503, "OVERLOADED")
+    assert refused.value.extra == {
+        "retry_after_s": mail_guard.ROLLOUT_RETRY_S,
+        "reason": "rollout_incomplete",
+    }
+    assert (world.state_writes, world.states, world.leases, world.queued) == before
+    assert uri in library.docs and library.deletes == []
+    card["mail"] = MailConfig(rules.SHAPE, (A,)).as_json()
+    assert _done(answer.claim, **commit).status == "ok"
+    assert library.deletes == [[uri]]
+    assert world.detail()[mail_guard.STATE_KEY][A]["verdict"] == "ok"
 
 
 class _Viewer:
