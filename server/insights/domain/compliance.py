@@ -56,7 +56,7 @@ INTEGRITY_STATEMENT: Final = (
 ZIP_TIME: Final = (1980, 1, 1, 0, 0, 0)
 # Estimated JSON bytes per row of each file: the estimate's constants, not settings.
 ROW_BYTES: Final[Mapping[str, int]] = {
-    "audit": 220,
+    "audit": 235,
     "reads_summary": 160,
     "reads": 420,
     "erasures": 2048,

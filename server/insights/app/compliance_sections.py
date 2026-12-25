@@ -49,7 +49,9 @@ ERASURE_DROPPED: Final = frozenset(n for n in erasures.STATUS_FIELDS if _HASHED.
 
 # The keys each section's rows keep, and under "<section>.<key>" those of a nested row.
 ALLOWLIST: Final[dict[str, frozenset[str]]] = {
-    "audit": frozenset({"ts", "event_type", "org", "namespace", "actor", "subject", "request_id"}),
+    "audit": frozenset(
+        {"ts", "event_type", "org", "namespace", "actor", "subject", "request_id", "mirror"}
+    ),
     "reads_summary": frozenset(
         {"day", "namespace", "operation", "bot", "leg", "person", "receipts", "requests"}
     ),
