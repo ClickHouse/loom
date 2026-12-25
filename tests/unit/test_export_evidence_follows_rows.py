@@ -12,6 +12,7 @@ a key no live row holds (a digest, a deleted row) is neither."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -21,7 +22,7 @@ from server.core import label_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.app import chunk_links, evidence_transfer
-from server.memory.store import operator_edges, reads, summary_sources
+from server.memory.store import WriterKey, operator_edges, reads, summary_sources
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.memory_store import seed_summary_sources
 
@@ -131,8 +132,37 @@ async def test_a_writers_key_is_withheld_when_any_of_its_rows_is_not_read(scope:
     assert "(agent, user_id, memory_key) IN {writers:Array(Tuple(String, String, String))}" in (
         read.sql
     )
-    assert "session_id" not in read.sql and "max(1) AS in_scope" in read.sql
+    assert "session_id" not in read.sql and "min(1) AS in_scope" in read.sql
     assert ["team", "team~derived"] in read.params.values()
+
+
+async def test_a_writers_key_with_a_row_outside_a_session_bound_scope_is_withheld(
+    scope: None,
+) -> None:
+    """Fails when a writer's key is read as soon as one of its rows is inside a scope bound
+    to one session: the chunk may have been cut from the writer's row in another session.
+    The key itself is still read."""
+    # u1's rows of `prefs` in two sessions, and of `plan` in s1 alone, each under one set.
+    sessions = {"prefs": ["s1", "s2"], "plan": ["s1"]}
+
+    def grouped(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """One row per key and label set, with the statement's aggregate of whether the read
+        scope's session holds each of its rows, as ClickHouse computes it."""
+        (fold,) = re.findall(r"\b(min|max)\([^()]*\) AS in_scope", sql)
+        aggregate = min if fold == "min" else max
+        return [
+            _row(
+                key, agent="a", uid="u1", in_scope=aggregate(s == params["scope_sid"] for s in held)
+            )
+            for key, held in sessions.items()
+        ]
+
+    s1 = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    ch = RecordingCH().on("FROM loom.memory FINAL", grouped)
+    asked = [WriterKey("a", "u1", "prefs"), WriterKey("a", "u1", "plan")]
+    withheld = await reads.withheld_writer_keys("acme", "team", asked, scope=s1, ch=ch)  # type: ignore[arg-type]
+    assert withheld == {WriterKey("a", "u1", "prefs")}
+    assert not await reads.hidden_keys("acme", "team", ["prefs", "plan"], scope=s1, ch=ch)  # type: ignore[arg-type]
 
 
 async def test_no_key_reads_nothing() -> None:

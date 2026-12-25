@@ -142,6 +142,7 @@ from server.memory.store.lookups import (
 from server.memory.store.reads import (
     CONTAINS_PREDICATE,
     EvidenceMarks,
+    WriterKey,
     actors_by_key,
     clickhouse_head_versions,
     copy_hashes,
@@ -396,6 +397,7 @@ __all__ = [
     "whole_rows",
     "with_parent_classes",
     "withheld_writer_keys",
+    "WriterKey",
     "evidence_marks",
     "EvidenceMarks",
     "hidden_keys",
