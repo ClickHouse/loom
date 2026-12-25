@@ -245,6 +245,26 @@ def test_a_held_copy_is_deferred_by_its_reason(
     )
 
 
+def test_a_page_every_copy_of_which_is_held_is_settled(
+    copies: dict[str, Any], records: Records
+) -> None:
+    """Fails when a page whose every copy a hold keeps, each with its deferral, answers
+    unsettled: a worker commit that reports a held copy would then be refused until the
+    hold's release."""
+    item = retirement(queue.REPORTED)
+    decided = source_retirements.decided_of(item, None)
+    memo = source_retirements.Deferrals.of(item, decided)
+    page = ["kb://eng/b.md"]
+    assert asyncio.run(source_retirements.retire_listed(item, page, decided=decided, records=memo))
+    assert copies["sent"] == []
+    (call,) = records.deferrals
+    assert (call["docs"], call["cause"], call["change_id"]) == (
+        {"kb://eng/b.md": (7,)},
+        "store_retired",
+        "",
+    )
+
+
 def test_unread_holds_keep_every_listed_copy_and_say_so(
     copies: dict[str, Any], records: Records, monkeypatch: pytest.MonkeyPatch
 ) -> None:

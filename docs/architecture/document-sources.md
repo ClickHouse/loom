@@ -1190,8 +1190,10 @@ removal that was not applied. A copy a legal hold covers is kept, with a deferra
 hold's release runs. A reported copy has no retirement queue entry, so when the holds
 cannot be read, or a hold placed since the read refuses the delete, the commit is
 refused with 503 `HOLDS_UNREADABLE` before its checkpoint is written, and the next turn
-reads again from the checkpoint before it. The answer's `retired` is the number of
-copies retired, and the source's `sync.removed` is the total its turn's commits retired.
+reads again from the checkpoint before it. A copy past the source's retention that the
+retention funnel already removed stays removed, and the retry no longer counts it. The
+answer's `retired` is the number of copies retired, and the source's `sync.removed` is
+the total its turn's commits retired.
 A worker reader whose upstream marks each document it deletes sends no `absent`
 observation at all, so a copy its listing no longer names stays: a table profile with
 `deletion_mode: column` ([the table reader](source-mapping.md#the-table-reader)). One
