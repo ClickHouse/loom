@@ -58,6 +58,14 @@ when the body column is not kept. A row whose kept columns take more than
 MAX_TEXT_BYTES together as JSON, as ClickHouse's `toJSONString` writes them, refuses with
 `too_large`, and one the profile cannot be applied to with `profile_refused`. The row's
 id, times and revision are the listing's, read whatever the profile keeps.
+
+A profile with `body_format: object` reads a manifest: each row names a file in an
+S3-compatible store (`object_uri`) with its media type, size and SHA-256, and the copy is
+that file, which the turn uploads under its claim and puts (`objects`). Such a row has no
+body. A row whose object is outside the buckets and prefixes the profile's `objects`
+block allows is refused `object_outside` with no request, and one whose object columns
+the contract refuses `protocol`. Without a `revision` column, a row is revised by its
+object's SHA-256, so an unchanged object is never read again.
 """
 
 from __future__ import annotations
@@ -75,7 +83,9 @@ import socket
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NamedTuple
 from urllib.parse import urlencode, urlsplit
@@ -86,10 +96,16 @@ from pydantic import Field, StringConstraints, ValidationError, model_validator
 from .. import budget
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
-from .._syntax import ProfileRefused, canonical, utf8_size, visible_ascii
+from .._syntax import ProfileRefused, canonical, loads_once, utf8_size, visible_ascii
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
+from ..objects import (
+    ObjectReader,
+    ObjectsConfig,
+    allowed,
+    parse_object_uri,
+)
 from ..sync_binding import SyncBinding
-from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
+from ..sync_types import Listed, OriginalRow, Page, ReaderError, SourceReader, SyncDocument
 from ..upstream_http import REQUEST_TIMEOUT_S, Address, Resolver, SiteTransport
 from .grants import ENABLED_ROLES
 from .html_text import to_markdown
@@ -164,6 +180,27 @@ PUT_FACET_VALUE_CHARS_MAX = 256
 # The rows a grant statement, and the columns statement, may answer.
 GRANT_ROWS = 1000
 COLUMN_ROWS = 10_000
+# An object row's bounds: the largest object, the longest media type and file name in
+# characters, and the people a recording names, at most, in at most this many bytes of
+# JSON; a name and an email take the put's bounds.
+MAX_OBJECT_BYTES = 2**41
+MAX_MEDIA_TYPE_CHARS = 255
+MAX_FILENAME_CHARS = 255
+MAX_PARTICIPANTS = 1000
+MAX_PARTICIPANTS_BYTES = 1_000_000
+MAX_NAME_CHARS, MAX_EMAIL_CHARS = 200, 320
+_MEDIA_TYPE = re.compile(r"^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# The columns of an object row, which a text profile maps none of.
+OBJECT_COLUMNS = (
+    "object_uri",
+    "media_type",
+    "size_bytes",
+    "content_sha256",
+    "recording_link",
+    "started_at",
+    "participants",
+)
 
 # The last millisecond a `DateTime64(3)` holds, 2299-12-31 23:59:59.999: a walk starts
 # below it.
@@ -182,11 +219,12 @@ _ESCAPES = str.maketrans(
 class _Columns(Strict):
     """The table's columns by what they hold. `id`, `title`, `body` and `link` are
     strings, `updated_at` is a time of at most millisecond precision that every write
-    of a row moves forward, and `container` is a string."""
+    of a row moves forward, and `container` is a string. A profile of objects maps no
+    `body`, and the object columns in its place."""
 
     id: _Name
     title: _Name
-    body: _Name
+    body: _Name | None = None
     link: _Name
     updated_at: _Name
     # The document's own date; `updated_at` without one.
@@ -227,6 +265,17 @@ class _Columns(Strict):
     # that declares neither.
     labels: _Name | None = None
     derived_from_run: _Name | None = None
+    # An object row's file: `s3://<bucket>/<key>` (a string), its media type (a string),
+    # its size (an unsigned integer) and its SHA-256 (a string of hex digits); and for a
+    # recording, a link to it (a string), when it started (a time) and who took part (a
+    # string of a JSON array of `{"name", "email"}`).
+    object_uri: _Name | None = None
+    media_type: _Name | None = None
+    size_bytes: _Name | None = None
+    content_sha256: _Name | None = None
+    recording_link: _Name | None = None
+    started_at: _Name | None = None
+    participants: _Name | None = None
 
 
 class _Config(Strict):
@@ -256,7 +305,9 @@ class _Config(Strict):
     # The values of `container` a source of this profile may read, one a source.
     items: Annotated[tuple[_Label, ...], Field(max_length=1000)] = ()
     columns: _Columns
-    body_format: Literal["text", "markdown"] = "text"
+    # `object`: each row names a file in the store `objects` describes.
+    body_format: Literal["text", "markdown", "object"] = "text"
+    objects: ObjectsConfig | None = None
     allow_private: bool = False
     allow_private_address: bool = False
     page_rows: Annotated[int, Field(ge=1, le=10_000)] = 1000
@@ -319,6 +370,29 @@ class _Config(Strict):
         ):
             # Each is written into the statement.
             raise ValueError("a table profile keeps columns by their names")
+        columns = self.columns
+        mapped = [name for name in OBJECT_COLUMNS if getattr(columns, name) is not None]
+        if self.body_format != "object":
+            if columns.body is None or self.objects is not None or mapped:
+                raise ValueError(
+                    "a table profile of text maps a body column, and no objects block or "
+                    "object column"
+                )
+            return self
+        if (
+            self.objects is None
+            or not {"object_uri", "media_type", "size_bytes", "content_sha256"} <= set(mapped)
+            or columns.body is not None
+            or columns.body_format is not None
+            or columns.links is not None
+            or columns.facets is not None
+            or self.fields is not None
+        ):
+            raise ValueError(
+                "body_format object maps object_uri, media_type, size_bytes and "
+                "content_sha256 with an objects block, and no body, body_format, links or "
+                "facets column and no fields"
+            )
         return self
 
 
@@ -349,19 +423,27 @@ class _Statements:
         revision = [f"toString({column(columns.revision)}) AS revision"] if columns.revision else []
         within = f"{column(columns.container)} = {{item:String}}" if columns.container else ""
         inside = f" AND {within}" if within else ""
-        key, at, body = column(columns.id), column(columns.updated_at), column(columns.body)
+        key, at = column(columns.id), column(columns.updated_at)
         # A per-document row's list, each column mapped (`_Config._held_to`).
         acl: tuple[str, ...] = ()
         if config.access == "per_document":
             acl = tuple(getattr(columns, name) for name in ACCESS_COLUMNS)
         # When the row's list was read: the listing's revision carries it.
         acl_at = [f"{milliseconds(acl[-1])} AS acl_at"] if acl else []
+        # A profile of objects maps its file's SHA-256, which revises a row without a
+        # revision column (`_revision`).
+        sha256 = (
+            [f"lower(toString({column(columns.content_sha256)})) AS content_sha256"]
+            if columns.content_sha256
+            else []
+        )
         listed = [
             f"{key} AS id",
             f"{milliseconds(columns.updated_at)} AS at",
             *revision,
             *marks,
             *acl_at,
+            *sha256,
         ]
         # A time before 1970 has no milliseconds since it, so no cursor could pass it.
         since_1970 = f" AND {at} >= toDateTime64(0, 3)"
@@ -398,14 +480,22 @@ class _Statements:
             f"SELECT {held} FROM {table} WHERE {key} IN (",
             f"){inside} ORDER BY {at} DESC LIMIT 1 BY {key} FORMAT JSON",
         )
-        if config.fields is None:
-            self.kept: tuple[str, ...] = ()
+        title, link = f"{column(columns.title)} AS title", f"{column(columns.link)} AS link"
+        tags = [f"{column(columns.tags)} AS tags"] if columns.tags else []
+        self.kept: tuple[str, ...] = ()
+        over = ""
+        if config.body_format == "object":
+            # No body: the row's file and what describes it.
+            content = [title, link, *tags, *sha256, *_object_columns(columns, column, milliseconds)]
+        elif config.fields is None:
+            assert columns.body is not None  # mapped on every profile of text (`_Config`)
+            body = column(columns.body)
             over = f"length({body}) > {{text_bytes:UInt64}}"
             content = [
-                f"{column(columns.title)} AS title",
+                title,
                 f"if({over}, '', {body}) AS body",
-                f"{column(columns.link)} AS link",
-                *([f"{column(columns.tags)} AS tags"] if columns.tags else []),
+                link,
+                *tags,
                 *([f"{column(columns.links)} AS links"] if columns.links else []),
                 *([f"{column(columns.facets)} AS facets"] if columns.facets else []),
             ]
@@ -452,7 +542,7 @@ class _Statements:
             ),
         ]
         read = [
-            f"{over} AS too_large",
+            *([f"{over} AS too_large"] if over else []),
             f"{milliseconds(columns.updated_at)} AS at",
             f"{milliseconds(columns.date or columns.updated_at)} AS date",
             *revision,
@@ -507,6 +597,31 @@ class _Statements:
         `{id_0:String}` on, the newest row of the item that holds it, with its marks."""
         start, end = self._held
         return start + ", ".join(f"{{id_{n}:String}}" for n in range(count)) + end
+
+
+def _object_columns(
+    columns: _Columns, column: Callable[[str], str], milliseconds: Callable[[str], str]
+) -> list[str]:
+    """What an object row's read answers of its file but its SHA-256: each text as text,
+    the media type lower-cased, the size as text, a time as its milliseconds, and the
+    participants only when they fit MAX_PARTICIPANTS_BYTES, with whether they did not."""
+    uri, media_type, size = columns.object_uri, columns.media_type, columns.size_bytes
+    # Each mapped on every profile of objects (`_Config`).
+    assert uri is not None and media_type is not None and size is not None
+    read = [
+        f"toString({column(uri)}) AS object_uri",
+        f"lower(toString({column(media_type)})) AS media_type",
+        f"toString({column(size)}) AS size_bytes",
+    ]
+    if columns.recording_link:
+        read.append(f"toString({column(columns.recording_link)}) AS recording_link")
+    if columns.started_at:
+        read.append(f"{milliseconds(columns.started_at)} AS started_at")
+    if columns.participants:
+        people = column(columns.participants)
+        over = f"length({people}) > {{participants_bytes:UInt32}}"
+        read += [f"{over} AS participants_too_large", f"if({over}, '', {people}) AS participants"]
+    return read
 
 
 async def _any_address(host: str) -> Address | None:
@@ -966,17 +1081,53 @@ def entry_facets(value: object) -> tuple[dict[str, tuple[str, ...]], int]:
 
 
 def _revision(row: dict[str, Any], at: int) -> str:
-    """What names the row's content: its `revision` column, and its time when the
-    profile maps none or the row's is empty or NULL."""
-    return _text(row, "revision") or str(at)
+    """What names the row's content: its `revision` column, else its object's SHA-256
+    on a profile of objects, and its time when neither is there or each is empty or
+    NULL."""
+    return _text(row, "revision") or _text(row, "content_sha256") or str(at)
+
+
+def _participants(row: dict[str, Any]) -> tuple[tuple[str, str], ...] | None:
+    """The people an object row names, as (name, email) with '' for no email; () for a
+    NULL or an empty value; None for a value over MAX_PARTICIPANTS_BYTES, or that is no
+    JSON array of at most MAX_PARTICIPANTS objects of a `name` of 1 to MAX_NAME_CHARS
+    characters and an optional `email` of at most MAX_EMAIL_CHARS, each written once."""
+    if row.get("participants_too_large"):
+        return None
+    text = _text(row, "participants")
+    if not text:
+        return ()
+    try:
+        found = loads_once(text)
+    except (ValueError, RecursionError):  # a key written twice is a ValueError too
+        return None
+    if not isinstance(found, list) or len(found) > MAX_PARTICIPANTS:
+        return None
+    people: list[tuple[str, str]] = []
+    for person in found:
+        if not isinstance(person, dict) or not {"name"} <= person.keys() <= {"name", "email"}:
+            return None
+        name, email = person["name"], person.get("email", "")
+        if (
+            not isinstance(name, str)
+            or not isinstance(email, str)
+            or not 0 < len(name) <= MAX_NAME_CHARS
+            or len(email) > MAX_EMAIL_CHARS
+            or utf8_size(name) is None
+            or utf8_size(email) is None
+        ):
+            return None
+        people.append((name, email))
+    return tuple(people)
 
 
 class _Read(NamedTuple):
-    """One page of a leg: the rows it lists, the ids it reports gone, the time and id of
-    every row it passed in order, the last of them (the cursor it started from when it
-    passed none), and whether it ended the leg."""
+    """One page of a leg: the rows it lists and the time and id of each, the ids it
+    reports gone, the time and id of every row it passed in order, the last of them (the
+    cursor it started from when it passed none), and whether it ended the leg."""
 
     items: list[Listed]
+    places: list[tuple[int, str]]
     gone: list[str]
     passed: list[tuple[int, str]]
     last: tuple[int, str]
@@ -988,7 +1139,8 @@ class _Read(NamedTuple):
 class TableReader:
     """One turn of one table source. What it listed is its evidence. `lag_s` is the age
     up to which a per-document row's list is sent, None for a namespace source, and
-    `wall` reads seconds since 1970, which that age is measured on."""
+    `wall` reads seconds since 1970, which that age is measured on. `objects` reads the
+    files a profile of objects names, None for a profile of text."""
 
     # A database answers no rate limit for the turn to learn from: the turn paces it
     # only to a rate a namespace admin declared for the source.
@@ -1004,8 +1156,10 @@ class TableReader:
         lag_s: int | None,
         wall: Callable[[], float],
         pages_per_call: int = PAGES_PER_CALL,
+        objects: ObjectReader | None = None,
     ) -> None:
         self._config, self._statements, self._session = config, statements, session
+        self._objects = objects
         self._item = session.scope
         # The source as a log line names it: its namespace and name.
         self._source = f"{binding.namespace}/{binding.name}"
@@ -1151,12 +1305,14 @@ class TableReader:
                     up, first = (read.passed[0] if read.passed else (0, "")), False
                     if counted:
                         total = read.total
+                items = self._resumable(read, _Cursor(up, None), walk=True)
                 down = None if read.ended else read.last
                 cursor = _Cursor(up, down, walked=started and read.ended)
             else:
                 at, key = cursor.up
                 start = (at, key) if key else (max(0, at - LOOKBACK_MS), "")
                 read = await self._page(start, walk=False, skip=named, deadline=deadline)
+                items = self._resumable(read, cursor, walk=False)
                 if cursor.down is not None:
                     # The walk this listing goes on with reads them again.
                     named.update(row for row in read.passed if row < cursor.down)
@@ -1169,7 +1325,7 @@ class TableReader:
             if complete and counted:
                 complete = await self._snapshot_held(total, seen, deadline)
             yield Page(
-                read.items,
+                items,
                 read.gone,
                 _encode(cursor),
                 complete,
@@ -1209,6 +1365,7 @@ class TableReader:
         self._readable = True
         total = (answered_count(found[0].get("total")) if found else 0) if counted else None
         items: list[Listed] = []
+        places: list[tuple[int, str]] = []
         gone: list[str] = []
         passed: list[tuple[int, str]] = []
         last = after
@@ -1238,11 +1395,29 @@ class TableReader:
                 if utf8_size(revision) is None:
                     revision = ""
                 items.append(Listed(key, revision, iso_time(at), "", ""))
+                places.append(last)
         ended = len(found) < self._config.page_rows
         if not ended and last == after:
             # A page of rows the cursor does not pass: the leg would not end.
             raise ReaderError("protocol")
-        return _Read(items, gone, passed, last, ended, total)
+        return _Read(items, places, gone, passed, last, ended, total)
+
+    def _resumable(self, read: _Read, cursor: _Cursor, *, walk: bool) -> list[Listed]:
+        """The rows `read` lists, each with the checkpoint after it when this reader reads
+        files, so a turn that gives a file up resumes the listing there: `cursor` with
+        the walk going on below a row of the walk, or with the listing by change going on
+        above a row of that listing."""
+        if self._objects is None:
+            return read.items
+        return [
+            replace(
+                item,
+                checkpoint=_encode(
+                    replace(cursor, down=place, walked=False) if walk else replace(cursor, up=place)
+                ),
+            )
+            for item, place in zip(read.items, read.places, strict=True)
+        ]
 
     async def _scope_rows(self, deadline: float) -> int | None:
         """The rows of the scope now; None for an answer that names no count."""
@@ -1292,7 +1467,11 @@ class TableReader:
         return revision_with_access(revision, answered_ms(row.get("acl_at")))
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
-        values = {"id": document_id, "text_bytes": str(MAX_TEXT_BYTES), **self._item}
+        values = {"id": document_id, **self._item}
+        if self._objects is None:
+            values["text_bytes"] = str(MAX_TEXT_BYTES)
+        else:
+            values["participants_bytes"] = str(MAX_PARTICIPANTS_BYTES)
         found = await self._session.rows(self._statements.body, values, most=1, deadline=deadline)
         # A row that left the item, or that is now marked deleted or private, is no
         # document; `removed` is the call that reports it gone.
@@ -1310,8 +1489,14 @@ class TableReader:
         if row.get("too_large"):
             raise ReaderError("too_large")
         updated = answered_ms(row.get("at"))
-        content, body_format = self._content(row)
-        body = content.get("body")
+        original = None
+        if self._objects is None:
+            content, body_format = self._content(row)
+            body = content.get("body")
+        else:
+            # A row of objects has no body: the copy is its file.
+            original = self._original(row)
+            content, body_format, body = row, "", ""
         if not isinstance(body, str) or updated is None:
             # A NULL body is this row's defect: the engine counts `protocol` against
             # the one document, and the rows listed after it are still read. A NULL
@@ -1339,7 +1524,9 @@ class TableReader:
             raise ReaderError("protocol")
         if left_out:
             log.info("table source left out tags: source=%r tags=%d", self._source, left_out)
-        text, mime_type, dropped = self._sent(body, body_format)
+        text, mime_type, dropped = (
+            self._sent(body, body_format) if original is None else ("", "", ())
+        )
         return SyncDocument(
             id=document_id,
             title=title,
@@ -1360,7 +1547,61 @@ class TableReader:
             labels=labels,
             derived_from_run=run,
             dropped=dropped,
+            original=original,
         )
+
+    def _original(self, row: dict[str, Any]) -> OriginalRow:
+        """The file an object row names, as the row states it. A value the contract
+        refuses is the row's defect (`protocol`); an object outside the buckets and
+        prefixes the profile allows is refused `object_outside`, before any request."""
+        objects = self._config.objects
+        assert objects is not None  # set on every profile of objects (`_Config._admitted`)
+        ref = parse_object_uri(_text(row, "object_uri"))
+        # The statement lower-cases the media type and the SHA-256 (`_Statements`).
+        media_type = _text(row, "media_type")
+        size = answered_count(row.get("size_bytes"))
+        sha256 = _text(row, "content_sha256")
+        recording_link = _link(_text(row, "recording_link"))
+        participants = _participants(row)
+        if (
+            ref is None
+            or len(media_type) > MAX_MEDIA_TYPE_CHARS
+            or not _MEDIA_TYPE.fullmatch(media_type)
+            or size is None
+            or not 0 < size <= MAX_OBJECT_BYTES
+            or not _SHA256.fullmatch(sha256)
+            # Half of a surrogate pair is no text the put can carry (`fetch`).
+            or utf8_size(recording_link) is None
+            or participants is None
+        ):
+            raise ReaderError("protocol")
+        if not allowed(objects, ref):
+            log.info(
+                "table source refused an object outside the profile's buckets: source=%r",
+                self._source,
+            )
+            raise ReaderError("object_outside")
+        return OriginalRow(
+            bucket=ref.bucket,
+            key=ref.key,
+            # The key's last segment, never empty; its end holds the extension that
+            # names the file's format.
+            filename=ref.key.rsplit("/", 1)[-1][-MAX_FILENAME_CHARS:],
+            media_type=media_type,
+            size_bytes=size,
+            content_sha256=sha256,
+            started_at=iso_time(answered_ms(row.get("started_at"))),
+            recording_link=recording_link,
+            participants=participants,
+        )
+
+    def open_original(
+        self, original: OriginalRow, *, deadline: float
+    ) -> AbstractAsyncContextManager[AsyncIterator[bytes]]:
+        """The bytes of the file a row of this source named, read from the store with
+        the profile's credential (`sync_types.OriginalReader`)."""
+        assert self._objects is not None  # only a row of a profile of objects names a file
+        return self._objects.open(original, deadline=deadline)
 
     def _labels(self, row: dict[str, Any]) -> tuple[str, ...] | None:
         """The namespaces a row declares it was produced from; None for a profile that
@@ -1409,6 +1650,7 @@ class TableReader:
         except Unappliable:
             raise ReaderError("profile_refused") from None
         columns = self._config.columns
+        assert columns.body is not None  # mapped on every profile of text (`_Config`)
         content = {
             "title": profiled.get(columns.title),
             "link": profiled.get(columns.link),
@@ -1490,12 +1732,14 @@ class TableSource:
     rule's code.
 
     `transport` and `resolve` are what the statements are sent with and the origin's
-    name resolved with, `pages_per_call` is the pages one call lists and `wall` reads
-    the seconds since 1970 a row's list is aged on. The worker passes none, so every
-    profile gets a transport that reads no proxy setting, the resolver its
-    `allow_private_address` asks for, PAGES_PER_CALL and the system clock; a test
-    passes its own. `paced` is taken as `ReaderClass` asks and never read: a statement
-    waits for no delay after the one before it."""
+    name resolved with, `object_transport` and `object_resolve` the same for the reads
+    of a profile's objects, `pages_per_call` is the pages one call lists and `wall`
+    reads the seconds since 1970 a row's list is aged on and an object's read is signed
+    at. The worker passes none, so every profile gets a transport that reads no proxy
+    setting (one for each host of its objects), the resolver its `allow_private_address`
+    asks for, PAGES_PER_CALL and the system clock; a test passes its own. `paced` is
+    taken as `ReaderClass` asks and never read: a statement waits for no delay after the
+    one before it."""
 
     def __init__(
         self,
@@ -1506,6 +1750,8 @@ class TableSource:
         paced: bool = True,
         pages_per_call: int = PAGES_PER_CALL,
         wall: Callable[[], float] = time.time,
+        object_transport: httpx.AsyncBaseTransport | None = None,
+        object_resolve: Resolver | None = None,
     ) -> None:
         upstream = profile.upstream
         if upstream is None or upstream.sends_credential:
@@ -1528,9 +1774,35 @@ class TableSource:
         )
         self._pages_per_call = pages_per_call
         self._wall = wall
+        objects = self._config.objects
+        self._object_transport = object_transport
+        self._object_resolve = object_resolve or (
+            _any_address
+            if objects is not None and objects.allow_private_address
+            else resolve_public_address
+        )
+        # The transports this class built for the hosts of its objects, by host.
+        self._host_transports: dict[str, httpx.AsyncBaseTransport] = {}
 
     async def aclose(self) -> None:
+        """Close the transports this class built. One it was given stays open."""
         await self._transport.aclose()
+        built, self._host_transports = self._host_transports, {}
+        for transport in built.values():
+            await transport.aclose()
+
+    def _transport_of(self, host: str) -> httpx.AsyncBaseTransport:
+        """The transport of the object reads at `host`: the one a test gave, else one of
+        the host's own, so a connection made for one host's name is never reused for
+        another's at the same address."""
+        if self._object_transport is not None:
+            return self._object_transport
+        if host not in self._host_transports:
+            self._host_transports[host] = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+        return self._host_transports[host]
+
+    def _signed_at(self) -> datetime:
+        return datetime.fromtimestamp(self._wall(), UTC)
 
     def _session(self, item: str) -> _Session:
         """A session whose statements read `item`, sent with the transport this class
@@ -1556,6 +1828,11 @@ class TableSource:
             # The profile was approved for other namespaces or other items.
             raise ReaderError("tool_not_allowed")
         lag_s = self._served_lag_s(binding)
+        objects = None
+        if config.objects is not None:
+            objects = ObjectReader(
+                config.objects, self._transport_of, self._object_resolve, self._signed_at
+            )
         return TableReader(
             config,
             self._statements,
@@ -1564,6 +1841,7 @@ class TableSource:
             lag_s=lag_s,
             wall=self._wall,
             pages_per_call=self._pages_per_call,
+            objects=objects,
         )
 
     def declared(self) -> str:

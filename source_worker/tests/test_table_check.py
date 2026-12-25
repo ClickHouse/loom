@@ -426,6 +426,9 @@ def test_every_column_a_profile_maps_has_its_admitted_types() -> None:
         ("tags", "Array(LowCardinality(String))"),
         ("revision", "FixedString(32)"),
         ("body_format", "Enum8('text' = 1, 'markdown' = 2, 'html' = 3)"),
+        ("content_sha256", "FixedString(64)"),
+        ("size_bytes", "Nullable(UInt64)"),
+        ("started_at", "DateTime64(3, 'UTC')"),
     ):
         assert table_kit.admitted(logical, found), (logical, found)
     for logical, found in (
@@ -433,6 +436,8 @@ def test_every_column_a_profile_maps_has_its_admitted_types() -> None:
         ("updated_at", "DateTime64(6)"),
         ("body_format", "Enum8('text' = 1, 'pdf' = 2)"),
         ("acl_anyone", "Nullable(UInt8)"),
+        ("size_bytes", "String"),
+        ("object_uri", "Array(String)"),
     ):
         assert not table_kit.admitted(logical, found), (logical, found)
 

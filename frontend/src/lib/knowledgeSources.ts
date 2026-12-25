@@ -196,6 +196,12 @@ export interface KnowledgeSourceSync {
    *  not yet written as copies; null or absent for every other source and from an older
    *  server. */
   pending_transcription?: number | null;
+  /** A source assigned to a worker subject: the rows of a manifest of bucket objects its
+   *  last turn handled, by media type (audio, video, any other); 0 or absent for every
+   *  other source and from an older server. */
+  objects_audio?: number;
+  objects_video?: number;
+  objects_document?: number;
   /** A source whose copies live in its namespace's mirror: which of
    *  `pending_transcription`, `no_extractor` and `transcription_failed:<code>` its last
    *  turn saw, without counts; null or absent for every other source. */
@@ -3410,6 +3416,11 @@ const REASON_LABEL: Record<string, string> = {
   transcript_off_host: "transcript link off the meeting store",
   participants_unreadable: "participants not readable",
   too_many_users: "account over the user limit",
+  object_missing: "object missing from its bucket",
+  object_mismatch: "object differs from its row",
+  object_refused: "object refused by its bucket",
+  object_outside: "object outside the profile's buckets",
+  extraction_failed: "file could not be read",
 };
 
 /** A short label for each code an audio or video job of a source ends with (the server's
@@ -3453,6 +3464,35 @@ export const RECORDING_REASONS: readonly string[] = [
   "no_extractor",
   ...Object.keys(MEDIA_CODE_LABEL).map((code) => `${TRANSCRIPTION_FAILED}${code}`),
 ];
+
+/** The reasons a turn over a manifest of bucket objects records for a row its object
+ *  kept out, each worded by `unconvertedDetail`. */
+export const OBJECT_REASONS: readonly string[] = [
+  "object_missing",
+  "object_mismatch",
+  "object_refused",
+  "object_outside",
+];
+
+/** How many rows of a manifest of bucket objects their object kept out: missing from its
+ *  bucket, different from its row, refused by its bucket or outside the profile's
+ *  buckets. */
+export function failedObjects(reasons: Record<string, number> | null | undefined): number {
+  return OBJECT_REASONS.reduce((total, reason) => total + (reasons?.[reason] ?? 0), 0);
+}
+
+/** "Objects: 3 audio, 1 video, 12 documents": the rows of a manifest of bucket objects the
+ *  last turn handled, without a type it handled none of; "" with none. */
+export function objectCounts(
+  sync: Pick<KnowledgeSourceSync, "objects_audio" | "objects_video" | "objects_document">,
+): string {
+  const parts: string[] = [];
+  if (sync.objects_audio) parts.push(`${sync.objects_audio} audio`);
+  if (sync.objects_video) parts.push(`${sync.objects_video} video`);
+  if (sync.objects_document)
+    parts.push(`${sync.objects_document} ${sync.objects_document === 1 ? "document" : "documents"}`);
+  return parts.length ? `Objects: ${parts.join(", ")}` : "";
+}
 
 /** A reason in words: its label, "transcription failed (too long)" for a failed media
  *  item, else the reason as the server wrote it. */

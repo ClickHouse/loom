@@ -1441,6 +1441,14 @@ are the same for every reader:
   under the rules of the token file. It needs an `https` `origin`. The worker reads
   it before each request and sends it only to `origin`, following no redirect.
 
+A `table` profile that reads a manifest of bucket objects (`body_format: object`) names
+a second file in its `objects` block: the bucket's credential, a JSON object with
+`access_key_id`, `secret_access_key` and an optional `session_token`, under the rules of
+the token file. The worker reads it at each turn and again when the bucket refuses the
+credential it read, signs each `GET` to the profile's endpoint with it and sends it
+nowhere else; Loom never receives it
+([a manifest of bucket objects](../docs/guides/document-worker-as-a-service.md#a-manifest-of-bucket-objects)).
+
 A `profiles_dir` that cannot be listed, a file that is not a profile, more than
 64 profiles or 16 reader names, and a profile its reader does not admit stop the
 process when it starts. A profile whose reader this build has no class for is

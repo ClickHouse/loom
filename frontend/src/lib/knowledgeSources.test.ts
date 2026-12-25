@@ -86,6 +86,9 @@ import {
   sourceNameProblem,
   sourceOfTags,
   notImported,
+  objectCounts,
+  OBJECT_REASONS,
+  failedObjects,
   sourceActions,
   syncBadge,
   syncCounts,
@@ -744,6 +747,27 @@ describe("syncCounts", () => {
     expect(unconvertedDetail({ profile_refused: 2, too_large: 1 })).toBe(
       "refused by the field profile: 2; over the size limit: 1",
     );
+  });
+
+  // Fails when a reason a turn over bucket objects records is shown as its code, or when
+  // the failed objects or the object counts are not the ones the turn reported.
+  it("words a manifest's object reasons and counts its objects", () => {
+    for (const reason of [...OBJECT_REASONS, "extraction_failed"])
+      expect(unconvertedDetail({ [reason]: 1 })).not.toContain(reason);
+    expect(unconvertedDetail({ object_outside: 1, object_refused: 2 })).toBe(
+      "object refused by its bucket: 2; object outside the profile's buckets: 1",
+    );
+    expect(
+      failedObjects({ object_missing: 1, object_mismatch: 2, object_refused: 1, object_outside: 1, too_large: 4 }),
+    ).toBe(5);
+    expect(failedObjects({ too_large: 1 })).toBe(0);
+    expect(failedObjects(undefined)).toBe(0);
+    expect(objectCounts({ objects_audio: 3, objects_video: 1, objects_document: 12 })).toBe(
+      "Objects: 3 audio, 1 video, 12 documents",
+    );
+    expect(objectCounts({ objects_audio: 0, objects_video: 0, objects_document: 1 })).toBe("Objects: 1 document");
+    expect(objectCounts({ objects_audio: 0, objects_video: 0, objects_document: 0 })).toBe("");
+    expect(objectCounts({})).toBe("");
   });
 });
 

@@ -1050,12 +1050,15 @@ The checkpoint is version 2: the listing by change's position and the walk's, ea
 time and an id held in base64, with no walk position when none is open, and whether the
 listing by change after a walk is open. The listing by change's position is the walk's
 first row until that listing starts. A position with an empty id is a finished listing
-by change, which the next call starts 60 seconds before. One id of 2,048 bytes fits a
-commit whatever characters it holds; when both positions hold ids too long for the
-commit together, the listing by change keeps only its time, so the next call lists some
-of its rows again and skips none. A checkpoint the reader did not write, one of an
-earlier worker release included, starts a walk, in which the rows whose copies have
-their revision upload nothing. A listed row without a time or an id raises
+by change, which the next call starts 60 seconds before. Under `body_format: object`
+each listed row also carries the checkpoint after it (`Listed.checkpoint`), the walk
+going on below a row of the walk and the listing by change above a row of that listing,
+which a turn that gives up the row's file commits before it goes on. One id of 2,048
+bytes fits a commit whatever characters it holds; when both positions hold ids too long
+for the commit together, the listing by change keeps only its time, so the next call
+lists some of its rows again and skips none. A checkpoint the reader did not write, one
+of an earlier worker release included, starts a walk, in which the rows whose copies
+have their revision upload nothing. A listed row without a time or an id raises
 `upstream_unavailable`, because no cursor can pass it. A row out of its leg's order
 raises `protocol`: the cursor holds milliseconds, so no later page would name that row.
 The `columns` check refuses a time column finer than a millisecond, which would cause
