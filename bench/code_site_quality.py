@@ -140,7 +140,7 @@ def _measure(reference: Reference, capture: Capture) -> Counter[str]:
         counts[lane + "_emitted"] = actual.total()
         counts[lane + "_correct"] = (actual & expected).total()
         counts[lane + "_unlocated"] = sum(n for s, n in actual.items() if s[-1] is None)
-        counts[lane + "_negative_violations"] = int(not expected and bool(actual))
+        counts[lane + "_negative_violations"] = int(not reference.expected and bool(actual))
     return counts
 
 
@@ -194,17 +194,20 @@ def _summary(group: list[Comparison]) -> Row:
 
 
 def _grouped(pairs: list[Comparison], *, languages: bool) -> Row:
-    groups: dict[str, list[Comparison]] = defaultdict(list)
+    groups: dict[tuple[str, ...], list[Comparison]] = defaultdict(list)
     for pair in pairs:
-        groups[pair.language if languages else pair.key.repo].append(pair)
-    summaries = {name: _summary(group) for name, group in sorted(groups.items())}
+        key = (pair.language,) if languages else (pair.key.scope, pair.key.repo)
+        groups[key].append(pair)
+    fields = ("language",) if languages else ("scope", "repo")
+    summaries = [
+        {**dict(zip(fields, key, strict=True)), **_summary(group)}
+        for key, group in sorted(groups.items())
+    ]
     macro: Row = {}
     for version in ("clean", "incremental"):
         macro[version] = {}
         for name in ("exact_precision", "exact_recall", "candidate_precision", "candidate_recall"):
-            values = [
-                row[version][name] for row in summaries.values() if row[version][name] is not None
-            ]
+            values = [row[version][name] for row in summaries if row[version][name] is not None]
             macro[version][name] = {
                 "mean": fmean(values) if values else None,
                 "groups": len(values),

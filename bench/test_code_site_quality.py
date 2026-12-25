@@ -139,3 +139,18 @@ def test_invalid_comparisons_fail(tmp_path, invalid):
 def test_ambiguous_or_missing_locations_in_truth(tmp_path, labels):
     with pytest.raises(ValueError):
         _run(tmp_path, [dict(REF, expected=labels)], [_capture()], [_capture()])
+
+
+def test_repository_groups_qualify_names_by_scope(tmp_path):
+    key = dict(KEY, scope="other")
+    other = dict(REF, key=key, expected=[dict(CALL, site_ranges=[[1, 5]])])
+    captures = [_capture(CALL), _capture(key=key)]
+    result = _run(tmp_path, [REF, other], captures, captures)["repositories"]
+    assert result["macro"]["clean"]["exact_recall"] == dict(mean=0.5, groups=2)
+    assert {item["scope"] for item in result["groups"]} == {"org/view", "other"}
+
+
+def test_candidate_on_positive_file_counts_against_precision_only(tmp_path):
+    data = [_capture(CALL, dict(CALL, confidence=0.8, to_qualified_name="spurious"))]
+    result = _run(tmp_path, [REF], data, data)["micro"]["clean"]
+    assert result["candidate_precision"] == result["candidate_negative_violations"] == 0
