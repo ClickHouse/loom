@@ -11,7 +11,9 @@ Hermetic: a fake clock and sleep drive the stream, the listings are the real one
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -25,15 +27,19 @@ from server.settings import settings
 from server.transport import mcp_listen
 from server.transport.mcp_config import (
     INVALID_PARAMS,
+    LIST_TTL_MS,
+    META_SERVER_INFO,
     META_SUBSCRIPTION_ID,
     METHOD_NOT_FOUND,
     SERVER_ERROR,
+    SERVER_INFO,
 )
 from server.transport.mcp_listen import (
     KEEPALIVE_S,
     LISTEN_MAX_S,
     list_digest,
     listen_frames,
+    listing_digest,
     open_stream,
     token_ended,
 )
@@ -137,7 +143,10 @@ def _notice(method: str) -> dict[str, Any]:
 _FINAL = {
     "jsonrpc": "2.0",
     "id": "sub-1",
-    "result": {"resultType": "complete", "_meta": {META_SUBSCRIPTION_ID: "sub-1"}},
+    "result": {
+        "resultType": "complete",
+        "_meta": {META_SERVER_INFO: SERVER_INFO, META_SUBSCRIPTION_ID: "sub-1"},
+    },
 }
 
 
@@ -253,6 +262,34 @@ def test_the_stream_ends_at_its_bound() -> None:
     assert frames[0]["params"]["notifications"] == {}
 
 
+def test_streams_on_one_public_listing_build_it_once_a_tick_and_a_private_one_each(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    settings_override(runtime_overrides_refresh_seconds=10)
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    built: list[str] = []
+
+    async def lists(_method: str, toolset: str | None, _profile: str | None) -> dict[str, Any]:
+        assert toolset is not None
+        built.append(toolset)
+        # The `coding` listing here follows the request's headers.
+        scope = "private" if toolset == "coding" else "public"
+        return {"tools": [{"name": toolset}], "ttlMs": LIST_TTL_MS, "cacheScope": scope}
+
+    def digest(toolset: str) -> str:
+        listing: dict[str, str | None] = {"toolset": toolset, "schema_profile": None}
+        opened = contextvars.copy_context()
+        return asyncio.run(listing_digest("tools/list", listing, lists, opened))
+
+    assert digest("core") == digest("core") == list_digest([{"name": "core"}])
+    assert digest("coding") == digest("coding") == list_digest([{"name": "coding"}])
+    assert built == ["core", "coding", "coding"]
+    now[0] += 10
+    digest("core")
+    assert built[-1] == "core" and len(built) == 4
+
+
 # ---------------------------------------------------------------- the token
 
 
@@ -268,6 +305,25 @@ def test_the_stream_ends_once_its_token_would_be_refused(monkeypatch: pytest.Mon
     assert not token_ended(held)
     monkeypatch.setattr(rev, "_loaded", False)
     assert token_ended(held)
+
+
+def test_an_end_users_token_is_judged_by_its_user_in_its_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As verification judges it: `<org>/user:<id>` revokes it, the bare subject does not."""
+    user = principal(
+        "viewer",
+        org="acme",
+        subject="user:alice",
+        service_account=False,
+        token_id="tok-2",
+        issued_at=1,
+    )
+    assert not token_ended(user)
+    monkeypatch.setattr(rev, "_revoked_jtis", frozenset({"user:alice"}))
+    assert not token_ended(user)
+    monkeypatch.setattr(rev, "_revoked_jtis", frozenset({"acme/user:alice"}))
+    assert token_ended(user)
 
 
 def test_a_token_that_ends_mid_stream_ends_it_with_the_final_result(

@@ -124,7 +124,9 @@ def _stripped(raw: str | None) -> str | None:
 
 
 def _method_word(method: Any) -> str:
-    return method if method in _NAMED_BY or method in LEGACY_ONLY_METHODS else "stateless"
+    """A method the log may name: a fixed one, else `stateless` (a list or object too)."""
+    known = isinstance(method, str) and (method in _NAMED_BY or method in LEGACY_ONLY_METHODS)
+    return method if known else "stateless"
 
 
 def modern_result(result: dict[str, Any]) -> dict[str, Any]:

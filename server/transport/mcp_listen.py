@@ -29,6 +29,7 @@ from server.auth.jwt import no_longer_holds
 from server.core import admission, tenant_slots
 from server.core.errors import LoomServerError
 from server.core.ratelimit import caller_org
+from server.core.ttl_cache import TtlCache
 from server.tasks.app.watch_routes import SSE_HEADERS
 from server.transport.mcp_config import (
     INVALID_PARAMS,
@@ -36,6 +37,7 @@ from server.transport.mcp_config import (
     SERVER_ERROR,
     _err,
 )
+from server.transport.mcp_modern import modern_result
 
 # The notices a client may ask for, each with the list it watches.
 _WATCHED = {
@@ -80,17 +82,10 @@ async def open_stream(
     # Unknown keys, and the resource subscriptions Loom does not serve, are not agreed.
     agreed = {name: True for name in SUPPORTED if asked.get(name) is True}
     opened = contextvars.copy_context()
-
-    async def digest(name: str) -> str:
-        method = _WATCHED[name]
-        answer = lists(method, listing["toolset"], listing["schema_profile"])
-        listed: dict[str, Any] = await asyncio.create_task(answer, context=opened.copy())
-        return list_digest(listed[method.removesuffix("/list")])
-
     frames = listen_frames(
         req_id,
         agreed,
-        digest=digest,
+        digest=lambda name: listing_digest(_WATCHED[name], listing, lists, opened),
         ended=lambda: token_ended(auth),
         disconnected=request.is_disconnected,
     )
@@ -114,6 +109,39 @@ def list_digest(items: Any) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def _tick_s() -> float:
+    from server.settings import settings
+
+    return float(min(settings.runtime_overrides_refresh_seconds, KEEPALIVE_S))
+
+
+# The digest of each listing that is alike for every caller (`cacheScope` public), by its
+# list method and connection selectors, kept one tick: the streams that watch one listing
+# build it once a tick between them, not once each.
+_PUBLIC_DIGESTS: TtlCache[tuple[str, str | None, str | None], str] = TtlCache(
+    _tick_s, name="transport.mcp_listen_digests"
+)
+
+
+async def listing_digest(
+    method: str, listing: dict[str, str | None], lists: Lists, opened: contextvars.Context
+) -> str:
+    """The digest of ``method``'s answer under the connection's ``listing`` selectors, built
+    in a copy of ``opened``, the context the request opened with. A public listing's is
+    shared for a tick (`_PUBLIC_DIGESTS`); a private one follows the request's headers, so
+    each stream builds its own."""
+    key = (method, listing["toolset"], listing["schema_profile"])
+    if (shared := _PUBLIC_DIGESTS.get(key)) is not None:
+        return shared
+    started = time.monotonic()
+    answer = lists(method, listing["toolset"], listing["schema_profile"])
+    listed: dict[str, Any] = await asyncio.create_task(answer, context=opened.copy())
+    taken = list_digest(listed[method.removesuffix("/list")])
+    if listed.get("cacheScope") == "public":
+        _PUBLIC_DIGESTS.put(key, taken, started=started)
+    return taken
+
+
 def token_ended(auth: Any) -> bool:
     """Whether the stream's token would be refused now (`jwt.no_longer_holds`): expired,
     revoked, or unjudgeable because the revocation list is not loaded or is stale (fail
@@ -123,12 +151,6 @@ def token_ended(auth: Any) -> bool:
 
 def _frame(message: dict[str, Any]) -> str:
     return f"data: {json.dumps(message, separators=(',', ':'))}\n\n"
-
-
-def _tick_s() -> float:
-    from server.settings import settings
-
-    return float(min(settings.runtime_overrides_refresh_seconds, KEEPALIVE_S))
 
 
 async def listen_frames(
@@ -163,8 +185,7 @@ async def listen_frames(
             return
         now = clock()
         if now - started >= LISTEN_MAX_S or ended():
-            final = {"resultType": "complete", "_meta": tag}
-            yield _frame({"jsonrpc": "2.0", "id": req_id, "result": final})
+            yield _frame({"jsonrpc": "2.0", "id": req_id, "result": modern_result({"_meta": tag})})
             return
         for name in watched:
             moved = await digest(name)

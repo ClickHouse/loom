@@ -154,10 +154,10 @@ def test_a_subset_of_the_built_revisions_is_accepted(value: str) -> None:
 
 
 def test_a_narrowed_list_without_the_widely_spoken_revision_warns_once_per_value(
-    caplog: pytest.LogCaptureFixture, settings_override: Any
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
     caplog.set_level(logging.WARNING, logger=mcp_config.log.name)
-    mcp_config._WARNED.clear()
+    monkeypatch.setattr(mcp_config, "_WARNED_VALUE", None)
     for value in ("", "2026-07-28,2025-11-25"):
         settings_override(mcp_protocol_versions=value)
         warn_if_narrowed_past_clients()
@@ -168,7 +168,6 @@ def test_a_narrowed_list_without_the_widely_spoken_revision_warns_once_per_value
     (record,) = caplog.records
     assert "mcp_protocol_versions" in record.getMessage()
     assert "plugins" in record.getMessage() and "SDK toolset helper" in record.getMessage()
-    mcp_config._WARNED.clear()
 
 
 def test_the_attached_transport_checks_the_served_revisions_at_every_adopt() -> None:
@@ -191,6 +190,7 @@ def test_narrowed_to_the_stateless_revision_a_session_initialize_is_refused(
     err = resp.json()["error"]
     assert err["code"] == UNSUPPORTED_PROTOCOL_VERSION
     assert err["data"]["supported"] == [MODERN]
+    assert "Mcp-Session-Id" not in resp.headers  # the refused handshake opens nothing
     assert _modern(_client, "tools/list").status_code == 200
 
 
@@ -305,6 +305,32 @@ def test_served_or_absent_header_version_is_served(_client: Any) -> None:
     assert ok.status_code == 200 and ok.json()["result"] == {}
     absent = _client.post("/mcp", json=_rpc("ping"))
     assert absent.status_code == 200 and absent.json()["result"] == {}
+
+
+@pytest.mark.parametrize("served", ["2025-03-26", "2024-11-05", "2025-11-25,2024-11-05"])
+def test_an_absent_header_is_served_while_a_revision_before_the_header_is(
+    _client: Any, settings_override: Any, served: str
+) -> None:
+    settings_override(mcp_protocol_versions=served)
+    absent = _client.post("/mcp", json=_rpc("ping"))
+    assert absent.status_code == 200 and absent.json()["result"] == {}
+
+
+def test_an_absent_header_is_refused_once_no_revision_before_the_header_is_served(
+    _client: Any, settings_override: Any
+) -> None:
+    """A running session of a removed revision that sends no header stops, as one that
+    sends it does; an `initialize` still negotiates a served revision."""
+    settings_override(mcp_protocol_versions="2025-11-25,2025-06-18")
+    resp = _client.post("/mcp", json=_rpc("ping", rid=7))
+    assert resp.status_code == 400
+    assert resp.json()["id"] == 7
+    err = resp.json()["error"]
+    assert err["code"] == UNSUPPORTED_PROTOCOL_VERSION
+    assert err["data"] == {"supported": ["2025-11-25", "2025-06-18"], "requested": "2025-03-26"}
+    hello = _client.post("/mcp", json=_rpc("initialize", {"protocolVersion": "2025-03-26"}))
+    assert hello.status_code == 200
+    assert hello.json()["result"]["protocolVersion"] == "2025-11-25"
 
 
 def test_header_check_precedes_auth_and_keeps_the_frame_id_a_string_or_number(
