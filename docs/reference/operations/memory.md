@@ -2454,7 +2454,7 @@ Resolve a memory's origin for user-facing provenance.
 | `source_trace` | `str` | The row's raw `source_trace` as written; empty for a memory added manually. |
 | `source_kind` | `str` | conversation \| learning \| run \| contrast \| document \| memory \| extracted \| observed \| consolidated \| app \| manual \| other (derived at read time from the source_trace convention, as the `source.kind` of `memory.proposals`) |
 | `actor` | `str` | Stored at write time: who wrote the live version and asserted \| extracted \| observed \| derived \| imported \| external. |
-| `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above. |
+| `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …), and `imported` for a row that stores none or one this build does not know (`provenance.fenced_class`), so over MCP its trace and the words for it are fenced as copied; see… |
 | `source_label` | `str` | The origin in words: Loom's for a trace convention it knows, else the trace as its writer wrote it (`_source_label`). |
 | `thread_id` | `str` | The conversation thread id, set only when `source_trace` is `conversation:<id>`. |
 | `thread_exists` | `bool` | Whether the source conversation is live for the caller: one of its turns is still retained, in the caller's read scope and session reach; false when the thread read failed, which `degraded` names as `thread_unread`. |
