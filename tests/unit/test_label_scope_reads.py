@@ -379,7 +379,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.profile_search:profile_locate_sql",
             "server.memory.app.profile_search:profile_vectors_sql",
             "server.memory.app.retrieval.chunks:_chunk_candidates_sql",
-            "server.memory.app.retrieval.chunks:_chunk_date_sql",
             "server.memory.app.retrieval.chunks:_chunk_stage2_one_trip_sql",
             "server.memory.app.retrieval.chunks:_named_chunks",
             "server.memory.app.retrieval.chunks:_neighbour_parent_keys",
