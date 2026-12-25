@@ -1254,19 +1254,18 @@ working memory, profile, pins or a guide change.
   starts with a lead: the cut falls before the definition. The `procedures`, `decisions` and `knowledge` sections
   print no such line.
 - A section that fails is empty; the pack still answers.
-- With `deadline_ms`, the sections have three quarters of it, counted from the request's arrival at the server, so
-  the token check and the request's admission come out of their share. A section still running then is left out,
-  and the answer holds the sections that finished, with `partial: true` and a `partial_reason` such as
-  `deadline 3000 ms: procedures not finished`. The caller has the answer inside its deadline when the round trip and
-  the pack's assembly fit in the remaining quarter; nothing bounds those two. A `decisions` section is written from
-  the memories section's hits and is left out with it, and so is a `taken_up_memories` section, which
-  `partial_reason` then names. The memory search of a `taken_up` pack holds its answer for the taken-up hits for
-  the smaller of 300 ms and a quarter of the deadline, and for no more than half of the time the sections have left
-  when its home answer is built; a namespace with no answer by then is left out and `degraded` names it. The checks
-  a `knowledge` or `memory_stack` section runs after
-  the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the deadline; without one
-  the pack waits for every section. With or without a deadline, a pack waits for `mentor` and `namespace_health` only
-  until its other sections finish, if it runs any (below).
+- With `deadline_ms`, the sections have three quarters of it, counted from the request's arrival at the server, so the
+  token check and the request's admission come out of their share. A section still running then is left out, and the
+  answer holds the sections that finished, with `partial: true` and a `partial_reason` such as
+  `deadline 3000 ms: procedures not finished`. The caller has the answer inside its deadline when the round trip and the
+  pack's assembly fit in the remaining quarter; nothing bounds those two. A `decisions` section is written from the
+  memories section's hits and is left out with it, and so is a `taken_up_memories` section, which `partial_reason` then
+  names. The memory search of a `taken_up` pack holds its answer for the taken-up hits for the smaller of 300 ms and a
+  quarter of the deadline, and for no more than half of the time the sections have left when its home answer is built; a
+  namespace with no answer by then is left out and `degraded` names it. The checks a `knowledge` or `memory_stack`
+  section runs after the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the
+  deadline; without one the pack waits for every section. With or without a deadline, a pack waits for `mentor` and
+  `namespace_health` only until its other sections finish, if it runs any (below).
 - `vocabulary` holds the namespace's [team vocabulary](./team-vocabulary.md#delivery): at startup an index of the
   terms agents are told, at most 100 tokens; in the other modes the lines of up to five terms `query` names, within
   `vocabulary_section_tokens` (250) or the caller's `section_token_budgets["vocabulary"]`, never under 80. It is
