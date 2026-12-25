@@ -2582,6 +2582,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `observations` | `list[KnowledgeSourceWorkerObservation]` | *(computed)* | Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one the source holds no copy of is ignored. |
 | `absence_cut` | `bool` | `False` | With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held; any other commit is refused. |
 | `absence_checked` | `bool` | `False` | With `done`, where an `absent` observation is accepted: the turn's absence check ran to its end over a listing its reader read whole, so every copy the listing did not name was reported `absent`. |
+| `absence_retires` | `bool` | `True` | With `done`: false from a reader that retires no copy by absence, as a table whose upstream marks each row it removes, so a turn that reported no copy `absent` clears a retirement the share guard held. |
 | `fields_digest` | `str \| None` | `None` | The digest of the field profile the turn's reader reads through, '' for a reader without one; a digest other than the one the source's last commit named marks it `profile_changed`. |
 | `reader_options` | `dict[str, bool \| int \| str \| dict[str, bool \| int \| str] \| None] \| None` | `None` | With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of nesting and 4,096 bytes as JSON; None keeps what the last turn sent. |
 | `reader_stats` | `dict[str, int] \| None` | `None` | With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. |
@@ -2640,6 +2641,24 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `source_uri` | `str` | With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror. |
 | `reason` | `str` | With `access_missing`: `absent`, `too_many_entries` or `checked_at`. |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`: the turn's renewed share. |
+
+## `knowledge.source.worker.put_batch`
+
+Upload 1-500 documents of a claimed source in one call, each decided as a put decides one.
+
+`POST /v1/knowledge.source.worker.put_batch` · MCP `loom_knowledge_source_worker_put_batch` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace of the claimed source. |
+| `name` | `str` | required | The claimed source's name. |
+| `claim` | `str` | required | The claim the turn was answered with. |
+| `entries` | `list[KnowledgeSourceWorkerBatchEntry]` | required | 1-500 documents, at most 4 of a document type, each document id once. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `results` | `list[KnowledgeSourceWorkerBatchResult]` | One result per entry, in the order sent. |
 
 ## `knowledge.source.worker.put_identities`
 

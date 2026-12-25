@@ -3232,18 +3232,38 @@ async def live_tally(
     return (int(row["n"]), row["latest"]) if row else (0, None)
 
 
+async def _live_rows_where(org: str, namespace: str, params: dict[str, Any]) -> str:
+    """The condition of the rows `live_row_count` counts, under the request's label scope,
+    its values bound into `params`."""
+    params["org"] = org
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    return f"org = {{org:String}} AND {names} AND tombstoned_at IS NULL"
+
+
 async def live_row_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """How many memory rows of the namespace are not tombstoned, served or not (unlike
     `live_tally`), with no read scope."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    params: dict[str, Any] = {}
+    where = await _live_rows_where(org, namespace, params)
+    row = await ch.query_one(f"SELECT count() AS n FROM loom.memory FINAL WHERE {where}", params)
+    return int((row or {}).get("n") or 0)
+
+
+async def live_row_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str], ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """`live_row_count`, and how many of those rows no actor in `not_by` wrote, in one
+    statement."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"not_by": list(not_by)}
+    where = await _live_rows_where(org, namespace, params)
     row = await ch.query_one(
-        "SELECT count() AS n FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL",
+        "SELECT count() AS n, countIf(actor NOT IN {not_by:Array(String)}) AS others "
+        f"FROM loom.memory FINAL WHERE {where}",
         params,
     )
-    return int((row or {}).get("n") or 0)
+    return (int(row["n"]), int(row["others"])) if row else (0, 0)
 
 
 # Identity column → the rows that name one. `user_id` '-' is the unset identity, never

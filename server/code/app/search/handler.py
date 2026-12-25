@@ -602,16 +602,15 @@ def _memo_pool(
     """The pool a memoized answer's units were served from, the head of it in its order:
     the one its cursor names, or, for an answer whose pool held no more than its page,
     which no cursor named, one of its own units, stored only when a cut needs it. None for
-    an answer served from no pool (an abstention, a symbol route's definitions) or with
-    the tier off."""
+    an answer served from no pool (an abstention, the symbol route) or with the tier off."""
     from server.code.app import search_cursor as paging
 
     if not paging.enabled() or out.abstain or not out.results:
         return None
-    if any(u.kind == "symbol" for u in out.results):
+    route = out.route.removesuffix("+memo")
+    if route == "symbol_exact":
         return None
     ph = _search_params_hash(input, embedding_model)
-    route = out.route.removesuffix("+memo")
     at = list(range(len(out.results)))
     if out.next_cursor:
         try:

@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from ..loom_client import DOCUMENT_TURNS, ClaimLost, LoomError
+from ..loom_client import DOCUMENT_TURNS, ClaimLost, LoomError, OpsUnavailable
 
 # What the source's claim says the server supports: a put of any document is stored.
 FEATURES: Final = ("access_lists", "put_dates")
@@ -36,7 +36,8 @@ class MemoryLoom:
     the copies its `gone` and `absent` observations name. Each put of `fail_put` fails,
     as over a channel that is down, until it is cleared. It offers no identity turn, so
     a claim answers a document turn whatever kinds it asks for and no identity put is
-    accepted."""
+    accepted. Its claims list no `put_batch`, which it answers as a build without the
+    op does."""
 
     turn_ends_in_s: int
     full: bool = True
@@ -97,6 +98,9 @@ class MemoryLoom:
 
     async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
         raise ClaimLost("CLAIM_LOST")
+
+    async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+        raise OpsUnavailable("UNKNOWN_OP")
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         retired = [

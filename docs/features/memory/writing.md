@@ -831,11 +831,10 @@ the same entries. The import says `refused`, never `held`, for a suite's refusal
 means another memory holds the fact.
 
 Under `newest_wins`, two entries of one request that state the same attribute differently
-keep only the newer: the later `valid_at`, then the later in the request. An entry with no
-`valid_at` whose `valid_to` has passed counts as said a second before that end, so the
-fact that replaced it stays; any other entry with no `valid_at` counts as said at the
-time of the import. The other still answers `written`, and its row is stored
-`superseded`.
+keep only the newer: the later `valid_at`, then the later in the request; an entry with no
+`valid_at` counts as said at the time of the import. The other still answers `written`,
+and its row is stored `superseded`. An entry whose `valid_to` has passed retires no other
+entry, and none retires it.
 
 An entry with the same text as an earlier one must be identical to it (otherwise the
 request is a 422 naming both indexes), and answers as that entry did, except after a
@@ -2029,6 +2028,10 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- A record stores where its text came from (`source_class`): `asserted`, or the `derived`,
+  `external` or `imported` the write declares. A read names the class of a copied record,
+  whose text the fence passes to a model as data
+  ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
 
 ### Findings as links

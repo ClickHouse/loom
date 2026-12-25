@@ -237,6 +237,7 @@ loom ontology try "Why is the invoice total off?" --namespace billing
 - `verbs [--limit N]` prints the verbs facts store outside the vocabulary (20 by default, at most 50), each with its facts and memories.
 - With `--apply`, `set`, `retire`, `restore`, `hide`, `unhide` and `follow` save only over the term as they read it: they send its `sha256` as `if_match_sha256` (`absent` for a new term). A term someone changed or added since stops the command with who changed it and when, and the `show` command that prints it as it is now; run your command again once you have read the change: ``customer changed in billing after it was read (ann@example.com, 12 min ago); read it with `loom ontology show customer --kind entity_type --namespace billing`, then run this command again``. A save that would leave the term as it stands prints `customer is already stored this way; nothing changed.`
 - `try PROMPT [--file PATH] [--repo R]` prints what [Try a prompt](#try-a-prompt) answers: one summary line, the block after the prompt and the one after opening the file, each with its terms, then the terms left out with why. `--json` prints the answer.
+- `export [--format yaml|json] [--with-meta] [-o FILE]` writes the vocabulary as a [`loom-ontology/1` file](ontology-files.md#the-loom-ontology-export-command).
 
 A name is resolved as the list's `names` filter compares it. Where several terms of one kind answer, the command takes the one stored under the name as written, else the accepted one, else the latest, and names the others on standard error. Without `--kind`, a name of one kind takes that kind, and a name of two kinds needs `--kind`. Exit codes: 0 done (a dry run and a save that changes nothing included), 1 refused or not applied by the server, the term changed after it was read, no term has the name, or a code ref change its listing could not read (a dry run included), 2 a usage error.
 
@@ -259,6 +260,8 @@ Every save lands only over the term as it was read. In the dialog, a save of a t
 A term's warnings show on its row, and the vocabulary's above the list. For a namespace admin, **Verbs in facts but not in the vocabulary**, under the list, names the 5 verbs facts store outside the vocabulary that most memories state, each with its counts and **Add term**, which opens the dialog for a relation, says the form facts store the verb as, and says when the typed name is stored as another form; it shows nothing when no verb is outside the vocabulary.
 
 A delivered term's row says **Delivered to agents**. Under the heading, the list says when delivery to agents is off on the server, and how many terms are past the delivery limit (`vocabulary_entries_max`) and not delivered.
+
+**More** → **Export vocabulary**, beside **Draft from code**, downloads the vocabulary as a [`loom-ontology/1` file](ontology-files.md#in-the-dashboard), for any reader.
 
 **Try a prompt**, under the list, shows what agents would be told for a prompt as the first prompt of a session, and with a file path what an agent then gets when it opens that file; **Repository** asks which repository the path is in when the terms' code refs name more than one. The answer is one summary line, each exact block, the terms in it with how each matched, and the terms left out with why. Loom does not record which terms a coding-agent plugin delivered on a person's machine, so Try a prompt is the way to see what it would deliver. It reads no memory, so a governed definition that would win for a term without code refs is not shown.
 
@@ -369,8 +372,13 @@ A write of `usage_notes`, `code_refs`, `transitive`, an entity type's `aliases` 
   `loom call namespace.register_ontology`, which also stores a derived rule with
   `derived`; over MCP, through `loom_op`.
 
+- `namespace.export_ontology` ([reference](../reference/operations/namespace.md#namespaceexport_ontology)):
+  the vocabulary as one file, from Settings → Structure → **More** or
+  `loom ontology export` ([ontology files](ontology-files.md)).
+
 ## Related
 
+- [Ontology files](ontology-files.md)
 - [Team vocabulary internals](../architecture/team-vocabulary.md)
 - [Entity graph](entity-graph.md#entity-types)
 - [Relation registry](../architecture/links.md#relation-registry)

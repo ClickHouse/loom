@@ -19,6 +19,7 @@ transitive.
   loom ontology confirm customer --seen 3f2a9c1e0b7d --note "still the paying account" \\
       --namespace billing
   loom ontology try "Why is the invoice total off?" --file models/invoice.py
+  loom ontology export --namespace billing -o ontology.yaml
 
 `list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,
 pending, retired, rejected for a retired term that was never accepted, or hidden for a
@@ -75,6 +76,13 @@ that file: the exact text, the terms in it and the terms the prompt names but do
 deliver, with why. It reads no memory, so a governed definition that wins over a term
 without code refs is not shown.
 
+`export` writes the namespace's vocabulary as a loom-ontology/1 file (YAML, or JSON with
+--format json) to -o FILE or standard output, and on standard error how many terms it
+holds and what it leaves out: code refs in repositories you cannot read, counted and
+never named, and terms this server cannot read. --with-meta adds each term's meta (sha256,
+updated_at, changed_by, source), which changes with every write to the term in Loom: leave
+it off for a file a repository keeps.
+
 `set`, `retire`, `restore`, `hide`, `unhide` and `follow` print what they would change
 and send nothing without --apply; `set` also prints the line agents would read for the
 term as edited, whether saving a seed relation copies it, and fails as --apply would on a
@@ -96,7 +104,8 @@ closure serves its fact, the verb's name for an alias, and a fact stored under t
 inverse is written as the closure reads it, its arrow naming the inverse:
 `cart -depends_on (read from needed_by)-> pricing` for `pricing needed_by cart`.
 
-`--json` prints the operation's answer: the term as listed for `show`, for a run without
+`--json` prints the operation's answer: the term as listed for `show`, the document in
+`document` for `export`, for a run without
 --apply `{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer
 for the term, null from a server that cannot try one), `preview_without` (the fields a
 server a release behind could not try, which the preview leaves out; absent when none)
@@ -121,6 +130,7 @@ import json
 import re
 import sys
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from loom import _checkout, cli_output
@@ -138,6 +148,7 @@ VERBS_OP = "namespace.ontology_verbs"
 CONFIRM_OP = "namespace.confirm_ontology"
 TRAVERSE_OP = "facts.traverse"
 TRY_OP = "namespace.try_ontology"
+EXPORT_OP = "namespace.export_ontology"
 KINDS = ("entity_type", "relation_verb", "attribute")
 # A kind as a person reads it, with its article.
 KIND_WORD = {"entity_type": "entity type", "relation_verb": "relation", "attribute": "attribute"}
@@ -277,6 +288,7 @@ _OLDER_SERVER_ALIASES = (
 )
 _OLDER_SERVER_CLOSURE = "this server cannot follow one relation yet"
 _OLDER_SERVER_CONFIRM = "this server cannot confirm a term yet; try again after the upgrade"
+_OLDER_SERVER_FILES = "this server does not support ontology files yet; try again after the upgrade"
 # facts.traverse's bound on max_nodes.
 _NODES_MAX = 5000
 _CLOSURE_HELP = (
@@ -386,6 +398,26 @@ def add_parser(sub: Any) -> None:
         metavar="R",
         type=_checkout.without_user_info,
         help="the repository of --file (default: the namespace's one repository you can read)",
+    )
+    exporting = _action(actions, "export", "the vocabulary as a loom-ontology/1 file")
+    exporting.add_argument(
+        "--format",
+        choices=("yaml", "json"),
+        default="yaml",
+        help="the file's format (default: yaml)",
+    )
+    exporting.add_argument(
+        "--with-meta",
+        action="store_true",
+        help="add each term's meta, Loom's version of it; it changes with every write to the "
+        "term in Loom, so leave it off for a file a repository keeps",
+    )
+    exporting.add_argument(
+        "-o",
+        "--output",
+        default="",
+        metavar="FILE",
+        help="write the file to FILE (default: standard output)",
     )
 
 
@@ -1841,6 +1873,50 @@ async def _try(args: argparse.Namespace, agent: Any) -> int:
     return 0
 
 
+def export_summary(answer: Mapping[str, Any]) -> list[str]:
+    """What an export wrote, for standard error: how many terms and what it left out."""
+    terms = int(answer.get("terms") or 0)
+    said = f"Exported {terms} {'term' if terms == 1 else 'terms'}."
+    partial = answer.get("partial") or {}
+    hidden = int(partial.get("code_refs_hidden") or 0)
+    if hidden == 1:
+        said += " 1 code ref in a repository you cannot read was left out."
+    elif hidden:
+        said += f" {hidden} code refs in repositories you cannot read were left out."
+    lines = [said]
+    if unreadable := partial.get("unreadable"):
+        names = ", ".join(map(str, unreadable))
+        if len(unreadable) == 1:
+            lines.append(f"1 term this server cannot read was left out ({names}).")
+        else:
+            lines.append(
+                f"{len(unreadable)} terms this server cannot read were left out ({names})."
+            )
+    return lines
+
+
+async def _export(args: argparse.Namespace, agent: Any) -> int:
+    try:
+        answer = await agent.call(EXPORT_OP, {"format": args.format, "with_meta": args.with_meta})
+    except NotFound as e:
+        if cli_output.op_not_served(e):
+            raise _Stop(1, _OLDER_SERVER_FILES) from e
+        raise
+    document = str(answer["document"])
+    if args.output:
+        out = Path(args.output)
+        await asyncio.to_thread(out.write_text, document, encoding="utf-8", newline="")
+    if args.json:
+        print(_dump(answer))
+    elif not args.output:
+        sys.stdout.write(document)
+    sys.stdout.flush()
+    for line in export_summary(answer):
+        print(line, file=sys.stderr)
+    cli_output.print_notes(answer)
+    return 0
+
+
 _RUNNERS: dict[str, Callable[[argparse.Namespace, Any], Coroutine[Any, Any, int]]] = {
     "list": _list,
     "show": _show,
@@ -1855,6 +1931,7 @@ _RUNNERS: dict[str, Callable[[argparse.Namespace, Any], Coroutine[Any, Any, int]
     "verbs": _verbs,
     "closure": _closure,
     "try": _try,
+    "export": _export,
 }
 
 

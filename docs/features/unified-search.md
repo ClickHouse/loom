@@ -135,6 +135,7 @@ that answered, and their matches stay.
 | `live`               | Default false. Add ephemeral hits from the asker's connected sources and the namespaces' live sources on a first-page search without tags, excluded tags or a date window.                                                                                                                                               |
 | `live_deadline_ms`   | Milliseconds the live section may take, 1–600,000; unset uses `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` ([below](#live-connected-sources)).                                                                                                                                                                                 |
 | `reviewed_only`      | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                                                                                                                                                                  |
+| `include_superseded` | Default false. Also serve the facts a later write replaced, each labelled as replaced ([below](#replaced-facts)). Over MCP it is served but not listed.                                                                                                                                                                  |
 | `snippet_chars`      | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
 | `fields`             | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
 | `format`             | `objects` (default) or `table`: each section's hits as `columns`, `rows` and `constants` ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                          |
@@ -228,8 +229,9 @@ and the text summary names them; a held-back memory row leaves the reader block 
    chunk stays as evidence. The comparison uses similarity, not rank, because rank includes recency and reinforcement
    boosts. A fact the search ranks down because its code changed (moved, or left in place with nothing below it to
    pass) never leads, even from the top, where another home fact within 0.03 of it may lead instead; it withholds
-   nothing, transcript chunks included. A session's hint note (`hint:<session>`) holds several claims: it never leads,
-   and it is not dropped as a quoted recall or as Loom's output.
+   nothing, transcript chunks included. Nor does a [replaced fact](#replaced-facts) lead or withhold anything. A
+   session's hint note (`hint:<session>`) holds several claims: it never leads, and it is not dropped as a quoted
+   recall or as Loom's output.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 
@@ -1065,6 +1067,22 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "when can we deploy?", "reviewed_only": true}'
 ```
+
+### Replaced facts
+
+`include_superseded: true` makes the memory section, the scoped repository's decisions included, also serve the facts a
+later write replaced: what was used before, or why it changed. Each has `status: superseded` and, in a search with no
+time field, `superseded_by`, the key that replaced it, and `superseded_at`; its text opens with
+`[superseded <day>; replaced by <key>]`, or with `[superseded]` in a search at another time. A replaced fact counts
+toward `top_k`, but it is never taken as the answer that withholds other hits. In a search with no time field, a
+similarity floor or margin above that keeps the fact that replaced it keeps the replaced one too, after the hits that
+clear it, unless the namespace's `retrieval_defaults` set a `min_similarity` it is under: "what did we use before
+switching to chDB?" names only the new value, so the old one's similarity is low.
+
+A value its writer rewrote under the same key is read with `memory.history`. For what held on a day, send `as_of`, with
+`include_superseded: true` when the fact may have been replaced since; `known_as_of` answers what Loom served then
+([the three reads](./memory/search-and-ask.md#replaced-facts)). The other sections do not read the field, a later page
+keeps the replaced facts its first page found, and no MCP listing names it.
 
 ## `loom_search` or `memory.search`
 
