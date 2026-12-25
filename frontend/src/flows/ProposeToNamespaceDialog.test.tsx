@@ -224,7 +224,7 @@ describe("ProposeToNamespaceDialog", () => {
     ],
     [
       new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "if_match_sha256 does not match" }),
-      "ops already holds a memory under deploy/freeze that is not live: a proposal, a rejected one or a retired one. Open deploy/freeze in ops to see which.",
+      "deploy/freeze is already in use in ops. Check Proposals for a pending decision or use a different key for a separate memory.",
     ],
     [
       new ApiError({
@@ -242,7 +242,7 @@ describe("ProposeToNamespaceDialog", () => {
         message: "memory.set refused: memory 'deploy/freeze' is locked read_only (audit) by ana@acme.com",
         detail: { code: "LOCKED", lock_mode: "read_only", locked_by: "ana@acme.com" },
       }),
-      "deploy/freeze is locked in ops by ana@acme.com, and a proposal cannot change it. An administrator of ops can unlock it; then propose again.",
+      "deploy/freeze is locked in ops by ana@acme.com, and a proposal cannot change it. An administrator of ops can unlock it before you propose again.",
     ],
     [
       new ApiError({
@@ -251,7 +251,7 @@ describe("ProposeToNamespaceDialog", () => {
         message: "memory.set refused: memory 'deploy/freeze' is locked read_only (no reason recorded)",
         detail: { code: "LOCKED", lock_mode: "read_only", locked_by: "" },
       }),
-      "deploy/freeze is locked in ops, and a proposal cannot change it. An administrator of ops can unlock it; then propose again.",
+      "deploy/freeze is locked in ops, and a proposal cannot change it. An administrator of ops can unlock it before you propose again.",
     ],
   ])("words a refusal of the key in the dialog (%s)", async (refusal, line) => {
     vi.mocked(proposeMemoryTo).mockRejectedValueOnce(refusal);

@@ -40,6 +40,7 @@ import { toastCommitted } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { AddMemoryDialog } from "./AddMemoryDialog";
+import { confirmMemoryWrite } from "./confirmMemoryWrite";
 
 const identity = { org: "acme", namespace: "team", agent: "loom-ui" };
 
@@ -209,6 +210,82 @@ describe("AddMemoryDialog", () => {
       expect(state.inspectedScope).toEqual({ namespace: "team", memoryId: id, exact: true });
     },
   );
+
+  it("falls back when checking review settings stalls", async () => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    try {
+      vi.mocked(getNamespace).mockImplementationOnce(
+        (_id, options) =>
+          new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener("abort", () => reject(new Error("timeout")));
+          }),
+      );
+      render(<AddMemoryDialog open onOpenChange={vi.fn()} identity={identity} onAdded={vi.fn()} />);
+      const user = userEvent.setup();
+      await user.type(screen.getByLabelText("Key"), "billing/limits");
+      await user.type(screen.getByLabelText("Value"), "Check quotas.");
+      expect(screen.getByRole("button", { name: "Add memory" })).toBeDisabled();
+      await act(async () => limit.abort());
+      expect(screen.getByText(/review settings are unavailable/)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Add memory" })).toBeEnabled();
+      expect(setMemory).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("explains an occupied proposal key and keeps the text", async () => {
+    vi.mocked(getNamespace).mockResolvedValueOnce({ writer_proposals: "required" } as NamespaceInfo);
+    vi.mocked(setMemory).mockRejectedValueOnce(
+      new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "if_match_sha256 does not match current row" }),
+    );
+    const close = vi.fn();
+    render(<AddMemoryDialog open onOpenChange={close} identity={identity} onAdded={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Key"), "billing/draft");
+    await user.type(screen.getByLabelText("Value"), "Check the invoice.");
+    await user.click(screen.getByRole("button", { name: "Submit proposal" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("billing/draft is already in use in team");
+    expect(screen.getByRole("alert")).toHaveTextContent(/different key/);
+    expect(screen.queryByText(/if_match_sha256/)).toBeNull();
+    expect(screen.getByLabelText("Value")).toHaveValue("Check the invoice.");
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it.each(["second receipt", "another selection", "navigation"])("ignores a late lookup after %s", async (change) => {
+    useStore.setState({ identity });
+    const row = (id: string) =>
+      ({
+        found: true,
+        namespace: identity.namespace,
+        agent: identity.agent,
+        memory_key: id,
+        memory_id: id,
+      }) as MemoryById;
+    const click = (id: string) => {
+      confirmMemoryWrite(identity.org, identity.namespace, id, { memory_id: id, conflict_verdict: "merge" }, "add");
+      return vi.mocked(toast).mock.calls.at(-1)?.[2]?.action?.run();
+    };
+    let finish!: (value: MemoryById) => void;
+    vi.mocked(getMemoryById).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const pending = click("first");
+    if (change === "second receipt") {
+      vi.mocked(getMemoryById).mockResolvedValueOnce(row("second"));
+      await click("second");
+    } else if (change === "another selection") {
+      useStore.getState().inspect("second");
+    } else {
+      useStore.setState({ navSeq: useStore.getState().navSeq + 1 });
+    }
+    finish(row("first"));
+    await pending;
+    expect(useStore.getState().inspectedMemoryKey).toBe(change === "navigation" ? null : "second");
+  });
 
   it("confirms a direct shared save", async () => {
     vi.mocked(setMemory).mockResolvedValue({ version: 1, pinned: false, status: "active" });

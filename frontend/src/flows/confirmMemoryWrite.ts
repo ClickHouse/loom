@@ -1,7 +1,11 @@
 import { getMemoryById, type MemoryWriteReceipt } from "../api";
 import { toast, toastError, type ToastAction } from "../components/Toast";
+import { humanizeError } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { openProposals } from "./openProposals";
+
+let latestOpen = 0;
 
 /** A restatement can name a key that the server never wrote. Look up the actual
  *  writer by ID, then keep that ID on the drawer in case its key is reused. */
@@ -9,8 +13,23 @@ function openSavedMemory(org: string, namespace: string, memoryId: string, label
   return {
     label,
     run: async () => {
-      const here = () => useStore.getState().identity?.org === org;
-      if (!here()) return;
+      if (useStore.getState().identity?.org !== org) return;
+      const request = ++latestOpen;
+      // A slower lookup must never replace a newer selection or close its editor.
+      let moved = false;
+      const stop = useStore.subscribe((next, prev) => {
+        if (
+          next.identity !== prev.identity ||
+          next.navSeq !== prev.navSeq ||
+          next.view !== prev.view ||
+          next.inspectedMemoryKey !== prev.inspectedMemoryKey ||
+          next.inspectedAgent !== prev.inspectedAgent ||
+          next.inspectedOwner !== prev.inspectedOwner ||
+          next.inspectedScope !== prev.inspectedScope
+        )
+          moved = true;
+      });
+      const here = () => !moved && request === latestOpen;
       try {
         const row = await getMemoryById(org, memoryId, { omit_high_value: true });
         if (!here()) return;
@@ -28,9 +47,27 @@ function openSavedMemory(org: string, namespace: string, memoryId: string, label
         });
       } catch (e) {
         if (here()) toastError("Couldn't open the memory", e, { read: true });
+      } finally {
+        stop();
       }
     },
   };
+}
+
+/** Proposals require an unused key. Explain a refusal without exposing request fields. */
+export function proposalRefusal(e: unknown, namespace: string, key: string): string {
+  if (!(e instanceof ApiError)) return humanizeError(e);
+  if (e.code === "KEY_HOLDS_FACT")
+    return `${namespace} already holds an accepted memory under ${key}, and a proposal cannot replace it. Edit that memory in ${namespace} instead.`;
+  if (e.code === "PRECONDITION_FAILED")
+    return `${key} is already in use in ${namespace}. Check Proposals for a pending decision or use a different key for a separate memory.`;
+  if (e.code === "PINNED_CONFLICT")
+    return `${namespace} holds a pinned memory this proposal would replace, and a proposal never replaces a pinned memory. Edit that memory in ${namespace} instead, or unpin it there first.`;
+  if (e.code === "LOCKED") {
+    const by = typeof e.detail.locked_by === "string" && e.detail.locked_by ? ` by ${e.detail.locked_by}` : "";
+    return `${key} is locked in ${namespace}${by}, and a proposal cannot change it. An administrator of ${namespace} can unlock it before you propose again.`;
+  }
+  return humanizeError(e);
 }
 
 export const proposalSent = (namespace: string) =>

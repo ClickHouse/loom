@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { getNamespace } from "../api";
 import { useAbortableEffect } from "../lib/hooks";
-import { notAPerson, reviewOn } from "../lib/reviewPolicy";
+import { notAPerson, reviewOn, reviewReadSignal } from "../lib/reviewPolicy";
 import { useStore } from "../lib/state";
 
 type WriteRule = "direct" | "review" | "unknown";
@@ -16,7 +16,7 @@ export function useSharedWriteRule(org: string, namespace: string): WriteRule | 
       if (!live()) return;
       setRead(undefined);
       if (!namespace) return;
-      const row = await getNamespace({ org, namespace }, { signal }).catch(() => null);
+      const row = await getNamespace({ org, namespace }, { signal: reviewReadSignal(signal) }).catch(() => null);
       if (!live()) return;
       const held =
         (reviewOn(row?.writer_proposals) && !row?.writer_proposals_exempt) ||

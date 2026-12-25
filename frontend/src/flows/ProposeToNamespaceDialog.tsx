@@ -10,13 +10,13 @@ import {
   type WhoAmI,
 } from "../api";
 import { callReason } from "../lib/callReason";
-import { humanizeError, toastCommitted } from "../lib/errorWords";
-import { ApiError, isPublicationPending } from "../lib/errors";
+import { toastCommitted } from "../lib/errorWords";
+import { isPublicationPending } from "../lib/errors";
 import { isCollectionName } from "../lib/namespace";
 import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { openProposals } from "./openProposals";
-import { confirmMemoryWrite, proposalSent } from "./confirmMemoryWrite";
+import { confirmMemoryWrite, proposalRefusal, proposalSent } from "./confirmMemoryWrite";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert } from "../components/ui";
 
@@ -51,26 +51,6 @@ export function memoryTargets(
   });
 }
 
-/** A refusal of the key in the dialog's words, since the server's words name request fields
- *  and ops. `PRECONDITION_FAILED` answers the `absent` the proposal sends: the key's
- *  namespace-wide row there is not deleted, and the accepted ones answered `KEY_HOLDS_FACT`
- *  first. `PINNED_CONFLICT` is a pinned row under the key or a pinned memory the value
- *  contradicts; `LOCKED` a lock on the key's row, which a namespace admin lifts. */
-function refusalLine(e: unknown, namespace: string, key: string): string {
-  if (!(e instanceof ApiError)) return humanizeError(e);
-  if (e.code === "KEY_HOLDS_FACT")
-    return `${namespace} already holds an accepted memory under ${key}, and a proposal cannot replace it. Edit that memory in ${namespace} instead.`;
-  if (e.code === "PRECONDITION_FAILED")
-    return `${namespace} already holds a memory under ${key} that is not live: a proposal, a rejected one or a retired one. Open ${key} in ${namespace} to see which.`;
-  if (e.code === "PINNED_CONFLICT")
-    return `${namespace} holds a pinned memory this proposal would replace, and a proposal never replaces a pinned memory. Edit that memory in ${namespace} instead, or unpin it there first.`;
-  if (e.code === "LOCKED") {
-    const by = typeof e.detail.locked_by === "string" && e.detail.locked_by ? ` by ${e.detail.locked_by}` : "";
-    return `${key} is locked in ${namespace}${by}, and a proposal cannot change it. An administrator of ${namespace} can unlock it; then propose again.`;
-  }
-  return humanizeError(e);
-}
-
 export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row, destination = "" }: Props) {
   const whoami = useStore((s) => s.whoami);
   const { rows, loading } = useNamespaceRoleRead(source.namespace);
@@ -94,7 +74,7 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row, dest
     } catch (e) {
       // Stored, with only the lists behind: the dialog closes as after a success.
       if (!isPublicationPending(e)) {
-        setError(refusalLine(e, target, memoryKey));
+        setError(proposalRefusal(e, target, memoryKey));
         setBusy(false);
         return;
       }

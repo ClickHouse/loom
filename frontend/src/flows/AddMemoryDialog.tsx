@@ -18,7 +18,7 @@ import { toastErrorLine, toastWithId } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { withCode } from "../components/ui/withCode";
 import { Alert, fieldError } from "../components/ui";
-import { confirmMemoryWrite, proposalSent } from "./confirmMemoryWrite";
+import { confirmMemoryWrite, proposalRefusal, proposalSent } from "./confirmMemoryWrite";
 import { openProposals } from "./openProposals";
 
 interface Props {
@@ -177,11 +177,12 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
       // Added, with only lists and search behind: the dialog closes as after a success, so
       // it is not sent again.
       if (!isPublicationPending(e)) {
+        const reason = proposed ? proposalRefusal(e, identity.namespace, key) : failureLine(e);
         if (closed()) {
-          toastErrorLine(`${key}: ${failureLine(e)}`, e);
+          toastErrorLine(`${key}: ${reason}`, e);
           return;
         }
-        setError(failureLine(e));
+        setError(reason);
         setBusy(false);
         return;
       }

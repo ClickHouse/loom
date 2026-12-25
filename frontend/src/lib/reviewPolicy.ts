@@ -6,6 +6,11 @@ import type { WhoAmI } from "../api";
  *  (server/memory/domain/review_policy.py). */
 export const GUIDE_NEEDS_A_PERSON = "This namespace requires independent review: a person saves the guide.";
 
+/** Don't leave the form waiting indefinitely for its review settings. */
+export function reviewReadSignal(cancel: AbortSignal): AbortSignal {
+  return AbortSignal.any([cancel, AbortSignal.timeout(10_000)]);
+}
+
 /** Whether a stored rule is on: every word but `off`. A row that serves none reads as off. */
 export function reviewOn(stored: string | null | undefined): boolean {
   return !!stored && stored !== "off";
