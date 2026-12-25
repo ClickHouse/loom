@@ -34,7 +34,8 @@ async def handle_namespace_export_ontology(
     view = await ref_view(org, [ref for row in rows for ref in row.get("code_refs") or ()])
     terms: dict[Key, TermEntry] = {}
     shown: dict[str, str] = {}
-    meta: dict[Key, dict[str, Any]] = {}
+    # Built only when asked: a default export hashes no term.
+    meta: dict[Key, dict[str, Any]] | None = {} if input.with_meta else None
     unreadable: list[str] = []
     for row in rows:
         key = (str(row["kind"]), str(row["name"]))
@@ -45,18 +46,18 @@ async def handle_namespace_export_ontology(
             continue
         terms[key] = entry
         shown.update(zip(readable, names, strict=True))
-        meta[key] = {
-            "sha256": ontology_hash.term_sha256(entry.stored_form()),
-            "updated_at": iso_utc_ms(row["updated_at"]),
-            "changed_by": str(row.get("created_by") or ""),
-            "source": str(row.get("source") or ""),
-        }
+        if meta is not None:
+            meta[key] = {
+                "sha256": ontology_hash.term_sha256(entry.stored_form()),
+                "updated_at": iso_utc_ms(row["updated_at"]),
+                "changed_by": str(row.get("created_by") or ""),
+                "source": str(row.get("source") or ""),
+            }
     doc = Document((org, namespace), terms)
-    kept = meta if input.with_meta else None
     if input.format == "json":
-        text = ontology_doc.render_json(doc, refs=shown, meta=kept)
+        text = ontology_doc.render_json(doc, refs=shown, meta=meta)
     else:
-        text = ontology_doc.render_yaml(doc, refs=shown, comments=_comments(terms), meta=kept)
+        text = ontology_doc.render_yaml(doc, refs=shown, comments=_comments(terms), meta=meta)
     return NamespaceExportOntologyOutput(
         document=text,
         format=input.format,

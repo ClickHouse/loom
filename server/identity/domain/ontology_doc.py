@@ -171,8 +171,8 @@ def inherited_comment(source: str, fields: Mapping[str, Any]) -> str:
 def hidden_refs_comment(n: int) -> str:
     """The comment above an entry whose `n` code refs the reader cannot read."""
     if n == 1:
-        return "1 code ref in a repository you cannot read; an apply keeps it"
-    return f"{n} code refs in repositories you cannot read; an apply keeps them"
+        return "1 code ref in a repository you cannot read is left out"
+    return f"{n} code refs in repositories you cannot read are left out"
 
 
 def tree(

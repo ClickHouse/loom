@@ -20,35 +20,11 @@ from server.identity.app.namespace_ontology import entry_sha256
 from server.identity.domain import ontology_doc as doc
 from server.identity.domain import ontology_hash
 from server.identity.domain.ontology_doc import Document, TermEntry
+from tests.unit._ontology_rows import stored_row
 
 LOADERS = (yaml.SafeLoader, yaml.CSafeLoader)
 READ = "aaaaaaaaaa"  # a repository the reader reads
 HIDDEN = "bbbbbbbbbb"  # one it does not
-
-
-def _row(kind: str, name: str, status: str = "accepted", **fields: Any) -> dict[str, Any]:
-    """A stored row of loom.namespace_ontology, every column at its default but `fields`."""
-    return {
-        "kind": kind,
-        "name": name,
-        "status": status,
-        "description": "",
-        "cardinality": "",
-        "inverse": "",
-        "direction": "",
-        "authority_class": "",
-        "from_types": [],
-        "to_types": [],
-        "attributes": "[]",
-        "aliases": [],
-        "usage_notes": "",
-        "code_refs": [],
-        "transitive": 0,
-        "entity_spec": "",
-        "derived_json": "",
-        "parent_type": "",
-        **fields,
-    }
 
 
 def _entry(name: str, **fields: Any) -> TermEntry:
@@ -85,7 +61,7 @@ def _loads(text: str) -> list[Any]:
 def test_each_stored_status_is_one_entry_that_stores_it_again(
     kind: str, name: str, status: str, layer: str, served: str, memory_facts: bool | None
 ) -> None:
-    entry = doc.entry_of(_row(kind, name, status), [])
+    entry = doc.entry_of(stored_row(kind, name, status), [])
     assert entry is not None
     assert (entry.layer, entry.status, entry.memory_facts) == (layer, served, memory_facts)
     assert entry.layer_of == ("" if layer == "own" else "seed")
@@ -93,7 +69,7 @@ def test_each_stored_status_is_one_entry_that_stores_it_again(
 
 
 def test_a_seed_relation_whose_row_sets_a_relation_field_is_a_copy() -> None:
-    entry = doc.entry_of(_row("relation_verb", "caused_by", "follows", inverse="led_to"), [])
+    entry = doc.entry_of(stored_row("relation_verb", "caused_by", "follows", inverse="led_to"), [])
     assert entry is not None
     assert (entry.layer, entry.fields) == ("copy_of", {"inverse": "led_to"})
 
@@ -101,10 +77,10 @@ def test_a_seed_relation_whose_row_sets_a_relation_field_is_a_copy() -> None:
 @pytest.mark.parametrize(
     "row",
     [
-        _row("metric", "revenue"),
-        _row("entity_type", "customer", "follows"),
-        _row("relation_verb", "caused_by", "archived"),
-        _row("relation_verb", "depends_on", attributes="{not json"),
+        stored_row("metric", "revenue"),
+        stored_row("entity_type", "customer", "follows"),
+        stored_row("relation_verb", "caused_by", "archived"),
+        stored_row("relation_verb", "depends_on", attributes="{not json"),
     ],
 )
 def test_a_row_this_build_cannot_read_has_no_entry(row: dict[str, Any]) -> None:
@@ -112,7 +88,7 @@ def test_a_row_this_build_cannot_read_has_no_entry(row: dict[str, Any]) -> None:
 
 
 ROWS = [
-    _row(
+    stored_row(
         "entity_type",
         "customer",
         description="A paying account.",
@@ -122,9 +98,9 @@ ROWS = [
         entity_spec=json.dumps({"identity": ["email"]}),
         code_refs=[f"{READ}:models/customer.py#Customer", f"{HIDDEN}:x.py", f"{READ}:a.py"],
     ),
-    _row("entity_type", "lead", "pending"),
-    _row("entity_type", "prospect", "tombstoned"),
-    _row(
+    stored_row("entity_type", "lead", "pending"),
+    stored_row("entity_type", "prospect", "tombstoned"),
+    stored_row(
         "relation_verb",
         "depends_on",
         transitive=1,
@@ -133,9 +109,9 @@ ROWS = [
         attributes=json.dumps([{"name": "since", "type": "datetime"}]),
         derived_json=json.dumps({"path": ["a", "b"]}),
     ),
-    _row("relation_verb", "caused_by", "accepted", usage_notes="Root causes only."),
-    _row("relation_verb", "caused_by", "pending", description="Our cause."),
-    _row("relation_verb", "blocks", "tombstoned_unused"),
+    stored_row("relation_verb", "caused_by", "accepted", usage_notes="Root causes only."),
+    stored_row("relation_verb", "caused_by", "pending", description="Our cause."),
+    stored_row("relation_verb", "blocks", "tombstoned_unused"),
 ]
 
 
@@ -167,7 +143,7 @@ def test_a_document_lists_terms_by_kind_then_name_with_their_keys_in_order() -> 
         "format: loom-ontology/1\n"
         "scope: {org: acme, namespace: billing}\n"
         "terms:\n"
-        "  # 1 code ref in a repository you cannot read; an apply keeps it\n"
+        "  # 1 code ref in a repository you cannot read is left out\n"
         "  - kind: entity_type\n"
         "    name: customer\n"
         "    parent_type: party\n"
@@ -323,7 +299,7 @@ def test_comments_stand_above_their_entry_in_yaml_and_json_has_none() -> None:
     assert out.endswith(
         "terms:\n"
         f"  # {comment}\n"
-        "  # 2 code refs in repositories you cannot read; an apply keeps them\n"
+        "  # 2 code refs in repositories you cannot read are left out\n"
         "  - kind: relation_verb\n"
         "    name: caused_by\n"
         "    follow: seed\n"

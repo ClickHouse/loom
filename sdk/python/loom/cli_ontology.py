@@ -79,8 +79,8 @@ without code refs is not shown.
 `export` writes the namespace's vocabulary as a loom-ontology/1 file (YAML, or JSON with
 --format json) to -o FILE or standard output, and on standard error how many terms it
 holds and what it leaves out: code refs in repositories you cannot read, counted and
-never named, and terms this server cannot read. An apply keeps both. --with-meta adds each
-term's meta (sha256, updated_at, changed_by, source), which changes on every apply: leave
+never named, and terms this server cannot read. --with-meta adds each term's meta (sha256,
+updated_at, changed_by, source), which changes with every write to the term in Loom: leave
 it off for a file a repository keeps.
 
 `set`, `retire`, `restore`, `hide`, `unhide` and `follow` print what they would change
@@ -127,7 +127,6 @@ import argparse
 import asyncio
 import difflib
 import json
-import math
 import re
 import sys
 from collections.abc import Callable, Coroutine, Mapping, Sequence
@@ -290,8 +289,6 @@ _OLDER_SERVER_ALIASES = (
 _OLDER_SERVER_CLOSURE = "this server cannot follow one relation yet"
 _OLDER_SERVER_CONFIRM = "this server cannot confirm a term yet; try again after the upgrade"
 _OLDER_SERVER_FILES = "this server does not support ontology files yet; try again after the upgrade"
-# The largest document a plan or an apply reads, in bytes.
-APPLY_MAX_BYTES = 2 * 1024 * 1024
 # facts.traverse's bound on max_nodes.
 _NODES_MAX = 5000
 _CLOSURE_HELP = (
@@ -412,8 +409,8 @@ def add_parser(sub: Any) -> None:
     exporting.add_argument(
         "--with-meta",
         action="store_true",
-        help="add each term's meta, which keeps edits made in Loom when the file comes back; "
-        "it changes on every apply, so leave it off for a file a repository keeps",
+        help="add each term's meta, Loom's version of it; it changes with every write to the "
+        "term in Loom, so leave it off for a file a repository keeps",
     )
     exporting.add_argument(
         "-o",
@@ -1876,31 +1873,22 @@ async def _try(args: argparse.Namespace, agent: Any) -> int:
     return 0
 
 
-def export_summary(answer: Mapping[str, Any], name: str) -> list[str]:
-    """What an export wrote, for standard error: how many terms, what it left out, and a
-    warning when the file `name` is larger than an apply reads."""
+def export_summary(answer: Mapping[str, Any]) -> list[str]:
+    """What an export wrote, for standard error: how many terms and what it left out."""
     terms = int(answer.get("terms") or 0)
     said = f"Exported {terms} {'term' if terms == 1 else 'terms'}."
     partial = answer.get("partial") or {}
     hidden = int(partial.get("code_refs_hidden") or 0)
     if hidden == 1:
-        said += " 1 code ref in a repository you cannot read was left out; an apply keeps it."
+        said += " 1 code ref in a repository you cannot read was left out."
     elif hidden:
-        said += (
-            f" {hidden} code refs in repositories you cannot read were left out; an apply "
-            "keeps them."
-        )
+        said += f" {hidden} code refs in repositories you cannot read were left out."
     lines = [said]
     if unreadable := partial.get("unreadable"):
         lines.append(
             f"Left out {len(unreadable)} {'term' if len(unreadable) == 1 else 'terms'} this "
-            f"server cannot read, which an apply keeps: {', '.join(map(str, unreadable))}."
+            f"server cannot read: {', '.join(map(str, unreadable))}."
         )
-    size = len(str(answer.get("document") or "").encode())
-    if size > APPLY_MAX_BYTES:
-        # Rounded up, so a file just past 2 MiB never reads as 2.0.
-        mib = math.ceil(size * 10 / 2**20) / 10
-        lines.append(f"{name} is {mib:.1f} MiB, past the 2 MiB an apply takes; split it by kind")
     return lines
 
 
@@ -1919,9 +1907,8 @@ async def _export(args: argparse.Namespace, agent: Any) -> int:
         print(_dump(answer))
     elif not args.output:
         sys.stdout.write(document)
-    name = Path(args.output).name if args.output else f"the {args.format.upper()} file"
     sys.stdout.flush()
-    for line in export_summary(answer, name):
+    for line in export_summary(answer):
         print(line, file=sys.stderr)
     cli_output.print_notes(answer)
     return 0

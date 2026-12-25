@@ -36,7 +36,7 @@ function show() {
 const exportButton = () => screen.getByRole("button", { name: "Export" });
 const withMeta = () =>
   screen.getByRole("checkbox", {
-    name: "Include Loom's version of each term (keeps edits made here when the file comes back)",
+    name: "Include Loom's version of each term",
   });
 
 afterEach(() => {
@@ -51,7 +51,7 @@ describe("ExportDialog", () => {
     expect(screen.getByRole("radio", { name: "YAML" })).toBeChecked();
     expect(withMeta()).not.toBeChecked();
     expect(withMeta()).toHaveAccessibleDescription(
-      "Leave this off for a file you keep in a repository: these lines change on every apply, and the CI compares with the version it last applied.",
+      "Leave this off for a file you keep in a repository: these lines change with every write to a term in Loom.",
     );
     await userEvent.click(exportButton());
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
@@ -71,17 +71,17 @@ describe("ExportDialog", () => {
     expect(vi.mocked(exportOntology).mock.calls).toEqual([[scope, { format: "json", withMeta: true }]]);
     expect(vi.mocked(saveText).mock.calls).toEqual([["{}\n", "ontology.json"]]);
     expect(onExported).toHaveBeenCalledWith(
-      "Exported 40 terms. 3 code refs in repositories you cannot read were left out; an apply keeps them.",
+      "Exported 40 terms. 3 code refs in repositories you cannot read were left out.",
     );
   });
 
   it("words one term, one hidden ref and the terms this server cannot read", () => {
     expect(exportedWords({ terms: 1, partial: { code_refs_hidden: 1, unreadable: ["relation_verb/owns"] } })).toBe(
-      "Exported 1 term. 1 code ref in a repository you cannot read was left out; an apply keeps it. " +
-        "1 term this server cannot read was left out (relation_verb/owns); an apply keeps it.",
+      "Exported 1 term. 1 code ref in a repository you cannot read was left out. " +
+        "1 term this server cannot read was left out (relation_verb/owns).",
     );
     expect(exportedWords({ terms: 2, partial: { code_refs_hidden: 0, unreadable: ["a/x", "b/y"] } })).toBe(
-      "Exported 2 terms. 2 terms this server cannot read were left out (a/x, b/y); an apply keeps them.",
+      "Exported 2 terms. 2 terms this server cannot read were left out (a/x, b/y).",
     );
   });
 

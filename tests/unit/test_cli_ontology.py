@@ -2159,10 +2159,7 @@ def test_export_writes_the_file_to_standard_output_and_what_it_left_out_to_stand
     server.exported = (200, _exported(code_refs_hidden=3))
     code, out, err = _run(capsys, "export")
     assert (code, out) == (0, DOCUMENT)
-    assert err == (
-        "Exported 40 terms. 3 code refs in repositories you cannot read were left out; an "
-        "apply keeps them.\n"
-    )
+    assert err == "Exported 40 terms. 3 code refs in repositories you cannot read were left out.\n"
     assert _sent(server.bodies(EXPORT)[-1]) == {"format": "yaml", "with_meta": False}
 
 
@@ -2177,33 +2174,10 @@ def test_export_to_a_file_names_one_hidden_ref_and_the_terms_left_out(
     code, out, err = _run(capsys, "export", "--format", "json", "--with-meta", "-o", str(path))
     assert (code, out, path.read_text(encoding="utf-8")) == (0, "", document)
     assert err.splitlines() == [
-        "Exported 1 term. 1 code ref in a repository you cannot read was left out; an apply "
-        "keeps it.",
-        "Left out 2 terms this server cannot read, which an apply keeps: relation_verb/owns, "
-        "attribute/region.",
+        "Exported 1 term. 1 code ref in a repository you cannot read was left out.",
+        "Left out 2 terms this server cannot read: relation_verb/owns, attribute/region.",
     ]
     assert _sent(server.bodies(EXPORT)[-1]) == {"format": "json", "with_meta": True}
-
-
-def test_export_warns_of_a_file_larger_than_an_apply_reads(
-    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    server = wired()
-    limit = cli_ontology.APPLY_MAX_BYTES
-    server.exported = (200, _exported("x" * int(limit * 1.2)))
-    path = tmp_path / "ontology.yaml"
-    err = _run(capsys, "export", "-o", str(path))[2]
-    assert err.splitlines()[-1] == (
-        "ontology.yaml is 2.4 MiB, past the 2 MiB an apply takes; split it by kind"
-    )
-    # Rounded up: one byte past 2 MiB reads 2.1, never 2.0.
-    server.exported = (200, _exported("x" * (limit + 1)))
-    err = _run(capsys, "export", "-o", str(path))[2]
-    assert err.splitlines()[-1] == (
-        "ontology.yaml is 2.1 MiB, past the 2 MiB an apply takes; split it by kind"
-    )
-    server.exported = (200, _exported("x" * limit))
-    assert _run(capsys, "export")[2] == "Exported 40 terms.\n"
 
 
 def test_export_json_prints_the_answer_and_an_older_server_is_named(

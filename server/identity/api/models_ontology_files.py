@@ -25,16 +25,15 @@ class NamespaceExportOntologyInput(ReplyResume, PerItemInput, AudienceInput):
     # copies with the seed's fields at export; json has no comments.
     format: DocumentFormat = "yaml"
     # Add each term's meta (sha256, updated_at, changed_by, source), Loom's version of it,
-    # which keeps edits made in Loom when the file comes back; off by default.
+    # which changes with every write to the term in Loom; off by default.
     with_meta: bool = False
 
 
 class ExportPartial(BaseModel):
     # Code refs left out of the document: in repositories you cannot read, or all of a
-    # term's when the repository registry could not be read. An apply keeps them.
+    # term's when the repository registry could not be read.
     code_refs_hidden: int = 0
-    # Terms this server cannot read, as kind/name, left out of the document. An apply keeps
-    # them.
+    # Terms this server cannot read, as kind/name, left out of the document.
     unreadable: list[str] = Field(default_factory=list)
 
 

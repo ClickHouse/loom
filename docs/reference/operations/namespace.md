@@ -145,7 +145,7 @@ Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code 
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `format` | `Literal['yaml', 'json']` | `'yaml'` | The document's format, yaml by default: yaml comments each seed term it follows or copies with the seed's fields at export; json has no comments. |
-| `with_meta` | `bool` | `False` | Add each term's meta (sha256, updated_at, changed_by, source), Loom's version of it, which keeps edits made in Loom when the file comes back; off by default. |
+| `with_meta` | `bool` | `False` | Add each term's meta (sha256, updated_at, changed_by, source), Loom's version of it, which changes with every write to the term in Loom; off by default. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

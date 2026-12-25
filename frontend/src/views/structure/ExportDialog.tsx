@@ -16,7 +16,7 @@ const FORMATS: ChoiceOption<OntologyFileFormat>[] = [
 ];
 
 /** What an export wrote, for the page's status line: how many terms the file holds, then
- *  what it left out, which an apply keeps. */
+ *  what it left out. */
 export function exportedWords({ terms, partial }: Pick<OntologyExport, "terms" | "partial">): string {
   const said = [docsCount("ui.structure.export.done", terms)];
   if (partial.code_refs_hidden > 0) said.push(docsCount("ui.structure.export.refs_hidden", partial.code_refs_hidden));
@@ -29,7 +29,7 @@ export function exportedWords({ terms, partial }: Pick<OntologyExport, "terms" |
 
 /** Export vocabulary, from the toolbar's More menu: the namespace's vocabulary as a
  *  loom-ontology/1 file (`namespace.export_ontology`), in YAML or JSON, with Loom's version
- *  of each term only when asked, since those lines change on every apply. The file
+ *  of each term only when asked, since those lines change with every write in Loom. The file
  *  downloads as `ontology.yaml` or `ontology.json`, the dialog closes, the focus goes back
  *  to More (`Modal`), and `onExported` gets the status line's sentence. Cancel or Escape
  *  while the call runs drops its answer. A failed export stays in the dialog, with why and

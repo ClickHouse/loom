@@ -17,11 +17,12 @@ import yaml
 from server.identity.api.models_ontology_files import NamespaceExportOntologyInput
 from server.identity.app import ontology_files
 from server.identity.app.namespace_ontology import RefView, entry_sha256
-from tests.unit.test_ontology_doc import _row
+from server.identity.domain import ontology_hash
+from tests.unit._ontology_rows import stored_row
 
 READ, HIDDEN = "aaaaaaaaaa", "bbbbbbbbbb"
 CHANGED = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
-CUSTOMER = _row(
+CUSTOMER = stored_row(
     "entity_type",
     "customer",
     description="A paying account.",
@@ -30,10 +31,10 @@ CUSTOMER = _row(
     updated_at=CHANGED,
     source="file:acme/billing:ontology.yaml@3f2a9c1e0b7d",
 )
-CAUSED_BY = _row(
+CAUSED_BY = stored_row(
     "relation_verb", "caused_by", "accepted", created_by="bob@example.com", updated_at=CHANGED
 )
-LATER = _row("metric", "revenue", updated_at=CHANGED)
+LATER = stored_row("metric", "revenue", updated_at=CHANGED)
 
 
 @pytest.fixture
@@ -70,7 +71,7 @@ async def test_an_export_reads_every_row_and_leaves_out_what_the_caller_cannot_r
         "format: loom-ontology/1\n"
         "scope: {org: acme, namespace: billing}\n"
         "terms:\n"
-        "  # 1 code ref in a repository you cannot read; an apply keeps it\n"
+        "  # 1 code ref in a repository you cannot read is left out\n"
         "  - kind: entity_type\n"
         "    name: customer\n"
         "    description: A paying account.\n"
@@ -107,3 +108,15 @@ async def test_meta_carries_the_lists_digest_and_json_has_no_comment(
             "source": "",
         },
     ]
+
+
+async def test_an_export_without_meta_hashes_no_term(
+    read: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hashed: list[object] = []
+    monkeypatch.setattr(ontology_hash, "term_sha256", hashed.append)
+    out = await ontology_files.handle_namespace_export_ontology(
+        NamespaceExportOntologyInput(org="acme", namespace="billing", format="json")
+    )
+    assert hashed == []
+    assert [t.get("meta") for t in json.loads(out.document)["terms"]] == [None, None]

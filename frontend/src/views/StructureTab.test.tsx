@@ -349,7 +349,7 @@ describe("StructureTab", () => {
     });
     expect(saveText).toHaveBeenCalledWith("terms: []\n", "ontology.yaml");
     expect(screen.getByText(/^Exported 2 terms\./)).toHaveTextContent(
-      "Exported 2 terms. 1 code ref in a repository you cannot read was left out; an apply keeps it.",
+      "Exported 2 terms. 1 code ref in a repository you cannot read was left out.",
     );
     await waitFor(() => expect(more).toHaveFocus());
   });

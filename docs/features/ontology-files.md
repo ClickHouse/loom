@@ -7,13 +7,14 @@ seo:
 
 A namespace's [team vocabulary](team-vocabulary.md) exports as one `loom-ontology/1` file, YAML or JSON, to keep in a repository, review in a pull request or read into another tool. This page covers the format, the export op, the `loom ontology export` command and the dashboard's **Export vocabulary**.
 
-Loom does not read these files back yet: the plan and apply ops that read them come in a later release. Where this page says what an apply keeps or takes, it describes those ops.
+Loom does not read these files back.
 
 ## The format
 
+<!-- prettier-ignore -->
 ```yaml
 format: loom-ontology/1
-scope: { org: acme, namespace: billing }
+scope: {org: acme, namespace: billing}
 terms:
   - kind: entity_type
     name: checkout_service
@@ -77,7 +78,7 @@ A copy a register made also stores the seed's relation fields the register did n
 YAML carries two comments above an entry, which a reader of the file sees and nothing reads back:
 
 - Above a `follow` or `copy_of` entry, the seed relation's shared fields as they were at export (`seed at export: …`), each value cut at 80 characters. The entry does not hold them, so a re-export after the seed changes changes only this line.
-- Above a term with code refs in repositories you cannot read, how many: `# 2 code refs in repositories you cannot read; an apply keeps them`. The refs are never named.
+- Above a term with code refs in repositories you cannot read, how many: `# 2 code refs in repositories you cannot read are left out`. The refs are never named.
 
 ## Export
 
@@ -101,7 +102,7 @@ With `with_meta`, each term ends with `meta`:
 
 ```yaml
 meta:
-  sha256: 9b2c…
+  sha256: "50622338b52777a9037027ce8042a2cabc2ccd4947382242258359bdf3b8fb39"
   updated_at: "2026-05-01T12:00:00.000Z"
   changed_by: ann@example.com
   source: ""
@@ -121,10 +122,10 @@ loom ontology export --namespace billing --format json --with-meta -o ontology.j
 The command writes the document to `-o FILE`, or to standard output, and on standard error how many terms it holds and what it left out:
 
 ```text
-Exported 40 terms. 3 code refs in repositories you cannot read were left out; an apply keeps them.
+Exported 40 terms. 3 code refs in repositories you cannot read were left out.
 ```
 
-It warns when the file is larger than 2 MiB: `ontology.yaml is 2.4 MiB, past the 2 MiB an apply takes; split it by kind`. `--json` prints the answer, the document in `document`. A server that does not serve the op yet, during an upgrade, exits 1 with `this server does not support ontology files yet; try again after the upgrade`.
+`--json` prints the answer, the document in `document`. A server that does not serve the op yet, during an upgrade, exits 1 with `this server does not support ontology files yet; try again after the upgrade`.
 
 ## In the dashboard
 
