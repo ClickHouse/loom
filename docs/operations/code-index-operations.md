@@ -1207,7 +1207,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   relative import of its directory resolves by its `main`, `types`, `typings` and
   `typesVersions`, or, where a link a member reads leads to the package, its `imports` or
   `type`, which its own files' imports read (a limit: a member only a `paths` alias leads
-  there moves too, unselected); a `package.json` link changes with the file it names),
+  there moves too, unselected), or its `version` or `peerDependencies`, by which the
+  compiler merges it with another copy of its name; a `package.json` link changes with
+  the file it names),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
   not change. So does a window whose added or deleted files move the source the
   workspace `paths` rewrite maps an export to, or that changes a link (a
@@ -1391,8 +1393,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   to `lib`, which lists `../app/x.ts`, when x.ts leaves app's `files`. The window then
   rebuilds each member whose run emits the project that owns such a file at the head. The
   config counts when it is a tsconfig, a jsconfig or a member's own config of a project a
-  member's reference walk reaches; a `tools/tsconfig.json` nothing references gives no
-  file away. A reference the config named at the base and names no longer counts too, for
+  member's reference walk reaches, also where the window changes only the file a link
+  stands for (`app/tsconfig.json` linked to `tsconfig.src.json`) or a link on the way; a
+  `tools/tsconfig.json` nothing references gives no file away. A reference the config named at the base and names no longer counts too, for
   each project it reached there that no walk reaches now. A file counts where the config's
   project would own it if it listed it: an error-free project comes before one with a
   config diagnostic, then one whose directory holds the file, then the most specific, then

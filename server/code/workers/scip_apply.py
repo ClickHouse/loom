@@ -998,10 +998,10 @@ async def _mark_unbuilt_modules(
     unread: the producer's batches of the other modules of the commit apply theirs and end
     those marks. Only where no entry mirrors the namespace does a change both reads miss
     stay unmarked: one whose row is older than the previous move's stamp, and a deleted
-    manifest, as the rows' age reads live rows only. A file's module
-    is the nearest `go.mod` above it (`_reaching`): a nested module whose own `go.mod`
-    stayed is not marked, nor is a file below a changed `go.work` of a module above it, but
-    where the read of the module layout stopped at its cap (`go_named_dirs`), nor is a file whose
+    manifest, as the rows' age reads live rows only. A file's module is the nearest
+    `go.mod` above it (`_reaching`): a nested module whose own `go.mod` stayed is not
+    marked, nor is a file below a changed `go.work` of a module above it, but where the
+    read of the module layout stopped at its cap (`go_named_dirs`), nor is a file whose
     newest build read each changed manifest that reaches it as the batch's commit holds it,
     as another module's batch of that commit does (`_built_at`), a link read through to the
     file it leads to. Where that read stopped at its cap, a changed `go.mod` or `go.sum` in a

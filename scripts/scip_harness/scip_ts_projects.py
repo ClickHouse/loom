@@ -2094,6 +2094,12 @@ _ALIAS_FIELDS = ("name", "exports", "types", "typings", "typesVersions", "module
 # which reads no member's import specifiers, does not select it
 _SCOPE_FIELDS = ("imports", "type")
 
+# The fields the compiler tells two copies of one package apart by (its package id): a
+# window that changes one of a plain directory's manifest, which a link in a
+# `node_modules` leads to, moves a member that reaches that copy and another one, which
+# the compiler merged with it or now does (`sources_moved_for`)
+_IDENTITY_FIELDS = ("name", "version", "peerDependencies")
+
 
 def _alias_fields(data: object) -> tuple[str, ...]:
     """A manifest's `_ALIAS_FIELDS`, each as its JSON text, every one `null` for no JSON
@@ -2108,6 +2114,12 @@ def _scope_fields(data: object) -> tuple[str, ...]:
     """A manifest's `_SCOPE_FIELDS`, read as `_alias_fields` reads its own."""
     fields = data if isinstance(data, dict) else {}
     return tuple(json.dumps(fields.get(field)) for field in _SCOPE_FIELDS)
+
+
+def _identity_fields(data: object) -> tuple[str, ...]:
+    """A manifest's `_IDENTITY_FIELDS`, read as `_alias_fields` reads its own."""
+    fields = data if isinstance(data, dict) else {}
+    return tuple(json.dumps(fields.get(field)) for field in _IDENTITY_FIELDS)
 
 
 def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> bool:
@@ -2279,8 +2291,10 @@ def sources_moved_for(
     node_modules and dot-directories, or one in a dot-directory a link leads to
     (`_Links.leads_into`), or a file a link in a copy, or a field of its manifest, leads
     to (`_Links.copied`); `changed` holds a manifest a link names where the window changes
-    its file (`manifest_links`). So does one whose `imports` or `type` it changes, where a
-    link a config reads leads to its package (`_SCOPE_FIELDS`). Any other edit adds or
+    its file (`manifest_links`). So does one whose `imports` or `type` it changes, or its
+    `name`, `version` or `peerDependencies`, which the compiler merges two copies of a
+    package by, where a link a config reads leads to its package (`_SCOPE_FIELDS`,
+    `_IDENTITY_FIELDS`). Any other edit adds or
     deletes nothing, and a file no resolution reaches, or under the rewrite one it reaches
     after the file it takes, moves no alias. The files of a package also import it by its
     own name, by its `exports`, and a `#` import by its `imports`, with no link and no
@@ -2304,15 +2318,19 @@ def sources_moved_for(
     # link leads the compiler to, by any field, the `version` and `peerDependencies` the
     # compiler merges two copies by among them (`_Links.copied`, `_Links.leads_into`); and
     # each other whose `imports` or `type` moved at the base, which moves the program of a
-    # member a link leads to its package (`_SCOPE_FIELDS`)
+    # member a link leads to its package (`_SCOPE_FIELDS`), or whose package id did, which
+    # moves one where a link leads the compiler to it (`_IDENTITY_FIELDS`)
     named = {path for path in changed if path.rpartition("/")[2] == "package.json"}
     manifests = frozenset(
         path
         for path in named
         if any(part == "node_modules" or part.startswith(".") for part in path.split("/")[:-1])
     )
-    (scope_moved,) = _fields_moved(checkout, base, named - manifests, (_scope_fields,))
-    if not added and not deleted and not relinked and not manifests and not scope_moved:
+    scope_moved, identity_moved = _fields_moved(
+        checkout, base, named - manifests, (_scope_fields, _identity_fields)
+    )
+    leading = scope_moved | identity_moved | manifests
+    if not added and not deleted and not relinked and not leading:
         return SourcesMoved(False, frozenset())
     rewrite = _rewrite()
     root = checkout.resolve()
@@ -2467,7 +2485,7 @@ def sources_moved_for(
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, own_at)
     # with the rewrite or without it: a link on the way from an entry, or a copy (`_Links`)
     moved = (
-        links.leads_into(scope_moved | manifests)
+        links.leads_into(leading)
         or (bool(relinked) and links.passed(relinked))
         or links.copied(touched | manifests)
         or _aliased_moved(root, rewrite, reach, at_base, touched, relinked)
@@ -4651,7 +4669,9 @@ def taken_over(
     that stops listing a file, or one that goes, leaves the file to the next of its holders
     wherever it lies, and the merge reads its document from that project's run alone
     (`rebuilt_by`). Such a config is a tsconfig or a jsconfig, or a member's own config
-    whatever it is named, of a project the pool holds; one of no project there, such as
+    whatever it is named, of a project the pool holds, or the config of such a project
+    that a link stands for where the window changes what the link leads to, or a link on
+    the way, alone (`_linked_configs`); one of no project there, such as
     `tools/tsconfig.json` that nothing references, owned no file at the base either, as a
     project leaves the pool only with a config that goes, a reference dropped, or a hub,
     `extends` or link change that rebuilds every member. With `base`, the configs are read
@@ -4683,12 +4703,12 @@ def taken_over(
     so each such project reads the files below its own paths and the owners of a file
     their own directory does not hold."""
     stops = {_member_stop_config(project) for project in projects}
-    configs = [
-        path for path in map(posix_path, changed_paths) if _config_named(path) or path in stops
-    ]
+    changed = list(dict.fromkeys(map(posix_path, changed_paths)))
+    configs = [path for path in changed if _config_named(path) or path in stops]
+    names = _ownership_pool(tree, checkout, projects) if changed else {}
+    configs += _linked_configs(checkout, names.values(), set(changed))
     if not configs:
         return Takeover(set(), set())
-    names = _ownership_pool(tree, checkout, projects)
     givers = {project: path for path in configs if (project := _config_project_name(path)) in names}
     if not givers:
         return Takeover(set(), set())
@@ -4751,6 +4771,20 @@ def taken_over(
             )
             leave(giver, ".")
     return Takeover(taken - failing, refused)
+
+
+def _linked_configs(checkout: Path | None, configs: Iterable[str], changed: set[str]) -> list[str]:
+    """Of `configs`, those whose resolution passes one of `changed`, a link on the way or
+    the file one leads to (`_reported_names`): a window that changes `app/tsconfig.src.json`
+    alone, which `app/tsconfig.json` links to, changes the config of `app`."""
+    if checkout is None or not changed:
+        return []
+    root = checkout.resolve()
+    return [
+        config
+        for config in dict.fromkeys(configs)
+        if config not in changed and _reported_names(checkout / config, checkout, root) & changed
+    ]
 
 
 def _listed_at(
