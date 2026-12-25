@@ -1308,6 +1308,30 @@ async def test_residue_counts_a_leftover_mark_of_a_whole_purge(world: _World) ->
     assert ch.statements("FROM loom.document_marks")[0].params["full"] == ["a.md"]
 
 
+async def test_residue_of_a_purged_address_counts_a_chunk_at_any_version(world: _World) -> None:
+    """An address with no head and no `loom.documents` row left: the residue binds its
+    version floor whole, so a chunk a run in flight stored at any version is counted."""
+    ch = _residue_client({"loom.chunks": [{"source_uri": "a.md", "n": 1}]})
+    left = await document_purge.residue_by_uri(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), ch=ch
+    )
+    assert left == {"a.md": {"loom.chunks": 1}}
+    assert ch.statements("count() AS n FROM loom.chunks ")[0].params["vers"] == [FULL]
+
+
+def test_the_postgres_purge_deletes_every_job_its_residue_counts() -> None:
+    """The purge's job statement and the residue's job branch select by the same terms:
+    the scope, a whole purge and a job created before the removal, whatever its state."""
+    from server.knowledge.store import pg_documents
+
+    (delete,) = [s for s in pg_documents._PURGE_STEPS if "loom.knowledge_jobs" in s]
+    (count,) = [s for s in pg_documents._RESIDUE.split("UNION ALL") if "knowledge_jobs j" in s]
+    for statement in (delete, count):
+        for term in ("j.org = $1", "j.namespace = $2", "f.whole", "j.created_at < f.removed_at"):
+            assert term in statement, (term, statement)
+        assert "j.state" not in statement, statement
+
+
 async def test_residue_of_an_address_written_again_is_clean(world: _World) -> None:
     world.heads = {"a.md": _head(3, "B", live=True)}
     ch = _residue_client({})

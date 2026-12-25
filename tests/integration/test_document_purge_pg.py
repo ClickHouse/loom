@@ -184,15 +184,26 @@ async def _seed(conn: Any, uri: str, revision: int, *, deleted: bool, owed: list
         )
 
 
-async def _job(conn: Any, uri: str, name: str, state: str, created_at: datetime) -> None:
+async def _job(
+    conn: Any,
+    uri: str,
+    name: str,
+    state: str,
+    created_at: datetime,
+    row: str = "{}",
+    namespace: str = "ns",
+) -> None:
+    """A job of `uri` in `namespace` of org `o`, its stored row the JSON text `row`."""
     await conn.execute(
         "INSERT INTO loom.knowledge_jobs (org, namespace, ingestion_id, source_uri, state,"
-        " next_attempt_at, created_at, updated_at, user_id, version, row) VALUES ('o', 'ns',"
-        " $1, $2, $3, now(), $4, now(), '-', 1, '{}')",
+        " next_attempt_at, created_at, updated_at, user_id, version, row) VALUES ('o', $5,"
+        " $1, $2, $3, now(), $4, now(), '-', 1, $6::text::jsonb)",
         name,
         uri,
         state,
         created_at,
+        namespace,
+        row,
     )
 
 
@@ -200,9 +211,9 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
     """Step 0 read `gone.md` deleted at revision 3, `back.md` deleted at revision 4 and
     found nothing of `new.md`. By the purge's lock `back.md` was written again at 5 and
     `new.md` written at 1: their heads and deliveries stay, `gone.md`'s go, and the purge
-    answers the two written since. Of `gone.md`'s jobs, the finished one created before
-    the removal goes; an open one stays until a later pass, and a re-upload created
-    since the removal is a new write's."""
+    answers the two written since. Of `gone.md`'s jobs, those created before the removal
+    go, open or finished; a re-upload created since the removal is a new write's. An
+    open job of `back.md`, written again, stays."""
     from server.knowledge.store import pg_documents
 
     await _seed(own_pg, "gone.md", 3, deleted=True, owed=[2, 3])
@@ -212,6 +223,7 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
     await _job(own_pg, "gone.md", "of-the-removed", "failed", removed - timedelta(hours=1))
     await _job(own_pg, "gone.md", "still-open", "pending", removed - timedelta(minutes=5))
     await _job(own_pg, "gone.md", "re-upload", "failed", removed + timedelta(minutes=5))
+    await _job(own_pg, "back.md", "of-the-rewritten", "pending", removed - timedelta(minutes=5))
     whole = pg_documents.WHOLE
     since = await pg_documents.delete_pg_knowledge_by_uris(
         "o",
@@ -228,7 +240,7 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
         r["ingestion_id"]
         for r in await own_pg.fetch("SELECT ingestion_id FROM loom.knowledge_jobs")
     }
-    assert jobs == {"still-open", "re-upload"}
+    assert jobs == {"re-upload", "of-the-rewritten"}
     heads = {
         r["source_uri"] for r in await own_pg.fetch("SELECT source_uri FROM loom.knowledge_heads")
     }
@@ -241,7 +253,47 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
     left = await pg_documents.purge_residue(
         "o", "ns", ["gone.md", "back.md"], [4, 5], [True, False], [removed, removed]
     )
-    assert left == [("gone.md", "pg:loom.knowledge_jobs", 1)]
+    assert left == []
+
+
+async def test_a_whole_purge_leaves_no_job_of_its_address_naming_an_original(own_pg: Any) -> None:
+    """A purge of every version of `gone.md` deletes the open job of the address created
+    before the removal, so the three originals that job names are no longer owed. A job of
+    the address created since the removal, an open job of another address and a job of
+    the address in another namespace stay, each with what it names."""
+    from server.knowledge.store import pg_documents, pg_jobs
+
+    def naming(**shas: str) -> str:
+        return json.dumps(shas)
+
+    await _seed(own_pg, "gone.md", 3, deleted=True, owed=[])
+    removed = datetime.now(UTC) - timedelta(hours=1)
+    before, after = removed - timedelta(minutes=5), removed + timedelta(minutes=5)
+    named = naming(sha256="b" * 64, transcript_sha256="c" * 64, artifact_sha256="d" * 64)
+    await _job(own_pg, "gone.md", "open", "pending", before, named)
+    await _job(own_pg, "gone.md", "since", "pending", after, naming(sha256="e" * 64))
+    await _job(own_pg, "kept.md", "elsewhere", "pending", before, naming(sha256="f" * 64))
+    await _job(
+        own_pg, "gone.md", "other-namespace", "pending", before, naming(sha256="b" * 64), "other"
+    )
+    owed = await pg_documents.owed_originals("o", "ns")
+    assert owed == {c * 64 for c in "bcdef"}
+
+    since = await pg_documents.delete_pg_knowledge_by_uris(
+        "o",
+        "ns",
+        ["gone.md"],
+        doc_ids=["d-gone.md-3"],
+        floors=[4],
+        floor_versions=[104],
+        whole=[True],
+        removed_at=[removed.replace(tzinfo=None)],
+    )
+    assert since == set()
+    assert await pg_documents.owed_originals("o", "ns") == {"e" * 64, "f" * 64}
+    assert await pg_documents.owed_originals("o", "other") == {"b" * 64}
+    assert await pg_jobs.read("o", "ns", "open", 1) == "gone"
+    assert await pg_documents.purge_residue("o", "ns", ["gone.md"], [4], [True], [removed]) == []
 
 
 # The namespace the reconcile's delete is given, as (org, namespace), and the address of

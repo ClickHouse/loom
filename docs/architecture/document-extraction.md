@@ -1027,7 +1027,7 @@ A run (`ingest_run._transcribe`) counts its attempt and then, before any spend:
    audio quota or a spend total that cannot be read waits `quota_unread` (fail closed).
 
 It then streams the stored media to the route with its size, under a deadline of the length bound times the factor plus 300 s. While the call
-runs the job is read every 15 s: an erased job, a lost lease or a cancel cuts the call, which closes its stream so the
+runs the job is read every 15 s: a deleted job (an erasure's, or a privacy purge's of every version of its address), a lost lease or a cancel cuts the call, which closes its stream so the
 transcriber frees its slot; every fourth read saves the run's own copy of the job, which keeps it from looking stale.
 The transcript is held to `checked_transcript` off the event loop, and the call is booked whatever it holds
 (`app_media.ledger_row`: one `worker.knowledge_transcribe` row of the audio seconds, backend, model, cost and outcome, an

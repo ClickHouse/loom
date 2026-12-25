@@ -1648,7 +1648,7 @@ async def drop_purged(org: str, namespace: str, floors: Sequence[tuple[str, int]
 
 # A purge's addresses with their floors: every revision below `floor` goes, every
 # dataset catalog row below `vfloor` (`loom.documents` versions), and with `whole` the
-# finished jobs created before `removed_at`.
+# jobs created before `removed_at`.
 _FLOORS = (
     "unnest($3::text[], $4::bigint[], $5::bigint[], $6::bool[], $7::timestamptz[])"
     " AS f(source_uri, floor, vfloor, whole, removed_at)"
@@ -1672,12 +1672,13 @@ _PURGE_STEPS = (
     + _FLOORS
     + " WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = f.source_uri AND h.deleted"
     " AND h.revision < f.floor RETURNING h.row->>'doc_id' AS doc_id, NULL::float8 AS left_s",
-    # finished ingestion jobs of whole purges, created before the removal; an open one
-    # stays until a later pass, and one created since is a new write's
+    # the ingestion jobs of whole purges created before the removal, open or finished,
+    # the ones `_RESIDUE` counts; one created since is a new write's. A run of a deleted
+    # job stops at its next read or save (`ingest_run.JobGone`).
     "DELETE FROM loom.knowledge_jobs j USING "
     + _FLOORS
     + " WHERE j.org = $1 AND j.namespace = $2 AND j.source_uri = f.source_uri"
-    " AND f.whole AND j.created_at < f.removed_at AND j.state NOT IN ('pending', 'processing')"
+    " AND f.whole AND j.created_at < f.removed_at"
     " RETURNING NULL AS doc_id, NULL::float8 AS left_s",
     "DELETE FROM loom.knowledge_datasets k USING "
     + _FLOORS
@@ -1700,7 +1701,7 @@ async def delete_pg_knowledge_by_uris(
 ) -> set[str]:
     """Below each address's floor (`floors`, `floor_versions`, `whole` and `removed_at`
     aligned with `uris`), in one transaction under the namespace's document lock: deleted
-    heads (never a live one), deliveries, published copies, finished jobs created before
+    heads (never a live one), deliveries, published copies, the jobs created before
     the removal (whole purges only) and dataset catalog rows; every removed `doc_id` and
     each of `doc_ids` kept as deletion evidence, a live head's aside, so no write built
     from a purged revision commits. A head the lock finds that the floors did not account for
