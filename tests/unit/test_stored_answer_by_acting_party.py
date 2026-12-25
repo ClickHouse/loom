@@ -194,9 +194,6 @@ def callers(monkeypatch: pytest.MonkeyPatch) -> _Callers:
     return _wired(monkeypatch, _names_its_parties)
 
 
-_TRANSPORTS = pytest.mark.parametrize("transport", ["http", "mcp"])
-
-
 @pytest.mark.parametrize(
     ("transport", "first", "second"),
     [
