@@ -577,7 +577,9 @@ def test_call_tool_stamps_writes_only_and_binds_the_ledger_run() -> None:
     assert stamp_at < validate_at < authorized_at < slot_at < admitted_at < begin_at < handler_at
     src = inspect.getsource(mcp_call._stamp_session_run)
     assert src.count('arguments["run_id"] =') == 1
-    assert "set_ledger_run(session_run_id)" in inspect.getsource(mcp_call._bind_session_run)
+    # A stateless request has no session run: its ledger run is the run it declared.
+    bound = "set_ledger_run(session_run_id or _STATELESS_RUN.get())"
+    assert bound in inspect.getsource(mcp_call._bind_session_run)
     # Reads are never stamped, and a run the caller names is kept: the only assignment
     # follows both checks.
     named_at = src.index('if not run_id or named(str(arguments.get("run_id") or "")):')
@@ -829,8 +831,9 @@ def test_delete_route_is_wired() -> None:
 
     import server.transport.mcp as mcp
 
-    src = inspect.getsource(mcp.attach)
-    assert '@router.delete("/mcp"' in src
+    attached = inspect.getsource(mcp.attach)
+    assert '"/mcp",\n        _session_end,\n        methods=["DELETE"],' in attached
+    src = inspect.getsource(mcp._session_end)
     assert "_mcp_runs.close_session(" in src and "_mcp_runs.subject_of(auth)" in src
     assert "pinned_user(auth)" in src
     assert src.index("set_current_auth(auth)") < src.index("_mcp_runs.close_session(")

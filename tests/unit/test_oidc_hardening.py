@@ -12,6 +12,7 @@ import gzip
 import json
 import time
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import jwt
@@ -47,6 +48,8 @@ def _cfg(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "oidc_issuer", _ISS)
     monkeypatch.setattr(settings, "oauth_issuer", "https://loom.example")
     oidc._discovery_cache.clear()
+    # A callback's `iss` is judged against discovery (tests/unit/test_issuer_check.py).
+    monkeypatch.setattr(oidc, "check_callback_issuer", AsyncMock(return_value=True))
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,27 @@
+# The conformance suite's server scenarios Loom fails at 2025-11-25, each with its reason.
+# An entry is a scenario, or `scenario:check-id` for one check. The suite fails a run on
+# a failure not listed here and on a listed entry that now passes.
+# tests/unit/test_mcp_conformance_baseline.py checks this file.
+server:
+  - server-session-lifecycle:server-session-terminated-returns-404 # a DELETE closes the session's run; a later request under its id is served
+  - logging-set-level # Loom sends no log notifications
+  - completion-complete # Loom serves no argument completion
+  - tools-call-image # needs the suite's fixture tool; Loom's tools answer JSON text
+  - tools-call-audio # needs the suite's fixture tool; Loom's tools answer JSON text
+  - tools-call-embedded-resource # needs the suite's fixture tool; Loom's tools answer JSON text
+  - tools-call-mixed-content # needs the suite's fixture tool; Loom's tools answer JSON text
+  - tools-call-with-progress # needs the suite's fixture tool; Loom sends no progress notifications
+  - tools-call-with-logging # needs the suite's fixture tool; Loom sends no log notifications
+  - tools-call-sampling # Loom sends no request to the client
+  - tools-call-elicitation # Loom sends no request to the client
+  - elicitation-sep1034-defaults # Loom sends no request to the client
+  - elicitation-sep1330-enums # Loom sends no request to the client
+  - resources-read-text # needs the suite's fixture resource
+  - resources-read-binary # needs the suite's fixture resource
+  - resources-templates-read # Loom serves no resource template
+  - resources-subscribe # Loom serves no resource subscription
+  - resources-unsubscribe # Loom serves no resource subscription
+  - prompts-get-simple # needs the suite's fixture prompt
+  - prompts-get-with-args # needs the suite's fixture prompt
+  - prompts-get-embedded-resource # needs the suite's fixture prompt
+  - prompts-get-with-image # needs the suite's fixture prompt

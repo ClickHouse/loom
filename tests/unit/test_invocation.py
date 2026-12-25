@@ -546,7 +546,13 @@ def test_catalog_and_unknown_tool_each_have_one_received_attempt(spans, mcp_clie
 
 
 def test_public_mcp_refuses_unsupported_protocol_before_routing_catalog(spans, mcp_client):
-    from server.transport.mcp_config import META_PROTOCOL_VERSION, UNSUPPORTED_PROTOCOL_VERSION
+    """A stateless request naming a revision this endpoint does not serve is refused at
+    400 before its bearer is read, so no call span opens."""
+    from server.transport.mcp_config import (
+        META_CLIENT_CAPABILITIES,
+        META_PROTOCOL_VERSION,
+        UNSUPPORTED_PROTOCOL_VERSION,
+    )
 
     response = mcp_client.post(
         "/mcp",
@@ -557,20 +563,22 @@ def test_public_mcp_refuses_unsupported_protocol_before_routing_catalog(spans, m
             "params": {
                 "name": "loom_op",
                 "arguments": {"op": "help"},
-                "_meta": {META_PROTOCOL_VERSION: "9999-01-01"},
+                "_meta": {META_PROTOCOL_VERSION: "9999-01-01", META_CLIENT_CAPABILITIES: {}},
             },
         },
+        headers={
+            "MCP-Protocol-Version": "9999-01-01",
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "loom_op",
+        },
     )
-    assert response.status_code == 200
+    assert response.status_code == 400
     assert response.json()["error"]["code"] == UNSUPPORTED_PROTOCOL_VERSION
-    roots = call_roots(spans)
-    assert len(roots) == 1
-    assert roots[0].attributes["loom.operation"] == "loom_op"
-    assert roots[0].attributes["loom.call.outcome"] == "refusal"
+    assert call_roots(spans) == []
 
 
 def test_mcp_http_batch_counts_only_calls_and_keeps_their_context_separate(spans, mcp_client):
-    from server.transport.mcp_config import META_PROTOCOL_VERSION, UNSUPPORTED_PROTOCOL_VERSION
+    from server.transport.mcp_config import INVALID_REQUEST, META_PROTOCOL_VERSION
 
     response = mcp_client.post(
         "/mcp",
@@ -593,7 +601,7 @@ def test_mcp_http_batch_counts_only_calls_and_keeps_their_context_separate(spans
                 "params": {
                     "name": "loom_op",
                     "arguments": {"op": "help"},
-                    "_meta": {META_PROTOCOL_VERSION: "9999-01-01"},
+                    "_meta": {META_PROTOCOL_VERSION: "2026-07-28"},
                 },
             },
         ],
@@ -603,7 +611,8 @@ def test_mcp_http_batch_counts_only_calls_and_keeps_their_context_separate(spans
     assert set(results) == {1, 2, 3}
     assert not results[1]["result"]["isError"]
     assert "result" in results[2]
-    assert results[3]["error"]["code"] == UNSUPPORTED_PROTOCOL_VERSION
+    # A stateless request has no batch: it is sent individually.
+    assert results[3]["error"]["code"] == INVALID_REQUEST
 
     finished = spans.get_finished_spans()
     wrappers = [span for span in finished if span.name == "mcp.batch.entry"]
@@ -676,10 +685,8 @@ async def test_activation_names_its_operation(monkeypatch, spans):
     assert roots[0].attributes["loom.call.outcome"] == "success"
 
 
-async def _unknown_tool_at(version):
-    from server.transport.mcp_config import META_PROTOCOL_VERSION
-
-    params = {"name": "not-a-real-tool", "_meta": {META_PROTOCOL_VERSION: version}}
+async def _unknown_tool(meta):
+    params = {"name": "not-a-real-tool", "_meta": meta}
     return await handle_request(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
     )
@@ -692,17 +699,17 @@ def _one_refusal(spans):
 
 
 @pytest.mark.asyncio
-async def test_unsupported_protocol_version_is_a_refusal(spans):
-    from server.transport.mcp_config import UNSUPPORTED_PROTOCOL_VERSION
+async def test_a_batched_stateless_call_is_a_refusal(spans):
+    from server.transport.mcp_config import INVALID_REQUEST, META_PROTOCOL_VERSION
 
-    response = await _unknown_tool_at("2026-07-28")
-    assert response["error"]["code"] == UNSUPPORTED_PROTOCOL_VERSION
+    response = await _unknown_tool({META_PROTOCOL_VERSION: "2026-07-28"})
+    assert response["error"]["code"] == INVALID_REQUEST
     _one_refusal(spans)
 
 
 @pytest.mark.asyncio
-async def test_unknown_tool_at_a_supported_version_is_a_refusal(spans):
-    response = await _unknown_tool_at("2025-11-25")
+async def test_unknown_tool_on_a_session_is_a_refusal(spans):
+    response = await _unknown_tool({})
     assert response["result"]["isError"] is True
     _one_refusal(spans)
 

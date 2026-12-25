@@ -36,6 +36,7 @@ _THIN = {"sub": "u1", "email": "ada@example.com", "name": "Ada"}  # no email_ver
 def _provider(monkeypatch: pytest.MonkeyPatch) -> None:
     async def doc(p: Any = None) -> dict[str, Any]:
         return {
+            "issuer": _ISS,
             "authorization_endpoint": f"{_ISS}/authorize",
             "userinfo_endpoint": _USERINFO,
             "scopes_supported": ["openid", "email", "profile", "offline_access"],

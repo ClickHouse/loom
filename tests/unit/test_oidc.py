@@ -85,6 +85,8 @@ def _oidc_settings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "oidc_issuer", _ISS)
     monkeypatch.setattr(settings, "oidc_client_id", _CLIENT_ID)
     monkeypatch.setattr(settings, "oidc_client_secret", "shh")
+    # A callback's `iss` is judged against discovery (tests/unit/test_issuer_check.py).
+    monkeypatch.setattr(oidc, "check_callback_issuer", AsyncMock(return_value=True))
 
 
 def _id_token(priv: Any, **overrides: Any) -> str:

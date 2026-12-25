@@ -598,15 +598,18 @@ def _add_request_work(args: dict[str, str]) -> None:
     """The request's own work bag — ClickHouse rows and bytes from every statement's
     response summary, identifier injection counts, legs skipped under schema skew, the
     pooled Postgres statements and wait, and observed ask or code stages when the result
-    carries no partition of its own. A row emitted inside a step the request left after its
-    answer (`request_work.begin_step`) takes the step's provider wait."""
+    carries no partition of its own; and the MCP revision the request spoke, from the HTTP
+    request's owner bag. A row emitted inside a step the request left after its answer
+    (`request_work.begin_step`) takes the step's provider wait."""
     try:
         from server.core import request_work as _request_work
         from server.observability.event_args import (
+            mcp_request_columns,
             request_work_columns,
             request_work_stage_columns,
         )
 
+        args.update(mcp_request_columns(_request_work.owner_work()))
         _bag = _request_work.current()
         if _bag is not None:
             args.update(request_work_columns(_bag))
