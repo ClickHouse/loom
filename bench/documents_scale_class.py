@@ -98,8 +98,9 @@ true only when every leg ran on an admitting corpus and every row that counts pa
 row that does not count says `applies: false`: it runs at another class, has nothing to
 measure in this build, or compares with no bar.
 
-Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
-token or the store refuses the setup, 3 for a refused admission or a withheld run.
+Exit 0 when every row that counts passes, 1 on a failed or unresolved row, 2 when the
+server, a token or the store refuses the setup, 3 for a refused admission or a withheld
+run. A row that does not count leaves the exit status alone.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \\
         --corpus <listed> --corpus-dir <dir> --dim <width> --spend-cap-usd 1500 \\
@@ -120,6 +121,7 @@ import shlex
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections import Counter
@@ -156,14 +158,16 @@ from bench.scale_load import (
     saturated_qps,
     schedule,
 )
+from server.core.event_source import ALL_EVENTS
 from server.core.schema import vector_index_ddl
 from server.core.schema.vector_codec_ddl import CODEC_SETTING
 from server.core.vectors.index import arena
 from server.core.vectors.index.budget import CACHE_BYTES
-from server.core.vectors.index.classes import CLASS_TABLES, VECTOR_CLASSES, VectorClass
+from server.core.vectors.index.classes import VECTOR_CLASSES, VectorClass
 from server.core.vectors.index.domain import neighbours_found
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.knowledge.domain.bm25_prune import POSTINGS_PER_BLOCK
+from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.search_match import inner_tokens
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
@@ -323,8 +327,14 @@ BACKFILL_SAMPLE_S: Final = 60.0
 SEARCH_P95_MS: Final = 1500.0
 GRAPH_WINDOW_S: Final = 300
 STEADY_S: Final = 1800.0
-GRAPH_TABLES: Final = CLASS_TABLES["documents"][0].graph
-STAGING_TABLE: Final = DOCUMENT_INDEX.staging_table
+# A system log's rows from the epoch second `{s:UInt32}` on, and up to `{u:UInt32}`,
+# bounded on the log's sort key `(event_date, event_time)` so a read skips older parts.
+LOGGED_SINCE: Final = (
+    "event_date >= toDate(toDateTime({s:UInt32})) AND event_time >= toDateTime({s:UInt32})"
+)
+LOGGED_UNTIL: Final = (
+    "event_date <= toDate(toDateTime({u:UInt32})) AND event_time <= toDateTime({u:UInt32})"
+)
 NO_COPY_BACKFILL: Final = "no copy back-fill in this build: nothing to upgrade"
 BACKFILL_ROWS: Final = ("writes", "search", "intact", "build", "merge")
 
@@ -345,9 +355,9 @@ Row = dict[str, Any]
 
 
 def row(verdict: Verdict, reason: str, **figures: Any) -> Row:
-    """A leg's row. A row that does not count toward the class's admission carries
-    `applies=False`: it runs at another class, has nothing to measure in this build, or
-    compares with no bar."""
+    """A leg's row. A row that counts toward neither the class's admission nor the run's
+    exit status carries `applies=False`: it runs at another class, has nothing to measure
+    in this build, or compares with no bar."""
     return {"verdict": verdict, "reason": reason, **figures}
 
 
@@ -1135,11 +1145,23 @@ class Sent[T]:
     sent_at: list[float | None]
     latency_ms: list[float | None]
     request_ids: list[str | None]
-    failed: dict[str, int]
-    shortfall: str
-    started: float
-    ended: float
+    failed: dict[str, int] = field(default_factory=dict)
+    shortfall: str = ""
+    started: float = 0.0
+    ended: float = 0.0
     tag: str = ""
+
+    @classmethod
+    def unsent(cls, n: int, tag: str) -> Sent[T]:
+        """A stream of `n` calls, none sent yet, starting now."""
+        return cls(
+            kept=[None] * n,
+            sent_at=[None] * n,
+            latency_ms=[None] * n,
+            request_ids=[None] * n,
+            started=time.time(),
+            tag=tag,
+        )
 
     @property
     def answered_ms(self) -> list[float]:
@@ -1165,10 +1187,7 @@ async def _send[T](
     another; `read` of each answer. A loop stopped early is judged over the part of its
     schedule it ran."""
     n = len(bodies)
-    tag = f"class-{uuid.uuid4().hex[:12]}"
-    got: Sent[T] = Sent(
-        [None] * n, [None] * n, [None] * n, [None] * n, {}, "", time.time(), 0.0, tag
-    )
+    got: Sent[T] = Sent.unsent(n, f"class-{uuid.uuid4().hex[:12]}")
     async with httpx.AsyncClient(base_url=run.base_url, timeout=600, headers=run.admin) as http:
 
         async def one(i: int) -> None:
@@ -2212,15 +2231,15 @@ def page_of(answer: Mapping[str, Any]) -> Page:
     return Page(hits, str(leg.get("lexical") or ""), str(leg.get("state") or ""))
 
 
-def _tie_groups(hits: Sequence[tuple[Key, float]], k: int) -> list[tuple[float, set[Key]]]:
-    """The top `k` hits in groups of one score: each hit joins the group before it when
-    its score is close to that group's first."""
-    groups: list[tuple[float, set[Key]]] = []
-    for key, score in hits[:k]:
+def _tie_groups(hits: Sequence[tuple[Key, float]]) -> list[tuple[float, list[Key]]]:
+    """A page's hits in groups of one score, in order: each hit joins the group before it
+    when its score is close to that group's first."""
+    groups: list[tuple[float, list[Key]]] = []
+    for key, score in hits:
         if groups and math.isclose(score, groups[-1][0], rel_tol=SCORE_REL_TOL):
-            groups[-1][1].add(key)
+            groups[-1][1].append(key)
         else:
-            groups.append((score, {key}))
+            groups.append((score, [key]))
     return groups
 
 
@@ -2229,13 +2248,24 @@ def same_top(
     exhaustive: Sequence[tuple[Key, float]],
     k: int = LEXICAL_TOP_K,
 ) -> bool:
-    """Whether two keyword pages hold the same top `k`, in order of score: the hits of
-    one score form a group compared as a set, so two orders of a tie are equal."""
-    a, b = _tie_groups(pruned, k), _tie_groups(exhaustive, k)
-    return len(a) == len(b) and all(
-        keys_a == keys_b and math.isclose(sa, sb, rel_tol=SCORE_REL_TOL)
-        for (sa, keys_a), (sb, keys_b) in zip(a, b, strict=True)
-    )
+    """Whether the pruned page's top `k` is a top `k` of the exhaustive page, in order of
+    score. The hits of one score form a group compared as a set, so two orders of a tie
+    are equal. The group at the cut may hold more hits than fit in `k`: the pruned
+    page's hits of it must be among that group's hits on the exhaustive page, which runs
+    past `k` to show the whole group."""
+    left = min(len(exhaustive), k)
+    if min(len(pruned), k) != left:
+        return False
+    groups = zip(_tie_groups(pruned[:k]), _tie_groups(exhaustive), strict=False)
+    for (sa, keys_a), (sb, keys_b) in groups:
+        if not math.isclose(sa, sb, rel_tol=SCORE_REL_TOL):
+            return False
+        if len(keys_b) >= left:  # the group at the cut
+            return len(keys_a) == left and set(keys_a) <= set(keys_b)
+        if set(keys_a) != set(keys_b):
+            return False
+        left -= len(keys_b)
+    return left == 0
 
 
 def stop_queries(n: int = STOP_QUERIES) -> list[str]:
@@ -2244,8 +2274,8 @@ def stop_queries(n: int = STOP_QUERIES) -> list[str]:
     return [" ".join(w[(i + j) % len(w)] for j in range(3)) for i in range(n)]
 
 
-def lexical_body(namespace: str, text: str) -> dict[str, Any]:
-    return search_body(namespace, text, search_mode="lexical", top_k=LEXICAL_TOP_K, coverage="full")
+def lexical_body(namespace: str, text: str, top_k: int = LEXICAL_TOP_K) -> dict[str, Any]:
+    return search_body(namespace, text, search_mode="lexical", top_k=top_k, coverage="full")
 
 
 def lexical_withheld(held: int, prune_at: int, postings: Mapping[str, int], capped_at: int) -> str:
@@ -2292,10 +2322,10 @@ def request_cpu_ms(run: ClassRun, op: str, got: Sent[Any]) -> dict[str, float]:
     its statements on every replica."""
     rows = run.ch.query(
         "SELECT log_comment, sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1000 "
-        f"FROM {run.logged('query_log')} WHERE type = 'QueryFinish' "
+        f"FROM {run.logged('query_log')} WHERE type = 'QueryFinish' AND {LOGGED_SINCE} "
         "AND startsWith(log_comment, {c:String}) "
         "AND event_time_microseconds >= fromUnixTimestamp64Micro({a:Int64}) GROUP BY log_comment",
-        parameters={"c": got.comment(op), "a": int(got.started * 1e6)},
+        parameters={"c": got.comment(op), "a": int(got.started * 1e6), "s": int(got.started)},
     ).result_rows
     return cpu_by_request(rows, set(got.request_ids))
 
@@ -2338,9 +2368,9 @@ def lexical_equality(
     exhaustive: Mapping[int, Page | None],
     stops: Iterable[int],
 ) -> Row:
-    """Each judged query's pruned top 50 against its top 50 with every posting scored.
-    Every stop-word query must come back capped and partial; a capped corpus query is
-    not judged, and is listed."""
+    """Each judged query's pruned top 50 against its page with every posting scored,
+    which runs past 50 to show the tie at the cut whole. Every stop-word query must come
+    back capped and partial; a capped corpus query is not judged, and is listed."""
     stop = set(stops)
     capped = [
         texts[i] for i, p in enumerate(pruned) if i not in stop and p and p.lexical == "capped"
@@ -2416,7 +2446,9 @@ def lexical(run: ClassRun, put: Put) -> None:
     put("latency", lexical_latency_row(mix, got, list(cpu.values())))
     run.charge()
     judged = [i for i in range(len(probes)) if (p := got.kept[i]) and p.lexical != "capped"]
-    pages = exhaustive_pages(run, [bodies[i] for i in judged])
+    pages = exhaustive_pages(
+        run, [lexical_body(namespace, texts[i], top_k=MAX_SEARCH_TOP_K) for i in judged]
+    )
     put(
         "equality",
         lexical_equality(
@@ -2673,17 +2705,22 @@ def cold_phase_row(
     cold: Mapping[str, tuple[float, float] | None],
     warmup_s: Mapping[str, float | None],
     cpu_ms: Mapping[str, float],
+    *,
+    unread: Mapping[str, str] | None = None,
 ) -> Row:
     """One phase of the cold leg: each method's p95 against the bar over the searches of
     the phase, with its CPU; each graph scope's warm-up time; a search of a graph scope
     sent while the server read it cold (`cold`) must have skipped the graph as `cold`,
-    and those searches' p95 and CPU are the cold path's. `scopes[i]` is search `i`'s
-    namespace; `cpu_ms` is each request's CPU by its id."""
+    and those searches' p95 and CPU are the cold path's. A graph scope of `cold` that no
+    search read while cold measured no cold read: the phase is withheld. `scopes[i]` is
+    search `i`'s namespace; `cpu_ms` is each request's CPU by its id; `unread` is each
+    graph scope whose status reads all failed, with the last failure."""
     per_method: dict[str, list[float]] = {}
     method_cpu: dict[str, list[float]] = {}
     cold_ms: list[float] = []
     cold_cpu: list[float] = []
-    misses: list[str] = []
+    cold_reads: Counter[str] = Counter()
+    paths: list[str] = []
     tiered = 0
     for i, ms in enumerate(got.latency_ms):
         ns, sent, read, rid = scopes[i], got.sent_at[i], got.kept[i], got.request_ids[i]
@@ -2696,16 +2733,17 @@ def cold_phase_row(
         window = cold.get(ns)
         if window is None or not window[0] <= sent <= window[1]:
             continue
+        cold_reads[ns] += 1
         cold_ms.append(ms)
         if cpu is not None:
             cold_cpu.append(cpu)
         tiered += read.tier == COLD
         if read.skipped != COLD:
-            misses.append(
+            paths.append(
                 f"a search of {ns} while cold read {read.method or 'no method'} "
                 f"(skipped: {read.skipped or 'none'})"
             )
-    still = sorted(ns for ns, s in warmup_s.items() if s is None)
+    unread = unread or {}
     figures: dict[str, Any] = {
         "p95_ms": {m: round(_pct(v, 0.95), 1) for m, v in per_method.items()},
         "cpu_ms_p95": {m: round(_pct(v, 0.95), 1) for m, v in method_cpu.items()},
@@ -2718,12 +2756,20 @@ def cold_phase_row(
     }
     if why := mix_withholds(mix) or got.shortfall:
         return row("withheld", why, **figures)
-    if still:
+    misses = [f"no status read of {ns} answered: {e}" for ns, e in sorted(unread.items())]
+    if still := sorted(ns for ns, s in warmup_s.items() if s is None and ns not in unread):
         misses.append(f"graphs still cold: {', '.join(still)}")
     if got.failed:
         misses.append(f"searches failed: {got.failed}")
-    if misses:
-        return row("fail", "; ".join(misses[:10]), **figures)
+    if misses or paths:
+        return row("fail", "; ".join([*misses, *paths][:10]), **figures)
+    if unseen := sorted(ns for ns in cold if not cold_reads[ns]):
+        return row(
+            "withheld",
+            f"no search read {', '.join(unseen)} while the server read it cold: the graphs "
+            "warmed before the first search",
+            **figures,
+        )
     judged = [(m, *bar_verdict(v, 0.95, COLD_P95_MS)) for m, v in sorted(per_method.items())]
     if not judged:
         return row("withheld", "no answered search to judge", **figures)
@@ -2757,8 +2803,8 @@ def page_cache_share(
 
 def page_cache_figures(run: ClassRun, got: Sent[Any]) -> dict[str, Any]:
     """The page-cache share the namespaces the mix searched most need, from the search
-    events of the stream's window, its own searches left out, and the chunks table's
-    vector column on one replica."""
+    events of the stream's window, a mirror's in their own table among them and the
+    stream's own left out, and the chunks table's vector column on one replica."""
     if run.host_memory_gb <= 0:
         return {"page_cache_share": None, "page_cache": "no --host-memory-gb"}
     window = {
@@ -2768,7 +2814,7 @@ def page_cache_figures(run: ClassRun, got: Sent[Any]) -> dict[str, Any]:
         "own": f"{got.tag}-",
     }
     searched = run.ch.query(
-        "SELECT namespace, count() FROM loom.agent_events WHERE org = {org:String} "
+        f"SELECT namespace, count() FROM {ALL_EVENTS} WHERE org = {{org:String}} "
         "AND operation IN ('search.query', 'knowledge.search') "
         "AND NOT startsWith(request_id, {own:String}) "
         "AND ts BETWEEN fromUnixTimestamp64Milli({a:Int64}) "
@@ -2796,12 +2842,13 @@ def disk_reads(run: ClassRun, since: float, until: float) -> dict[str, Any]:
     """The bytes a second the window's statements read from disk on every replica, and
     each host's block-device read metrics beside it where ClickHouse keeps them."""
     seconds = max(1.0, until - since)
-    window = {"a": int(since * 1e6), "b": int(until * 1e6)}
+    window = {"s": int(since), "u": math.ceil(until)}
     read = run.ch.query(
         f"SELECT sum(ProfileEvents['OSReadBytes']) FROM {run.logged('query_log')} "
-        "WHERE type = 'QueryFinish' AND event_time_microseconds BETWEEN "
+        f"WHERE type = 'QueryFinish' AND {LOGGED_SINCE} AND {LOGGED_UNTIL} "
+        "AND event_time_microseconds BETWEEN "
         "fromUnixTimestamp64Micro({a:Int64}) AND fromUnixTimestamp64Micro({b:Int64})",
-        parameters=window,
+        parameters={**window, "a": int(since * 1e6), "b": int(until * 1e6)},
     ).result_rows[0][0]
     out: dict[str, Any] = {"os_read_mib_per_s": round(int(read or 0) / seconds / 2**20, 1)}
     kept = run.ch.query(
@@ -2812,8 +2859,7 @@ def disk_reads(run: ClassRun, since: float, until: float) -> dict[str, Any]:
         devices = run.ch.query(
             "SELECT hostName(), metric, avg(value) "
             f"FROM {run.logged('asynchronous_metric_log')} "
-            "WHERE metric LIKE 'BlockReadBytes_%' AND event_time BETWEEN "
-            "toDateTime({a:Int64} / 1000000) AND toDateTime({b:Int64} / 1000000) "
+            f"WHERE metric LIKE 'BlockReadBytes_%' AND {LOGGED_SINCE} AND {LOGGED_UNTIL} "
             "GROUP BY 1, 2",
             parameters=window,
         ).result_rows
@@ -2833,41 +2879,85 @@ def cold_bodies(run: ClassRun, scopes: Sequence[str], seconds: float) -> list[di
     ]
 
 
+class StatusSampler:
+    """Each graph scope's `knowledge.vector_search_status`, read every `COLD_SAMPLE_S` by
+    a thread of its own from its start until it is stopped, so a restart's cold period is
+    read from the hook's return on, while the load mix still probes. A read that fails,
+    as one may while a restarted replica's connections recover, is a missed sample:
+    counted, and read again at the next interval."""
+
+    def __init__(self, run: ClassRun, scopes: Sequence[str]) -> None:
+        self.run = run
+        self.samples: dict[str, list[tuple[float, Mapping[str, Any]]]] = {ns: [] for ns in scopes}
+        self.missed: Counter[str] = Counter()
+        self.failure: dict[str, str] = {}
+        self._halt = threading.Event()
+        self._thread = threading.Thread(target=self._sample, name="status-sampler", daemon=True)
+
+    def __enter__(self) -> StatusSampler:
+        self._thread.start()
+        return self
+
+    def __exit__(
+        self, _t: type[BaseException] | None, _e: BaseException | None, _tb: TracebackType | None
+    ) -> None:
+        self.stop()
+        self._thread.join()
+
+    def stop(self) -> None:
+        self._halt.set()
+
+    def unread(self) -> dict[str, str]:
+        """Each scope no read of which answered, with the last failure."""
+        return {ns: self.failure.get(ns, "") for ns, kept in self.samples.items() if not kept}
+
+    def _sample(self) -> None:
+        while True:
+            for ns, kept in self.samples.items():
+                try:
+                    kept.append((time.time(), status_of(self.run, ns)))
+                except (NotBuilt, httpx.HTTPError) as e:
+                    self.missed[ns] += 1
+                    self.failure[ns] = str(e)[:200] or type(e).__name__
+            if self._halt.wait(COLD_SAMPLE_S):
+                return
+
+
 def cold_phase(
     run: ClassRun, methods: Mapping[str, str], graphs: Sequence[str], replicas: Sequence[str]
 ) -> Row:
-    """Restart `replicas`, then search beside the mix while sampling each graph scope's
-    status, until every graph is warm again and the baseline's length of searches has
-    passed, or until `run.cold_wait_s` of them."""
+    """Restart `replicas`, then search beside the mix while each graph scope's status is
+    read from the hook's return on, until every graph is warm again and the baseline's
+    length of searches has passed, or for `run.cold_wait_s` of them."""
     scopes = list(methods)
     before = {ns: status_of(run, ns) for ns in graphs}
     since = time.time()
     if failed := restart(run.restart_command, replicas, run.cold_wait_s):
         return row("fail", f"the restart hook failed: {'; '.join(failed)}")
     bodies = cold_bodies(run, scopes, run.cold_wait_s)
-    samples: dict[str, list[tuple[float, Mapping[str, Any]]]] = {ns: [] for ns in graphs}
-    stop = asyncio.Event()
+    with StatusSampler(run, graphs) as sampler:
 
-    def warm(ns: str) -> bool:
-        return warmed_up(samples[ns], before[ns], since, len(replicas))[0] is not None
+        def warm(ns: str) -> bool:
+            return warmed_up(sampler.samples[ns], before[ns], since, len(replicas))[0] is not None
 
-    async def sample() -> None:
-        began = time.time()
-        while time.time() - began < run.cold_wait_s:
-            for ns in graphs:
-                samples[ns].append((time.time(), await asyncio.to_thread(status_of, run, ns)))
-            if all(map(warm, graphs)) and time.time() - began >= COLD_BASELINE_S:
-                break
-            await asyncio.sleep(COLD_SAMPLE_S)
-        stop.set()
+        async def watch(stop: asyncio.Event) -> None:
+            began = time.time()
+            while time.time() - began < run.cold_wait_s:
+                await asyncio.sleep(COLD_SAMPLE_S)
+                if time.time() - began >= COLD_BASELINE_S and all(map(warm, graphs)):
+                    break
+            stop.set()
 
-    async def both() -> Sent[VectorRead]:
-        got, _ = await asyncio.gather(
-            _send(run, bodies, COLD_RATE, 1, vector_read_of, stop=stop), sample()
-        )
-        return got
+        async def both() -> Sent[VectorRead]:
+            stop = asyncio.Event()
+            got, _ = await asyncio.gather(
+                _send(run, bodies, COLD_RATE, 1, vector_read_of, stop=stop), watch(stop)
+            )
+            sampler.stop()
+            return got
 
-    mix, got = under_mix(run, run.cold_wait_s, both)
+        mix, got = under_mix(run, run.cold_wait_s, both)
+    samples = sampler.samples
     warmups = {ns: warmed_up(s, before[ns], since, len(replicas)) for ns, s in samples.items()}
     judged = cold_phase_row(
         mix,
@@ -2877,22 +2967,15 @@ def cold_phase(
         {ns: cold_window(s) for ns, s in samples.items()},
         {ns: w[0] for ns, w in warmups.items()},
         request_cpu_ms(run, ds.SEARCH, got),
+        unread=sampler.unread(),
     )
     judged.update(
         disk_reads(run, got.started, got.ended),
         replicas=list(replicas),
         replica_warmup_s={ns: w[1] for ns, w in warmups.items()},
+        status_reads_missed=dict(sampler.missed),
     )
     return judged
-
-
-def worker_states(run: ClassRun) -> dict[str, Any]:
-    """Each worker the server registers, with its `state`, from workers.status."""
-    with run.http() as http:
-        r = http.get("/v1/admin/workers.status")
-    if r.status_code != 200:
-        raise NotBuilt(f"workers.status answered {r.status_code}: {_server_says(r)}")
-    return dict(r.json()["workers"])
 
 
 def index_worker_withholds(workers: Mapping[str, Mapping[str, Any]]) -> str:
@@ -2913,7 +2996,7 @@ def cold(run: ClassRun, put: Put) -> None:
     rows = ("warm", *(name for name, _ in cold_phases(run.replicas)))
     why = NO_HOOK
     if run.restart_command and run.replicas:
-        why = index_worker_withholds(worker_states(run))
+        why = index_worker_withholds(ds.registered_workers(run.base_url, run.admin))
     if why:
         for name in rows:
             put(name, row("withheld", why))
@@ -2940,19 +3023,20 @@ def cold(run: ClassRun, put: Put) -> None:
 
 
 def _graph_names() -> list[str]:
-    return [t.split(".", 1)[1] for t in GRAPH_TABLES]
+    """The documents graph tables by their names in the system tables."""
+    return [t.removeprefix("loom.") for t in DOCUMENT_INDEX.tables]
 
 
 def graph_parts(ch: Any, namespaces: Sequence[str]) -> dict[str, set[str]]:
     """Each graph table's active parts that hold rows of `namespaces`."""
     out: dict[str, set[str]] = {}
-    for table in GRAPH_TABLES:
+    for table in DOCUMENT_INDEX.tables:
         rows = ch.query(
             f"SELECT DISTINCT _part FROM {table} WHERE org = {{org:String}} "
             "AND namespace IN {nss:Array(String)}",
             parameters={"org": ds.ORG, "nss": list(namespaces)},
         ).result_rows
-        out[table.split(".", 1)[1]] = {str(p) for (p,) in rows}
+        out[table.removeprefix("loom.")] = {str(p) for (p,) in rows}
     return out
 
 
@@ -2966,7 +3050,7 @@ def graph_rows(ch: Any, namespace: str) -> int:
                 parameters={"org": ds.ORG, "ns": namespace},
             ).result_rows[0][0]
         )
-        for table in GRAPH_TABLES
+        for table in DOCUMENT_INDEX.tables
     )
 
 
@@ -2986,8 +3070,8 @@ def merged_from(run: ClassRun, since: float) -> dict[str, set[str]]:
     rows = run.ch.query(
         f"SELECT table, arrayJoin(merged_from) FROM {run.logged('part_log')} "
         "WHERE database = 'loom' AND table IN {t:Array(String)} AND event_type = 'MergeParts' "
-        "AND event_time >= toDateTime({a:Int64})",
-        parameters={"t": _graph_names(), "a": int(since)},
+        f"AND {LOGGED_SINCE}",
+        parameters={"t": _graph_names(), "s": int(since)},
     ).result_rows
     out: dict[str, set[str]] = {}
     for table, part in rows:
@@ -3019,11 +3103,11 @@ def graph_search_windows(run: ClassRun, op: str, got: Sent[Any]) -> dict[int, in
     """Graph searches (USearchSearchCount) of the stream's statements on every replica in
     each whole window of `GRAPH_WINDOW_S` from its start."""
     rows = run.ch.query(
-        "SELECT intDiv(toUInt32(event_time) - {a:UInt32}, {w:UInt32}), "
+        "SELECT intDiv(toUInt32(event_time) - {s:UInt32}, {w:UInt32}), "
         f"sum(ProfileEvents['USearchSearchCount']) FROM {run.logged('query_log')} "
-        "WHERE type = 'QueryFinish' AND startsWith(log_comment, {c:String}) "
-        "AND event_time >= toDateTime({a:UInt32}) GROUP BY 1",
-        parameters={"a": int(got.started), "w": GRAPH_WINDOW_S, "c": got.comment(op)},
+        f"WHERE type = 'QueryFinish' AND {LOGGED_SINCE} "
+        "AND startsWith(log_comment, {c:String}) GROUP BY 1",
+        parameters={"s": int(got.started), "w": GRAPH_WINDOW_S, "c": got.comment(op)},
     ).result_rows
     return whole_windows(rows, got.ended - got.started)
 
@@ -3097,17 +3181,29 @@ def build_row(replaces: int, early_rows: int, build_s: float | None) -> Row:
 
 def staging_replaces(run: ClassRun, pid: str, since: float) -> tuple[int, float | None]:
     """The staging replaces into a graph table for partition `pid` since `since`, on
-    every replica, and when the first of them ran."""
+    every replica, and when the first of them ran: the replace statements from the query
+    log, then the parts they made from the part log."""
+    replaced = run.ch.query(
+        f"SELECT DISTINCT query_id FROM {run.logged('query_log')} "
+        f"WHERE type = 'QueryFinish' AND {LOGGED_SINCE} "
+        "AND positionCaseInsensitive(query, 'REPLACE PARTITION') > 0 "
+        "AND position(query, {staging:String}) > 0",
+        parameters={"s": int(since), "staging": DOCUMENT_INDEX.staging_table},
+    ).result_rows
+    if not replaced:
+        return 0, None
     n, first = run.ch.query(
         "SELECT uniqExact(query_id), toUnixTimestamp64Micro(min(event_time_microseconds)) "
         f"FROM {run.logged('part_log')} "
         "WHERE database = 'loom' AND table IN {t:Array(String)} AND event_type = 'NewPart' "
-        "AND partition_id = {pid:String} AND event_time >= toDateTime({a:Int64}) "
-        f"AND query_id IN (SELECT query_id FROM {run.logged('query_log')} "
-        "WHERE type = 'QueryFinish' "
-        "AND positionCaseInsensitive(query, 'REPLACE PARTITION') > 0 "
-        "AND position(query, {staging:String}) > 0 AND event_time >= toDateTime({a:Int64}))",
-        parameters={"t": _graph_names(), "pid": pid, "a": int(since), "staging": STAGING_TABLE},
+        f"AND partition_id = {{pid:String}} AND {LOGGED_SINCE} "
+        "AND query_id IN {ids:Array(String)}",
+        parameters={
+            "t": _graph_names(),
+            "pid": pid,
+            "s": int(since),
+            "ids": [str(q) for (q,) in replaced],
+        },
     ).result_rows[0]
     return int(n), (int(first) / 1e6 if n else None)
 
@@ -3118,8 +3214,12 @@ def build_started(run: ClassRun, pid: str, since: float) -> float | None:
         "SELECT toUnixTimestamp64Micro(min(event_time_microseconds)) "
         f"FROM {run.logged('part_log')} WHERE database = 'loom' "
         "AND table = {t:String} AND event_type = 'NewPart' AND partition_id = {pid:String} "
-        "AND event_time >= toDateTime({a:Int64})",
-        parameters={"t": STAGING_TABLE.split(".", 1)[1], "pid": pid, "a": int(since)},
+        f"AND {LOGGED_SINCE}",
+        parameters={
+            "t": DOCUMENT_INDEX.staging_table.removeprefix("loom."),
+            "pid": pid,
+            "s": int(since),
+        },
     ).result_rows[0]
     return int(first) / 1e6 if first and int(first) > 0 else None
 
@@ -3144,8 +3244,8 @@ def merge_cpu_s(
         "SELECT sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1e6, count() "
         f"FROM {run.logged('part_log')} WHERE database = 'loom' AND table = {{t:String}} "
         "AND event_type = 'MergeParts' AND partition_id = {pid:String} "
-        "AND event_time BETWEEN toDateTime({a:Int64}) AND toDateTime({b:Int64})",
-        parameters={"t": table, "pid": pid, "a": int(since), "b": math.ceil(until)},
+        f"AND {LOGGED_SINCE} AND {LOGGED_UNTIL}",
+        parameters={"t": table, "pid": pid, "s": int(since), "u": math.ceil(until)},
     ).result_rows[0]
     return float(cpu or 0.0), int(n)
 
@@ -3180,8 +3280,7 @@ async def write_backfill(
     async def sampler() -> None:
         pool = run.pool()
         while not done.is_set():
-            parts = await asyncio.to_thread(ds.partitions, pool)
-            wrote.parts_peak = max([wrote.parts_peak, *(p["parts"] for p in parts)])
+            wrote.parts_peak = max(wrote.parts_peak, await asyncio.to_thread(ds.most_parts, pool))
             rows = await asyncio.to_thread(graph_rows, pool, namespace)
             wrote.graph_samples.append((time.time(), rows))
             with suppress(TimeoutError):
@@ -3332,7 +3431,7 @@ def backfill_into(run: ClassRun, put: Put, namespace: str, other: str) -> None:
 
 def backfill(run: ClassRun, put: Put) -> None:
     put("copy", copy_backfill_row())
-    if why := index_worker_withholds(worker_states(run)):
+    if why := index_worker_withholds(ds.registered_workers(run.base_url, run.admin)):
         for name in BACKFILL_ROWS:
             put(name, row("withheld", why))
         return
@@ -3379,10 +3478,10 @@ MIXED: Final = frozenset(
 
 
 def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
-    """Each leg in order, each row kept as it is measured. A leg the server lacks is
-    withheld naming what is missing; a leg that fails on an error fails its row and the
-    run goes on. At the spend cap the leg in progress and every later one are
-    withheld."""
+    """Each leg in order, each row kept as it is measured: the worst verdict of the rows
+    that count. A leg the server lacks is withheld naming what is missing; a leg that
+    fails on an error fails its row and the run goes on. At the spend cap the leg in
+    progress and every later one are withheld."""
     verdicts: list[str] = []
     capped = False
 
@@ -3391,7 +3490,8 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
         def put(name: str, measured: Row, leg: str = leg) -> None:
             if not admitted:
                 measured["reason"] = f"{measured['reason']}; {NOT_EVIDENCE}"
-            verdicts.append(measured["verdict"])
+            if measured.get("applies", True):
+                verdicts.append(measured["verdict"])
             run.result.setdefault("legs", {}).setdefault(leg, {})[name] = measured
             if run.out:
                 _save(run.out, run.result)
@@ -3589,6 +3689,11 @@ def run_class(args: argparse.Namespace) -> int:
         run.scratch.drop_all()
     run.keep("verdict", verdict)
     print(f"class run {args.capacity_class}: {verdict}; wrote {out}")
+    return exit_status(verdict)
+
+
+def exit_status(verdict: Verdict) -> int:
+    """The run's exit status from the worst verdict of the rows that count."""
     return {"pass": 0, "withheld": 3}.get(verdict, 1)
 
 

@@ -1745,7 +1745,7 @@ def permissioned_leg(run: ds.Run, keep: ds.Keep) -> dict[str, Any]:
         cf.stage(run.ch, spec)
     cf.require_rows(run.ch, spec, opts.mirror_rows, "--mirror-rows")
     out: dict[str, Any] = {
-        "index": index_row(run, ds.registered_workers(run.base_url, run.tokens.admin))
+        "index": index_row(run, set(ds.registered_workers(run.base_url, run.tokens.admin)))
     }
     cells: list[Cell] = []
 

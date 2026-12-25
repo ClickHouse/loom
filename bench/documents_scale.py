@@ -408,7 +408,8 @@ def partitions(ch: Any) -> list[dict[str, Any]]:
     return [{"partition": r[0], "chunks": int(r[1]), "parts": int(r[2])} for r in rows]
 
 
-def _most_parts(ch: Any) -> int:
+def most_parts(ch: Any) -> int:
+    """The most active parts a loom.chunks partition holds."""
     return max((p["parts"] for p in partitions(ch)), default=0)
 
 
@@ -584,11 +585,13 @@ class Case:
         }
 
 
-def registered_workers(base_url: str, headers: dict[str, str] | None = None) -> set[str]:
-    """The names of the workers the server under test registers."""
+def registered_workers(
+    base_url: str, headers: dict[str, str] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each worker the server under test registers, by name, with its `state`."""
     r = httpx.get(f"{base_url}/v1/admin/workers.status", timeout=30, headers=headers or {})
     r.raise_for_status()
-    return set(r.json()["workers"])
+    return dict(r.json()["workers"])
 
 
 def not_built(case: Case, answer: dict[str, Any], workers: set[str]) -> str:
@@ -1128,7 +1131,7 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     def sample() -> None:
         sampler = ch_client(run.env)  # its own client: the search's reads use run.ch
         while not stop.wait(1.0):
-            peak.append(_most_parts(sampler))
+            peak.append(most_parts(sampler))
 
     probe = httpx.post(
         f"{run.base_url}/v1/{BULK_ADD}",
@@ -1138,7 +1141,7 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     )
     if "replace" in (probe.json().get("ignored_args") or []):
         return {"not_built": "the build ignores replace"}
-    peak = [_most_parts(run.ch)]
+    peak = [most_parts(run.ch)]
 
     def write_failed(outcome: str, _ms: float) -> None:
         if outcome != "ok":
@@ -1163,12 +1166,12 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     writer.join()
     stop.set()
     watcher.join()
-    after = _most_parts(run.ch)
+    after = most_parts(run.ch)
     waited = 0
     while after > 30 and waited < 1800:
         time.sleep(30)
         waited += 30
-        after = _most_parts(run.ch)
+        after = most_parts(run.ch)
     bar = 2 * run.shape.time_bar(_SEMANTIC.p95_ms or 0)
     misses = _at_most("the active parts in one partition", max(peak), 300)
     misses += _at_most(f"the active parts {waited} s after the end", after, 30)
@@ -1231,7 +1234,7 @@ LEGS = (
 def run_legs(run: Run, legs: list[str], out: str, result: dict[str, Any]) -> int:
     """Run `legs` in order, saving each row as it is measured; the number of rows that
     missed a bar."""
-    workers = registered_workers(run.base_url, run.tokens.admin)
+    workers = set(registered_workers(run.base_url, run.tokens.admin))
     missed = 0
 
     def keep(name: str) -> Callable[[dict[str, Any]], None]:

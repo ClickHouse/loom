@@ -2743,10 +2743,12 @@ whose op or setting the build lacks is withheld as "not built":
   search, which sums every statement tagged with the request's id. Each probe query that
   was not capped is then searched again alone, one at a time, with
   `knowledge_bm25_prune_min_chunks` raised past any namespace's chunks so every posting
-  is scored, and its top 50 must equal the pruned top 50 by source and chunk. Hits
-  whose scores agree to within a millionth are compared as a set. A capped probe query
-  is not judged and is listed. Every stop-word query must come back capped and partial.
-  The setting is put back when the pass ends, whatever stops it.
+  is scored, and the pruned top 50 must be its top 50 by source and chunk. Hits whose
+  scores agree to within a millionth are compared as a set. That pass asks for 100 hits,
+  so a tie group that crosses the cut at 50 shows whole, and the pruned page's hits of
+  that group must be among them. A capped probe query is not judged and is listed. Every
+  stop-word query must come back capped and partial. The setting is put back when the
+  pass ends, whatever stops it.
 - `literal`: needs `knowledge_text_index_merges`, a restart setting, and is withheld as
   "literal package off" without it. For each part of the largest documents scope,
   `EXPLAIN indexes = 1` of a filter on the tokens the server's literal filter asks the
@@ -2759,25 +2761,30 @@ whose op or setting the build lacks is withheld as "not built":
 - `cold`: a graph scope (the largest documents scope on `hnsw`) and a scan scope of
   1,000,000 rows, searched at 4 a second beside the load mix. A warm baseline of 5
   minutes runs first. Then the restart hook restarts the first replica, and later every
-  replica at once. After each restart the searches run while each graph scope's
-  `knowledge.vector_search_status` is read every 5 seconds. A phase ends once every
-  graph is warm on every replica and 5 minutes have passed, or after `--cold-wait-s`
-  (30 minutes), which fails it as "graphs still cold"; the mix runs for that whole time.
-  Both times count from the first search after the hook returned. A search of a graph
-  scope sent between the first and the last status read that showed it cold must name
-  `cold` as the reason its graph was skipped. Each method's p95 over the phase is held
-  to 1,000 ms; the latency is the request's, with no reranker, which bounds the vector
-  leg. Each row reports each method's CPU a search, the p95 and CPU of the searches that
-  read a cold graph and the share of them at `tier: cold`, each graph scope's warm-up
-  time with each restarted replica's own, and the disk read throughput (`OSReadBytes`
-  of the searches' window, and each host's block-device read metrics where
-  `system.asynchronous_metric_log` holds them). A warm-up time runs from the hook's
-  start to the first status read with every replica warm, the restarted ones warmed
-  again, and holds the wait for the vector index worker's next pass. The baseline also
-  reports the share of `--host-memory-gb` that the full-precision vectors of the most
-  searched namespaces need. Those are the fewest namespaces that took 80% of the mix's
-  searches in the baseline, the leg's own left out, and their bytes are the `embedding`
-  column's stored bytes on one replica scaled by their share of its rows.
+  replica at once. From the hook's return on, each graph scope's
+  `knowledge.vector_search_status` is read every 5 seconds, while the mix starts and its
+  searches run. A read that fails, as one may while a restarted replica's connections
+  recover, is counted as missed and read again 5 seconds later; a graph scope none of
+  whose reads answered fails the phase. A phase ends once every graph is warm on every
+  replica and 5 minutes have passed, or after `--cold-wait-s` (30 minutes), which fails
+  it as "graphs still cold"; the mix runs for that whole time. Both times count from the
+  first search after the hook returned. A search of a graph scope sent between the first
+  and the last status read that showed it cold must name `cold` as the reason its graph
+  was skipped. A phase in which no search of a graph scope was sent while it read cold
+  measured no cold read, and is withheld as "the graphs warmed before the first search".
+  Each method's p95 over the phase is held to 1,000 ms; the latency is the request's,
+  with no reranker, which bounds the vector leg. Each row reports each method's CPU a
+  search, the p95 and CPU of the searches that read a cold graph and the share of them
+  at `tier: cold`, each graph scope's warm-up time with each restarted replica's own,
+  and the disk read throughput (`OSReadBytes` of the searches' window, and each host's
+  block-device read metrics where `system.asynchronous_metric_log` holds them). A
+  warm-up time runs from the hook's start to the first status read with every replica
+  warm, the restarted ones warmed again, and holds the wait for the vector index
+  worker's next pass. The baseline also reports the share of `--host-memory-gb` that the
+  full-precision vectors of the most searched namespaces need. Those are the fewest
+  namespaces that took 80% of the mix's searches in the baseline, a mirror's among them
+  and the leg's own left out, and their bytes are the `embedding` column's stored bytes
+  on one replica scaled by their share of its rows.
 - `backfill`: an hour of `knowledge.bulk_add` at 100,000 documents an hour into a new
   documents namespace, with the run's admin token, beside the load mix with its own
   back-fill stream off, while the largest documents scope on `hnsw` is searched once a
@@ -2797,7 +2804,7 @@ whose op or setting the build lacks is withheld as "not built":
     `--steady-docs-per-hour` (10,000) after the build, which replace documents of the
     back-fill.
   - `copy`: withheld as "no copy back-fill in this build: nothing to upgrade". The row
-    does not count toward admission.
+    does not count toward admission or the exit status.
 
   When the leg ends, its namespace is set back to the scan and erased through
   `erasure.request`, so a later run does not carry its rows or its graph.
@@ -2814,8 +2821,9 @@ rows that do not count and the legs that did not run. `admits_class` is true onl
 every leg ran on an admitting corpus and every row that counts passed. A row that does
 not count carries `applies: false`: `ivf-vs-scan`'s row at `10m`, where it does not run,
 its comparison without the tenant prefix, which has no bar, and the `copy` row of a
-build with nothing to upgrade. Any other withheld row counts, so a run that could not
-measure a row does not admit its class.
+build with nothing to upgrade. Such a row leaves the run's exit status alone too. Any
+other withheld row counts, so a run that could not measure a row does not admit its
+class, and exits 3.
 
 **The restart hook.** The cold leg runs `--restart-command` once for each name of
 `--replicas`, with `{replica}` replaced by that name, split as a shell splits it and run

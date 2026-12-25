@@ -23,6 +23,7 @@ import yaml
 from bench import documents_scale as ds
 from bench import documents_scale_class as dsc
 from bench import documents_scale_corpus as cf
+from bench.scale_load import bounded_samples
 from server.core.vectors.index.classes import VECTOR_CLASSES, VECTOR_COLUMNS, Excluded, columns_of
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.settings import Settings, settings
@@ -199,6 +200,23 @@ def test_a_leg_the_server_lacks_is_withheld_naming_what_is_missing() -> None:
     assert run.result["legs"]["ivf"]["leg"]["reason"] == (
         f"not built: the server has no setting {dsc.IVF_PROBES_SETTING}"
     )
+
+
+def test_a_row_that_does_not_count_leaves_the_exit_status_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def backfill(_r: dsc.ClassRun, put: dsc.Put) -> None:
+        put("copy", dsc.copy_backfill_row())
+        for name in dsc.BACKFILL_ROWS:
+            put(name, dsc.row("pass", "measured"))
+
+    monkeypatch.setitem(dsc.RUNNERS, "backfill", backfill)
+    run = _run()
+    verdict = dsc.run_legs(run, ["backfill"], admitted=True)
+    assert run.result["legs"]["backfill"]["copy"]["verdict"] == "withheld"
+    assert verdict == "pass"
+    assert dsc.exit_status(verdict) == 0
+    assert dsc.exit_status(dsc.run_legs(_run(), ["ivf"], admitted=True)) == 3
 
 
 def test_every_leg_has_a_runner() -> None:
@@ -636,6 +654,18 @@ def test_a_tie_group_at_the_cut_is_compared_as_a_set() -> None:
     assert dsc.same_top(pruned, exhaustive, k=3)
 
 
+def test_a_near_tie_straddling_the_cut_keeps_either_member() -> None:
+    # Summed in another order, x and y swap across the cut at 3: the exhaustive page runs
+    # past it and shows both.
+    pruned = _hits(("a", 3.0), ("b", 2.0), ("x", 1.0000000001))
+    exhaustive = _hits(("a", 3.0), ("b", 2.0), ("y", 1.0000000002), ("x", 1.0000000001))
+    assert dsc.same_top(pruned, exhaustive, k=3)
+    lower = _hits(("a", 3.0), ("b", 2.0), ("z", 0.5))
+    assert not dsc.same_top(lower, exhaustive, k=3)
+    short = _hits(("a", 3.0), ("b", 2.0))
+    assert not dsc.same_top(short, exhaustive, k=3)
+
+
 def test_a_swapped_key_outside_a_tie_differs() -> None:
     pruned = _hits(("a", 3.0), ("b", 2.0), ("c", 1.0))
     exhaustive = _hits(("b", 3.0), ("a", 2.0), ("c", 1.0))
@@ -799,7 +829,9 @@ def test_the_literal_leg_with_the_package_off_is_withheld() -> None:
 
 def _sent(kept: list[Any], ms: float = 50.0, sent_at: float = 0.0) -> dsc.Sent[Any]:
     n = len(kept)
-    return dsc.Sent(kept, [sent_at] * n, [ms] * n, ["r"] * n, {}, "", 0.0, 1.0)
+    return dsc.Sent(
+        kept=kept, sent_at=[sent_at] * n, latency_ms=[ms] * n, request_ids=["r"] * n, ended=1.0
+    )
 
 
 _MIX = dsc.row("pass", "")
@@ -818,7 +850,8 @@ def test_a_literal_reply_that_scanned_fails() -> None:
 
 
 def test_literal_searches_that_all_failed_fail_rather_than_withhold() -> None:
-    got = dsc.Sent([None] * 3, [0.0] * 3, [None] * 3, [None] * 3, {"422": 3}, "", 0.0, 1.0)
+    got = dsc.Sent.unsent(3, "class-ab")
+    got.sent_at, got.failed = [0.0] * 3, {"422": 3}
     assert dsc.literal_requests_row(_MIX, got) == dsc.row(
         "fail", "searches failed: {'422': 3}", searches=3, p95_ms=0.0, paths={}, failed={"422": 3}
     )
@@ -890,7 +923,7 @@ def test_the_graph_legs_withhold_while_no_process_runs_the_index_worker(
     for state in ("waiting", "stalled", "disabled"):
         why = dsc.index_worker_withholds({dsc.INDEX_WORKER: {"state": state}})
         assert f"(state {state}): run the server's background workers" in why
-    monkeypatch.setattr(dsc, "worker_states", lambda _run: {})
+    monkeypatch.setattr(ds, "registered_workers", lambda _url, _headers=None: {})
     rows: dict[str, Any] = {}
     dsc.backfill(_run(), rows.__setitem__)
     assert rows == {
@@ -954,6 +987,56 @@ def test_only_searches_sent_while_the_server_read_the_graph_cold_must_skip_it() 
     assert judged["cold_tier_share"] == 0.5
     assert judged["cold_path_cpu_ms_p95"] == 400.0
     assert judged["cpu_ms_p95"] == {"hnsw": 400.0, dsc.SCAN: 50.0}
+
+
+def test_a_phase_that_read_no_graph_cold_is_withheld() -> None:
+    methods = {"g": "hnsw"}
+    n = bounded_samples(0.95)  # enough searches to bound the p95
+    got = _sent([dsc.VectorRead("hnsw", "", "")] * n, sent_at=30.0)
+    scopes = ["g"] * n
+    for window in (None, (10.0, 20.0)):  # no status read cold, or none while searched
+        judged = dsc.cold_phase_row(_MIX, got, scopes, methods, {"g": window}, {"g": 25.0}, {})
+        assert judged["verdict"] == "withheld"
+        assert judged["reason"] == (
+            "no search read g while the server read it cold: the graphs warmed before the "
+            "first search"
+        )
+    warm = dsc.cold_phase_row(_MIX, got, scopes, methods, {}, {}, {})
+    assert warm["verdict"] == "pass"
+
+
+def test_a_graph_scope_whose_status_never_answered_fails_the_phase() -> None:
+    got = dsc.cold_phase_row(
+        _MIX, _sent([]), [], {"g": "hnsw"}, {"g": None}, {"g": None}, {}, unread={"g": "503"}
+    )
+    assert got["verdict"] == "fail"
+    assert got["reason"] == "no status read of g answered: 503"
+
+
+def test_a_status_read_that_fails_is_a_missed_sample_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers: list[Exception | dict[str, Any]] = [
+        dsc.NotBuilt("the status of g answered 503"),
+        httpx.ConnectError("refused"),
+        _status((True, None, None)),
+    ]
+
+    def status_of(_run: dsc.ClassRun, _ns: str) -> dict[str, Any]:
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(dsc, "status_of", status_of)
+    monkeypatch.setattr(dsc, "COLD_SAMPLE_S", 0.01)
+    with dsc.StatusSampler(_run(), ["g"]) as sampler:
+        deadline = time.monotonic() + 5
+        while not sampler.samples["g"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert sampler.missed["g"] == 2
+    assert sampler.samples["g"] and sampler.unread() == {}
+    assert sampler.failure["g"] == "refused"
 
 
 def test_graphs_that_never_warm_fail_the_phase() -> None:

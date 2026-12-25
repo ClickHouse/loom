@@ -330,7 +330,7 @@ def test_a_leg_whose_field_is_ignored_reports_not_built(
         return httpx.Response(200, json=status, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(ds.httpx, "get", get)
-    assert ds.registered_workers("http://x") == {"knowledge_ingest"}
+    assert ds.registered_workers("http://x") == {"knowledge_ingest": {"enabled": True}}
     assert asked == ["http://x/v1/admin/workers.status"]
 
     # the whole leg, against a server that answers the probe with the field ignored
