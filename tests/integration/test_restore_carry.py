@@ -692,7 +692,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert "older than the last run of a build that wrote a" in err, err
 
 
-@pytest.mark.parametrize("tied", ["after the backup", "before the backup"])
+@pytest.mark.parametrize(
+    "tied", ["after the backup", "before the backup", "before the backup, untied since"]
+)
 async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_saga_keyed(
     control_plane_url: str,
     mint_test_token: Any,
@@ -711,7 +713,9 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     ties the handle to no email: a run there would leave the miss and count none, so the
     entry is not carried, its line counts the spelling and names none, and the miss stays
     for the operator. Tied before it, the copy's directory ties both, and the apply's rerun
-    deletes the miss. The email is one the account's owner typed, which no link vouches
+    deletes the miss. Tied before it and untied before the erasure, the store's saga leaves
+    the miss, which the copy's directory would have a run there delete: the entry is not
+    carried, and the miss stays. The email is one the account's owner typed, which no link vouches
     for: a revocation reaches it, and no person hash is pinned for it."""
     from server.cli import restore_carry
     from server.core import instances
@@ -734,7 +738,7 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     tag = uuid.uuid4().hex[:8]
     handle, email = f"ana-{tag}", f"ana-{tag}@acme.test"
     written = datetime.now(UTC).replace(microsecond=0)
-    late = tied == "after the backup"
+    late, untied = tied == "after the backup", tied.endswith("untied since")
     # A password account under the handle, with the email or with none yet.
     account = {
         "org": o.org,
@@ -761,24 +765,26 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     }
     ended = datetime.now(UTC)
 
-    # After the backup: the email tied to the handle where it was not, then the erasure by
-    # the handle, past the backup's end and the clocks' skew after it.
-    if late:
-        linked = account | {"contact_email": email, "updated_at": written + timedelta(seconds=1)}
-        seed_namespaces(ch_client, [linked])
+    # After the backup: the email tied to the handle where it was not, or untied where it
+    # was, then the erasure by the handle, past the backup's end and the clocks' skew after it.
+    if late or untied:
+        email_now = {"contact_email": email if late else ""}
+        since = {"updated_at": written + timedelta(seconds=1)}
+        seed_namespaces(ch_client, [account | email_now | since])
     past_skew = ended.replace(microsecond=0) + timedelta(seconds=_SKEW_S + 1.1)
     await asyncio.sleep(max(0.0, (past_skew - datetime.now(UTC)).total_seconds()))
     erased = {"scope_type": "user_id", "scope_value": handle, "purge": True, "requester": "drill"}
     erasure = await o.call("erasure.request", erased)
     assert erasure["status"] == "completed", erasure
-    assert not _count(ch_client, misses, o.org, a=email)
+    assert _count(ch_client, misses, o.org, a=email) == (1 if untied else 0)
 
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
     entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
     (line,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure["erasure_id"]]
-    spelled = sorted(person_hash(o.org, "form", s) for s in (email, handle))
+    found = (handle,) if untied else (email, handle)
+    spelled = sorted(person_hash(o.org, "form", s) for s in found)
     assert (line["spelling_hashes"], line["person_hashes"]) == (spelled, []), line
     assert email not in record.read_text()
 
@@ -795,10 +801,11 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     left = _count(ch_client, misses, o.org, a=email)
     held = "SELECT count() FROM loom.erasure_requests WHERE org = {o:String} AND id = {id:UUID}"
     rows_of_it = _count(ch_client, held, o.org, id=erasure["erasure_id"])
-    if late:
+    if late or untied:
         # No step ran and nothing of it was written: the miss stays for the operator.
         assert (rc, left, rows_of_it) == (3, 1, 0), out
-        assert ": not carried: the copy's directory does not tie to the user 1 of the " in rerun
+        why = "does not tie to the user 1 of the " if late else "ties to the user 1 spellings "
+        assert f": not carried: the copy's directory {why}" in rerun, rerun
         assert "`LOOM_ERASURE_RECOVERY_ENABLED=false`" in rerun, rerun
         assert email not in out and handle not in out, out
         return
@@ -2661,7 +2668,9 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     redacted. Text promoted at the key a second after the redaction, within the clocks'
     bound, is a successor of the scrubbed copy, which an apply of a later record of the copy
     leaves with its search row, the redacted version's own text too, and the redaction
-    marker as a promotion's own text, whose search row holds that text alone."""
+    marker as a promotion's own text, whose search row holds that text alone. The row each
+    apply keeps in the copy's history names the version's writer and class as the store's
+    row does."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2744,6 +2753,10 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    ((actor, source_class),) = wrote = _writers(
+        ch_client, o.org, o.ns, key, "redacted_at IS NOT NULL"
+    )
+    assert actor and source_class
 
     for t, rows in backup.items():
         _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
@@ -2773,6 +2786,7 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
         assert {t: held(t) for t in texts} == ({t: 0 for t in texts} if apply else copied), out
         assert bool(await traced()) is not apply, out
         assert bool(await traced("shared")) is not apply, out
+    assert _writers(ch_client, o.org, o.ns, key, "redacted_at IS NOT NULL") == wrote
     second = tmp_path / "second.jsonl"
     assert await restore_carry.export(store, second, orgs={o.org}) == 0
     for t, rows in backup.items():
@@ -4274,6 +4288,18 @@ def _also_in_shadow(
 _SKIPPED = "skipped: deleted in the copy"
 
 
+def _writers(ch_sync: Any, org: str, ns: str, key: str, where: str) -> list[tuple[str, str]]:
+    """The writer and the source class each history row of `key` under `ns` that matches
+    `where` names, each pair once."""
+    rows = ch_sync.query(
+        "SELECT DISTINCT actor, source_class FROM loom.memory_versions WHERE org = {o:String} "
+        f"AND namespace = {{ns:String}} AND memory_key = {{k:String}} AND {where}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "ns": ns, "k": key},
+    ).result_rows
+    return [(str(a), str(c)) for a, c in rows]
+
+
 def _live_names(ch_sync: Any, org: str, key: str) -> list[str]:
     """The names `key` holds a live version under, sorted."""
     rows = ch_sync.query(
@@ -4303,7 +4329,8 @@ async def test_a_delete_of_a_key_held_under_both_names_leaves_neither_live(
     under either name, and the apply leaves neither version live in the copy, nor does an
     apply of a record of that applied copy to another restore of the backup. So too when
     the backup copied the memory tables before the target's version was written, and its
-    search rows after: the copy holds the shadow's version alone."""
+    search rows after: the copy holds the shadow's version alone, and the tombstone the
+    apply keeps of the target's names that version's writer and class as the store's does."""
     from server.cli import restore_carry
     from server.core import instances, naming
     from server.knowledge.store import connected_accounts
@@ -4339,6 +4366,10 @@ async def test_a_delete_of_a_key_held_under_both_names_leaves_neither_live(
     ended = datetime.now(UTC)
     assert (await o.call("memory.delete", k))["tombstoned"]
     assert _live_names(ch_client, o.org, key) == []  # the store's delete took both
+    ((actor, source_class),) = wrote = _writers(
+        ch_client, o.org, o.ns, key, "tombstoned_at IS NOT NULL"
+    )
+    assert actor and source_class
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
 
     def deletes(path: Path) -> list[dict[str, Any]]:
@@ -4359,6 +4390,9 @@ async def test_a_delete_of_a_key_held_under_both_names_leaves_neither_live(
             out = capsys.readouterr().out
             assert rc == 0, out
             assert _live_names(ch_client, o.org, key) == ([] if apply else copied), out
+            if apply:
+                gone = _writers(ch_client, o.org, o.ns, key, "tombstoned_at IS NOT NULL")
+                assert gone == wrote, out
             # The target's version is served; the shadow's only to a reader of its label.
             assert await o.served("u", key) is (not apply and copied == both), out
             lines = [x for x in out.splitlines() if f"memory_delete {o.org}/" in x]

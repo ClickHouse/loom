@@ -300,6 +300,41 @@ async def test_a_promotion_of_the_marker_keeps_its_own_search_row(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_promotion_of_the_marker_from_a_long_key_keeps_its_search_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy's search excerpt ends with its source's key, whole, and the clip cuts the value
+    to make room: from a key of 1,185 characters on, a promotion of the marker serves only
+    part of it, down to none. Its row stays all the same, and one of another text cut as
+    short goes, though its hash is the marker's."""
+    marker = json.loads(REDACTED_VALUE)
+    lengths = (1, 1184, 1185, 1190, 1196, 1300)
+    excerpts = {n: build_excerpt(REDACTED_VALUE, memory_key="s" * n) for n in lengths}
+    whole = {n: e.startswith(REDACTED_VALUE) for n, e in excerpts.items()}
+    assert whole == {1: True, 1184: True, 1185: False, 1190: False, 1196: False, 1300: False}
+    assert excerpts[1300].startswith(" (#s")
+    rows = [
+        sql
+        for n, excerpt in excerpts.items()
+        for sql in (
+            _shared(f"from-{n:04}", 2, REDACTED_VALUE),
+            _vector(f"from-{n:04}", 2, value=marker, excerpt=excerpt),
+        )
+    ]
+    other = build_excerpt(json.dumps("[RED vault code 4417"), memory_key="s" * 1185)
+    ch = KeptCH(
+        tmp_path,
+        *TABLES,
+        *rows,
+        _shared("other", 2, REDACTED_VALUE),
+        _vector("other", 2, value=marker, excerpt=other),
+    )
+    kept = [(f"from-{n:04}", 2) for n in lengths]
+    assert await _run(ch, monkeypatch) == {"other", *(k for k, _ in kept)}
+    assert await _vectors(ch) == kept
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_carried_copy_the_copy_lacks_keeps_the_row_of_the_version_it_serves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

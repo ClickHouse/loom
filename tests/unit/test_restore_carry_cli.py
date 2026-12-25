@@ -25,6 +25,7 @@ from server.erasure.app.saga_steps import USER_STEPS, authority_steps
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.census import STEP_ONLY_TABLES
+from server.memory.app.curation import REDACTED_BY_MAX
 from server.memory.domain.delete_marks import Removed
 from server.memory.domain.provenance import cli_actor, pipeline_actor
 from server.memory.store.change_requests import KeptAsks
@@ -706,6 +707,8 @@ class _Copy:
         self.redacted: list[tuple[Any, ...]] = []
         # The label each of those rows was asked for with, in their order.
         self.kept_labels: list[Any] = []
+        # ... and with who wrote the row each stands for, and its class.
+        self.kept_writers: list[tuple[str, str]] = []
         # When each change request the copy holds was asked, by the (agent, user_id,
         # session_id, memory_key) it is on.
         self.requests: dict[tuple[str, ...], list[datetime]] = {}
@@ -823,6 +826,7 @@ class _Copy:
             self.tombstones.append((key, memory_id, version, memory_type, trace))
             self.swept.append(expire_reason)
             self.kept_labels.append(_["label"])
+            self.kept_writers.append((_["actor"], _["source_class"]))
             return True
 
         async def keep_history_redaction(
@@ -830,6 +834,7 @@ class _Copy:
         ) -> None:
             self.redacted.append((key, memory_id, version, trace))
             self.kept_labels.append(_["label"])
+            self.kept_writers.append((_["actor"], _["source_class"]))
 
         async def scrub_absent(
             key: tuple[str, ...], memory_id: str, sha: str, **flags: Any
@@ -1992,7 +1997,12 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     its line counts the spellings, names none, and says to tie them again first. One whose
     pinned spellings the copy's directory all ties, in any case, is carried, its rerun's
     row keeping the pin, and so is one that pins none. A line not carried for another
-    reason says how many spellings a run in the copy misses."""
+    reason says how many spellings a run in the copy misses.
+
+    The copy's directory may also tie one the store's no longer did when the saga ran, an
+    email unlinked from the user since the backup: a run in the copy would delete the rows
+    under it, which the store kept. That entry is not carried either, and its line counts
+    the extra spellings and says to untie them first."""
     from server.erasure.app.saga_steps import pinned_spelling_hashes
 
     first = (POINT - timedelta(minutes=2)).replace(tzinfo=None)
@@ -2022,6 +2032,21 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     applied(after | {"spelling_hashes": pinned})
     ((name, kwargs),) = copy.issued
     assert name == "erasure" and pinned_spelling_hashes(kwargs["row"]) == pinned
+    # Only the user id was pinned: the email, unlinked in the store since, is extra here.
+    own, moved = [person_hash("o", "form", "u1")], "u1@other.example"
+    extra = "the copy's directory ties to the user 1 spellings the store's did not"
+    for entry in (after, _erasure(POINT + timedelta(seconds=70))):
+        for apply in (False, True):
+            out = applied(entry | {"spelling_hashes": own}, apply=apply, rc=3)
+            assert f"not carried: {extra}" in out and "untie the extra ones" in out, out
+            assert "`LOOM_ERASURE_RECOVERY_ENABLED=false`" in out and "tie the missing" not in out
+            assert "acme.com" not in out.lower()
+            assert (copy.issued, copy.census_spellings) == ([], [])
+    # Another email in its place: one missing and one extra.
+    copy.tied["u1"] = [moved]
+    out = applied(after | {"spelling_hashes": pinned}, rc=3)
+    assert untied in out and extra in out and copy.issued == [], out
+    assert "tie the missing ones to the user again and untie the extra ones" in out, out
     copy.tied.clear()
     # A line that pins none, an older build's saga's, runs by the copy's directory.
     applied(after)
@@ -2034,6 +2059,12 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     assert "not carried: the copy holds the completed row of an earlier run of it" in out
     assert "spellings the copy's directory does not tie to the user (1)" in out, out
     assert "u1@acme.com" not in out
+    # ... or deletes besides.
+    copy.tied["u1"] = [moved]
+    out = applied(later | {"spelling_hashes": own}, rc=3)
+    assert "not carried: the copy holds the completed row of an earlier run of it" in out
+    assert "the store's did not when its saga ran (1), whose rows a run in the copy deletes" in out
+    assert "untie the extra ones" in out and moved not in out, out
 
 
 @pytest.mark.parametrize("resumed", [True, False])
@@ -2586,8 +2617,9 @@ def test_the_rows_of_a_labelled_version_the_copy_lacks_take_the_record_s_label(
 ) -> None:
     """The store's row of a redacted version, and of a deleted one, carries a removal. The
     copy lacks both: the history rows the apply keeps of them, and the redaction's audit
-    row, carry the removal, so no reader it hides the store's row from is served them.
-    Where the copy holds the version with no label, the audit row carries it too."""
+    row, carry the removal, so no reader it hides the store's row from is served them, and
+    those history rows name each row's writer and class. Where the copy holds the version
+    with no label, the audit row carries it too."""
     import server.memory.store as memory_repo
     from server.core import audit_label
     from server.memory.app import handlers
@@ -2605,11 +2637,13 @@ def test_the_rows_of_a_labelled_version_the_copy_lacks_take_the_record_s_label(
     monkeypatch.setattr(handlers, "retire_headless", one)
     for cache in ("llm_response_cache", "code_answers", "ask_precedents"):
         monkeypatch.setattr(memory_repo, f"delete_{cache}_by_key", one)
-    record = _record(
-        tmp_path, _delete(AFTER) | {"label": label}, _redaction(AFTER) | {"label": label}
-    )
+    deleted = {"label": label, "actor": "agent:bot", "source_class": "external"}
+    redacted = {"label": label, "actor": "human:ana", "source_class": "asserted"}
+    record = _record(tmp_path, _delete(AFTER) | deleted, _redaction(AFTER) | redacted)
     assert _run(record, apply=True, ch=copy.ch) == 0
     assert copy.kept_labels == ([label] if held else [label, label])
+    writers = {("agent:bot", "external")} | (set() if held else {("human:ana", "asserted")})
+    assert set(copy.kept_writers) == writers
     assert len(copy.tombstones) == 1 and len(copy.redacted) == (0 if held else 1)
     ((op, row),) = copy.audits
     assert op == "memory.redact"
@@ -2627,7 +2661,9 @@ def test_a_removed_row_s_label_goes_from_the_store_to_the_rows_an_apply_keeps(
     """On clickhouse-local. The store holds a redacted version and two tombstones, a
     refused delete's and one of a value stored with no hash, each labelled: the export's
     reads name each label, the rows an apply keeps of the first two hold it, and an export
-    of the copy names it again. An unlabelled version's entry has none."""
+    of the copy names it again. An unlabelled version's entry has none. So too each row's
+    writer and class: a reader of the copy would take a row that names no class for text
+    copied from outside Loom."""
     from server.core.hashing import sha256_value
     from server.memory.domain.delete_marks import (
         RESTORE_CARRY_TRACE,
@@ -2651,13 +2687,15 @@ def test_a_removed_row_s_label_goes_from_the_store_to_the_rows_an_apply_keeps(
         "label_set_id": 7,
         "reach_removed": ["other#1:holders"],
     }
+    classes = {"k1": "asserted", "k2": "derived", "k3": "external", "k4": ""}
+    wrote = {k: {"actor": f"human:of-{k}", "source_class": c} for k, c in classes.items()}
     gone = {"tombstoned_at": "2026-01-02 00:00:00"}
     mark = {"redacted_at": "2026-01-02 00:00:00", "redaction_reason": "leak|human:erin"}
     rows = [
-        _version_row(shadow, "k1", _M, 4, "a" * 64, **mark, **label),
-        _version_row("ns1", "k2", _N, 1, "a" * 64, **mark),
-        _version_row(shadow, "k3", _N, 6, sha256_value("text b"), **gone, **label),
-        _version_row(shadow, "k4", _N, 2, "0", **gone, **label),
+        _version_row(shadow, "k1", _M, 4, "a" * 64, **mark, **label, **wrote["k1"]),
+        _version_row("ns1", "k2", _N, 1, "a" * 64, **mark, **wrote["k2"]),
+        _version_row(shadow, "k3", _N, 6, sha256_value("text b"), **gone, **label, **wrote["k3"]),
+        _version_row(shadow, "k4", _N, 2, "0", **gone, **label, **wrote["k4"]),
     ]
     who = {"agent": "a", "user_id": "u", "session_id": "-"}
     refusal = {"org": "o", "namespace": shadow, "scope_kind": "identity", "scope_value": shadow}
@@ -2676,14 +2714,18 @@ def test_a_removed_row_s_label_goes_from_the_store_to_the_rows_an_apply_keeps(
         "sweep": SWEEP_REASON_PREFIX,
         "carried": RESTORE_CARRY_TRACE,
         "withdrawn": WITHDRAW_VERSION_TRACE,
+        "by_max": REDACTED_BY_MAX,
     }
     tables = [clickhouse_local.ddl(t) for t in (*_TABLES, "memory_refusals")]
+    writers: list[dict[str, Any]] = []
 
     async def labels(ch: Any) -> dict[str, Any]:
         found = {}
+        writers.append(named := {})
         for r in await ch.query_all(redactions, params):
             entry, _ = restore_carry._redaction_entry("o", dict(r))
             found[entry["memory_key"]] = entry.get("label")
+            named[entry["memory_key"]] = {c: entry[c] for c in restore_carry._WRITER_COLUMNS}
             assert not set(restore_carry._LABEL_COLUMNS) & set(entry)
         unhashed = restore_carry._UNHASHED.format(served=SERVED_VALUE)
         page = {"after": ("", "", "", "", "", 0), "page": 10}
@@ -2691,6 +2733,7 @@ def test_a_removed_row_s_label_goes_from_the_store_to_the_rows_an_apply_keeps(
             for r in await ch.query_all(sql, params | more):
                 entry = restore_carry._delete_entry("o", dict(r), True)
                 found[entry["memory_key"]] = entry.get("label")
+                named[entry["memory_key"]] = {c: entry[c] for c in restore_carry._WRITER_COLUMNS}
                 assert not set(restore_carry._LABEL_COLUMNS) & set(entry)
         return found
 
@@ -2713,6 +2756,7 @@ def test_a_removed_row_s_label_goes_from_the_store_to_the_rows_an_apply_keeps(
             reason="leak|human:erin",
             trace=f"{RESTORE_CARRY_TRACE}2026-01-03T00:00:00+00:00@redaction//",
             label=exported["k1"],
+            **writers[0]["k1"],
             ch=copy,
         )
         trace = restore_carry_trace(
@@ -2727,6 +2771,7 @@ def test_a_removed_row_s_label_goes_from_the_store_to_the_rows_an_apply_keeps(
             at=at,
             trace=trace,
             label=exported["k3"],
+            **writers[0]["k3"],
             ch=copy,
         )
         return exported, await labels(copy)
@@ -2734,6 +2779,7 @@ def test_a_removed_row_s_label_goes_from_the_store_to_the_rows_an_apply_keeps(
     exported, again = asyncio.run(carried())
     assert exported == {"k1": label, "k2": None, "k3": label, "k4": label}
     assert again == {"k1": label, "k3": label}
+    assert writers == [wrote, {k: wrote[k] for k in ("k1", "k3")}]
 
 
 @pytest.mark.skipif(
@@ -5813,6 +5859,8 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
                     mid,
                     version,
                     memory_type="semantic",
+                    actor="human:ana",
+                    source_class="asserted",
                     expire_reason="",
                     at=at,
                     trace=trace(exported, version),
@@ -5820,7 +5868,17 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
                 )
         # Under a live head at 9, the delete of 9 keeps nothing.
         assert not await redaction.keep_history_tombstone(
-            key, _N, 9, memory_type="semantic", expire_reason="", at=at, trace="t", below=9, ch=ch
+            key,
+            _N,
+            9,
+            memory_type="semantic",
+            actor="human:ana",
+            source_class="asserted",
+            expire_reason="",
+            at=at,
+            trace="t",
+            below=9,
+            ch=ch,
         )
         # A memory.delete_version of 20 that checked 10, under a head at 15 written after
         # the version it checked: its tombstone goes below the head, above 10, its trace
@@ -5835,6 +5893,8 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
                 _N,
                 20,
                 memory_type="semantic",
+                actor="human:ana",
+                source_class="asserted",
                 expire_reason="",
                 at=at,
                 trace=checked,
@@ -5848,6 +5908,8 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
             _N,
             20,
             memory_type="semantic",
+            actor="human:ana",
+            source_class="asserted",
             expire_reason="",
             at=at,
             trace=checked.replace("@20:10/", "@20:5/"),
@@ -5864,6 +5926,8 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
                     content_sha256="b" * 64,
                     at=at,
                     reason="leak|human:erin",
+                    actor="human:ana",
+                    source_class="asserted",
                     trace="restore-carry:2026-03-02T00:00:00+00:00@redaction//",
                     ch=ch,
                 )
@@ -5923,6 +5987,7 @@ def test_a_head_scrubbed_in_place_without_its_history_row_is_redacted_in_a_later
         "anonymized": ANONYMIZED_REASON,
         "anonymized_sha": ANONYMIZED_SHA,
         "anonymized_value": json.dumps(ANONYMIZED_VALUE),
+        "by_max": REDACTED_BY_MAX,
     }
 
     async def export() -> tuple[list[Any], list[Any]]:
@@ -5938,6 +6003,122 @@ def test_a_head_scrubbed_in_place_without_its_history_row_is_redacted_in_a_later
     assert before == []
     (got,) = after
     assert (int(got["version"]), got["redaction_reason"]) == (4, "leak|human:erin")
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> None:
+    """On clickhouse-local. Two calls redact two versions of one memory in the same second,
+    so their marks share a time: each version's entry names the end and the actor of its
+    own call, whichever wrote its audit row first, and a copy a call scrubbed takes those
+    of the call whose text it holds, its hash's when two calls hold the same. Calls whose
+    actors both end the text are told apart so too, and an actor cut to the mark's length
+    is matched as cut. A version one call named and a later call in the second marked again
+    as its copy takes the later one's. A version whose call's row is gone takes no other
+    key's, and one whose only row came before its mark is not ended."""
+    from server.memory.domain.expire_reasons import (
+        ANONYMIZED_REASON,
+        ANONYMIZED_SHA,
+        ANONYMIZED_VALUE,
+    )
+    from server.memory.store import redaction
+    from server.memory.store.sql import SERVED_VALUE
+    from tests.unit import clickhouse_local
+
+    second = "2026-01-02 00:00:00"
+    long = "svc:" + "x" * REDACTED_BY_MAX
+    marked: list[str] = []
+    calls: list[str] = []
+
+    def version(key: str, mid: str, v: int, text: str, sha: str = "a") -> None:
+        mark = {"redacted_at": second, "redaction_reason": text}
+        marked.append(_version_row("ns1", key, mid, v, sha * 64, **mark))
+
+    def call(mid: str, v: int, by: str, ts: str) -> None:
+        subject = {"memory_id": mid, "version": v, "redacted_by": by}
+        row = {"org": "o", "namespace": "ns1", "event_type": "memory.redact"}
+        calls.append(json.dumps(row | {"ts": ts, "actor": "x", "subject": json.dumps(subject)}))
+
+    ids = [str(uuid.UUID(int=n)) for n in range(1, 8)]
+    # k1: the later call's row lands first, and each call scrubbed a copy.
+    version("k1", ids[0], 1, "first|alice", "a")
+    version("k1", ids[0], 2, "second|team|bob", "b")
+    version("k1", ids[0], 3, "first|alice", "a")
+    version("k1", ids[0], 4, "second|team|bob", "b")
+    call(ids[0], 2, "team|bob", f"{second}.200")
+    call(ids[0], 1, "alice", f"{second}.900")
+    # k2: `bob` ends both texts, and one call's reason ends in what the other's actor opens.
+    version("k2", ids[1], 1, "x|bob", "a")
+    version("k2", ids[1], 2, "y|team|bob", "b")
+    version("k2", ids[1], 3, "y|team|bob", "b")
+    call(ids[1], 1, "bob", f"{second}.100")
+    call(ids[1], 2, "team|bob", f"{second}.500")
+    # k3: one text from two calls, told apart by the hash each scrubbed.
+    version("k3", ids[2], 1, "leak|alice", "a")
+    version("k3", ids[2], 2, "leak|alice", "b")
+    version("k3", ids[2], 3, "leak|alice", "b")
+    call(ids[2], 1, "alice", f"{second}.100")
+    call(ids[2], 2, "alice", f"{second}.600")
+    # k4: version 2, named first, then marked again as a copy of version 1.
+    version("k4", ids[3], 1, "late|team|bob")
+    version("k4", ids[3], 2, "late|team|bob")
+    call(ids[3], 2, "alice", f"{second}.100")
+    call(ids[3], 1, "team|bob", f"{second}.700")
+    # k5: an actor longer than the mark keeps.
+    version("k5", ids[4], 1, "a|alice")
+    version("k5", ids[4], 2, f"b|{long[:REDACTED_BY_MAX]}")
+    version("k5", ids[4], 3, f"b|{long[:REDACTED_BY_MAX]}")
+    call(ids[4], 1, "alice", f"{second}.100")
+    call(ids[4], 2, long, f"{second}.200")
+    # k6: no row of its own; k7: a row from before its mark.
+    version("k6", ids[5], 1, "gone|alice")
+    version("k7", ids[6], 1, "again|alice")
+    call(ids[6], 1, "alice", "2026-01-01 23:59:59.900")
+
+    sql = restore_carry._REDACTIONS.format(
+        served=SERVED_VALUE,
+        quotes=redaction.QUOTES_DIGEST,
+        terms=redaction.TERMS_DIGEST,
+        ends=restore_carry._REDACTION_ENDS,
+    )
+    params = {
+        "org": "o",
+        "anonymized": ANONYMIZED_REASON,
+        "anonymized_sha": ANONYMIZED_SHA,
+        "anonymized_value": json.dumps(ANONYMIZED_VALUE),
+        "by_max": REDACTED_BY_MAX,
+    }
+    setup = [clickhouse_local.ddl(t) for t in ("memory", "memory_versions", "audit_log")]
+    setup += [_insert("memory_versions", r) for r in marked]
+    setup += [_insert("audit_log", r) for r in calls]
+    found: dict[tuple[str, int], tuple[Any, ...]] = {}
+    for r in clickhouse_local.run(setup, sql, params):
+        entry, _ = restore_carry._redaction_entry("o", dict(r))
+        at = (entry["memory_key"], int(entry["version"]))
+        assert at not in found
+        ended = entry["ended_at"][17:21]  # the seconds, to a tenth
+        found[at] = (ended, *restore_carry._attribution(entry))
+    assert found == {
+        ("k1", 1): ("00.9", "first", "alice"),
+        ("k1", 2): ("00.2", "second", "team|bob"),
+        ("k1", 3): ("00.9", "first", "alice"),
+        ("k1", 4): ("00.2", "second", "team|bob"),
+        ("k2", 1): ("00.1", "x", "bob"),
+        ("k2", 2): ("00.5", "y", "team|bob"),
+        ("k2", 3): ("00.5", "y", "team|bob"),
+        ("k3", 1): ("00.1", "leak", "alice"),
+        ("k3", 2): ("00.6", "leak", "alice"),
+        ("k3", 3): ("00.6", "leak", "alice"),
+        ("k4", 1): ("00.7", "late", "team|bob"),
+        ("k4", 2): ("00.7", "late", "team|bob"),
+        ("k5", 1): ("00.1", "a", "alice"),
+        ("k5", 2): ("00.2", "b", long),
+        ("k5", 3): ("00.2", "b", long),
+        ("k6", 1): ("", "gone", "alice"),
+        ("k7", 1): ("", "again", "alice"),
+    }
 
 
 @pytest.mark.skipif(
@@ -8734,6 +8915,7 @@ def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended
         "anonymized": ANONYMIZED_REASON,
         "anonymized_sha": ANONYMIZED_SHA,
         "anonymized_value": json.dumps(ANONYMIZED_VALUE),
+        "by_max": REDACTED_BY_MAX,
     }
     # Each version joins one head, its key's, before a row of it is kept.
     joined = clickhouse_local.run(setup, sql.replace(" LIMIT 1 BY memory_id, version", ""), params)
@@ -9130,6 +9312,7 @@ def test_the_redactions_read_leaves_out_only_an_expiry_shell() -> None:
         "anonymized": ANONYMIZED_REASON,
         "anonymized_sha": ANONYMIZED_SHA,
         "anonymized_value": json.dumps(ANONYMIZED_VALUE),
+        "by_max": REDACTED_BY_MAX,
     }
     got = clickhouse_local.run(setup, sql, params)
     assert sorted(int(r["version"]) for r in got) == [1, 2, 5]

@@ -3,21 +3,22 @@ ClickHouse-only deployment with no governance journal store or a Loom Lite direc
 recorded before the restore and issued again in the restored copy
 (docs/operations/backup-and-recovery.md).
 
-`export` reads the current store and writes the record: the refusal fingerprints of every
-delete and erasure, the tombstones of the deletes a writer asked for, of blacklist sweeps
-and of an earlier apply's carry, the redactions, an earlier apply's kept heads among them,
-the live blacklist patterns, the completed erasures and the grant revocations, each with
-its time. It holds no memory value, but unsalted SHA-256 digests of deleted and redacted
-values, of the value the head of a redacted version's key, or the live head a move of
-that key leads to, serves when the version's row or the head has no hash, and of the
-evidence, rejection reason, set-aside note and terms that head holds when it may serve
-the version's value, which give away a short or guessable one to enumeration, and in
-clear the keys, the label entries and removals the removed rows carry, the ids of the
-typed records the store holds of a redacted version's key whose head may serve its value,
-user ids, erasure scopes with the namespaces a namespace erasure's plan reaches, the
-references requests named, blacklist patterns, grant subjects, the actors and requesters
-of the removals and the reasons given for redactions and patterns, because issuing them
-again needs them: it is written owner-only.
+`export` reads the current store and writes the record: the refusal fingerprints of
+every delete and erasure, the tombstones of the deletes a writer asked for, of blacklist
+sweeps and of an earlier apply's carry, the redactions, an earlier apply's kept heads
+among them, the live blacklist patterns, the completed erasures and the grant
+revocations, each with its time. It holds no memory value, but unsalted SHA-256 digests
+of deleted and redacted values, of the value the head of a redacted version's key, or
+the live head a move of that key leads to, serves when the version's row or the head has
+no hash, and of the evidence, rejection reason, set-aside note and terms that head holds
+when it may serve the version's value, which give away a short or guessable one to
+enumeration, and in clear the keys, the writer, class and label entries and removals the
+removed rows carry, the ids of the typed records the store holds of a redacted version's
+key whose head may serve its value, user ids, erasure scopes with the namespaces a
+namespace erasure's plan reaches, the references requests named, blacklist patterns,
+grant subjects, the actors and requesters of the removals and the reasons given for
+redactions and patterns, because issuing them again needs them: it is written
+owner-only.
 
 `apply`, run with every server and worker stopped, issues again in the restored copy each
 entry the copy lacks, after reading what it holds, and each erasure completed from the
@@ -124,6 +125,12 @@ _REFUSALS = (
 # holds, so the history and audit rows an apply writes of a version the copy lacks are
 # served to the readers the store's row was (`_label`).
 _LABEL_COLUMNS = ("input_namespaces", "label_set_id", "reach_removed")
+# Who wrote a memory row's value and the class of what it was written from, which a removal
+# leaves on its row: the record keeps a removed row's, so the history row an apply writes of
+# a version the copy lacks names them as the store's row does. A read takes a row that names
+# no class for text copied from outside Loom (`provenance.fenced_class`).
+_WRITER_COLUMNS = ("actor", "source_class")
+_ROW_COLUMNS = (*_WRITER_COLUMNS, *_LABEL_COLUMNS)
 # A delete or clear the writer asked for, a tombstone whose value a point refusal of its
 # own identity holds, a blacklist sweep's, which records none, or an apply's, which keeps
 # the value of the copy's head it tombstoned, older than the one the delete refused, and
@@ -140,7 +147,7 @@ _DELETE_COLUMNS = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
     "tombstoned_at, source_trace, memory_type, "
-    f"{', '.join(_LABEL_COLUMNS)}"
+    f"{', '.join(_ROW_COLUMNS)}"
 )
 _DELETE_MATCH = (
     " FROM loom.memory_versions WHERE org = {org:String} "
@@ -238,7 +245,7 @@ _PROOF_PAGE = 500  # not a setting: the keys one read of a stopped store names
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, memory_type, "
-    f"{', '.join(_LABEL_COLUMNS)}, "
+    f"{', '.join(_ROW_COLUMNS)}, "
     "{served} AS served, "
     "isNotNull(redacted_at) AND content_sha256 IN ('', '0') AS scrubbed, "
     "isNotNull(redacted_at) AND content_sha256 NOT IN ('', '0') AS hidden, "
@@ -376,7 +383,7 @@ _REDACTIONS = (
     "v.agent AS agent, v.user_id AS user_id, v.session_id AS session_id, "
     "v.memory_key AS memory_key, v.memory_type AS memory_type, v.tags AS tags, "
     "v.source_trace AS source_trace, "
-    f"{', '.join(f'v.{c} AS {c}' for c in _LABEL_COLUMNS)}, "
+    f"{', '.join(f'v.{c} AS {c}' for c in _ROW_COLUMNS)}, "
     "v.redaction_reason AS redaction_reason, v.redacted_at AS redacted_at, "
     "toStringCutToZero(v.content_sha256) AS sha, h.head_sha AS head_sha, "
     "h.head_served AS head_served, h.head_quotes AS head_quotes, h.head_terms AS head_terms, "
@@ -405,7 +412,7 @@ _REDACTIONS = (
     "AND v.memory_id = t.memory_id LEFT JOIN ({ends}) AS e "
     "ON v.namespace = e.namespace AND v.agent = e.agent AND v.user_id = e.user_id "
     "AND v.session_id = e.session_id AND v.memory_key = e.memory_key "
-    "AND v.memory_id = e.memory_id AND v.redacted_at = e.mark "
+    "AND v.memory_id = e.memory_id AND v.version = e.version AND v.redacted_at = e.mark "
     "WHERE v.org = {{org:String}} AND v.redacted_at IS NOT NULL "
     "AND NOT (toStringCutToZero(v.content_sha256) = {{anonymized_sha:String}} "
     "AND startsWith(v.redaction_reason, {{anonymized:String}}) "
@@ -415,28 +422,45 @@ _REDACTIONS = (
 )
 # The audit row of a `memory.redact` call names its version, and its transport writes it
 # once the handler returned. A call marks its version and the copies on the key it
-# scrubs with one time: the first row from that time on naming a version of the key
-# that holds the mark ends each of them. A row names its memory id as its caller spelled
-# it. A profile version a redaction of another memory marked has no row of its own. An
-# apply's row names when the record's last redaction of the key ended (`_redacted`), the
-# bound of the change requests it deleted; the store's names none. Each names its actor,
-# which the mark's `reason|actor` holds cut and joined (`_attribution`).
+# scrubs with one time and text (`reason|actor`, cut and joined), so a row from that time
+# on naming a version of the key that holds the mark ended one of them. Calls of one key in
+# one second share the time, so each marked version takes, of those rows, the first that
+# comes nearest its own call: whose actor the version's text ends with, then one naming
+# the version itself, then one whose version holds the same text, then the same hash, as
+# the copies a call scrubs do. The actor goes first: a call in the same second may mark
+# again, as a copy, a version an earlier one named. A row names its memory id as its
+# caller spelled it. A profile version a redaction of another memory marked has no row of
+# its own. An apply's row names when the record's last redaction of the key ended
+# (`_redacted`), the bound of the change requests it deleted; the store's names none. Each
+# names its actor, which the mark holds cut and joined (`_attribution`).
+_MARKED_VERSIONS = (
+    "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
+    "toStringCutToZero(content_sha256) AS sha, redacted_at AS mark, redaction_reason AS text "
+    "FROM loom.memory_versions WHERE org = {org:String} AND redacted_at IS NOT NULL"
+)
 _REDACTION_ENDS = (
     "SELECT w.namespace AS namespace, w.agent AS agent, w.user_id AS user_id, "
     "w.session_id AS session_id, w.memory_key AS memory_key, w.memory_id AS memory_id, "
-    "w.mark AS mark, 1 AS ended, min(a.ts) AS ended_at, "
-    "argMin(a.asked, a.ts) AS asked_through, argMin(a.by, a.ts) AS redacted_by FROM (SELECT "
+    "w.version AS version, w.mark AS mark, 1 AS ended, "
+    "argMin((c.ts, c.asked, c.by), (NOT endsWith(w.text, concat('|', "
+    "substringUTF8(c.by, 1, {by_max:UInt32}))), c.version != w.version, c.text != w.text, "
+    "c.sha != w.sha, c.ts)) AS call, call.1 AS ended_at, call.2 AS asked_through, "
+    f"call.3 AS redacted_by FROM ({_MARKED_VERSIONS}) AS w INNER JOIN ("
+    "SELECT n.namespace AS namespace, n.agent AS agent, n.user_id AS user_id, "
+    "n.session_id AS session_id, n.memory_key AS memory_key, n.memory_id AS memory_id, "
+    "n.version AS version, n.mark AS mark, n.text AS text, n.sha AS sha, a.ts AS ts, "
+    "a.asked AS asked, a.by AS by FROM (SELECT "
     "toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
     "JSONExtractUInt(subject, 'version') AS v, ts, "
     "JSONExtractString(subject, 'asked_through') AS asked, "
     "JSONExtractString(subject, 'redacted_by') AS by FROM loom.audit_log "
-    "WHERE org = {org:String} AND event_type = 'memory.redact') AS a INNER JOIN ("
-    "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
-    "any(redacted_at) AS mark FROM loom.memory_versions WHERE org = {org:String} "
-    "AND redacted_at IS NOT NULL GROUP BY namespace, agent, user_id, session_id, "
-    "memory_key, memory_id, version) AS w ON a.mid = w.memory_id AND a.v = w.version "
-    "WHERE a.ts >= w.mark GROUP BY w.namespace, w.agent, w.user_id, w.session_id, "
-    "w.memory_key, w.memory_id, w.mark"
+    "WHERE org = {org:String} AND event_type = 'memory.redact') AS a INNER JOIN "
+    f"({_MARKED_VERSIONS}) AS n ON a.mid = n.memory_id AND a.v = n.version "
+    "WHERE a.ts >= n.mark) AS c ON w.namespace = c.namespace AND w.agent = c.agent "
+    "AND w.user_id = c.user_id AND w.session_id = c.session_id "
+    "AND w.memory_key = c.memory_key AND w.memory_id = c.memory_id AND w.mark = c.mark "
+    "GROUP BY w.namespace, w.agent, w.user_id, w.session_id, w.memory_key, w.memory_id, "
+    "w.version, w.mark"
 )
 # The namespace the row an apply's audit row `a` names is stored under: its label's, since
 # the audit row of a labelled row is filed under the row's target (`_audit`).
@@ -456,7 +480,7 @@ _KEPT_HEADS = (
     "h.memory_key AS memory_key, "
     "concat({{reason:String}}, '|', a.redactor) AS redaction_reason, a.at AS redacted_at, "
     "a.asked AS asked_through, a.redactor AS redacted_by, "
-    f"{', '.join(f'h.{c} AS {c}' for c in _LABEL_COLUMNS)}, "
+    f"{', '.join(f'h.{c} AS {c}' for c in _ROW_COLUMNS)}, "
     "h.sha AS sha, h.served AS head_served, h.quotes AS head_quotes, h.terms AS head_terms "
     f"FROM (SELECT {_STORED_UNDER} AS namespace, "
     "toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
@@ -466,7 +490,7 @@ _KEPT_HEADS = (
     "WHERE org = {{org:String}} AND event_type = 'memory.redact' "
     "AND JSONExtractBool(subject, 'restore_carry') GROUP BY namespace, mid, v) AS a "
     "INNER JOIN (SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
-    f"{', '.join(_LABEL_COLUMNS)}, "
+    f"{', '.join(_ROW_COLUMNS)}, "
     "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
     "{terms} AS terms FROM loom.memory_versions FINAL WHERE org = {{org:String}} "
     "AND memory_id IN (SELECT toUUIDOrNull(JSONExtractString(subject, 'memory_id')) "
@@ -884,18 +908,18 @@ def _add_restore_carry_parser(sub: Any) -> None:
     csub = p.add_subparsers(dest="subcommand", required=True)  # tags cli.restore-carry.<cmd>
     e = csub.add_parser(
         "export",
-        help="Write the record of removals from the current store into a new owner-only "
-        "file. It holds no memory value, but SHA-256 digests of deleted and redacted values, "
-        "of the value the head of a redacted version's key, or the live head a move of that "
-        "key leads to, serves when the version's row or the head has no hash, and of the "
-        "evidence, rejection reason, set-aside note and terms that head holds when it may "
-        "serve the version's value, which give away a short or guessable one to "
-        "enumeration, and in clear the keys, the label entries and removals the removed rows "
-        "carry, the ids of the typed records the store holds of such a key, user ids, erasure "
-        "scopes with the namespaces a namespace erasure's plan reaches, the references "
-        "requests named, blacklist patterns, grant subjects, the actors and requesters of the "
-        "removals and the reasons given for redactions and patterns. Stop every server and "
-        "worker first. Reads only.",
+        help="Write the record of removals from the current store into a new owner-only file. It "
+        "holds no memory value, but SHA-256 digests of deleted and redacted values, of the "
+        "value the head of a redacted version's key, or the live head a move of that key leads "
+        "to, serves when the version's row or the head has no hash, and of the evidence, "
+        "rejection reason, set-aside note and terms that head holds when it may serve the "
+        "version's value, which give away a short or guessable one to enumeration, and in clear "
+        "the keys, the writer, class and label entries and removals the removed rows carry, the "
+        "ids of the typed records the store holds of such a key, user ids, erasure scopes with "
+        "the namespaces a namespace erasure's plan reaches, the references requests named, "
+        "blacklist patterns, grant subjects, the actors and requesters of the removals and the "
+        "reasons given for redactions and patterns. Stop every server and worker first. Reads "
+        "only.",
     )
     e.add_argument("--out", required=True, type=Path, help="the file to write; must not exist")
     e.add_argument(
@@ -1193,6 +1217,7 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
     value, or of a version a typed record may copy, carries the ids of the store's records
     of the key that a redaction of the version keeps (`_kept_records`)."""
     from server.core.ch_stream import stream_rows
+    from server.memory.app.curation import REDACTED_BY_MAX
     from server.memory.domain.expire_reasons import (
         ANONYMIZED_REASON,
         ANONYMIZED_SHA,
@@ -1207,6 +1232,7 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
         "anonymized": ANONYMIZED_REASON,
         "anonymized_sha": ANONYMIZED_SHA,
         "anonymized_value": ANONYMIZED_STORED,
+        "by_max": REDACTED_BY_MAX,
     }
     sql = _REDACTIONS.format(
         served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST, ends=_REDACTION_ENDS
@@ -3625,12 +3651,14 @@ def _removed(e: dict[str, Any]) -> int:
 
 class _RemovedRow(NamedTuple):
     """The row a delete removed, as its entry holds it: its memory id and type, the marker
-    of the sweep that removed it ('' for a delete's), and what its label columns hold
-    (`_label`)."""
+    of the sweep that removed it ('' for a delete's), who wrote it and the class of what it
+    was written from (`_WRITER_COLUMNS`), and what its label columns hold (`_label`)."""
 
     memory_id: str
     memory_type: str
     swept: str
+    actor: str
+    source_class: str
     label: dict[str, Any]
 
 
@@ -3657,7 +3685,12 @@ def _newest_deletes(
     versions = {k: (int(e["version"]), e["checked"]) for k, e in newest.items()}
     rows = {
         k: _RemovedRow(
-            str(e["memory_id"]), str(e["memory_type"]), str(e["swept"]), e.get("label") or {}
+            str(e["memory_id"]),
+            str(e["memory_type"]),
+            str(e["swept"]),
+            str(e.get("actor") or ""),
+            str(e.get("source_class") or ""),
+            e.get("label") or {},
         )
         for k, e in newest.items()
     }
@@ -4228,6 +4261,8 @@ async def _keep_delete(
         trace=_trace(run, e, 0),
         below=below,
         removed=_removed(_as_entry(run.newest[key])),
+        actor=row.actor,
+        source_class=row.source_class,
         label=row.label,
         apply=run.apply and write,
         ch=run.ch,
@@ -4790,6 +4825,8 @@ async def _keep_redaction(run: _Apply, e: dict[str, Any]) -> None:
         at=_naive(e["at"]),
         reason=str(e["redaction_reason"]),
         trace=restore_carry_redaction_trace(run.record, carried),
+        actor=str(e.get("actor") or ""),
+        source_class=str(e.get("source_class") or ""),
         label=e.get("label"),
         ch=run.ch,
     )
@@ -5165,9 +5202,11 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     whose completed row in the copy is an earlier run's, in any copy (`_last_run_in_copy`):
     its later run ran again the steps the failed row it resumed from lacked, which the copy
     does not show, and a step may reach rows no census counts. Nor, dry run included, is a
-    user's whose saga found the user's rows under a spelling the copy's directory does not
-    tie to the user (`_untied_spellings`): its steps and its census read the spellings from
-    that directory, so its run would leave those rows and count none of them."""
+    user's where the copy's directory ties to the user other spellings than the store's did
+    when the saga pinned them (`_spelling_gaps`): its steps and its census read them from
+    that directory, so its run would leave the rows under one the copy does not tie, and
+    count none of them, and would delete the rows under one only the copy ties, which the
+    store kept."""
     from server.erasure.app.saga import (
         audit_namespace,
         complete_session_carried,
@@ -5225,11 +5264,11 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
             + await _respelled(e)
         )
     # Its run and its census here read the user's spellings from the copy's directory.
-    if untied := await _untied_spellings(e):
+    if any(gaps := await _spelling_gaps(e)):
         run.not_carried.add(erasure_id)
         return (
-            _scope_not_carried(e, _spellings_untied(untied))
-            + _TIE_FIRST
+            _scope_not_carried(e, _spellings_differ(gaps))
+            + _tie_first(gaps)
             + await _resumed(run, erasure_id)
             + await _repinned(e)
         )
@@ -5362,56 +5401,92 @@ async def _repinned(e: dict[str, Any]) -> str:
     )
 
 
-async def _untied_spellings(e: dict[str, Any]) -> int:
-    """How many of the spellings the saga of user erasure `e` found the user's rows under
-    (the record's `spelling_hashes`) the copy's directory does not tie to the user, as an
-    email linked to the user's handle after the backup: each of the copy's spellings is
-    hashed as the saga hashed its own (`saga_steps.folded_spelling_hashes`), which needs no
-    key. 0 for another scope, and for a line that pins none (an older build's saga), whose
-    run reads the copy's directory as it is."""
+class _Gaps(NamedTuple):
+    """How a user erasure's spellings of the user differ between its saga's and the copy's
+    directory: how many its saga pinned that the copy does not tie to the user (`missing`),
+    and how many the copy ties that its saga did not pin (`extra`)."""
+
+    missing: int
+    extra: int
+
+
+async def _spelling_gaps(e: dict[str, Any]) -> _Gaps:
+    """How the spellings the saga of user erasure `e` pinned (the record's
+    `spelling_hashes`), every one the store's directory tied to the user when it first ran,
+    differ from those the copy's directory ties: an email linked to the user's handle after
+    the backup is missing here, and one unlinked from it since, whose rows the store kept,
+    is extra. Each of the copy's spellings is hashed as the saga hashed its own
+    (`saga_steps.folded_spelling_hashes`), which needs no key. None for another scope, and
+    for a line that pins none (an older build's saga), whose run reads the copy's directory
+    as it is."""
     from server.erasure.app.saga_steps import folded_spelling_hashes
 
-    if e["scope_type"] != "user_id" or not (pinned := e.get("spelling_hashes")):
-        return 0
+    if e["scope_type"] != "user_id" or (pinned := e.get("spelling_hashes")) is None:
+        return _Gaps(0, 0)
     held = await folded_spelling_hashes(str(e["org"]), str(e["scope_value"]))
-    return len(set(pinned) - set(held))
+    return _Gaps(len(set(pinned) - set(held)), len(set(held) - set(pinned)))
 
 
-def _spellings_untied(untied: int) -> str:
-    """Why a user erasure whose saga found the user's rows under `untied` spellings the
-    copy's directory does not tie to the user is not carried: its steps and its census
-    read the spellings from that directory, so its run here would leave what the saga
-    deleted under them and its census would count none of it."""
+def _spellings_differ(gaps: _Gaps) -> str:
+    """Why a user erasure is not carried in a copy whose directory ties to the user other
+    spellings than its saga pinned (`_spelling_gaps`). It counts them and names none."""
+    why = []
+    if gaps.missing:
+        why.append(
+            f"the copy's directory does not tie to the user {gaps.missing} of the spellings "
+            "its saga found the user's rows under (the record's `spelling_hashes`), so its run "
+            "here would not reach what it deleted under them, nor would its census count it"
+        )
+    if gaps.extra:
+        why.append(
+            f"the copy's directory ties to the user {gaps.extra} spellings the store's did not "
+            "when its saga ran (none of the record's `spelling_hashes`), so its run here would "
+            "delete the rows under them too, which the store kept"
+        )
+    return ", and ".join(why)
+
+
+def _to_tie(gaps: _Gaps) -> str:
+    """What makes the copy's directory tie the spellings the erasure's saga pinned."""
+    steps = []
+    if gaps.missing:
+        steps.append("tie the missing ones to the user again")
+    if gaps.extra:
+        steps.append("untie the extra ones from the user, unless their rows are to go too")
+    return " and ".join(steps)
+
+
+def _tie_first(gaps: _Gaps) -> str:
+    """What a line not carried for `gaps` adds: the copy's directory is put right before the
+    request is sent again, on a server whose recovery worker is off."""
     return (
-        f"the copy's directory does not tie to the user {untied} of the spellings its saga "
-        "found the user's rows under (the record's `spelling_hashes`), so its run here "
-        "would not reach what it deleted under them, nor would its census count it"
+        f"; first {_to_tie(gaps)}, on a server started with "
+        "`LOOM_ERASURE_RECOVERY_ENABLED=false` until then, so its recovery worker resumes no "
+        "saga before"
     )
-
-
-# What a line not carried for spellings the copy's directory does not tie adds: they are
-# tied again before the request is sent again, on a server whose recovery worker is off.
-_TIE_FIRST = (
-    "; first tie those spellings to the user again, on a server started with "
-    "`LOOM_ERASURE_RECOVERY_ENABLED=false` until they are, so its recovery worker resumes "
-    "no saga before"
-)
 
 
 async def _respelled(e: dict[str, Any]) -> str:
-    """What a user erasure not carried for another reason adds to its line when the
-    copy's directory does not tie to the user some spellings its saga found the user's
-    rows under (`_untied_spellings`): a run in the copy, an `erasure.request` sent again
-    or the recovery worker's, reads the copy's directory and misses the rows filed under
-    them. '' when it ties them all, or the record pins none. The line counts them and
-    names none."""
-    if not (untied := await _untied_spellings(e)):
+    """What a user erasure not carried for another reason adds to its line when the copy's
+    directory ties to the user other spellings than its saga pinned (`_spelling_gaps`): a
+    run in the copy, an `erasure.request` sent again or the recovery worker's, reads the
+    copy's directory, misses the rows under one it does not tie and deletes those under one
+    only it ties. '' when they are the same, or the record pins none. The line counts them
+    and names none."""
+    if not any(gaps := await _spelling_gaps(e)):
         return ""
-    return (
-        "; its saga found the user's rows under spellings the copy's directory does not tie "
-        f"to the user ({untied}), which a run in the copy misses: tie them to the user "
-        "again before it runs"
-    )
+    why = []
+    if gaps.missing:
+        why.append(
+            "its saga found the user's rows under spellings the copy's directory does not tie "
+            f"to the user ({gaps.missing}), which a run in the copy misses"
+        )
+    if gaps.extra:
+        why.append(
+            "the copy's directory ties to the user spellings the store's did not when its saga "
+            f"ran ({gaps.extra}), whose rows a run in the copy deletes too"
+        )
+    return f"; {', and '.join(why)}: {_to_tie(gaps)} before it runs"
 
 
 async def _resumed(run: _Apply, erasure_id: str) -> str:
@@ -5629,9 +5704,10 @@ def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any
     line that names none, an older build's saga, pins none, and the run reads the copy's
     directory. The line's `spelling_hashes` are pinned beside them as they are, so a record
     of the copy carries the store's; its steps read the spellings from the copy's
-    directory, which `_untied_spellings` found tying each. A namespace erasure's row holds
-    the reach plan the line names (`label_reach`), which its `label_reached.erase` step
-    erases other namespaces' labelled rows by: without one the step erases nothing."""
+    directory, which `_spelling_gaps` found tying those and no other. A namespace erasure's
+    row holds the reach plan the line names (`label_reach`), which its
+    `label_reached.erase` step erases other namespaces' labelled rows by: without one the
+    step erases nothing."""
     from server.erasure.app.label_reach import PLAN_KEY
     from server.erasure.app.saga import input_from_ledger_row, request_row_template
     from server.erasure.app.saga_steps import pin_detail

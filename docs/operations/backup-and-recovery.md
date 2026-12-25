@@ -1868,8 +1868,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   move of that key leads to, serves when the version's row or the head has no hash, and of
   the evidence, rejection reason, set-aside note and extracted terms that head holds when
   it may serve the version's value, which give away a short or guessable value to anyone
-  who hashes the candidates, and in clear the keys, the label entries and removals the
-  removed rows carry, the ids of the typed records the store holds of such a key or of a redacted version's key that a typed record may copy, with
+  who hashes the candidates, and in clear the keys, the writer (`actor`), the class
+  (`source_class`) and the label entries and removals the removed rows carry, the ids of the typed records the store holds of such a key or of a redacted version's key that a typed record may copy, with
   that key's versions and their content hashes, the keys and versions of the shared copies
   promoted from a redacted key, user ids, erasure scopes with the namespaces a namespace
   erasure's plan reaches, the reference (ticket id) a request named, blacklist patterns,
@@ -1935,19 +1935,23 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   (`personal.retire`). When the copy's directory does not tie one of them to the user, such as an
   email linked to the user's login handle after the backup, a run in the copy would leave
   what the saga deleted under it, a search miss filed under the email, and its census
-  would count none of it: the entry is not carried, dry run included, the apply runs no
-  step, writes nothing for it and exits 3, and its line says how many spellings the
-  copy's directory does not tie, naming none. The file holds only their hashes: find the
-  spellings in the store's directory or ask the user, tie them to the user again in the
-  copy on a server started with `LOOM_ERASURE_RECOVERY_ENABLED=false`, then send
+  would count none of it. When the copy's directory ties one the file does not name, such
+  as an email unlinked from the user after the backup, a run in the copy would delete the
+  rows filed under it, which the store kept. Either way the entry is not carried, dry run
+  included, whatever the copy holds under those spellings: the apply runs no step, writes
+  nothing for it and exits 3, and its line says how many spellings the copy's directory
+  does not tie and how many only it ties, naming none. The file holds only their hashes:
+  find the missing ones in the store's directory or ask the user. On a server started
+  with `LOOM_ERASURE_RECOVERY_ENABLED=false`, tie those to the user again in the copy,
+  and untie the extra ones from the user, unless their rows are to go too, then send
   `erasure.request` again for the scope the line names. A line not carried for another
-  reason says how many such spellings a run in the copy misses. A line that names none,
-  from a saga of an older build that pinned none, or one an older build began and this
-  build resumed after its `personal.retire` ran, when the directory no longer tied those
-  spellings, runs by the copy's directory as it is, and may leave what the saga deleted
-  under a spelling tied after the backup. The line of
-  an erasure whose request is older than the file's window (below) carries no pin and
-  says none. A namespace erasure also deletes the rows other namespaces hold labelled with
+  reason says how many spellings of each kind a run in the copy misses or deletes by. A
+  line that names none, from a saga of an older build that pinned none, or one an older
+  build began and this build resumed after its `personal.retire` ran, when the directory
+  no longer tied those spellings, runs by the copy's directory as it is: it may leave what
+  the saga deleted under a spelling tied after the backup, and delete what the store kept
+  under one untied since. The line of an erasure whose request is older than the file's
+  window (below) carries no pin and says none. A namespace erasure also deletes the rows other namespaces hold labelled with
   the erased name, those its request found its requester may delete: the line's
   `label_reach` is that plan (`org` for every such row, else the namespaces with the label
   set ids), and the apply's run deletes the copy's rows by it, found through the copy's own
@@ -2082,8 +2086,8 @@ key after it and before a later delete of another type, and that run stays), eac
 second, a later write's in that second too, and the live search rows of a summary built
 from the key that the copy holds tombstoned; the dry run counts them; before it retires
 any, it writes the tombstone of the file's newest delete of the key into the copy's
-history alone, with no value, with the label entries and removals the removed row
-carried, with a sweep's marker for a sweep's and with the bound its
+history alone, with no value, with the writer, the class and the label entries and
+removals the removed row carried, with a sweep's marker for a sweep's and with the bound its
 trace names, at the delete's version, or the one above where the history holds the
 store's tombstone, which no call in a copy's audit log may prove, so a later export of
 the copy carries the delete and a restore of the same backup again retires them again),
@@ -2152,10 +2156,12 @@ on the profile keys built from the memory as well: a later ask of the same chang
 same requester replaces its row. An apply's own `memory.redact` row names that end, so a file
 exported from the copy bounds them by it, not by the apply's time. Before it scrubs them,
 the apply writes the version's history row as the redaction leaves it, with the version's
-hash, the label entries and removals the store's row carries, which its `memory.redact` row
+hash, the writer and class the store's row names, so a read of it fences its text as the
+store does, the label entries and removals that row carries, which its `memory.redact` row
 takes too, the redaction's time and the store's mark as it is (its `memory.redact` row names
 the reason and the actor, split by the actor the store's row names, the row of the same
-call for a profile version the call marked; a mark whose call the audit log no longer holds
+call for a profile version the call marked; two calls that redacted versions of one memory
+in one second mark them with one time, and each version takes the row of its own call; a mark whose call the audit log no longer holds
 is split at its one separator, or kept whole as the reason when it
 holds more, with no actor), naming in its trace the record schemas of the
 version's typed records and the shared copies of its key the file names, with the store's
@@ -2180,8 +2186,10 @@ again on its source, if that still holds the text. A scrubbed shared copy holds 
 and so does a promotion of that text as its key's own. No version or time tells them apart
 within the clocks' skew, so the file names both and their search rows decide: where the
 copy's `loom.shared` holds that version or a later one, a row that holds the marker alone is
-the promotion's and stays, and every other goes. The corrections and drafts made from the
-version are not reached: the store's redaction finds them through the version's own row,
+the promotion's and stays, and every other goes. A search row ends with its source's key
+within 1,200 characters, so from a key of 1,185 characters on it holds the start of the
+marker alone, which stays too. The corrections and drafts made from the version are not
+reached: the store's redaction finds them through the version's own row,
 which the copy lacks (its source trace; a definition's drafts by its text's hash too). A
 redaction may have stopped when its call ended after the backup started, by the store's audit row of the version or
 of the version on its key whose call gave it the same mark, else by its time; or when a

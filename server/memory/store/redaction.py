@@ -139,7 +139,7 @@ from server.memory.domain.delete_marks import (
     restore_carry_copied,
 )
 from server.memory.domain.embed_text import embedding_texts
-from server.memory.domain.excerpt import EXCERPT_LIMIT
+from server.memory.domain.excerpt import EXCERPT_LIMIT, cut_openings
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_SHA256,
@@ -575,6 +575,8 @@ async def keep_history_tombstone(
     version: int,
     *,
     memory_type: str,
+    actor: str,
+    source_class: str,
     expire_reason: str,
     at: datetime,
     trace: str,
@@ -598,10 +600,10 @@ async def keep_history_tombstone(
     `removed`, the newest version the delete removed, whose trace names its own: a
     memory.delete_version's head can lie between the version it checked and its
     tombstone. A head in loom.memory would serve nothing either, and its key's next write
-    lands above it. `label` is what the label columns of the row the delete removed hold,
-    which the tombstone keeps. Returns whether the history holds it, or with `apply` false
-    would:
-    False when no such version is free, and nothing is written."""
+    lands above it. `actor` and `source_class` are those of the row the delete removed, and
+    `label` what its label columns hold: the tombstone keeps them, as the store's does
+    (`build_memory_version_row`). Returns whether the history holds it, or with `apply`
+    false would: False when no such version is free, and nothing is written."""
     ch = ch or _default_client()
     params = _version_params(key, memory_id, version)
     history = await _kept_key_history(ch, params)
@@ -626,6 +628,8 @@ async def keep_history_tombstone(
             tombstoned_at=at,
             expire_reason=expire_reason,
             source_trace=trace,
+            actor=actor,
+            source_class=source_class,
             **(label or {}),
         )
         await ch.insert("loom.memory_versions", [row])
@@ -656,6 +660,8 @@ async def keep_history_redaction(
     at: datetime,
     reason: str,
     trace: str,
+    actor: str,
+    source_class: str,
     label: Mapping[str, Any] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
@@ -665,8 +671,9 @@ async def keep_history_redaction(
     row of that version: `loom restore-carry apply` writes it for a redaction of a version
     a restored copy lacks, before it scrubs what the copy holds of the version's text, so
     a later export of the copy reads the redaction from it (`restore_carry._REDACTIONS`).
-    `label` is what the label columns of the store's row of the version hold, which this
-    row keeps, so it is served to that row's readers."""
+    `actor` and `source_class` are those of the store's row of the version, which its
+    redaction left, and `label` what that row's label columns hold: this row keeps them, so
+    it names its writer and its class and is served to that row's readers as that row is."""
     ch = ch or _default_client()
     params = _version_params(key, memory_id, version)
     held = await ch.query_one(_HISTORY_HELD, params)
@@ -682,6 +689,8 @@ async def keep_history_redaction(
         redacted_at=at,
         redaction_reason=reason,
         source_trace=trace,
+        actor=actor,
+        source_class=source_class,
         **(label or {}),
     )
     await ch.insert("loom.memory_versions", [row])
@@ -1535,7 +1544,9 @@ async def scrub_shared_copies(
     and the embedding worker above it, and the rows below are older shared versions it
     replaced, which `FINAL` would serve once the copy's rows are gone. A row from the
     copy's version on that serves the scrubbed value and nothing else stays: a scrub
-    leaves none, so it is that of a promotion of that value as a key's own text. In a
+    leaves none, so it is that of a promotion of that value as a key's own text. Its
+    excerpt opens with that value, or, when its source's key is so long that the clip cut
+    the value short, with the part of it left before the key (`cut_openings`). In a
     restored copy that serves an earlier version of the key (`newest`), the rows below the
     copy stay, and every one from it on goes, which would hide them. The counts that
     decide whether a statement runs read sequentially, so they see a vector another
@@ -1565,7 +1576,9 @@ async def scrub_shared_copies(
             "AND arrayExists(b -> b.1 = memory_key AND version >= b.2 "
             "AND (b.4 = 0 OR version < b.4) AND NOT (version >= b.3 "
             "AND content_sha256 = {scrubbed_sha:String} "
-            "AND startsWith(content_excerpt, {redacted:String})), "
+            "AND (startsWith(content_excerpt, {redacted:String}) "
+            "OR (lengthUTF8(content_excerpt) >= {limit:UInt32} "
+            "AND arrayExists(o -> startsWith(content_excerpt, o), {cut:Array(String)})))), "
             "{bounds:Array(Tuple(String, UInt64, UInt64, UInt64))})",
             {
                 **ns_params,
@@ -1577,6 +1590,8 @@ async def scrub_shared_copies(
                 ),
                 "scrubbed_sha": REDACTED_SHA256,
                 "redacted": REDACTED_VALUE,
+                "limit": EXCERPT_LIMIT,
+                "cut": cut_openings(REDACTED_VALUE),
             },
         ),
         Scrub("loom.shared", _SHARED_SCRUB, copies_where, copies_params),
