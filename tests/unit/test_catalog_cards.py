@@ -1951,15 +1951,28 @@ def test_a_cursor_is_refused_to_another_caller_and_to_other_filters(
         _ask(cursor=cursor)
 
 
+@dataclass
 class _ManyOperations:
-    """A provider of one live source's card with 64 operations, each of whose fields is
-    set, so MCP leaves none of an operation's values out."""
+    """A provider of `sources` live sources' cards, `events0`, `events1`..., each with
+    `operations` operations, each of whose fields is set, so MCP leaves none of an
+    operation's values out; with `bare`, each operation sets only the fields it must,
+    so its `example` is the larger share of it."""
 
-    card_type = "registration"
+    sources: int = 1
+    operations: int = 64
+    bare: bool = False
+    card_type: str = "registration"
 
     async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
-        def operation(i: int) -> LiveOperationView:
-            address = f"{NS}/events/orders_{i:02d}"
+        def operation(source: str, i: int) -> LiveOperationView:
+            address = f"{NS}/{source}/orders_{i:02d}"
+            if self.bare:
+                example = NextCall(
+                    op="live.query", arguments={"calls": [{"op": address, "params": {}}]}
+                )
+                return LiveOperationView(
+                    id=f"orders_{i:02d}", address=address, kind="query", title="", example=example
+                )
             return LiveOperationView(
                 id=f"orders_{i:02d}",
                 address=address,
@@ -1987,16 +2000,16 @@ class _ManyOperations:
                 ),
             )
 
-        live = LiveCardView(
-            source_name="events",
-            engine="clickhouse",
-            active_spec="a" * 64,
-            operations=[operation(i) for i in range(64)],
-        )
-        return [
-            CatalogCard(
+        def card(source: str) -> CatalogCard:
+            live = LiveCardView(
+                source_name=source,
+                engine="clickhouse",
+                active_spec="a" * 64,
+                operations=[operation(source, i) for i in range(self.operations)],
+            )
+            return CatalogCard(
                 type=self.card_type,
-                name="events",
+                name=source,
                 namespace=NS,
                 kind="live_clickhouse",
                 engine="native",
@@ -2004,10 +2017,47 @@ class _ManyOperations:
                 state="failed",
                 live=live,
             )
-        ]
+
+        return [card(f"events{n}") for n in range(self.sources)]
 
     async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
         return []
+
+
+def _over_mcp(chars: int, **arguments: Any) -> ReplyBudget:
+    """The budget of an MCP call of `knowledge.catalog` with `arguments`, on a connection
+    that lists no `loom_query`, so each live operation's `example` is named through
+    `loom_op`."""
+    from types import SimpleNamespace
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_outcome
+    from server.transport.lean_results import sent_form
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing
+    from server.transport.reply_budget import reply_budget
+
+    sent = {"namespace": NS, "reply_chars": chars, **arguments}
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+    call = SimpleNamespace(
+        op=OPERATIONS_BY_NAME["knowledge.catalog"],
+        arguments=sent,
+        listing=lambda: listing,
+        source=None,
+    )
+    return reply_budget(
+        chars,
+        None,
+        mcp=True,
+        sent_form=sent_form(KnowledgeCatalogOutput, sent),
+        sent_adds=mcp_outcome.reply_adds(call),
+    )
+
+
+def _ask_over_mcp(chars: int, **arguments: Any) -> tuple[KnowledgeCatalogOutput, ReplyBudget]:
+    budget = _over_mcp(chars, **arguments)
+    with bind_budget(budget):
+        return _ask(reply_chars=chars), budget
 
 
 def test_over_mcp_a_live_operations_example_is_measured_as_loom_op_names_it(
@@ -2018,43 +2068,72 @@ def test_over_mcp_a_live_operations_example_is_measured_as_loom_op_names_it(
     characters longer, so a card of 64 operations measures some 2,000 characters short,
     past the room a page keeps, and the least budget a refusal names is refused again by
     the transport. The page served at that least fits it as sent, with that room."""
-    from types import SimpleNamespace
-
     from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
-    from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport import mcp_outcome
-    from server.transport.lean_results import sent_form
     from server.transport.mcp_op import LOOM_OP_TOOL_NAME
-    from server.transport.next_render import Listing
-    from server.transport.reply_budget import reply_budget
 
     world.sources = {}
     catalog.register_provider(_ManyOperations())
-    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
-
-    def ask(chars: int) -> tuple[KnowledgeCatalogOutput, ReplyBudget]:
-        call = SimpleNamespace(
-            op=OPERATIONS_BY_NAME["knowledge.catalog"],
-            arguments={"namespace": NS, "reply_chars": chars},
-            listing=lambda: listing,
-            source=None,
-        )
-        budget = reply_budget(
-            chars,
-            None,
-            mcp=True,
-            sent_form=sent_form(KnowledgeCatalogOutput, {}),
-            sent_adds=mcp_outcome.reply_adds(call),
-        )
-        with bind_budget(budget):
-            return _ask(reply_chars=chars), budget
-
     with pytest.raises(ReplyBudgetTooSmallError) as caught:
-        ask(8000)
+        _ask_over_mcp(8000)
     least = caught.value.to_detail()["min_reply_chars"]
-    page, budget = ask(least)
-    assert [c.name for c in page.sources] == ["events"]
+    page, budget = _ask_over_mcp(least)
+    assert [c.name for c in page.sources] == ["events0"]
     sent = budget.as_sent(page.model_dump(mode="json"))
     example = sent["sources"][0]["live"]["operations"][0]["example"]
     assert example["tool"] == LOOM_OP_TOOL_NAME
     assert units.reply_chars(sent) + PAGE_MARGIN_CHARS <= least
+
+
+def test_over_mcp_a_page_sent_whole_keeps_every_card_the_transport_sends(
+    world: _World,
+) -> None:
+    """Fails when a page sent whole (`explain`) measures its live operations' examples as
+    dumped: through `loom_op` each is 34 characters longer, some tenth of an operation
+    that sets only the fields it must, so a page of such cards at the default MCP ceiling
+    passes its budget as sent by more than a card and the room a page keeps. The
+    transport then cuts it again, dropping its last cards with no `next` while the page's
+    own `next` reads on after them, and no page serves them. The transport sends each
+    page as it is, and following `next` serves every card once."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.lean_results import tool_text
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing, render_next
+    from server.transport.reply_budget import Measure, fit_reply
+
+    world.sources = {}
+    catalog.register_provider(_ManyOperations(sources=40, operations=4, bare=True))
+    op = OPERATIONS_BY_NAME["knowledge.catalog"]
+    budget = _over_mcp(48_000, explain=True)
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+
+    def measure(payload: dict[str, Any]) -> int:
+        return max(len(tool_text(KnowledgeCatalogOutput, payload)), units.reply_chars(payload))
+
+    def sent(cursor: str | None) -> dict[str, Any]:
+        """The page at `cursor` as the transport sends it, fitted again to the budget."""
+        with bind_budget(budget):
+            page = _ask(reply_chars=48_000, cursor=cursor)
+        fitted = asyncio.run(
+            fit_reply(
+                budget.as_sent(page.model_dump(mode="json")),
+                budget,
+                op=op.name,
+                args={"namespace": NS, "reply_chars": 48_000, "explain": True},
+                shape=op.reply_shape,
+                measure=Measure(whole=measure, ascii=True),
+                render=lambda call: render_next(call, listing),
+            )
+        )
+        return fitted.payload
+
+    # A client reads the cards each sent page holds and calls the `next` it names.
+    served: list[str] = []
+    payload = sent(None)
+    assert payload.get("next") is not None, "the cards fill more than one page"
+    while True:
+        served += [c["name"] for c in payload.get("sources") or []]
+        if payload.get("next") is None:
+            break
+        assert payload["next"]["tool"] == LOOM_OP_TOOL_NAME
+        payload = sent(payload["next"]["arguments"]["arguments"]["cursor"])
+    assert served == sorted(f"events{n}" for n in range(40))

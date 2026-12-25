@@ -158,11 +158,11 @@ def measure(budget: ReplyBudget) -> Measure:
     than its dump. No other entry holds a continuation."""
 
     def sent(entry: Entry) -> Any:
-        card = entry.value
-        if not isinstance(card, CatalogCard):
-            return card
-        key = "repository_sets" if card.type == "repository_set" else "sources"
-        return budget.part_as_sent(key, [card.model_dump(mode="json")])[0]
+        value = entry.value
+        if not isinstance(value, CatalogCard):
+            return value
+        key = "repository_sets" if value.type == "repository_set" else "sources"
+        return budget.part_as_sent(key, [value.model_dump(mode="json")])[0]
 
     return _measured(sent)
 
