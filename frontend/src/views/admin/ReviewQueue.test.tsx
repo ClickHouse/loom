@@ -2503,7 +2503,7 @@ describe("ReviewQueue", () => {
     await user.click(await screen.findByRole("button", { name: "Allow all" }, WAIT));
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining({
-        message: expect.stringMatching(/different, nonempty keys.*already settled.*proposals still on trial/),
+        message: expect.stringMatching(/different, nonempty keys.*any text.*already settled.*proposals still on trial/),
       }),
     );
     expect(resolveConflict).not.toHaveBeenCalled();
@@ -2527,9 +2527,24 @@ describe("ReviewQueue", () => {
     await user.click(summary);
     const more = await region.findByRole("button", { name: "Show 1 more" }, WAIT);
     expect(region.getAllByRole("listitem")).toHaveLength(50);
-    await user.click(more);
+    const peer = (i: number) => region.getByRole("button", { name: `Open Related memory peer-${i}…` });
+    await user.tab();
+    expect(peer(0)).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(peer(1)).toHaveFocus();
+    await user.keyboard("{End}");
+    expect(peer(49)).toHaveFocus();
+    await user.keyboard("{Home}");
+    expect(peer(0)).toHaveFocus();
+    await user.tab();
+    expect(more).toHaveFocus();
+    await user.keyboard("{Enter}");
     expect(region.getAllByRole("listitem")).toHaveLength(51);
-    await waitFor(() => expect(region.getByRole("button", { name: /Related memory peer-50/ })).toHaveFocus());
+    await waitFor(() => expect(peer(50)).toHaveFocus());
+    await user.keyboard("{ArrowUp}");
+    expect(peer(49)).toHaveFocus();
+    await user.tab();
+    expect(summary.closest("details")).not.toContainElement(document.activeElement as HTMLElement);
   });
 
   // Fails when a decision on a memory in two conflicts takes both off with nothing said: the
@@ -4374,6 +4389,31 @@ describe("ReviewQueue", () => {
     },
   );
 
+  it("rechecks another decided peer when a page fills the first peer's place", async () => {
+    let release: () => void = () => {};
+    const waiting = new Promise<void>((done) => (release = done));
+    let pages = 0;
+    vi.mocked(listConflicts).mockImplementation(async (_id, opts) => {
+      if (!opts?.before_version)
+        return { rows: [{ ...conflict("a"), conflict_with: ["id-b", "id-c"] }, conflict("d")], next_before_version: 7 };
+      if (++pages === 1) await waiting;
+      const shifted = pages === 1 ? "b" : pages === 2 ? "c" : "older";
+      return { rows: [conflict(shifted)], next_before_version: null };
+    });
+    vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: true, affected_memory_ids: ["id-a", "id-b", "id-c"] });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Load more" }, WAIT));
+    await user.click(screen.getByRole("button", { name: "Allow all" }));
+    await screen.findByText("value of d", {}, WAIT);
+    await act(async () => release());
+    const table = within(screen.getByRole("table", { name: "Conflicts" }));
+    expect(table.queryByRole("button", { name: "c" })).toBeNull();
+    expect(table.getByRole("button", { name: "older" })).toBeVisible();
+    expect(pages).toBe(3);
+  });
+
   it("a Load more out while a resolve writes an off-screen peer leaves that peer out", async () => {
     let older: (v: { rows: ConflictRow[]; next_before_version: null }) => void = () => {};
     let pages = 0;
@@ -4476,7 +4516,7 @@ describe("ReviewQueue", () => {
           title: "Keep this restatement?",
           confirmLabel: "Keep this restatement",
           signal: expect.any(AbortSignal),
-          message: expect.stringMatching(/deploy_schedule_note.*staging_deploy_day/),
+          message: expect.stringMatching(/deploy_schedule_note.*staging_deploy_day.*any text under these keys/),
         }),
       );
       expect(confirmAction).not.toHaveBeenCalledWith(
@@ -6519,6 +6559,62 @@ describe("ReviewQueue", () => {
     expect(await screen.findByText("Couldn't load allowed exceptions", {}, WAIT)).toBeInTheDocument();
     expect(screen.queryByText("No allowed exceptions")).toBeNull();
   });
+
+  it.each(["unchanged", "replaced", "gone", "confirmed during refresh", "already removing"])(
+    "keeps removal with its exception when another decision refreshes the list (%s)",
+    async (state) => {
+      const original = exception("k/a", "k/b");
+      const latest = state === "replaced" ? { ...original, reason: "Different policy" } : { ...original };
+      vi.mocked(listConflicts).mockResolvedValue({ rows: pairOf("first", "second", 8), next_before_version: null });
+      let finish: () => void = () => {};
+      vi.mocked(resolveConflict).mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            finish = () => done({ resolved: true, affected_memory_ids: ["id-first", "id-second"], total: 0 });
+          }),
+      );
+      let refresh: () => void = () => {};
+      vi.mocked(listAllowlist)
+        .mockResolvedValueOnce({ rows: [original] })
+        .mockImplementationOnce(
+          () =>
+            new Promise((done) => {
+              refresh = () => done({ rows: [exception("first", "second"), ...(state === "gone" ? [] : [latest])] });
+            }),
+        );
+      let confirm: (answer: boolean) => void = () => {};
+      confirmAction.mockImplementationOnce(() => new Promise<boolean>((done) => (confirm = done)));
+      let removed: () => void = () => {};
+      vi.mocked(removeAllowlist)
+        .mockClear()
+        .mockImplementationOnce(() => new Promise((done) => (removed = () => done({ removed: true }))));
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Allow both" }, WAIT));
+      await user.click(screen.getByRole("button", { name: "Exceptions" }));
+      const button = "Remove exception k/a and k/b";
+      await user.click(await screen.findByRole("button", { name: button }, WAIT));
+      const signal = confirmAction.mock.calls[0][0].signal;
+      if (state === "already removing") await act(async () => confirm(true));
+      await act(async () => finish());
+      expect(listAllowlist).toHaveBeenCalledTimes(2);
+      if (state === "confirmed during refresh") {
+        await act(async () => confirm(true));
+        expect(removeAllowlist).not.toHaveBeenCalled();
+      }
+      await act(async () => refresh());
+      await screen.findByRole("button", { name: "Remove exception first and second" }, WAIT);
+      const stale = state === "replaced" || state === "gone";
+      expect(signal?.aborted).toBe(stale);
+      if (state === "already removing")
+        expect(screen.getByRole("button", { name: button })).toHaveAttribute("aria-disabled", "true");
+      await act(async () => confirm(true));
+      expect(removeAllowlist).toHaveBeenCalledTimes(stale ? 0 : 1);
+      if (!stale) await act(async () => removed());
+      vi.mocked(removeAllowlist).mockReset();
+    },
+  );
 
   it.each(["unmount", "switch", "open conflicts"])(
     "cancels exception removal on %s before confirmation",

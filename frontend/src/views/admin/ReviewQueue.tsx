@@ -1255,15 +1255,23 @@ function RelatedMemories({
     key: (id) => id,
     rows: (root) => drawnRows(root, "data-peer"),
   });
+  const nav = useRowNav({ local: true });
+  const attach = useCallback(
+    (el: HTMLUListElement | null) => {
+      list.current = el;
+      nav(el);
+    },
+    [list, nav],
+  );
   return (
     <details className="mt-2" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <Summary>Other memories named by A ({fmtInt(ids.length)})</Summary>
       {open && (
         <>
-          <ul ref={list} className="m-0 mt-2 space-y-1 pl-5">
+          <ul ref={attach} className="m-0 mt-2 space-y-1 pl-5">
             {shown.map((id) => (
-              <li key={id} data-peer={id}>
-                <MemoryKey beginLookup={beginLookup} memoryId={id} memKey={byId.get(id)?.memory_key} />
+              <li key={id} className="list-row" data-peer={id}>
+                <MemoryKey primary beginLookup={beginLookup} memoryId={id} memKey={byId.get(id)?.memory_key} />
               </li>
             ))}
           </ul>
@@ -1671,10 +1679,12 @@ function ConflictsPanel() {
           },
         );
       let r = await page();
-      // An off-screen peer has no submitted version. It could be an old row
-      // or a new conflict. Recheck this cursor once per intervening write.
-      while (current() && r.rows.some((c) => goneHere.has(decisionKey(c.memory_id)))) {
-        goneHere.clear();
+      // A retry can fill a vacated slot with another decided peer. Recheck
+      // each peer once when it appears, since it may have a new conflict.
+      while (current()) {
+        const changed = r.rows.filter((c) => goneHere.has(decisionKey(c.memory_id)));
+        if (!changed.length) break;
+        for (const c of changed) goneHere.delete(decisionKey(c.memory_id));
         r = await page();
       }
       if (!current()) return;
@@ -2034,14 +2044,14 @@ function ConflictsPanel() {
         title: keep ? "Keep A in all its open conflicts?" : "Allow all related memories?",
         message: keep
           ? `Keeping ${targetLabel} retires every memory still flagged against it, including any outside this comparison.`
-          : `This keeps ${targetLabel} and settles all open conflicts involving A. Memories still flagged against A become active. Loom can save exceptions for pairs with two different, nonempty keys. This includes earlier conflicts that are already settled and proposals still on trial. The proposals stay on trial.`,
+          : `This keeps ${targetLabel} and settles all open conflicts involving A. Memories still flagged against A become active. Loom can save exceptions for pairs with two different, nonempty keys. An exception can cover any text under those keys. This includes earlier conflicts that are already settled and proposals still on trial. The proposals stay on trial.`,
         confirmLabel: keep ? "Keep A in all conflicts" : "Allow all",
       });
       if (!yes) return;
     } else if (restate) {
       const exception =
         current.memory_key && peerKey && current.memory_key !== peerKey
-          ? " If both memories are active, Loom can save an exception for these two texts."
+          ? " If both memories are active, Loom can save an exception that covers any text under these keys, even after edits."
           : "";
       const yes = await confirmAction({
         signal: confirming,
@@ -2350,6 +2360,12 @@ function ConflictsPanel() {
               {pair && "You can keep both memories. "}A saved exception requires two different, nonempty keys.
             </p>
           )}
+        {pair && current.memory_key && peerKey && current.memory_key !== peerKey && (
+          <p className="m-0 mb-3 text-sm text-text-muted">
+            Allow both saves an exception. It can cover any text under these keys, even after edits. Check its scope in
+            Exceptions.
+          </p>
+        )}
         {suggestionsAsked && !historyIncomplete && other && !restate && !suggestions.has(selectedPair) && (
           <p className="m-0 mb-3 text-sm">
             {manual.get(selectedPair) ??
@@ -3518,13 +3534,25 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
 
 // ─── Exceptions (allowlist) panel ──────────────────────────────────────
 
+function sameException(a: AllowlistRow, b: AllowlistRow) {
+  return (
+    a.memory_key_a === b.memory_key_a &&
+    a.memory_key_b === b.memory_key_b &&
+    a.allowed_at === b.allowed_at &&
+    a.allowed_by === b.allowed_by &&
+    a.reason === b.reason &&
+    a.bound === b.bound
+  );
+}
+
 function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
   const identity = useIdentity();
   // An Allow decision can finish while its author is already looking here.
   const listKey = `${identity.org}/${identity.namespace}`;
   const decisions = useConflictDecisions((s) => s[listKey]);
   const removeReason = useOpReason("conflicts.allowlist_remove", identity.namespace);
-  const listSignal = useRef<AbortSignal>();
+  const reading = useRef<Promise<void>>();
+  const removal = useRef<{ row: AllowlistRow; stop: AbortController; sent: boolean }>();
   const [removing, setRemoving] = useState(false);
   const [rows, setRows] = useState<AllowlistRow[] | null>(null);
   const [reload, setReload] = useState(0);
@@ -3539,49 +3567,79 @@ function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
     setListFor(listKey);
     setRows(null);
     setError(null);
+    setRemoving(false);
   }
+
+  // A refresh can add an unrelated pair while the confirmation is open.
+  // Only leaving this list or losing the exact exception cancels the prompt.
+  useLayoutEffect(
+    () => () => {
+      removal.current?.stop.abort();
+      removal.current = undefined;
+    },
+    [listKey],
+  );
 
   useAbortableEffect(
     (signal, live) => {
-      listSignal.current = signal;
-      setRemoving(false);
       setRefreshing(true);
       setError(null);
-      listAllowlist({ org: identity.org, namespace: identity.namespace }, { signal: queueReadSignal(signal) })
+      reading.current = listAllowlist(
+        { org: identity.org, namespace: identity.namespace },
+        { signal: queueReadSignal(signal) },
+      )
         .then((r) => {
-          if (live()) setRows(r.rows || []);
+          if (!live()) return;
+          const pending = removal.current;
+          if (pending && !pending.sent && !r.rows?.some((row) => sameException(row, pending.row))) pending.stop.abort();
+          setRows(r.rows || []);
         })
         .catch((e) => {
-          if (live()) setError(e);
+          if (!live()) return;
+          const pending = removal.current;
+          if (pending && !pending.sent) pending.stop.abort();
+          setError(e);
         })
         .finally(() => {
-          if (live()) setRefreshing(false);
+          if (!live()) return;
+          reading.current = undefined;
+          setRefreshing(false);
         });
     },
     [identity.org, identity.namespace, reload, decisions],
   );
 
   const blocked = removeReason ?? (removing ? "Removing an exception." : refreshing ? "Refreshing exceptions." : null);
-  const remove = async (a: string, b: string) => {
-    const signal = listSignal.current;
-    if (blocked || !signal || signal.aborted) return;
-    const yes = await confirmAction({
-      signal,
-      title: "Remove this exception?",
-      message: `This removes the exception for ${a} and ${b}. Memories are checked again on their next write. Conflicting definitions need review again immediately.`,
-      confirmLabel: "Remove",
-      danger: true,
-    });
-    if (!yes || signal.aborted) return;
-    setRemoving(true);
+  const remove = async (row: AllowlistRow) => {
+    if (blocked || removal.current) return;
+    const pending = { row, stop: new AbortController(), sent: false };
+    removal.current = pending;
+    const { signal } = pending.stop;
+    const { memory_key_a: a, memory_key_b: b } = row;
     try {
+      const yes = await confirmAction({
+        signal,
+        title: "Remove this exception?",
+        message: `This removes the exception for ${a} and ${b}. Memories are checked again on their next write. Conflicting definitions need review again immediately.`,
+        confirmLabel: "Remove",
+        danger: true,
+      });
+      if (!yes || signal.aborted) return;
+      setRemoving(true);
+      // A confirmation during a refresh must still refer to the same row.
+      while (reading.current && !signal.aborted) await reading.current;
+      if (signal.aborted) return;
+      pending.sent = true;
       const result = await removeAllowlist({ org: identity.org, namespace: identity.namespace }, a, b);
       if (!signal.aborted) toast(result.removed ? "Exception removed." : "The exception was already gone.", "ok");
       conflictDecided(listKey);
     } catch (e) {
       if (!signal.aborted) toastError("Couldn't remove the exception", e);
     } finally {
-      if (!signal.aborted) setRemoving(false);
+      if (removal.current === pending) {
+        removal.current = undefined;
+        setRemoving(false);
+      }
     }
   };
 
@@ -3648,7 +3706,7 @@ function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
                   size="sm"
                   label={`Remove exception ${r.memory_key_a} and ${r.memory_key_b}`}
                   reason={blocked}
-                  onClick={() => remove(r.memory_key_a, r.memory_key_b)}
+                  onClick={() => remove(r)}
                 />
               ),
             },
