@@ -1,7 +1,7 @@
-"""`ErasureClient.suppressions_remove` with `address`: the address is sent as the
-confirmation unless a typed one is given, the entry id there is refused before any request,
-and a server a release behind (which refuses the address with `CONFIRM_REQUIRED`) raises
-the not-applied error in its own words, with no second request."""
+"""`ErasureClient.suppressions_remove` with `address`: the confirmation is the address, sent
+as given for the server to compare, the entry id there is refused before any request, and a
+server a release behind (which refuses the address with `CONFIRM_REQUIRED`) raises the
+not-applied error in its own words, with no second request."""
 
 from __future__ import annotations
 
@@ -53,7 +53,9 @@ def _sent(confirm: str) -> tuple[str, dict[str, Any]]:
 
 async def test_the_address_is_sent_as_the_confirmation() -> None:
     client, transport = _client({"removed": True, "returns": "", "address": "wiki:page:1"})
-    out = await client.suppressions_remove(namespace="eng", entry_id=ENTRY, address=LINK)
+    out = await client.suppressions_remove(
+        namespace="eng", entry_id=ENTRY, confirm=LINK, address=LINK
+    )
     assert out["address"] == "wiki:page:1"
     assert transport.calls == [_sent(LINK)]
 
@@ -68,11 +70,15 @@ async def test_a_typed_confirmation_is_sent_as_typed_for_the_server_to_compare()
     assert transport.calls == [_sent(typo)]
 
 
-async def test_the_entry_id_as_the_confirmation_is_refused_before_any_request() -> None:
+# The entry id given as the address too: a server a release behind would remove the entry.
+@pytest.mark.parametrize("address", [LINK, ENTRY])
+async def test_the_entry_id_as_the_confirmation_is_refused_before_any_request(
+    address: str,
+) -> None:
     client, transport = _client()
     with pytest.raises(ValueError) as refused:
         await client.suppressions_remove(
-            namespace="eng", entry_id=ENTRY, confirm=ENTRY, address=LINK
+            namespace="eng", entry_id=ENTRY, confirm=ENTRY, address=address
         )
     assert str(refused.value) == CONFIRM_IS_ENTRY_ID
     assert transport.calls == []
@@ -95,3 +101,7 @@ async def test_without_an_address_the_whole_entry_and_its_refusals_are_as_before
     assert "address" not in transport.calls[0][1]
     with pytest.raises(ValidationError):
         await client.suppressions_remove(namespace="eng", entry_id=ENTRY, confirm="")
+    # A call that forgets the confirmation fails before any request.
+    with pytest.raises(TypeError):
+        await client.suppressions_remove(namespace="eng", entry_id=ENTRY)  # type: ignore[call-arg]
+    assert len(transport.calls) == 2

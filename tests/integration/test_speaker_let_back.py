@@ -1,17 +1,20 @@
 """Letting one document a person erasure keeps out whole back in, on the real schema.
 
-An entry of a namespace keeps three synced pages out whole and the person's turns out of
-every later meeting, as an erasure that erased the pages leaves it, and holds a fourth
-page for the person's words alone; a second entry also holds the third page. Each page's
-next sync is kept out, and Check a link answers it `excluded` for the person with its
-holders. The namespace admin lets the first page back by its link typed with a query, as
-the words-kept-out list sends it, and the second by the address Check a link answered:
-each is stored at its next sync, the list counts two documents fewer, and a meeting
-written after still stores none of the person's turns. The third page, let back by the
-first entry, stays out while the second entry holds it, and Check a link then names that
-entry alone. The entry id as the confirmation, and the page the entry holds for the
-person's words alone, are refused and remove nothing. No let-back wrote the entries'
-table outside the governance journal (`ops.health`'s `governance_journal_bypass`).
+An entry of a namespace keeps four synced pages out whole and the person's turns out of
+every later meeting, as an erasure that erased the pages leaves it, and holds a fifth
+page for the person's words alone; a second entry, limited to its erasure's added rows,
+also holds the third page, and the list says what it keeps out. Each page's next sync is
+kept out, and Check a link answers it `excluded` for the person with its holders. The
+namespace admin lets the first page back by its link typed with a query, as the
+words-kept-out list sends it, and the second by the address Check a link answered: each
+is stored at its next sync, the list counts two documents fewer, and a meeting written
+after still stores none of the person's turns. The third page, let back by the first
+entry, stays out while the second entry holds it, and Check a link then names that entry
+alone. The fourth page's other link also names a stored copy at another address: that
+link is refused naming both addresses, and the held page's own address lets it back. The
+entry id as the confirmation, and the page the entry holds for the person's words alone,
+are refused and remove nothing. No let-back wrote the entries' table outside the
+governance journal (`ops.health`'s `governance_journal_bypass`).
 
 Entries are written in this process with `speaker_suppressions.insert_entry`, as an
 erasure that erased the pages whole writes them; the pages and the meeting are written
@@ -20,8 +23,9 @@ in-process as their sources' syncs write them.
 A defect these fail on: a link resolved to another address than the one the entry hashed,
 a let-back after which the next sync is still kept out, one that lets the person's turns
 back or ends the entry, a document let back past another entry that still holds it, a
-list that counts a stored document as kept out, a refused request that writes, and an
-entry version written past `governed_write`.
+link with two copies let back by either, a list that counts a stored document as kept
+out or drops the limited line, a refused request that writes, and an entry version
+written past `governed_write`.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -36,7 +40,7 @@ from typing import Any
 import httpx
 
 from server.erasure.app import speaker_entries
-from server.erasure.domain.keep_out import Identifiers, form_sha256
+from server.erasure.domain.keep_out import LIMITED_LINE, Identifiers, form_sha256
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import speaker_suppressions
 from server.knowledge.app import source_sync
@@ -56,6 +60,8 @@ ANA = Participant("Ana Ruiz", EMAIL, "zoom-ana")
 BEN = Participant("Ben Ortiz", "ben@acme.test", "zoom-ben")
 # Each page names the person, so an entry that erased it whole keeps every sync of it out.
 PAGE = f"Budget review\nowner: {EMAIL}\nreply: thanks, noted"
+# A copy of a page stored at another address, which names nobody.
+COPY = "Budget review\nreply: thanks, noted"
 SHIP = "We ship the export on Friday after the review."
 DEMO = "Then the demo moves to Monday morning."
 _LIVE = (
@@ -82,9 +88,12 @@ def _page() -> str:
     return f"https://docs.google.com/document/d/1{uuid.uuid4().hex[:20]}/edit"
 
 
-async def _entry(org: str, ns: str, *, added: Sequence[str], units: Sequence[str] = ()) -> str:
+async def _entry(
+    org: str, ns: str, *, added: Sequence[str], units: Sequence[str] = (), limited: bool = False
+) -> str:
     """An active entry of one erasure of Ana in `ns`, as an erasure that erased the pages
-    at `added` whole, and her words in the pages at `units`, writes it; its id."""
+    at `added` whole, and her words in the pages at `units`, writes it (`limited`: one
+    whose erasure's preview did not search `ns`); its id."""
     erasure_id = str(uuid.uuid4())
     entry_id = speaker_entries.entry_id_of(erasure_id, ns)
     await speaker_suppressions.insert_entry(
@@ -107,12 +116,14 @@ async def _entry(org: str, ns: str, *, added: Sequence[str], units: Sequence[str
         added=[address_sha256(a) for a in added],
         forms=form_sha256(org, Identifiers(emails=[EMAIL]), [ANA.name]),
         units=[address_sha256(a) for a in units],
+        limited=limited,
     )
     return entry_id
 
 
-async def _sync(org: str, ns: str, uri: str) -> bool:
-    """The page's next sync, as the Drive source's turn writes it: whether it was stored."""
+async def _sync(org: str, ns: str, uri: str, *, link: str = "", content: str = PAGE) -> bool:
+    """The page's next sync at `uri`, as the Drive source's turn writes it, its link `uri`
+    unless `link` gives another: whether it was stored."""
     src = await sources_store.get_source(org, ns, NAME)
     assert src is not None
     at = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
@@ -120,11 +131,11 @@ async def _sync(org: str, ns: str, uri: str) -> bool:
         "id": uri.split("/")[-2],
         "name": "Budget review",
         "modifiedTime": at.isoformat(),
-        "webViewLink": uri,
+        "webViewLink": link or uri,
     }
     with pipeline_actor(SYNC_WORKER_ACTOR):
         written = await source_sync.write_document(
-            src, item, uri, PAGE, ingested_format="markdown", source_date=at.isoformat()
+            src, item, uri, content, ingested_format="markdown", source_date=at.isoformat()
         )
     return bool(written)
 
@@ -144,12 +155,15 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     org, ns = unique_org("let-back"), f"eng-{uuid.uuid4().hex[:8]}"
     seed_source(ch_client, org, ns)
     weekly = _speakers.source(org, ns, "Weekly planning", "recording")
-    typed, checked, shared, units = (_page() for _ in range(4))
+    typed, checked, shared, units, held = (_page() for _ in range(5))
+    # The held page's other link, which a copy stored at its own address also stores.
+    view = held.removesuffix("/edit") + "/view"
+    copy = f"https://wiki.example.com/{uuid.uuid4().hex[:12]}/budget-review"
 
     async def seed() -> tuple[str, str]:
         await sources_store.insert_source(weekly)
-        mine = await _entry(org, ns, added=[typed, checked, shared], units=[units])
-        return mine, await _entry(org, ns, added=[shared])
+        mine = await _entry(org, ns, added=[typed, checked, shared, held], units=[units])
+        return mine, await _entry(org, ns, added=[shared], limited=True)
 
     mine, other = run(seed)
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
@@ -159,9 +173,12 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
         params = {"org": org, "ns": ns, "uri": uri}
         return bool(ch_client.query(_LIVE, parameters=params).result_rows)
 
+    def listed() -> dict[str, dict[str, Any]]:
+        answer = _post(url, admin, "erasure.suppressions_list", scope)
+        return {e["entry_id"]: e for e in answer["entries"]}
+
     def held_out() -> dict[str, int]:
-        listed = _post(url, admin, "erasure.suppressions_list", scope)
-        return {e["entry_id"]: e["documents_held_out"] for e in listed["entries"]}
+        return {e: entry["documents_held_out"] for e, entry in listed().items()}
 
     def located(entry: str) -> dict[str, Any]:
         answer = _post(url, admin, "knowledge.source.locate", {**scope, "entries": [entry]})
@@ -174,10 +191,14 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
             url, admin, "erasure.suppressions_remove", {**body, "confirm": confirm or address}
         )
 
-    for uri in (typed, checked, shared):
+    for uri in (typed, checked, shared, held):
         assert not run(lambda u=uri: _sync(org, ns, u)), uri
         assert not stored(uri)
-    assert held_out() == {mine: 3, other: 1}
+    assert run(lambda: _sync(org, ns, copy, link=view, content=COPY))
+    entries = listed()
+    assert {e: entry["documents_held_out"] for e, entry in entries.items()} == {mine: 4, other: 1}
+    limits = {e: (x["limited_to_added_rows"], x["limited_line"]) for e, x in entries.items()}
+    assert limits == {mine: (False, ""), other: (True, LIMITED_LINE)}
     found = located(checked)
     assert (found["address"], found["state"], found["reason"]) == (checked, "excluded", "person")
     assert [(h["entry_id"], h["whole"]) for h in found["holders"]] == [(mine, True)]
@@ -191,7 +212,7 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     refused = let_back(mine, units)
     assert refused.status_code == 422, refused.text[:500]
     assert refused.json()["detail"]["reason"] == "address_keeps_units"
-    assert held_out() == {mine: 3, other: 1}
+    assert held_out() == {mine: 4, other: 1}
 
     # From the list: the link as a person pastes it resolves to the address the entry holds.
     done = let_back(mine, f"{typed}?usp=sharing")
@@ -204,7 +225,7 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     for uri in (typed, checked):
         assert run(lambda u=uri: _sync(org, ns, u)), uri
         assert stored(uri)
-    assert held_out() == {mine: 1, other: 1}
+    assert held_out() == {mine: 2, other: 1}
     after = located(checked)
     assert (after["state"], after["holders"]) == ("indexed", [])
 
@@ -214,6 +235,22 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     assert not run(lambda: _sync(org, ns, shared))
     assert not stored(shared)
     assert [h["entry_id"] for h in located(shared)["holders"]] == [other]
+    assert held_out() == {mine: 1, other: 1}
+
+    # A link two copies answer, the stored copy by its link and the held page by its link
+    # forms, is refused naming both and removes nothing; the held page's address lets it
+    # back.
+    refused = let_back(mine, view)
+    assert refused.status_code == 422, refused.text[:500]
+    detail = refused.json()["detail"]
+    assert detail["reason"] == "link_ambiguous"
+    assert sorted(detail["addresses"]) == sorted([held, copy])
+    assert held_out() == {mine: 1, other: 1}
+    done = let_back(mine, held)
+    assert done.status_code == 200, done.text[:500]
+    assert (done.json()["removed"], done.json()["address"]) == (True, held)
+    assert run(lambda: _sync(org, ns, held))
+    assert stored(held) and stored(copy)
     assert held_out() == {mine: 0, other: 1}
 
     # The entry still keeps the person's turns out of a meeting written after.
