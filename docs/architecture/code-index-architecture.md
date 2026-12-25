@@ -591,7 +591,13 @@ cause disclosed when the compiler tier cannot rule it out.
 
 **Dependents.** Edges resolve against a repository-wide name table, so a commit that
 adds, removes or re-signs a symbol changes the edges of untouched files that name it.
-`code/app/index/dependents.py` re-extracts only those files' edges at the same
+A Python, TypeScript or JavaScript module can also re-export a different definition
+without changing any symbol. Loom follows live `includes` edges back to importers of
+each changed module. This can revisit an importer after a body-only edit. It cannot
+find an import that never resolved to a file. Each reverse lookup reads at most 5,000
+edges for up to 1,000 module IDs.
+
+`code/app/index/dependents.py` re-extracts the affected files' edges at the same
 commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
 `code_index_state` (`dependents_pending`) and drains through reconciliation, or on
 every `code_ingest` pass while reconciliation is off. A

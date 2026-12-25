@@ -12,11 +12,11 @@ closes that hole per commit, bounded:
                      what this commit changed —
                      (a) live declined sites naming a symbol added or removed,
                      (b) live edges into a symbol tombstoned this commit,
+                     (c) imports of a Python or TypeScript/JavaScript module
+                         whose re-exports can change without a symbol change,
                      (d) live repo-wide (0.6) edges into a name that now has
                          several definitions — they must fall back to a miss.
-                     ((c), a header's includers, is not a rule: they
-                     re-extract to the same edges.)
-                     The commit's own paths qualify under (a), (b) and (d):
+                     The commit's own paths qualify too:
                      touched files are derived in sequence against a name
                      table the same commit is still changing.
                      Capped per commit; the overflow waits in code_index_state
@@ -45,6 +45,7 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from itertools import batched
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -52,6 +53,7 @@ from server.code.domain.extract.edges_treesitter import (
     REPO_WIDE_CONFIDENCE,
     candidates_for_call,
 )
+from server.code.domain.extract.lang_typescript import IMPORT_EXTS
 from server.code.domain.extract.py_member_reads import READ_DEPENDENCY
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.store.index import CodeRepo, build_row
@@ -64,6 +66,9 @@ if TYPE_CHECKING:
     from server.code.app.index.denylist import Denylist
 
 logger = logging.getLogger("loom.code_index.dependents")
+
+_BINDING_EXTS = (".py", ".pyi", *IMPORT_EXTS)
+_TARGET_EDGE_KINDS = ("calls", "inherits", "fixture_use", "reads", READ_DEPENDENCY)
 
 PENDING_KEY = "dependents_pending"
 # The reconcile's record of the symbols its writers are about to change (path ->
@@ -79,8 +84,7 @@ OWED_KEY = "dependents_owed"
 class CommitDelta:
     """What one commit changed in the name table, gathered from the
     FileIngestStats of its touched files (added names, removed names,
-    tombstoned ids) and the paths it touched (never dependents of
-    themselves)."""
+    tombstoned ids) and the paths whose module bindings may have changed."""
 
     touched_paths: set[str] = field(default_factory=set)
     names_added: set[str] = field(default_factory=set)
@@ -103,10 +107,8 @@ class CommitDelta:
         return not (self.names_added or self.names_removed or self.symbols_tombstoned)
 
     @property
-    def python_binding_files(self) -> list[str]:
-        return [
-            file_symbol_id(p) for p in sorted(self.touched_paths) if p.endswith((".py", ".pyi"))
-        ]
+    def binding_paths(self) -> list[str]:
+        return sorted(p for p in self.touched_paths if p.endswith(_BINDING_EXTS))
 
 
 @dataclass
@@ -136,7 +138,7 @@ class DependentsResult:
     misses_refreshed: int = 0  # verdict rewritten under the same site key
     errors: int = 0
     retry_paths: list[str] = field(default_factory=list)
-    by_source: dict[str, int] = field(default_factory=dict)  # a/b/d -> paths
+    by_source: dict[str, int] = field(default_factory=dict)  # a/b/c/d -> paths
     ms: int = 0
 
 
@@ -170,9 +172,10 @@ def derive_dependents(
     *,
     miss_paths: list[str],
     tombstoned_edge_paths: list[str],
+    binding_paths: list[str],
     ambiguous_edge_paths: list[str],
 ) -> tuple[list[str], dict[str, int]]:
-    """Union of the three sources, sorted so a cap is deterministic;
+    """Union of the sources, sorted so a cap is deterministic;
     per-source counts for the log line.
 
     The commit's own paths are NOT excluded. Touched files are derived one at a time
@@ -184,6 +187,7 @@ def derive_dependents(
     src = {
         "a_declined_sites": set(miss_paths),
         "b_tombstoned_targets": set(tombstoned_edge_paths),
+        "c_module_bindings": set(binding_paths),
         "d_now_ambiguous": set(ambiguous_edge_paths),
     }
     union: set[str] = set()
@@ -502,6 +506,22 @@ async def _reextract_one(
 # ---------------------------------------------------------------------------
 
 
+async def _module_dependents(repo: Any, org: str, ns: str, modules: list[str]) -> list[str]:
+    """A re-export can switch declarations while both definitions remain live.
+    The importer's include edge names the module even when its call points elsewhere.
+    Keep these reads separate from retired symbols: each lookup accepts 1,000 ids."""
+    paths: set[str] = set()
+    for batch in batched(modules, 1000):
+        rows = await repo.live_edges_to_symbols(
+            org,
+            ns,
+            [file_symbol_id(p) for p in batch],
+            edge_kinds=[*_TARGET_EDGE_KINDS, "includes"],
+        )
+        paths.update(str(row["path"]) for row in rows)
+    return sorted(paths)
+
+
 async def run_for_commit(
     repo: Any,
     org: str,
@@ -526,8 +546,8 @@ async def run_for_commit(
     otherwise re-extract), then the bounded dependents re-extraction. Every
     read is a key read: misses by callee_name, edges by to_symbol_id,
     definitions by name."""
-    binding_files = delta.python_binding_files if dependents_enabled else []
-    if (delta.empty and not binding_files) or not (dependents_enabled or closure_enabled):
+    modules = delta.binding_paths if dependents_enabled else []
+    if (delta.empty and not modules) or not (dependents_enabled or closure_enabled):
         return None, None
 
     # the same per-commit cap on each side: a generated file that adds
@@ -605,7 +625,7 @@ async def run_for_commit(
         if (str(m["callee_name"]), str(m["path"]), int(m["line"]), str(m["from_symbol_id"]))
         not in resolved_keys
     ]
-    tomb_ids = sorted(delta.symbols_tombstoned) + binding_files
+    tomb_ids = sorted(delta.symbols_tombstoned)
     tomb_paths = (
         [
             str(r["path"])
@@ -613,7 +633,7 @@ async def run_for_commit(
                 org,
                 ns,
                 tomb_ids,
-                edge_kinds=["calls", "inherits", "fixture_use", "reads", READ_DEPENDENCY],
+                edge_kinds=list(_TARGET_EDGE_KINDS),
             )
         ]
         if tomb_ids
@@ -640,6 +660,7 @@ async def run_for_commit(
         delta,
         miss_paths=miss_paths,
         tombstoned_edge_paths=tomb_paths,
+        binding_paths=await _module_dependents(repo, org, ns, modules),
         ambiguous_edge_paths=amb_paths,
     )
     now, overflow = split_by_cap(paths, max_files)

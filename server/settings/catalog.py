@@ -2386,11 +2386,8 @@ class CodeSettings(BaseModel):
     # item could not be written.
     ontology_code_refs_reconcile_interval_seconds: int = Field(default=3_600, ge=60, le=86_400)
     # --- dependents, closure repair and call guards ---------------------------
-    # After a commit, re-extract edges only on untouched files whose call
-    # sites or edges reference symbols it added, removed or tombstoned (or,
-    # opt-in, that include a touched header). Capped per commit; overflow
-    # drains through reconcile. A replay closed every gap at 20% of the ingest
-    # wall.
+    # Recompute edges for files that depend on changed symbols or import changed
+    # Python, JavaScript or TypeScript modules. Reconciliation drains the overflow.
     code_ingest_dependents_enabled: bool = True
     # Dependent files re-extracted per commit; the overflow queues for reconcile.
     code_ingest_dependents_max_files: int = 200
