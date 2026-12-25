@@ -690,7 +690,7 @@ class AuthSettings(BaseModel):
     # with auth required, /v1/health/ready answers 503; the turn of a crawl
     # source is refused and the weekly reminder pass holds.
     # A subject's cached grants, and an org's namespace classifications, are trusted
-    # as long when a re-read fails.
+    # as long when a re-read fails, the classifications also while one runs past 5 s.
     jwt_revocation_max_stale_seconds: float = 600.0
     # Seconds a subject's grant rows are cached for the namespace gate, which
     # caps a token's claim at the grant it holds there. The backstop: a grant

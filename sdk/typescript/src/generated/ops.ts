@@ -14838,6 +14838,10 @@ export interface KnowledgeSourceSetRetentionInput {
   follow_store?: boolean | null;
   /** Recording sources: start a store check, or answer the one running; writes nothing else; default false. */
   start_store_check?: boolean;
+  /** Worker, mapped, table, push and feed sources: how many days before the source was added its items are also read on the first run, 0-36,500; 0 reads only items f */
+  backfill_days?: number | null;
+  /** Worker, mapped, table, push and feed sources: true reads every item on the first run, clearing a stored backfill_days; the default for a source never given a wi */
+  backfill_all?: boolean;
 }
 
 export interface WouldDelete {
@@ -14875,6 +14879,7 @@ export interface RetentionValues {
   retention_days: number;
   retention_scope: string;
   follow_store?: boolean;
+  backfill_days?: number | null;
 }
 
 export interface KnowledgeSourceSetRetentionOutput {
@@ -14892,7 +14897,7 @@ export interface KnowledgeSourceSetRetentionOutput {
   would_delete?: WouldDelete | null;
   /** The source's pending retention change; null: none. */
   pending_change?: PendingChange | null;
-  /** The values in force before a call that changed them at once; null otherwise. */
+  /** The values in force before a call that changed them at once, a first-run window included; null otherwise. */
   previous?: RetentionValues | null;
   /** What a cancel kept, as a sentence. */
   restored?: string;
@@ -14902,6 +14907,8 @@ export interface KnowledgeSourceSetRetentionOutput {
   follow_store?: boolean;
   /** The source's Zoom check, answered to a call that starts one or turns follow_store on; null otherwise. */
   store_check?: StoreCheck | null;
+  /** Worker, mapped, table, push and feed sources: how many days before the source was added its first run also reads items, 0 for none; null when it reads every ite */
+  backfill_days?: number | null;
 }
 
 export interface KnowledgeSourceSetRulesInput {
@@ -15373,6 +15380,7 @@ export interface KnowledgeSourceWorkerTurn {
   qualify?: KnowledgeSourceWorkerQualify | null;
   proven?: Array<"listing" | "search" | "revisions" | "removal_evidence" | "subscriptions" | "list_changes" | "complete_enumeration" | "document_permissions" | "identities" | "service_auth" | "live_ops" | "relations" | "facets">;
   cursor_hold_left?: number;
+  item_floor?: string;
 }
 
 export interface KnowledgeSourceWorkerItem {
@@ -15642,6 +15650,8 @@ export interface KnowledgeSourceWorkerPutInput {
   labels?: string[] | null;
   /** A run whose recorded reads the document derives from; they join its label. Default none. */
   derived_from_run?: string;
+  /** The id the host listed the document at before moving it to `document_id` ('' for none): while the source holds a copy there, the source's first-run window does  */
+  moved_from?: string;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -15686,6 +15696,8 @@ export interface KnowledgeSourceWorkerBatchEntry {
   labels?: string[] | null;
   /** A run whose recorded reads the document derives from; they join its label. Default none. */
   derived_from_run?: string;
+  /** The id the host listed the document at before moving it to `document_id` ('' for none): while the source holds a copy there, the source's first-run window does  */
+  moved_from?: string;
 }
 
 export interface KnowledgeSourceWorkerPutBatchInput {

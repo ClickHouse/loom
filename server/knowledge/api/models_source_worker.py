@@ -348,6 +348,11 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # with `upstream_unavailable` or `timeout`, so the next turn lists that page again; at
     # 0 the turn moves on and the document stays counted failed.
     cursor_hold_left: int = Field(default=0, ge=0, le=CURSOR_HOLD_PASSES)
+    # The earliest item time a new copy is stored at, ISO 8601 in UTC: the later of the
+    # source's retention cut-off and its first-run window's floor. The turn fetches no
+    # listed document older than it that holds no copy; a put of one stores nothing. ''
+    # for none.
+    item_floor: str = ""
 
 
 class KnowledgeSourceWorkerAttention(BaseModel):
@@ -964,6 +969,13 @@ class KnowledgeSourceWorkerDocument(BaseModel):
         max_length=128,  # as `LabelFields.derived_from_run`
         description="A run whose recorded reads the document derives from; they join its "
         "label. Default none.",
+    )
+    moved_from: str = Field(
+        "",
+        max_length=MAX_ITEM_ID_BYTES,
+        description="The id the host listed the document at before moving it to `document_id` "
+        "('' for none): while the source holds a copy there, the source's first-run window "
+        "does not keep the document out.",
     )
 
 

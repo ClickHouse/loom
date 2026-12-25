@@ -18,7 +18,7 @@ from server.core.errors import LoomServerError
 from server.identity.app import direct_roles
 from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignPreviewInput
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import mirrors
+from server.knowledge.app import mirrors, source_controls
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import decode_assigned_source, with_reads_as
@@ -33,13 +33,15 @@ MIRROR = "acl-0123456789abcdef01234567"
 @dataclass
 class _World:
     """The namespace's live grants, its mirror ('' for none), each full turn asked for,
-    and the stale copies `count_stale_lists` answers per source."""
+    each source whose pending retention change was cancelled, and the stale copies
+    `count_stale_lists` answers per source."""
 
     grants: list[tuple[str, str]] = field(
         default_factory=lambda: [("alice", "reader"), (HOST, "admin")]
     )
     mirror: str = ""
     full: list[KnowledgeSource] = field(default_factory=list)
+    retention_cancelled: list[KnowledgeSource] = field(default_factory=list)
     stale: int = 0
     cutoffs: list[datetime] = field(default_factory=list)
 
@@ -57,6 +59,9 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
     async def live_mirror(org: str, namespace: str) -> str:
         return state.mirror
 
+    async def cancel_pending_retention(src: KnowledgeSource) -> None:
+        state.retention_cancelled.append(src)
+
     async def count_stale_lists(
         org: str, mirror: str, cutoffs: dict[str, datetime], **_: Any
     ) -> dict[str, int]:
@@ -66,6 +71,7 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(direct_roles, "namespace_grants", grants)
     monkeypatch.setattr(source_ops, "request_full_turn", full)
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    monkeypatch.setattr(source_controls, "cancel_pending_retention", cancel_pending_retention)
     monkeypatch.setattr(registry, "count_stale_lists", count_stale_lists, raising=False)
     return state
 
@@ -101,7 +107,8 @@ def test_a_narrowing_switches_at_once_and_retires_the_namespace_copies(
 ) -> None:
     """Fails when a namespace source sent `access: mirrored` is refused, is written
     without the retirement of its namespace copies queued under the namespace, asks for
-    no full turn, or is answered without `switch: narrow`."""
+    no full turn, keeps a pending retention change it no longer takes, or is answered
+    without `switch: narrow`."""
     _assign()
     held = registry.rows["notes"]
     registry.put(held.source_id, "page-1", "page-2")
@@ -114,6 +121,7 @@ def test_a_narrowing_switches_at_once_and_retires_the_namespace_copies(
     entry = registry.queue[held.source_id]
     assert (entry.home, entry.reason) == (HOME, ACCESS_CHANGED)
     assert [src.source_id for src in world.full] == [held.source_id]
+    assert world.retention_cancelled == [held]
 
 
 def test_a_widening_needs_the_hash_of_its_preview(registry: _Registry, world: _World) -> None:
@@ -142,6 +150,7 @@ def test_a_widening_needs_the_hash_of_its_preview(registry: _Registry, world: _W
     assert registry.rows["notes"].access == domain.NAMESPACE_ACCESS
     entry = registry.queue[held.source_id]
     assert (entry.home, entry.reason) == (MIRROR, ACCESS_CHANGED)
+    assert world.retention_cancelled == []
 
 
 def test_a_reassignment_keeps_the_reads_as_mapping_and_a_widening_drops_it(

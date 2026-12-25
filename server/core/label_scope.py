@@ -25,7 +25,7 @@ row's target, never the shadow (`present`, `present_answer`).
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -932,6 +932,17 @@ def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> b
         return False  # the term binds the ids alone
     entries = [str(e) for e in get("input_namespaces", ()) or ()]
     return bool(entries) and set_admitted(entries, scope.admit)
+
+
+def judged_rows[R: Mapping[str, Any]](rows: Sequence[R], *, deleted_column: str) -> list[R]:
+    """The rows `admits` judges one key or address by, of its newest row under each name
+    it is held under (`naming.key_names`): its live rows, those with no stamp in
+    `deleted_column`, else its newest deleted one, the later in `rows` of two at one
+    version. A tombstone carries the label of the row it replaced, so a row deleted or
+    moved stays hidden from a caller who could not read it, and a live row under the other
+    name outranks it."""
+    live = [row for row in rows if row.get(deleted_column) is None]
+    return live or sorted(rows, key=lambda row: int(row["version"]))[-1:]
 
 
 def present(namespace: str) -> str:

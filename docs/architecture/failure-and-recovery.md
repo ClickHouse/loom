@@ -262,11 +262,12 @@ deletion or apply a write twice:
   process holds a cached entry younger than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
   (600 s) that no grant change has superseded, which it serves
   ([tokens](security.md#tokens)). The single grant lookup
-  (`authz.grant_role_for`) counts a failed read as no grant. A failed read of an org's
-  namespace classifications serves the last snapshot while it is younger than
-  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; past that, or with none, every call on a
-  namespace of the org that the restricted check decides (any but a collection) is
-  refused, a direct grant's holder included.
+  (`authz.grant_role_for`) counts a failed read as no grant. A read of an org's
+  namespace classifications that failed, or on ClickHouse has run 5 s without ending,
+  serves the last snapshot while it is younger than
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; past that, or with none, a call waits for a
+  read under way, and a failed read refuses every call on a namespace of the org that
+  the restricted check decides (any but a collection), a direct grant's holder included.
 - **Boot migrations.** A failed migration stops the process before any worker starts.
 - **Erasure.** A federated backend that cannot confirm deletion fails its step; residue
   anywhere in scope fails the saga.
@@ -1136,7 +1137,8 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 
 A unit counts against the org of the request that takes it: for the process pools the
 verified token's org, else the org of its tenant slot; for ClickHouse and Postgres the org
-of its tenant slot, and `-` outside a request.
+of its tenant slot, and `-` outside a request, where the read of one org's namespace
+classifications counts against that org.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
