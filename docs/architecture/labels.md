@@ -412,6 +412,12 @@ refuses or scrubs by rows a plain read found, reads every row, so each rewrite c
 row's label columns and no refusal is skipped; so do a write's draft limits and its check
 that a row every reader of the namespace reads cites no one user's document.
 
+Stewardship names no target whose head the condition hides, a memory's or a document's,
+while it lives and after it is deleted, as long as a row of it is left, since a tombstone
+carries the label of the row it replaced: its list leaves the item out of its items and
+counts, and its other ops answer as for a key with no item
+([stewardship](stewardship.md#how-a-state-is-derived)).
+
 A keyed or by-id memory read without a time field takes the condition the same way.
 `get_by_key` and `get_by_id` name the namespaces alone (`key_sql`) in the `PREWHERE` and
 the whole condition in the `WHERE` after `FINAL`; a fetch by exact `(memory_id, version)`

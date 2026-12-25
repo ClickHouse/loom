@@ -51,6 +51,7 @@ def _row(rid: str, version: int, status: str = "active") -> dict[str, Any]:
         "created_at": NOW,
         "updated_at": NOW,
         "tombstoned_at": None,
+        "source_class": "asserted",
     }
 
 
@@ -222,3 +223,32 @@ async def test_a_record_made_active_on_a_key_with_no_head_becomes_its_head(
         "INSERT INTO loom.record_fields",
     ]
     assert stores.clickhouse == [R1] and not governance_journal.bypasses()
+
+
+@pytest.mark.parametrize(
+    ("scrub", "dropped"), [(False, ()), (True, ("conflicts", "conflict_classes", "priors"))]
+)
+async def test_a_job_entry_rewritten_takes_its_rows_and_their_classes_together(
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch, scrub: bool, dropped: tuple[str, ...]
+) -> None:
+    """Fails when a rewrite of an open job's entry sets its record rows without the class
+    list beside them, which would pair the new rows with the classes of the old, or when
+    a scrubbing rewrite drops the conflict rows and leaves their classes."""
+    from server.core import jobs
+    from server.memory.store import pg_records
+
+    rewrites: list[tuple[str, dict[str, Any], tuple[str, ...]]] = []
+
+    async def rewrite(*args: Any, drop: tuple[str, ...] = (), **_k: Any) -> list[float]:
+        rewrites.append((str(args[4]), dict(args[5]), tuple(drop)))
+        return []
+
+    monkeypatch.setattr(jobs, "rewrite_memory", rewrite)
+    stores.pending = {R1: 2}
+    await pg_records.restamp_heads(
+        "acme", "team", "decision", KEY, [_row(R1, 3)], {}, {R1: 2}, scrub=scrub, whole=False
+    )
+    [(rid, entry, drop)] = rewrites
+    assert rid == R1 and drop == dropped
+    assert entry["record_classes"] == ["asserted"]
+    assert len(entry["records"]) == 1 and "source_class" not in entry["records"][0]

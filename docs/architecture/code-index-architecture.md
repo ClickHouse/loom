@@ -1192,6 +1192,52 @@ Bulk passes leave extra copies per key until a merge. `code/app/index/compaction
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted
 only by `loom code compact --table code_chunks --apply`.
 
+A twin also keeps every key the index has dropped, since each tombstone is mirrored to it
+and a tombstone is the newest row of its key. Once per
+`LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours) the ingest pass counts a namespace's
+twin rows and live keys, and when the rows reach `LOOM_CODE_TWIN_PURGE_MIN_RATIO` times the
+keys it purges the rows `FINAL` no longer serves (`code/app/index/twin_purge.py`). It copies
+each key whose newest twin row is live and older than the interval, and which the base
+label's table also serves, to one version past the cutoff, then deletes every row up to the
+cutoff in one lightweight `DELETE`, a housekeeping path of the governance journal
+(`code.twin_purge`). The delete's predicate is constant, so no engine refuses it as a
+mutation that reads a table, and it reaches the parts one at a time after it returns: until
+then a dropped key's older version may show in the shortlist. The rerank drops it, since it
+re-reads each key on `loom.code_chunks`, and a copy made meanwhile skips it, since it copies
+only keys the base label's table serves. A twin on a self-hosted replicated engine
+(`Replicated*`) is never purged: the copy could read a replica that has not fetched every
+part and miss their keys, and the delete, which every replica applies, would remove their
+rows everywhere; only the compaction above, which keeps tombstones, runs there. Nor is one
+whose engine `system.tables` does not show, read under the database the twin lives in. On
+shared storage a replica's part list trails the shared one by moments, and the rows the copy
+reads are older than the interval less a writer's hold on a row. A purge waits while a
+mutation on the twin queued before its cutoff is not done: the last purge's delete may be
+among them, and another copy would add the live rows once more. Deleted rows keep their disk
+until a merge rewrites their part. The time is recorded first, so a failed purge waits an
+interval.
+
+Only a supervised pass purges. Like any unit of the walk the purge starts only before the
+pass budget's stop, and each statement is sent with a bound that ends halfway through the
+tail the budget leaves before the pass's deadline, which erasure waits for, and within its
+usual deadline: the DDL class's (`LOOM_CH_TIMEOUT_DDL_S`) for the copy and the delete, which
+take the namespace's twin rows whole. The rest of the tail is the pass's to finish in, a cut
+purge included. Each write is sent once, with no retry by the client. ClickHouse runs a
+write on after its client gives up on it, until its bound and the block it is writing then,
+and the error the purge sees does not always say whether the server stopped it, so a copy
+that failed once sent returns only once it has reached its bound and a few seconds more, and
+the pass outlasts it. A refresh (`code.refresh`) runs its pass with no deadline and purges
+nothing, so with `LOOM_CODE_INGEST_ENABLED=false` no twin is purged, and an entry another
+Loom instance indexes runs no pass here. How large a twin one purge covers:
+[compaction](../operations/maintenance.md#compaction-and-optimize).
+
+The rows written within the interval are left alone. The interval is at least an hour and at
+least the ingest pass's deadline (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), against the time
+each writer of chunk rows holds a row between stamping its version and writing it
+(`CodeSettings._check_twin_purge_interval` gives the writers, and the margin over the
+deadline it assumes). A twin fill (`loom code vector-twin`) that lands around a purge, after
+its copy's read or, on another replica of a shared twin, moments before it, loses those rows
+to the delete until it runs again: run it again after such a purge, or with the purge off.
+
 ## Compiler tier: SCIP
 
 The compiler tier holds `tier='scip'` symbols and edges. The server never parses
@@ -2158,6 +2204,34 @@ file scope selects one definition.
 | `code.outline`, `code.enclosing` | —                             | Per-path reads of `code_symbols` and `code_chunks` spans.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `code.trace`                     | `code/app/symbol/trace.py`    | Reads the frames of the text: qualified `a::b` names, C/C++ `dir/file.cpp:N` locations, and Python frames in the interpreter, notebook and test-runner forms, which `frames` returns as `path:line in function`. A name resolves through the symbol table and a location to the innermost symbol that holds its line. A Python frame resolves to the definition of its function in the file under the longest tail of its printed path, as written or under `src/` or `lib/`; its line chooses only among several definitions of the name. Over `max_frames` a native backtrace keeps its first frames and a Python traceback its last.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
+A `code.search` query of one token that reads as a name or a file path takes the symbol
+route (`code/app/search/symbol.py`), which computes no embedding when it answers. A name
+is read from the symbol table first. A query that can be a file, with any ending and with
+or without a line (`src/app.py`, `app.py`, `web/App.tsx:18`), is then looked up in
+`code_files` as a whole path or the end of one, inside the request's namespace and
+`path_prefix`. A document heading or a test's statement spelled like the file
+(`## values.yaml`) answers only when no file has the name. A file serves:
+
+- With a line, the innermost definition around it, read as `code.symbol` reads a
+  `path:line` but with the kinds that hold other lines too: a class, an interface, an
+  enum, a trait. A line in no definition serves the chunk around it. Of the files that
+  share a name, the first 40 are read and those that reach the line answer.
+- Without one, or when no file reaches the line, the file's definitions in source order,
+  with the kinds `code.outline` lists. A file with none of those serves its chunks.
+- A whole path names its file alone. Files that share a name take turns, those outside
+  tests and vendored code first.
+
+A file with nothing to serve ends the search with `no_match` instead of an answer from
+other files: the index holds only its row (it is over the size limit, or it gave no
+chunk), or `exclude_unit_ids` holds all of its results.
+
+When neither table answers, a name's last component confines the legs to the chunks that
+contain it, or ends the search when no chunk does or when more files than
+`LOOM_CODE_SEARCH_PATTERN_MAX_FILES` do. After a dot that holds only for a component with
+an underscore, or a capital after its first letter unless it is all capitals
+(`Foo.wait_ready`): another word there can be a file ending, so the legs run over the
+whole namespace.
+
 The lexical text-index gate tokenizes the query with `splitByNonAlpha`, matching the
 index tokenizer. The score counts only whole app lexemes and rejects partial matches
 from the gate. Underscore-only lexemes use the exact score within the same tenant,
@@ -2215,8 +2289,8 @@ the rows (`code/domain/index/search_confidence.py`, `code/app/search/calibrate.p
 - **A second vector model.** The scale is the served embedder's. A request's
   `vector_model` with no shortlist ranks on its own cosines, which are read on that
   scale all the same, as its abstention is.
-- **No vector leg to read.** An exact symbol match reads a fixed 0.95 and the history
-  route 0.5.
+- **No vector leg to read.** An exact symbol or file match reads a fixed 0.95 and the
+  history route 0.5.
 - **Not abstention.** Abstention is decided apart from the confidence, on the fused
   list: its top cosine under the abstain threshold (`below_threshold`), or a
   route-aware score (that cosine, its margin over the second hit, route agreement and

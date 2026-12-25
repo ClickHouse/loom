@@ -8,7 +8,9 @@ a TARGET namespace. The source namespace is never written. The target is a
 fresh store built by the current extractor — a new writer model, a sweep
 revision, a prompt fix — that `bench/k_curve.py --reuse` can compare with the
 source before an operator swaps them. Raw histories are the only source such a
-rebuild can start from.
+rebuild can start from. The replay declares no `source_class`: a transcript whose
+request declared `imported` or `external` is replayed as an undeclared one, and the
+target serves its text unfenced.
 """
 
 from __future__ import annotations

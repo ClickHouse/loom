@@ -5474,6 +5474,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_evidence
     `metadata` String DEFAULT '{}',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `writer` LowCardinality(String) DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
     INDEX content_lc_text content_lc TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000,
     INDEX session_id_bloom session_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
@@ -5622,7 +5623,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_record_conflicts
     `detected_at` DateTime DEFAULT now(),
     `resolved_at` Nullable(DateTime) DEFAULT NULL,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
-    `tombstoned_at` Nullable(DateTime) DEFAULT NULL
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `source_class` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, schema_name, memory_key, field_name, incoming_record_id)
@@ -5678,6 +5680,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_record_versions
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
     `derived_from_run` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
     INDEX record_id_skip record_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree
@@ -5710,6 +5713,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_records
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
     `derived_from_run` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
     INDEX record_memory_bloom memory_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
@@ -10387,7 +10391,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_record_versions_mv TO loom.me
     `input_namespaces` Array(String),
     `label_set_id` UInt64,
     `reach_removed` Array(String),
-    `derived_from_run` String
+    `derived_from_run` String,
+    `source_class` LowCardinality(String)
 )
 AS SELECT
     record_id,
@@ -10411,7 +10416,8 @@ AS SELECT
     input_namespaces,
     label_set_id,
     reach_removed,
-    derived_from_run
+    derived_from_run,
+    source_class
 FROM loom.memory_records;
 
 -- loom.memory_spelling_freq_refresh

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
-import { adminEverywhere, rolePerRow, rowRole, wieldedRoles } from "./role";
+import { adminEverywhere, rolePerRow, rowRole } from "./role";
 import { repoRoleWord } from "./namespace";
 
 /**
@@ -12,18 +12,26 @@ import { repoRoleWord } from "./namespace";
  * Sources, in order:
  * - auth off (`authenticated: false` for the server's single user, `authOffWhoami`):
  *   the operator is the user — admin everywhere;
- * - an ADMIN / ORG_ADMIN / PLATFORM_ADMIN claim the token wields (`wieldedRoles`):
- *   admin everywhere (the server honours the claim before any grant row), except on a
- *   delegated token, whose claim the gate caps at its creator's grants (`adminEverywhere`);
+ * - a PLATFORM_ADMIN claim the token wields (`wieldedRoles`), or an ADMIN / ORG_ADMIN
+ *   claim on a token the server admits past what its claim names and its grants (whoami's
+ *   `reads_org`: an org admin's own reach, or a flat `*` claim), on a token that is not
+ *   delegated: admin everywhere (`adminEverywhere`). Any other admin claim is read from
+ *   the namespace's row, as a writer claim is;
  * - the role the server's gate gives the token on the row's namespace (list_mine's
  *   `token_role`): answered on a claim-only row, and on every active row of a token scoped
  *   per namespace (`ns_roles`) or delegated, whose own role can be below the grant's. Such a
  *   token's row without one is a namespace the gate admits it at no role (`rowRole`);
- * - an active grant row from `namespace.list_mine`: its role;
- * - a claim-only row (`role: "jwt"`, no grant to join through) the gate was not asked
- *   about: the token's flat VIEWER / WRITER claim, which the server honours there
- *   (`server/auth/authz.py::check_authorized`). list_mine answers a `jwt` row for each
- *   namespace the token names whose claim still reaches it (`live_claims`), never for `*`;
+ * - an active grant row from `namespace.list_mine`: its role. On a namespace the token
+ *   names, the gate caps the claim at that grant (`server/auth/authz.py::claim_cap`); on
+ *   one a claim over named namespaces does not name, the grant alone decides;
+ * - a claim-only row (`role: "jwt"`, no grant to join through) without `token_role`: the
+ *   token's flat VIEWER / WRITER / ADMIN claim, which the server honours on a namespace
+ *   the claim reaches (`server/auth/authz.py::check_authorized`). list_mine answers a
+ *   `jwt` row for each namespace the token names whose claim still reaches it
+ *   (`live_claims`), never for `*`; the tab adds one for a namespace the server admits
+ *   the token to past its claim and grants (`readsOrg`, `lib/ownReach.ts`). A `jwt` row
+ *   the gate answered with no role, as on a restricted namespace the claim names, is not
+ *   told apart from those and reads the claim too: the server refuses there;
  * - anything else (list_mine not loaded yet, failed, a pending request, or no row):
  *   `null`, so no gated request is sent and no write is locked. A pending row is unknown
  *   on purpose, whatever the token claims. No row on a named namespace means a revoked
@@ -65,15 +73,6 @@ export function needsRole(
  *  picked: its ops require one. */
 export const NO_NAMESPACE_PICKED = "No namespace selected. Pick one from the namespace picker in the header.";
 
-/** The token's flat VIEWER / WRITER claim, as the server counts it (`wieldedRoles`); admin
- * claims go through `adminEverywhere` so both gates read the same list. */
-function flatClaim(whoami: WhoAmI): NamespaceRole | null {
-  const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
-  if (roles.includes("writer")) return "writer";
-  if (roles.includes("viewer")) return "viewer";
-  return null;
-}
-
 export function roleOnNamespace(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,
@@ -83,8 +82,7 @@ export function roleOnNamespace(
   if (adminEverywhere(whoami)) return "admin";
   if (mine === null) return null;
   const row = mine.find((m) => m.namespace === namespace);
-  const role = row ? rowRole(whoami, row) : null;
-  return role === "jwt" ? flatClaim(whoami) : role;
+  return row ? rowRole(whoami, row) : null;
 }
 
 /** True unless the role is known to be viewer: an unknown role never locks a button. */
