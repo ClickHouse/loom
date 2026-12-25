@@ -2,12 +2,17 @@
 ClickHouse and through the server: a namespace set to `hnsw` gets an index built from
 the documents it holds, searches rank through it and return the rows brute force
 returns, and a namespace set back to `brute_force` is ranked by the scan and loses its
-partition.
+partition. A collection's method is read and set on its `col-` address through the
+collection's own grants, as the dashboard's collection settings call them, and the
+command line prints the phase the status gives.
 
 A defect these fail on: a set that writes no method row or no reset before it, a
 build that finds nothing to do after the set, a status that says `serving` while
 searches scan, a dry run that writes, a refusal that writes, a `brute_force` set that
-leaves searches on the index, and a partition left behind once the method is off.
+leaves searches on the index, a partition left behind once the method is off, a
+collection's admin refused on its address or a set there that does not read back, a
+viewer of it let set, and an org admin with no grant on it, or another collection's
+admin, told it exists.
 
 The deployment's minimum chunk count is lowered for the test and cleared after it; the
 build's turns run in the test's process.
@@ -15,13 +20,19 @@ build's turns run in the test's process.
 
 from __future__ import annotations
 
+import asyncio
 import os
-from collections.abc import AsyncIterator
+import subprocess
+import sys
+import uuid
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from server.cli import knowledge_vector_search as vs_cli
 from server.core.ch import get_client
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
@@ -29,11 +40,16 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from tests.integration import _in_process, _vector_index
-from tests.integration._eventually import eventually, overrides_adopted
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._eventually import (
+    acl_change_adopted_async,
+    eventually,
+    overrides_adopted,
+)
+from tests.integration._resources import past_rate_limit, unique_org, without_ids
 
 pytestmark = pytest.mark.oldest_clickhouse
 
+ROOT = Path(__file__).resolve().parents[2]
 NS = "docs"
 MIN_CHUNKS = "knowledge_vector_index_min_chunks"
 SUBJECTS = ("otters", "herons", "badgers", "lynxes", "marmots", "ibises", "tapirs", "gannets")
@@ -232,3 +248,94 @@ async def test_hnsw_is_refused_below_the_minimum_and_writes_nothing(
     async with _in_process.stores():
         rows = await _vector_index.state_rows(ns.org)
     assert rows == []
+
+
+async def _cli_status(url: str, token: str, org: str, namespace: str) -> list[str]:
+    """What `loom knowledge vector-search status` prints for `namespace`, run as the
+    command line runs."""
+    argv = ["knowledge", "vector-search", "status", "--namespace", namespace, "--org", org]
+    done = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-m", "server.cli", *argv, "--server-url", url, "--token", token],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr[-500:]
+    return done.stdout.splitlines()
+
+
+async def test_a_collections_method_is_read_and_set_on_its_address_through_its_grants(
+    http: httpx.AsyncClient, control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    org, tag = unique_org("vs-collection"), uuid.uuid4().hex[:6]
+    col, theirs, absent = f"col-c-{tag}", f"col-d-{tag}", f"col-none-{tag}"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=list(roles), subject=f"{subject}-{tag}"
+        )
+
+    admin = person("ada", [col], "admin", "writer")
+    viewer = person("vic", [col], "viewer")
+    # Neither holds a grant on C, and each token's claim reaches it.
+    org_admin = person("oz", ["*"], "org_admin", "admin")
+    rival = person("rue", ["*"], "admin", "writer")
+    status, change = "knowledge.vector_search_status", "knowledge.vector_search_set"
+
+    async def call(token: str, op: str, namespace: str, **body: Any) -> httpx.Response:
+        sent = {"org": org, "namespace": namespace, **body}
+        headers = {"Authorization": f"Bearer {token}"}
+        return await past_rate_limit(lambda: http.post(f"/v1/{op}", json=sent, headers=headers))
+
+    async def ok(token: str, op: str, namespace: str, **body: Any) -> dict[str, Any]:
+        r = await call(token, op, namespace, **body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return dict(r.json())
+
+    await ok(admin, "collection.create", col)
+    await ok(rival, "collection.create", theirs)
+    grant = {"subject": f"vic-{tag}", "role": "viewer"}
+    await ok(admin, "grants.create", col, **grant)
+    await acl_change_adopted_async()
+    added = await ok(admin, "knowledge.bulk_add", col, entries=_documents())
+    chunks = len(SUBJECTS) * len(PLACES)
+    assert len(added["written"]) == chunks, added
+
+    # The collection's admin prices a change, then sets the method, on its address.
+    dry = await ok(admin, change, col, method="hnsw", dry_run=True)
+    assert (dry["changed"], dry["method"], dry["eligible"]) == (False, "brute_force", True), dry
+    assert dry["chunks_live"] == chunks, dry
+    assert (await ok(admin, status, col))["method"] == "brute_force"
+    switched = await ok(admin, change, col, method="hnsw")
+    assert (switched["changed"], switched["method"]) == (True, "hnsw"), switched
+    read = await ok(admin, status, col)
+    assert (read["method"], read["state"]) == ("hnsw", "building"), read
+
+    # The command line prints the phase the op's status gives.
+    printed = await _cli_status(control_plane_url, admin, org, col)
+    assert printed[0].startswith("Method: hnsw"), printed
+    assert printed[1].startswith(f"State: {vs_cli.PHASE_TEXT[vs_cli.phase(read)]}"), printed
+
+    # A viewer of the collection reads the method and may not set it.
+    assert (await ok(viewer, status, col))["method"] == "hnsw"
+    for body in ({"method": "brute_force"}, {"method": "hnsw", "dry_run": True}):
+        below = await call(viewer, change, col, **body)
+        assert below.status_code == 403, below.text[:300]
+
+    back = await ok(admin, change, col, method="brute_force")
+    assert (back["changed"], back["method"], back["state"]) == (True, "brute_force", "off"), back
+    assert (await ok(admin, status, col))["method"] == "brute_force"
+
+    # No grant on the collection: the answer of a collection nobody created.
+    for token in (org_admin, rival):
+        for op, body in (
+            (status, {}),
+            (change, {"method": "brute_force"}),
+            (change, {"method": "hnsw", "dry_run": True}),
+        ):
+            there = await call(token, op, col, **body)
+            none = await call(token, op, absent, **body)
+            assert there.status_code == none.status_code == 403, (op, there.text[:300])
+            assert without_ids(there.json(), col) == without_ids(none.json(), absent), op

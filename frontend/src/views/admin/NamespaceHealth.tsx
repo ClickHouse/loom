@@ -16,7 +16,10 @@ import {
   type UserCorrectionEvent,
   type UserCorrectionRate,
 } from "../../api/maintenance";
+import { vectorSearchStatus, type VectorSearchStatus } from "../../api";
 import { useIdentity, useStore } from "../../lib/state";
+import { methodAlert, vectorSettingsLink } from "../../lib/vectorMethods";
+import { PageLink } from "../../components/PageLink";
 import { useAbortableEffect } from "../../lib/hooks";
 import { callReason } from "../../lib/callReason";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
@@ -60,8 +63,9 @@ function useRead<T>(read: (signal: AbortSignal) => Promise<T>, deps: unknown[]):
  * One namespace's own health: how much of what it stores is recalled within the window
  * picked above the report (memory.health), its weekly user-correction rate (from the same
  * read) and the caller's own corrections (memory.user_corrections.list), the similarity
- * gates calibration gives it (calibration.get), and its newest extraction batches
- * (memory.extraction_status).
+ * gates calibration gives it (calibration.get), its newest extraction batches
+ * (memory.extraction_status), and a vector scope past its method's threshold or whose graph
+ * is not helping (knowledge.vector_search_status).
  */
 export function NamespaceHealthPanel() {
   const identity = useIdentity();
@@ -74,6 +78,7 @@ export function NamespaceHealthPanel() {
   const [calibration, rereadCalibration] = useRead((signal) => getCalibration(identity, { signal }), deps);
   const [batches, rereadBatches] = useRead((signal) => getExtractionBatches(identity, { signal }), deps);
   const [corrections, rereadCorrections] = useRead((signal) => listUserCorrections(identity, { signal }), deps);
+  const [vector] = useRead((signal) => vectorSearchStatus(identity, { signal }), deps);
 
   return (
     <div className="space-y-6">
@@ -97,6 +102,7 @@ export function NamespaceHealthPanel() {
           <MemoryReport health={h} />
         ))}
       </div>
+      {vector && "value" in vector && <VectorMethod namespace={identity.namespace} status={vector.value} />}
       {health && "value" in health && <CorrectionRate rate={health.value.user_corrections ?? null} />}
       {section(corrections, "user corrections", rereadCorrections, (c) => (
         <YourCorrections events={c.events} reread={rereadCorrections} />
@@ -159,6 +165,26 @@ function NativeShare({ health }: { health: MemoryHealth }) {
 }
 
 const NO_DATA = "no data";
+
+/** The namespace's document vectors when the threshold watch reports them, past their
+ *  method's threshold or with a graph that is not helping, with a link to the Vector search
+ *  settings that change the method. A scope with nothing to report, and a read that
+ *  failed, add nothing. */
+function VectorMethod({ namespace, status }: { namespace: string; status: VectorSearchStatus }) {
+  const said = methodAlert(status, "documents", "");
+  if (!said) return null;
+  return (
+    <section>
+      <SectionHeading label="Vector method" level={3} />
+      <p className="m-0 text-sm">
+        {said}{" "}
+        <PageLink {...vectorSettingsLink(namespace, namespace)} mono={false}>
+          Review in Vector search
+        </PageLink>
+      </p>
+    </section>
+  );
+}
 
 /** The namespace's corrections per user turn and per captured session, newest week first;
  *  "no data" for a week with no turn examined, and in place of the table when the series

@@ -97,9 +97,10 @@ describe("NamespaceSettingsDialog tabs", () => {
       ]);
       expect(view.getByTestId("settings-locked")).toHaveTextContent("Needs admin on team.");
       expect(view.getByLabelText("Description")).toBeDisabled();
+      // The methods read-only: the rows, and no Change.
       const vector = view.getByRole("region", { name: "Vector search" });
-      expect(await within(vector).findByLabelText("Vector search method")).toBeDisabled();
-      expect(within(vector).queryAllByRole("button", { name: /index/ })).toEqual([]);
+      expect(await within(vector).findByRole("table", { name: "Documents" })).toBeInTheDocument();
+      expect(within(vector).queryAllByRole("button")).toEqual([]);
     });
   });
 
@@ -115,7 +116,9 @@ describe("NamespaceSettingsDialog tabs", () => {
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
     expect(within(panel("Governance")).getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
-    expect(await within(panel("Vector search")).findByLabelText("Vector search method")).toBeInTheDocument();
+    expect(
+      await within(panel("Vector search")).findByRole("button", { name: "Change method: Documents, Whole namespace" }),
+    ).toBeInTheDocument();
     expect(panel("General")).toHaveAttribute("data-state", "inactive");
     fireEvent.mouseDown(screen.getByRole("tab", { name: "General" }));
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));

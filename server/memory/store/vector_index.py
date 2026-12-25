@@ -51,6 +51,7 @@ from server.core.vectors.index.domain import (
     HNSW,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
+    SEARCH_READ_MARGIN_SECONDS,
 )
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_status_sql
@@ -698,7 +699,7 @@ def _distances(rows: list[dict[str, Any]]) -> dict[Key, float]:
     return {_key(r): float(r["distance"]) for r in rows}
 
 
-def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
+def _search_settings(candidate_list: int, seconds: float) -> dict[str, Any]:
     return {
         "vector_search_with_rescoring": 1,
         "hnsw_candidate_list_size_for_search": candidate_list,
@@ -755,16 +756,17 @@ async def candidates(
     vector: Sequence[float],
     count: int,
     candidate_list: int,
-    seconds: int,
+    seconds: float,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The memory keys of the scope's `count` index rows nearest to `vector`, nearest
     first, each with its exact distance and its rows among them (`n`): a search's read
-    through the scope's graph. The read has `seconds`, in ClickHouse and in this
-    process. ClickHouse reads no graph for a `LIMIT` above
+    through the scope's graph. The read has `seconds` in ClickHouse, and
+    `SEARCH_READ_MARGIN_SECONDS` more in this process, so the server's limit ends a slow
+    read. ClickHouse reads no graph for a `LIMIT` above
     `max_limit_for_vector_search_queries` and scans instead, so the read allows its
     own."""
-    with statement_timeout(seconds):
+    with statement_timeout(seconds + SEARCH_READ_MARGIN_SECONDS):
         return await (ch or _default_client()).query_all(
             CANDIDATES,
             params={

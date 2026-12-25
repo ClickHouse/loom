@@ -5,7 +5,8 @@ A defect these fail on: a `set` without `--apply` that changes the method, a sta
 that prints the index's time without its recall, a reference line invented where the
 benchmark has no row, a method outside the closed set sent to the server, a
 `set --json` that words the answer or drops a field of it, a `--json` that turns a
-dry run into a write, and a status that leaves out a vector class's default.
+dry run into a write, a status that leaves out a vector class's default, and a state
+line, a status's or a set's, that words a phase or its sentence apart from the dashboard.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,6 +24,11 @@ from server.cli import knowledge_vector_search as cli
 from tests.unit.cli_notes import NOTED, NOTES
 
 Call = tuple[str, dict[str, Any]]
+PHASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "frontend/src/lib/vectorPhase.fixture.json").read_text(
+        encoding="utf-8"
+    )
+)
 
 
 def _answer(**over: Any) -> dict[str, Any]:
@@ -98,9 +105,17 @@ def test_set_without_apply_sends_a_dry_run(
     assert out.startswith("Dry run: nothing changed.")
     assert "(p95, default search)" in out and "8.0 GiB more storage" in out
 
+    calls.answer = _answer(
+        method="hnsw", state="building", reason="building", detail="Why.", changed=True
+    )
     args = _parse("set", "--namespace", "docs", "hnsw", "--apply")
     assert args.func(args) == 0
     assert calls[1] == ("knowledge.vector_search_set", {"method": "hnsw", "dry_run": False})
+    # The state line is the status's, in the dashboard's words.
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "Method: hnsw (set)",
+        "State: Building: Why.",
+    ]
     args = _parse("set", "--namespace", "docs", "brute_force", "--apply")
     assert args.func(args) == 0
     assert calls[2] == ("knowledge.vector_search_set", {"method": "brute_force", "dry_run": False})
@@ -149,7 +164,7 @@ def test_status_of_an_index_prints_its_state_and_its_checked_recall(
     args = _parse("status", "--namespace", "docs")
     assert args.func(args) == 0
     out = capsys.readouterr().out
-    assert "State: building (merging): ClickHouse is merging the index's parts." in out
+    assert "State: Building (merging): ClickHouse is merging the index's parts." in out
     assert "900,000 of 1,200,000 chunks indexed in 7 parts" in out
     assert "7.0 GiB on disk, 1.0 GiB loaded" in out and "0.993" in out
 
@@ -162,7 +177,7 @@ def test_status_of_a_serving_index_says_which_searches_it_serves(
     args = _parse("status", "--namespace", "docs")
     assert args.func(args) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[1] == "State: ready, serving searches that set only their query"
+    assert lines[1] == "State: Ready, serving searches that set only their query"
 
 
 def test_status_prints_one_line_a_replica(
@@ -193,7 +208,7 @@ def test_status_prints_one_line_a_replica(
     args = _parse("status", "--namespace", "docs")
     assert args.func(args) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[1] == "State: ready (warming): Why."
+    assert lines[1] == "State: Loading on replicas: Why."
     at = lines.index(
         "Replica 1: warm since 2026-01-02T03:04:05Z, loaded in 12.5 s after a restart."
     )
@@ -204,8 +219,12 @@ def test_status_prints_one_line_a_replica(
 @pytest.mark.parametrize(
     ("reason", "limit", "line"),
     [
-        ("held", "vector_index_memory_org_share_max", "held by vector_index_memory_org_share_max"),
-        ("queued", "vector_index_builds_in_flight", "queued (vector_index_builds_in_flight)"),
+        ("held", "vector_index_memory_org_share_max", "Held by vector_index_memory_org_share_max"),
+        (
+            "queued",
+            "vector_index_builds_in_flight",
+            "Waiting for a build slot (vector_index_builds_in_flight)",
+        ),
     ],
 )
 def test_status_of_a_waiting_build_names_the_setting(
@@ -216,7 +235,47 @@ def test_status_of_a_waiting_build_names_the_setting(
     )
     args = _parse("status", "--namespace", "docs")
     assert args.func(args) == 0
-    assert capsys.readouterr().out.splitlines()[1] == f"State: building, {line}: Why."
+    assert capsys.readouterr().out.splitlines()[1] == f"State: {line}: Why."
+
+
+def test_the_state_line_words_each_phase_as_the_dashboard_does(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The phase words, each status's phase and whether its sentence is said are the
+    fixture the dashboard's `vectorMethods.test.ts` reads too, so the two never word a
+    status apart."""
+    assert cli.PHASE_TEXT == PHASES["phase_text"]
+    args = _parse("status", "--namespace", "docs")
+    for case in PHASES["statuses"]:
+        status = {k: v for k, v in case.items() if k not in ("phase", "with_detail")}
+        said = (cli.phase(status), cli.with_detail(status))
+        assert (status, said) == (status, (case["phase"], case["with_detail"]))
+        calls.answer = _answer(**status, detail="Why.")
+        assert args.func(args) == 0
+        line = capsys.readouterr().out.splitlines()[1]
+        assert line.startswith(f"State: {PHASES['phase_text'][case['phase']]}"), (status, line)
+        assert line.endswith(": Why.") == case["with_detail"], (status, line)
+
+
+def test_a_failed_build_answered_building_prints_the_phase_alone(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A build whose graphs failed to build is answered with the building reason and
+    sentence, which `Build failed` contradicts."""
+    detail = "The index is being built. Searches use brute force until it is ready."
+    calls.answer = _answer(method="hnsw", state="failed", reason="building", detail=detail)
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    assert capsys.readouterr().out.splitlines()[1] == "State: Build failed"
+
+
+def test_an_index_turned_off_for_the_deployment_reads_turned_off(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls.answer = _answer(method="hnsw", state="off", reason="disabled", detail="Off.")
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    assert capsys.readouterr().out.splitlines()[1] == "State: Turned off (disabled): Off."
 
 
 @pytest.mark.parametrize(

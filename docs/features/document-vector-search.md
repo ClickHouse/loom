@@ -19,9 +19,9 @@ The operations are
 [`knowledge.vector_search_status`](../reference/operations/knowledge.md#knowledgevector_search_status),
 for a viewer of the namespace, and
 [`knowledge.vector_search_set`](../reference/operations/knowledge.md#knowledgevector_search_set),
-for an administrator of it. Both are experimental. In the dashboard, the namespace's
-**Settings** dialog reads and sets the method in its
-[**Document vector search** block](dashboard.md#the-pages).
+for an administrator of it. Both are experimental. In the dashboard, the **Vector
+search** tab of a namespace's or a collection's settings reads and sets the method
+([in the dashboard](#in-the-dashboard)).
 
 ## When to choose `hnsw`
 
@@ -44,7 +44,7 @@ loom knowledge vector-search status --namespace docs
 
 ```text
 Method: brute_force (Brute force (full scan))
-State: off
+State: Ready
 The benchmark has no row at this vector width. Each build checks recall on the namespace's own chunks before a search uses the index.
 An HNSW index of this namespace's 1,200,000 chunks: about 7.5 GiB more storage, 1017.2 MiB of ClickHouse vector index memory, about 29 min to build.
 hnsw may be set.
@@ -74,6 +74,14 @@ Class defaults: documents hnsw; memory codes_first; code codes_first (exact: cod
 | `eligible`          | Whether `hnsw` may be set now.                                                                                                                                                                           |
 | `refusal`           | The sentence a set to `hnsw` would be refused with; empty when `eligible`.                                                                                                                               |
 | `class_defaults`    | Every vector class with its default method ([vector classes](#vector-classes-and-their-default-method)).                                                                                                 |
+
+The `State` line words the index's phase as the dashboard does: **Ready** (a scan always
+is), **Waiting for a build slot**, **Building**, **Held**, **Build failed**, **Loading on
+replicas** or **Turned off** (an `hnsw` namespace on a deployment that turns indexes
+off), then the `reason` where the phase does not say it, the setting that holds or queues
+a build, and `detail`. A build whose graphs failed to build is answered with `reason`
+`building` and its sentence, which say the index is being built, so its line is **Build
+failed** alone. `set --apply` prints the same line under the method it set.
 
 Recall is shown beside time: `reference` carries both methods' recall and both
 methods' p95, on synthetic vectors, and the command prints them in one sentence. At a
@@ -159,6 +167,53 @@ to `brute_force`, searches stop reading the index within about 30 seconds and th
 drops the index's storage about 90 seconds later; the documents are untouched.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
+
+## In the dashboard
+
+The **Vector search** tab of a namespace's **Settings** reads the status and changes the
+method, and a collection's **Settings…** has the same tab on the collection's address.
+It names `brute_force` **Scan** and `hnsw` **Graph index (HNSW)**: the status does not say
+whether the scan reads the compressed codes or the exact vectors, which depends on the
+deployment's column. A class default and Health's rows, which the server resolves, name
+**Exact scan** (`exact`) and **Compressed scan** (`codes_first`) apart.
+
+- **Class defaults.** One line for each vector class, with its default method. A default
+  is a deployment setting (`LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`), read-only here; a
+  platform admin's line links to it on **Deployment settings**, which opens with that
+  setting found.
+- **Documents.** One row for the whole namespace: the method set, the method searches use
+  now (the scan until the graph is built, verified and loaded on every replica, named
+  exact or compressed once the [threshold watch](#threshold-reports) has found which) and
+  the state, in the command line's words: **Ready**, **Waiting for a build slot**,
+  **Building** with the chunks copied, **Held**, **Build failed**, **Loading on replicas**
+  or **Turned off**, with the server's sentence under it where the command line prints
+  it. The tab reads the status again every ten seconds while the state moves on by
+  itself, and a screen reader hears the state when it changes. Under a ready index it
+  gives the recall checked on the namespace's own chunks, the index's size on disk and in
+  memory, what it is built of, and one line for each ClickHouse replica. A namespace with
+  no document chunks of the serving embedding model, such as one that holds only
+  memories, says that it holds no documents embedded with that model yet.
+- **Change.** An administrator of the namespace, or of the collection, gets **Change** on
+  the row. The dialog offers **Scan** and **Graph index (HNSW)**, opens on the
+  first method the [threshold watch](#threshold-reports) recommends, and sends a dry run
+  of the pick: what the index takes on disk, in memory and in build time, with the
+  benchmark's p95 and recall, or what removing it frees. The dashboard's dry run is the
+  command line's `set` without `--apply`. **Confirm** sends the change once the dry run
+  has answered without a refusal, and **Cancel** sends nothing. A method refused now is
+  listed, unavailable, with the server's sentence, and a failed build offers **Retry
+  build**.
+- **Below admin.** A member of the namespace below admin reads the tab with no
+  **Change**, in a settings pane with no tab bar. A collection's settings open only for
+  its admin or a platform admin.
+
+`/spaces?namespace=<namespace>&settings=open&settings_tab=vector_search` opens the tab,
+and `/library?collection=<collection>&settings_tab=vector_search` a collection's. Health's
+**Index methods** tab names each scope's class, scope and methods, and links a whole
+namespace's documents of the current organization to its namespace's tab; a scope of
+another organization says which one to switch to, and any other scope says that its
+method is not set from the dashboard. Health's **This namespace's memory** says when
+the namespace's documents are past their method's threshold or their graph is not helping,
+with the methods recommended and a **Review in Vector search** link.
 
 ## Warm-up after a restart
 

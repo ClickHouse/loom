@@ -1522,6 +1522,25 @@ export interface VectorSearchStatus {
   rate_source?: "ledger" | "default" | null;
   flags?: VectorReportFlag[];
   evaluated_at?: string | null;
+  /** Every vector class with its default method, a deployment setting, in the order
+   *  documents, memory, code, conversations, entities, tracker, other. */
+  class_defaults?: VectorClassDefault[];
+}
+
+/** One vector class and its default method. */
+export interface VectorClassDefault {
+  vector_class: VectorClass;
+  method: VectorMethodId;
+  /** The class's tables read exactly although its method is `codes_first`: their vector
+   *  column carries no compressed codes. */
+  exact_tables: string[];
+}
+
+/** What `knowledge.vector_search_set` answers: the status after the call. */
+export interface VectorSearchSetAnswer extends VectorSearchStatus {
+  /** Whether the call wrote a state row; false on a dry run, and on a set of the method
+   *  held. */
+  changed: boolean;
 }
 
 /** A vector search method of any class. */
@@ -1625,13 +1644,13 @@ export async function vectorSearchSet(
   id: Pick<Identity, "org" | "namespace">,
   method: VectorSearchMethod,
   dryRun = false,
-): Promise<VectorSearchStatus> {
-  return post<VectorSearchStatus>("/v1/knowledge.vector_search_set", {
-    org: id.org,
-    namespace: id.namespace,
-    method,
-    dry_run: dryRun,
-  });
+  opts: RequestOpts = {},
+): Promise<VectorSearchSetAnswer> {
+  return post<VectorSearchSetAnswer>(
+    "/v1/knowledge.vector_search_set",
+    { org: id.org, namespace: id.namespace, method, dry_run: dryRun },
+    opts.signal,
+  );
 }
 
 /** One format `knowledge.formats` lists: the names that select it, and whether a

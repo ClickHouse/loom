@@ -48,6 +48,8 @@ interface Props {
   namespace: string;
   /** A repository's name ("owner/name @ branch"), which its reasons name it by. */
   label?: string;
+  /** The tab each opening starts on, for a caller who gets the tabs; General by default. */
+  initialTab?: SettingsTab;
 }
 
 /**
@@ -60,9 +62,10 @@ interface Props {
  * Members dialog = "people in this namespace + their roles"
  * Settings dialog = "what is this namespace"
  *
- * Both open from Namespaces in your org's "Namespaces you manage" section.
+ * Both open from Namespaces in your org: Settings from a namespace's row menu for anyone
+ * who holds a role on it, and from `?settings=open&settings_tab=` for the page namespace.
  */
-export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, label }: Props) {
+export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, label, initialTab }: Props) {
   const whoami = useStore((s) => s.whoami);
   // A loaded row is kept with the (org, namespace) it was read for, so a row read for a
   // previous namespace is never shown under this one or used to build its save.
@@ -85,10 +88,18 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // The fields an older server answered a save without, until a later save of each is
   // applied: the dialog's warning names them all.
   const [unapplied, setUnapplied] = useState<readonly string[]>([]);
-  // The open tab: local, since the dialog is not a route; each opening starts on General.
-  const [tab, setTab] = useState<SettingsTab>("general");
+  // The open tab: local, since the dialog is not a route; each opening starts on
+  // `initialTab`, a link's, else General.
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? "general");
   const headingId = useId();
   const openKey = `${key}:${open}`;
+  // Below admin the sections stack in one pane: a link's tab is scrolled to, once an opening.
+  const scrolled = useRef<string | null>(null);
+  const scrollTo = (el: HTMLElement | null) => {
+    if (!el || scrolled.current === openKey) return;
+    scrolled.current = openKey;
+    el.scrollIntoView?.({ block: "start" });
+  };
 
   useAbortableEffect(
     async (signal, live) => {
@@ -97,7 +108,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       setCapEdit(null);
       setCaptureConfidenceEdit(null);
       setUnapplied([]);
-      setTab("general");
+      setTab(initialTab ?? "general");
       if (!open) return;
       const info = await getNamespace({ org, namespace }, { signal }).catch(() => null);
       if (!live()) return;
@@ -349,7 +360,15 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         />
       );
     if (t === "vector_search")
-      return <VectorSearchTab key={`vector:${openKey}`} org={org} namespace={namespace} repository={isRepo} />;
+      return (
+        <VectorSearchTab
+          key={`vector:${openKey}`}
+          org={org}
+          namespace={namespace}
+          repository={isRepo}
+          readOnly={!canManage}
+        />
+      );
     return (
       <GeneralTab
         org={org}
@@ -429,7 +448,11 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
           // Below admin: one pane, its sections stacked, each read-only.
           <div className="space-y-6">
             {stacked.map((t) => (
-              <section key={t} aria-labelledby={`${headingId}-${t}`}>
+              <section
+                key={t}
+                aria-labelledby={`${headingId}-${t}`}
+                ref={t === initialTab && t !== "general" ? scrollTo : undefined}
+              >
                 <SectionHeading label={SETTINGS_TAB_TITLE[t]} level={3} id={`${headingId}-${t}`} />
                 {body(t, ns)}
               </section>

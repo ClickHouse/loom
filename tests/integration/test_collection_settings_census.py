@@ -36,7 +36,7 @@ from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
 from tests.integration import _speakers
 from tests.integration._in_process import run
-from tests.integration._resources import unique_org
+from tests.integration._resources import unique_org, without_ids
 
 FIXTURE = json.loads(
     (
@@ -243,23 +243,13 @@ def test_an_outsider_is_answered_for_the_collection_as_for_none(
         theirs = _call(url, org_admin, op, {**body, "namespace": col.name})
         none = _call(url, org_admin, op, {**body, "namespace": absent})
         assert theirs.status_code == none.status_code, (op, theirs.text[:300], none.text[:300])
-        assert _without_ids(theirs.json(), col.name) == _without_ids(none.json(), absent), op
+        assert without_ids(theirs.json(), col.name) == without_ids(none.json(), absent), op
     assert col.got()["archived_on"] is None
 
     other_org = unique_org("settings-outsider-other")
     stranger = _person(mint_test_token, other_org, ["*"], "org_admin", "admin")
     listed = _post(url, stranger, "collection.list", {"org": other_org})["collections"]
     assert col.name not in json.dumps(listed)
-
-
-def _without_ids(body: Any, name: str) -> Any:
-    """`body` with `name` read as `<ns>` and without the request id."""
-    found = json.loads(json.dumps(body).replace(name, "<ns>"))
-    if isinstance(found, dict):
-        found.pop("request_id", None)
-        if isinstance(found.get("detail"), dict):
-            found["detail"].pop("request_id", None)
-    return found
 
 
 def test_the_dashboards_opt_out_body_is_the_one_loom_call_builds_and_answers_alike(

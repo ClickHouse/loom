@@ -740,18 +740,23 @@ offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which has nothing to set yet; **Governance**,
-which holds the attribution opt-out; and **Vector search**, which holds the **Document
-vector search** block (a repository's namespace has the same tabs, with nothing to set
-under Governance or Vector search). Anyone else reads one pane with no tab bar: General
-with every field locked and the reason, then the vector search method and its state. A
+which holds the attribution opt-out; and **Vector search**, which holds the namespace's
+vector search methods (a repository's namespace has the same tabs, with nothing to set
+under Governance or Vector search). The namespace's row menu on Namespaces in your org
+offers **Settings** to anyone who holds a role on it, and anyone below admin reads one
+pane with no tab bar: General with every field locked and the reason, then the vector
+search methods with no change. A
 field the server does not return, as from a server a release behind, is read-only with
 "This server does not serve this setting yet." A shared collection's menu offers
 **Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
 it unavailable with the role it needs), on the same four tabs: General and Governance
 hold the same archive and opt-out fields as a namespace's, saved through
-`collection.settings_set`, and Answers and Vector search have nothing to set yet. A server
+`collection.settings_set`, Answers has nothing to set yet, and Vector search reads and
+sets the collection's methods on its address. A server
 without `collection.settings_set` is said: "This server does not serve collection settings
-yet."
+yet." `/spaces?namespace=<namespace>&settings=open&settings_tab=<tab>` opens the page
+namespace's settings on a tab, and `/library?collection=<collection>&settings_tab=<tab>` a
+collection's; closing them drops the keys.
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -833,26 +838,14 @@ line that says so when there are none
 org's admin sets them on the **Guardrails** page. A caller the server does not show the
 rules to sees no block.
 
-On a namespace that holds documents, the **Vector search** tab's **Document vector search** block sets
-the [vector search method](document-vector-search.md): **Brute force (full scan)**, the
-default, or **HNSW index**. Under the choice it says what each method found of every
-1,000 true top-ten results in the benchmark, the p95 time of a search under each, and
-what an index of this namespace takes in storage, ClickHouse memory and minutes to build.
-Every figure is the server's; where the benchmark has no row at the deployment's vector
-width, the block says so. Picking a method sends nothing: **Build index** builds the
-index and **Remove index** removes it, and neither goes through the dialog's other saves.
-While the method may not be set, **HNSW index** is disabled and the reason is under the
-control. Below it the block says the state of the index: how many chunks a build has
-copied (read again every ten seconds), that a ready index is in use with the recall
-checked on the namespace's own chunks and its size on disk and in memory, or why
-searches are ranked by brute force. Under a ready index one line adds what the server
-answers of it: the embedding model and its dimensions, when the index was built and
-last verified, its parts and the share of its rows that are dead. One row for each
-ClickHouse replica follows, saying whether it has loaded the index's graphs, when, and
-after a restart how long it took; searches read the index only once every replica has
-([warm-up](document-vector-search.md#warm-up-after-a-restart)). A failed build offers
-**Build index** again. A viewer sees the method and the state; an admin of the namespace
-changes them.
+The **Vector search** tab lists each vector class's default method, a deployment setting
+read-only there (a platform admin's line links to it on **Deployment settings**), then a
+table of the namespace's documents: the method set, the method searches use now and the
+state of the index, read again every ten seconds while it moves. An admin of the namespace
+gets **Change** on the row, which opens a dialog that sends a dry run of the method picked
+and shows what the change takes before **Confirm** sends it
+([in the dashboard](document-vector-search.md#in-the-dashboard)). A viewer sees the rows
+and no **Change**.
 
 For every kind of namespace, the dialog's **SQL read access** line says who reads the
 namespace through the [SQL views](../reference/sql-surface.md#who-can-see-a-grant):
@@ -2931,7 +2924,10 @@ workers**. **Details** opens a row's last pass:
 **Merged memories** lists each consolidation run as **Written**, **Failed** or
 **Skipped**, with **Details** for why, the memories it merged or did not, what it wrote
 and the model. The section lists the newest 50 runs and says so when it holds that many.
-Under **This namespace's memory**, each row of **Recent extractions** says its status, and
+Under **This namespace's memory**, a line says when the namespace's documents are past
+their [vector search method's threshold](document-vector-search.md#threshold-reports), or
+their graph is not helping, with the methods recommended and a **Review in Vector search**
+link to the namespace's Vector search settings. Each row of **Recent extractions** says its status, and
 a failed or pending one that was tried also says the attempt, as in "failed · attempt 2".
 
 **Audit log** sends four filters to the server: the window (7, 30 or 90 days, a group of

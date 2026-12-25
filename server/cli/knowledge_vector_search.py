@@ -35,6 +35,18 @@ REPORT_OP = "knowledge.vector_search_report"
 _PAGE_SIZE = 50
 
 _LABELS = {"brute_force": "Brute force (full scan)", "hnsw": "HNSW index"}
+# Where the namespace's index stands, in the dashboard's words: frontend/src/lib/vectorMethods.ts
+# holds the same map, and both read the phase of each status, and whether its sentence is
+# said, in vectorPhase.fixture.json.
+PHASE_TEXT = {
+    "ready": "Ready",
+    "queued": "Waiting for a build slot",
+    "building": "Building",
+    "held": "Held",
+    "failed": "Build failed",
+    "warming": "Loading on replicas",
+    "off": "Turned off",
+}
 _NO_REFERENCE = (
     "The benchmark has no row at this vector width. Each build checks recall on the "
     "namespace's own chunks before a search uses the index."
@@ -166,19 +178,51 @@ def threshold_line(out: dict[str, Any]) -> list[str]:
     return [f"{head}. {why}"]
 
 
+def phase(out: dict[str, Any]) -> str:
+    """The phase of the namespace's index, from its method, its state and the reason a
+    search does not read it, as the dashboard reads it: a scan is always ready, and an
+    `hnsw` namespace is `off` only while the deployment turns indexes off."""
+    state, reason = out["state"], out.get("reason") or ""
+    if state == "failed":
+        return "failed"
+    if state == "off" and out["method"] == "hnsw":
+        return "off"
+    if state == "building":
+        return reason if reason in ("queued", "held") else "building"
+    return "warming" if reason == "warming" else "ready"
+
+
+def with_detail(out: dict[str, Any]) -> bool:
+    """Whether the reason and its sentence are said beside the phase, as the dashboard
+    says the sentence: not without a reason, nor for a failed build answered `building`,
+    the reason the server gives a build whose graphs failed to build, whose sentence says
+    the index is being built."""
+    reason = out.get("reason") or ""
+    return bool(reason) and not (phase(out) == "failed" and reason == "building")
+
+
+def _state_line(out: dict[str, Any]) -> str:
+    """The phase in the dashboard's words, with the reason a search does not read the
+    index (left out where the phase says it) and the setting that holds or queues a build."""
+    now = phase(out)
+    line = f"State: {PHASE_TEXT[now]}"
+    if out["serving"]:
+        return f"{line}, serving searches that set only their query"
+    if not with_detail(out):
+        return line
+    reason, limit = out["reason"], out.get("budget_limit") or ""
+    if reason == "held" and limit:
+        line += f" by {limit}"
+    elif reason == "queued" and limit:
+        line += f" ({limit})"
+    elif reason != now:
+        line += f" ({reason})"
+    return f"{line}: {out['detail']}"
+
+
 def _show_status(out: dict[str, Any]) -> None:
     lines = [f"Method: {out['method']} ({_LABELS.get(out['method'], out['method'])})"]
-    state = f"State: {out['state']}"
-    limit = out.get("budget_limit") or ""
-    if out["serving"]:
-        state += ", serving searches that set only their query"
-    elif out["reason"] == "held" and limit:
-        state += f", held by {limit}: {out['detail']}"
-    elif out["reason"] == "queued" and limit:
-        state += f", queued ({limit}): {out['detail']}"
-    elif out["reason"]:
-        state += f" ({out['reason']}): {out['detail']}"
-    lines.append(state)
+    lines.append(_state_line(out))
     if out["method"] == "hnsw":
         lines.append(
             f"Index: {out['embedding_model']}, {out['embedding_dim']:,} dimensions; "
@@ -207,9 +251,9 @@ def _replica_line(replica: dict[str, Any]) -> str:
 
 
 def _show_set(out: dict[str, Any]) -> None:
+    # A set answers the status, so its state line is the status's.
     changed = "set" if out["changed"] else "unchanged"
-    print(f"Method: {out['method']} ({changed}); state: {out['state']}.")
-    print("\n".join(_trade(out)))
+    print("\n".join([f"Method: {out['method']} ({changed})", _state_line(out), *_trade(out)]))
 
 
 def _show_dry_run(out: dict[str, Any]) -> None:

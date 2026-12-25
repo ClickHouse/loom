@@ -1079,6 +1079,122 @@ for (const width of [1400, 375]) {
   });
 }
 
+// Health's Index methods, with a row its link opens the settings of, a row the dashboard sets
+// no method for and another org's row, and a namespace's Vector search tab with its table and
+// its change dialog, at desktop and phone width.
+for (const width of [1400, 375]) {
+  test.describe(`Health's Index methods and the Vector search tab at ${width} px`, () => {
+    test.use({ viewport: { width, height: 900 } });
+    const entry = {
+      org: "dev",
+      namespace: NAMESPACE,
+      label: "",
+      vector_class: "documents",
+      scope: "",
+      scope_kind: "namespace",
+      configured: "codes_first",
+      serving: "codes_first",
+      threshold_state: "report",
+      not_helping: false,
+      share: 0.92,
+      binding: "vector_rows",
+      scan_cpu_share: 0.31,
+      scope_vectors: 980_000,
+      projected_p95_ms: 230,
+      cpu_ms_per_search: 460,
+      filtered_share: 0.04,
+      rate_source: "ledger",
+      recommended: ["hnsw"],
+      cost: { storage_bytes: 1, memory_bytes: 1_288_490_188, build_seconds: 2_400 },
+      flags: ["method_threshold_passed"],
+      evaluated_at: "2026-01-01T00:00:00Z",
+    };
+
+    test("Index methods with a current org's rows and another org's", async ({ page }) => {
+      await installApi(page);
+      await page.route("**/v1/knowledge.vector_search_report", (route) =>
+        route.fulfill({
+          json: {
+            entries: [
+              entry,
+              { ...entry, vector_class: "memory", scope: "shared", scope_kind: "memory" },
+              { ...entry, org: "acme", namespace: "ops" },
+            ],
+            next_cursor: null,
+            last_pass_at: new Date().toISOString(),
+            report_share: 0.8,
+          },
+        }),
+      );
+      await page.goto("/admin/health?tab=indexmethods");
+      const table = page.getByRole("table", { name: "Index methods" });
+      await expect(table.getByRole("link", { name: `Open the Vector search settings of ${NAMESPACE}` })).toHaveCount(1);
+      await expect(table.getByText("Not set from the dashboard")).toBeVisible();
+      await expect(table.getByText("Switch to acme to change it")).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("the Vector search tab's table and its change dialog", async ({ page }) => {
+      await installApi(page);
+      await page.route("**/v1/namespace.get", (route) =>
+        route.fulfill({
+          json: {
+            found: true,
+            namespace: NAMESPACE,
+            owner_email: "e2e@example.com",
+            description: "",
+            tags: [],
+            active: true,
+            visibility: "private",
+            kind: "memory",
+            consolidation_enabled: false,
+            conflict_threshold: null,
+            created_at: "",
+            updated_at: "",
+          },
+        }),
+      );
+      const status = {
+        method: "brute_force",
+        state: "off",
+        serving: false,
+        detail: "",
+        chunks_live: 1_200_000,
+        chunks_indexed: 0,
+        checked_recall: null,
+        index_bytes: 0,
+        memory_bytes: 0,
+        estimate: { storage_bytes: 8_053_063_680, memory_bytes: 790_835_200, build_seconds: 1_740 },
+        reference: null,
+        eligible: true,
+        refusal: "",
+        class_defaults: [{ vector_class: "documents", method: "codes_first", exact_tables: [] }],
+      };
+      await page.route("**/v1/knowledge.vector_search_status", (route) => route.fulfill({ json: status }));
+      await page.route("**/v1/knowledge.vector_search_set", (route) =>
+        route.fulfill({ json: { ...status, changed: false } }),
+      );
+      await page.goto(`/spaces?namespace=${NAMESPACE}&settings=open&settings_tab=vector_search`);
+      const settings = page.getByRole("dialog", { name: `Settings · ${NAMESPACE}` });
+      await expect(settings.getByRole("table", { name: "Documents" })).toBeVisible();
+      // Each Change button names the class and the scope it changes.
+      const names = await settings
+        .getByRole("button", { name: /^Change method/ })
+        .evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label")));
+      expect(names.length).toBeGreaterThan(0);
+      expect(new Set(names).size).toBe(names.length);
+      await page.waitForLoadState("networkidle");
+      expect(await violations(page)).toEqual([]);
+      await settings.getByRole("button", { name: names[0] ?? "" }).click();
+      const change = page.getByRole("dialog", { name: names[0] ?? "" });
+      await change.getByRole("radio", { name: "Graph index (HNSW)" }).click();
+      await expect(change.getByRole("button", { name: "Confirm" })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+  });
+}
+
 // Add document with an audio file picked: its transcription options, at desktop and phone width.
 for (const width of [1400, 375]) {
   test(`Add document's transcription options for an audio file at ${width} px`, async ({ page }) => {

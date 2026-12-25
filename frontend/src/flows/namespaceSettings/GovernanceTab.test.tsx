@@ -128,7 +128,11 @@ describe("the Governance tab", () => {
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
     const panel = screen.getByRole("tabpanel", { name: "Governance" });
     expect(within(panel).getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
-    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/v1/namespace.get"]);
+    // Its settings, and the Vector search tab's methods, each read once.
+    expect(fetchMock.mock.calls.map(([path]) => path).sort()).toEqual([
+      "/v1/knowledge.vector_search_status",
+      "/v1/namespace.get",
+    ]);
   });
 
   // Fails when the owner completing the registration, whom namespace.get answers the list as

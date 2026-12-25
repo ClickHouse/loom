@@ -18,12 +18,14 @@ refuses it as contended. `as_person` runs an in-process handler call as a person
 sensitivity. `auth_on` tells whether the server checks bearers. `register_rows` writes
 namespace registry rows where the server keeps them, and `seed_namespaces` does so for a
 sync test seeding an org no server has read. `in_postgres` runs a Postgres call from a
-sync helper.
+sync helper. `without_ids` reads the answers to two names as one, for a check that a
+refusal does not tell one name from the other.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import secrets
@@ -104,6 +106,16 @@ def unique_org(label: str) -> str:
         raise ValueError(f"org label {label!r} must be lowercase letters, digits and dashes")
     _minted.add(org)
     return org
+
+
+def without_ids(body: Any, name: str) -> Any:
+    """`body` with `name` read as `<ns>` and without its request ids."""
+    found = json.loads(json.dumps(body).replace(name, "<ns>"))
+    if isinstance(found, dict):
+        found.pop("request_id", None)
+        if isinstance(found.get("detail"), dict):
+            found["detail"].pop("request_id", None)
+    return found
 
 
 def minted_identity(mint_test_token: Callable[..., str], label: str) -> dict[str, str]:
