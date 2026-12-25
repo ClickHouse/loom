@@ -33,10 +33,9 @@ Bots = Callable[[], list[dict[str, Any]]]
 
 # Names a line prints before it says how many more there are.
 NAMES_SHOWN = 20
-# The defaults of `--quiet-s` and `--writers-window-s`, which the flags' help and the
-# upgrade guide state.
-QUIET_S = 600  # not a setting: the default of `--quiet-s`, which sets each run's own
-WINDOW_S = 86_400  # not a setting: the default of `--writers-window-s`, each run's own
+# The flags' help and the upgrade guide state these defaults.
+QUIET_S = 600  # not a setting: `--quiet-s` sets each run's value
+WINDOW_S = 86_400  # not a setting: `--writers-window-s` sets each run's value
 # Rows a statement reads; `total` counts them all. A writer read takes the newest first, so
 # a writer inside the quiet period is always read and no refusal depends on this bound: a
 # count past it says "at least".

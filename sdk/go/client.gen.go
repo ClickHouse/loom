@@ -14,6 +14,12 @@ type AccessListIn = wire.AccessListIn
 // ActiveRun is a model used by Loom operations.
 type ActiveRun = wire.ActiveRun
 
+// AddedOutcome is a model used by Loom operations.
+type AddedOutcome = wire.AddedOutcome
+
+// AddedRowsPage is a model used by Loom operations.
+type AddedRowsPage = wire.AddedRowsPage
+
 // AddressDecisionView is a model used by Loom operations.
 type AddressDecisionView = wire.AddressDecisionView
 
@@ -6394,6 +6400,15 @@ type SourceRetirements = wire.SourceRetirements
 
 // SourceWithoutReader is a model used by Loom operations.
 type SourceWithoutReader = wire.SourceWithoutReader
+
+// SpeakerAddedLine is a model used by Loom operations.
+type SpeakerAddedLine = wire.SpeakerAddedLine
+
+// SpeakerAddedRow is a model used by Loom operations.
+type SpeakerAddedRow = wire.SpeakerAddedRow
+
+// SpeakerAddedUnrecorded is a model used by Loom operations.
+type SpeakerAddedUnrecorded = wire.SpeakerAddedUnrecorded
 
 // SpeakerCodeRow is a model used by Loom operations.
 type SpeakerCodeRow = wire.SpeakerCodeRow

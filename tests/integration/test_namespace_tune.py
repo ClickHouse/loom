@@ -16,7 +16,9 @@ write each draft once.
 
 A relation three rows state through memory.bulk_set drafts a relation verb under the name
 facts.list serves for it; the draft's reject, sent as written, keeps the next tune from
-drafting it again.
+drafting it again. Once another admin registers the drafted name, the draft's accept and
+its reject are each refused and the entry stays as that admin stored it; on a name nothing
+is stored of the accept lands once and its repeat writes nothing.
 """
 
 from __future__ import annotations
@@ -202,6 +204,110 @@ async def test_a_stated_relation_drafts_its_verb_and_the_reject_stops_the_next_d
         assert {draft["proposed"]} == stored  # the verb as the triples store it
         await post(draft["reject"]["op"], draft["reject"]["args"])
         assert await verb_drafts() == []
+
+
+class _Admins:
+    """One fresh namespace of ORG with two admins, and the calls the refused-draft test
+    makes as either."""
+
+    def __init__(self, c: httpx.AsyncClient, mint_test_token: Any) -> None:
+        self.c = c
+        self.base = {"org": ORG, "namespace": f"tv-{uuid.uuid4().hex[:6]}"}
+        self.tokens = {
+            subject: mint_test_token(
+                org=ORG, namespaces=[self.base["namespace"]], roles=["admin"], subject=subject
+            )
+            for subject in ("tune-reader", "tune-other")
+        }
+
+    async def send(
+        self, op: str, body: dict[str, Any], subject: str = "tune-reader"
+    ) -> httpx.Response:
+        """The op's answer; a call the namespace's rate limit refuses is sent again."""
+        return await past_rate_limit(
+            lambda: self.c.post(
+                f"/v1/{op}",
+                json={**self.base, **body},
+                headers={"Authorization": f"Bearer {self.tokens[subject]}"},
+            )
+        )
+
+    async def post(
+        self, op: str, body: dict[str, Any], subject: str = "tune-reader"
+    ) -> dict[str, Any]:
+        r = await self.send(op, body, subject)
+        assert r.status_code == 200, (op, r.text[:400])
+        return r.json()
+
+    async def verb_draft(self) -> dict[str, Any]:
+        """The draft of the relation verb three rows written here state."""
+        entries = [
+            {
+                "memory_key": f"ownership/service-{n}",
+                "value": f"Team {n} maintains service {n}.",
+                "memory_type": "semantic",
+                "relations": [[f"team-{n}", "maintains", f"service-{n}"]],
+            }
+            for n in range(3)
+        ]
+        await self.post("memory.bulk_set", {"agent": "importer", "entries": entries})
+
+        async def drafted() -> list[dict[str, Any]]:
+            tuned = await self.post("namespace.tune", {"min_rows": 3})
+            return [p for p in tuned["proposals"] if p["target"] == "namespace.ontology"]
+
+        (draft,) = await eventually(
+            drafted, max_wait=30, interval=0.2, description="the relation verb draft"
+        )
+        return draft
+
+    async def stored(self) -> list[dict[str, Any]]:
+        """The entries the namespace stores, at every status."""
+        listed = await self.post("namespace.list_ontology", {"status": None, "origin": "namespace"})
+        return listed["entries"]
+
+
+@pytest.mark.asyncio
+async def test_an_ontology_draft_is_refused_once_the_name_is_stored(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when an accept or a reject sent from drafts read earlier stores over the entry
+    another admin registered since."""
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        ns = _Admins(c, mint_test_token)
+        draft = await ns.verb_draft()
+        accept, reject = draft["apply"]["args"], draft["reject"]["args"]
+        assert accept["if_match_sha256"] == reject["if_match_sha256"] == "absent"
+        described = "Who keeps a service running."
+        theirs = {"kind": accept["kind"], "name": accept["name"], "status": "pending"}
+        registered = await ns.post(
+            "namespace.register_ontology", {**theirs, "description": described}, "tune-other"
+        )
+        assert registered["written"] is True
+
+        for write in (accept, reject):
+            r = await ns.send(draft["apply"]["op"], write)
+            assert r.status_code == 409, r.text[:400]
+            detail = r.json()["detail"]
+            assert (detail["code"], detail["reason"]) == (
+                "PRECONDITION_FAILED",
+                "ontology_entry_moved",
+            )
+            assert detail["changed_by"].endswith("tune-other") and detail["changed_at"], detail
+        (entry,) = await ns.stored()
+        assert (entry["name"], entry["status"], entry["description"]) == (
+            accept["name"],
+            "pending",
+            described,
+        )
+
+        # A name nothing is stored of: the accept lands, and its repeat writes nothing.
+        bare = _Admins(c, mint_test_token)
+        accept = (await bare.verb_draft())["apply"]["args"]
+        assert (await bare.post("namespace.register_ontology", accept))["written"] is True
+        assert (await bare.post("namespace.register_ontology", accept))["written"] is False
+        (entry,) = await bare.stored()
+        assert (entry["name"], entry["status"]) == (accept["name"], "accepted")
 
 
 @pytest.mark.asyncio

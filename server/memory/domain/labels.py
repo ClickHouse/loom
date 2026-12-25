@@ -32,6 +32,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
 from server.core import label_scope, set_ids
+from server.core.errors import LabelledCopyRefusedError
 from server.core.label_scope import (
     PERSON_ENTRY_PREFIX,
     LabelScope,
@@ -603,3 +604,17 @@ def stored_label(replaced: RowLabel, computed: LabelSet | None) -> LabelSet | No
         writer_kind=NOT_COMPUTED,
         checked=False,
     )
+
+
+def refuse_labelled_copy(row: object, op: str, *, into: str) -> None:
+    """Refuse `op`'s copy of `row` into `into` when the copy would be served wider than
+    `row` is, or carry a removal out of its namespace (`label_scope.copy_widens`): the
+    copy is stored in the destination itself, whose reads check no label set, and whose
+    removal summary lists none of the row's removals, so a removal would never lapse
+    there. `derived_from_run` alone is no label: no read checks it."""
+    if label_scope.copy_widens(row, into):
+        raise LabelledCopyRefusedError(
+            f"{op} refuses a memory written from reads of other namespaces or carrying a "
+            "removal: it is served only to readers those namespaces allow, and a copy "
+            "elsewhere carries no such check."
+        )
