@@ -15,6 +15,7 @@ from server.core import label_scope, tenant_slots
 from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
@@ -407,7 +408,8 @@ async def fetch_current_state_observation(
     latest-dated row per ``memory_key`` via a window function — read-time and
     non-mutating, so it can't over-delete. Returns at most one
     ``source="observation"`` hit rendered ``current {attr} = {value} (as of
-    {date})``.
+    {date})``, which repeats the row's text and so names the copied class of the row's
+    (`provenance.copied_of`) and takes its attestation (`verified`), which probation reads.
 
     Fail-open ``[]`` on any error or when no dated, entity-matching row exists.
     The caller gates this on ``parsed_intent.stated_value_update``; an empty
@@ -447,9 +449,11 @@ async def fetch_current_state_observation(
         where.append(tag_where(tag_filter, params))
     where_sql = " AND ".join(where)
     sql = f"""
-        SELECT memory_key, content_excerpt, event_date, distance FROM (
+        SELECT memory_key, content_excerpt, source_class, verified, event_date, distance FROM (
           SELECT memory_key,
                  content_excerpt,
+                 source_class,
+                 verified,
                  toDate(coalesce(temporal_anchor, valid_at)) AS event_date,
                  cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
                  row_number() OVER (
@@ -496,6 +500,8 @@ async def fetch_current_state_observation(
             temporal_anchor="",
             valid_at=event_date,
             source="observation",
+            source_class=copied_of(str(row.get("source_class") or "")),
+            text_attested=bool(row.get("verified")),
             score_components={"observation_cosine": sim, "rank_score": sim},
         )
     ]

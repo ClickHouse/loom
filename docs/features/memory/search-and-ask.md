@@ -795,9 +795,9 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the `external` chunks and session digests that repeat a row no attestation covers, stay out of synthesis; they still surface as hits. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Of the hits its search retrieves, unattested `external` rows, and the `external` chunks, session digests and observations that repeat an `external` row no attestation covers, stay out of synthesis; they still surface as hits. The rows and chunks injected by identifier or mention date, and the hits of later legs, are not checked. |
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).

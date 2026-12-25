@@ -301,21 +301,32 @@ def _attested(row: Any) -> Any:
 
 
 @pytest.mark.parametrize(
-    ("attested", "held"),
-    [((), True), (("source",), True), (("source", "other"), False)],
+    ("other", "attested", "held"),
+    [
+        ("external", (), True),
+        ("external", ("source",), True),
+        ("external", ("source", "other"), False),
+        # a mixed session: the attested external memory beside an unattested one of Loom's
+        ("asserted", ("source",), False),
+        ("asserted", (), True),
+    ],
 )
 async def test_a_digest_of_external_memories_speaks_to_memory_ask_when_every_one_is_attested(
-    sources: Any, attested: tuple[str, ...], held: bool
+    sources: Any, other: str, attested: tuple[str, ...], held: bool
 ) -> None:
-    """A digest hit counts as attested when every memory its text repeats attests its
-    content, so memory.ask's probation holds a digest of an unattested external memory
-    out of its pool as it holds the memory, and keeps one whose memories all attest."""
+    """A digest hit counts as attested when every `external` memory its text repeats
+    attests its content, so memory.ask's probation holds a digest of an unattested external
+    memory out of its pool as it holds the memory, and keeps one whose external memories
+    all attest, whatever the attestation of the memories of Loom's own beside them."""
     from server.core.hashing import sha256_value
     from server.memory.domain.probation import is_probationary
 
-    for key, value in (("source", "current fact"), ("other", "another fact")):
+    for key, value, cls in (
+        ("source", "current fact", "external"),
+        ("other", "another fact", other),
+    ):
         row = _row(value=value, memory_key=key).model_copy(
-            update={"source_class": "external", "content_sha256": sha256_value(value)}
+            update={"source_class": cls, "content_sha256": sha256_value(value)}
         )
         sources[key] = _attested(row) if key in attested else row
     row = digest(

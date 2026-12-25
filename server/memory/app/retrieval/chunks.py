@@ -242,8 +242,8 @@ _PARENT_KEYS = "memory_key IN {pd_keys:Array(String)}"
 def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str = "") -> str:
     """The parent-date side over the parents the read serves (`names_sql`), keyed by
     `keys` ('' reads the namespace's): the newest dates of each parent key's live rows, the
-    classes they store (`provenance.chunk_class`), and whether every one of them attests
-    its content (`verified`, which probation reads for the chunk)."""
+    classes they store (`provenance.chunk_class`), and whether every `external` one of them
+    attests its content (`verified`), which probation reads for the chunk."""
     keyed = f"\n              AND {keys}" if keys else ""
     return f"""
         LEFT JOIN (
@@ -251,7 +251,7 @@ def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str = "") ->
                    max(temporal_anchor) AS temporal_anchor,
                    max(valid_at) AS valid_at,
                    groupUniqArray(source_class) AS parent_classes,
-                   min(verified) AS parent_attested
+                   countIf(source_class = 'external' AND verified = 0) = 0 AS parent_attested
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
               AND {names_sql(q, params, alias="")}
@@ -299,7 +299,7 @@ _CHUNK_SESSION_DATE_JOIN_KEYED = """
 
 # What a chunk statement selects of its parent's classes and attestation
 # (`_parent_date_join`); a chunk whose parent the read finds no row of joins `[]` and 0.
-_PARENT_CLASSES = (
+_PARENT_SIDE = (
     "pd.parent_classes AS parent_classes,\n            pd.parent_attested AS parent_attested"
 )
 
@@ -312,9 +312,10 @@ def _chunk_date_sql(
     keyed: bool = False,
     neighbors: bool = False,
 ) -> tuple[str, str]:
-    """SELECT expressions and JOIN clauses that date a verbatim chunk and name the classes
-    its parent key's live rows store (`parent_classes`, `[]` for a chunk whose parent the
-    read finds no row of).
+    """SELECT expressions and JOIN clauses that date a verbatim chunk and carry its parent
+    side: the classes its parent key's live rows store (`parent_classes`) and whether every
+    `external` one attests its content (`parent_attested`), `[]` and 0 for a chunk whose
+    parent the read finds no row of.
 
     `session` (default): the conversation date — the session digest's
     `valid_at`, which the ingest set from `observation_date` — with the parent
@@ -324,7 +325,7 @@ def _chunk_date_sql(
     ''. The clauses use the `org` / `ns` query parameters every chunk query
     already binds, and bind the namespace condition of the parents' read in `params`.
 
-    Under Postgres the parent's dates and classes come from its key's heads
+    Under Postgres the parent's dates, classes and attestation come from its key's heads
     (`_ParentHeads.fill`), so the statement joins no parent side and selects the session
     digest's date alone, as `session_date` (empty under `parent`).
     """
@@ -346,7 +347,7 @@ def _chunk_date_sql(
         select = (
             "toString(coalesce(pd.temporal_anchor, toDateTime(0))) AS temporal_anchor,\n"
             "            toString(coalesce(pd.valid_at, toDateTime(0))) AS valid_at,\n"
-            f"            {_PARENT_CLASSES}"
+            f"            {_PARENT_SIDE}"
         )
         return select, pd_join
     select = (
@@ -354,7 +355,7 @@ def _chunk_date_sql(
         " AS temporal_anchor,\n"
         "            toString(coalesce(ss.session_date, pd.valid_at, toDateTime(0)))"
         " AS valid_at,\n"
-        f"            {_PARENT_CLASSES}"
+        f"            {_PARENT_SIDE}"
     )
     return select, ss_join + pd_join
 

@@ -15,7 +15,10 @@ import asyncio
 import math
 from typing import Any
 
+import pytest
+
 from server.memory import store as memory_repo
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl_less_vector_codec
 
 QV = [1.0, 0.0, 0.0]
 
@@ -356,10 +359,10 @@ def test_the_parent_read_names_each_chunk_s_parent_classes_and_attestation() -> 
     ch = _ChunksThenParents(
         _CHUNK_ROWS, {"refunds": ["asserted", "imported"]}, frozenset({"refunds"})
     )
-    rows = asyncio.run(memory_repo.with_parent_classes(_CHUNK_ROWS, org="o", namespace="n", ch=ch))
+    rows = asyncio.run(memory_repo.with_parent_heads(_CHUNK_ROWS, org="o", namespace="n", ch=ch))
     ((sql, params),) = ch.calls
     assert "groupUniqArray(source_class) AS parent_classes" in sql
-    assert "min(verified) AS parent_attested" in sql
+    assert "countIf(source_class = 'external' AND verified = 0) = 0 AS parent_attested" in sql
     assert "FROM loom.memory_embeddings FINAL" in sql
     assert "tombstoned_at IS NULL" in sql and "{ls_t0:String}" in sql
     assert "memory_key IN {keys:Array(String)}" in sql
@@ -373,10 +376,55 @@ def test_the_parent_read_names_each_chunk_s_parent_classes_and_attestation() -> 
     assert [r["source_url"] for r in rows] == ["", "okf-import", "", ""]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_parent_read_counts_only_external_rows_for_attestation_on_clickhouse() -> None:
+    """On the real table a chunk's parent attests when every live `external` row at its
+    key attests, under any identity: an unattested row of Loom's own beside an attested
+    external one does not hold it back, an unattested external row beside an attested
+    imported one does, and a key with no external row attests. A deleted row counts for
+    none, and a row of another namespace is not read."""
+
+    def row(key: str, session: str, cls: str, verified: int, **over: str) -> str:
+        ns, tomb = over.get("ns", "n"), over.get("tomb", "NULL")
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+            "memory_key, memory_type, scope, content_excerpt, embedding, embedding_model, "
+            "embedding_dim, source_class, verified, tombstoned_at) VALUES "
+            f"('o', '{ns}', 'a', 'u', '{session}', '{key}', 'semantic', 'private', 'v', "
+            f"[0.1, 0.2], 'm', 2, '{cls}', {verified}, {tomb})"
+        )
+
+    ch = LocalCH(
+        ddl_less_vector_codec("memory_embeddings"),
+        row("mixed", "s1", "external", 1),
+        row("mixed", "s2", "asserted", 0),
+        row("held", "s1", "external", 0),
+        row("held", "s2", "imported", 1),
+        row("own", "s1", "extracted", 0),
+        row("own", "s2", "external", 0, tomb="'2026-01-01 00:00:00'"),
+        row("elsewhere", "s1", "external", 0, ns="other"),
+        row("elsewhere", "s2", "asserted", 1),
+    )
+    chunks = [
+        {"memory_key": f"chunk:s:{i}", "parent_memory_key": key}
+        for i, key in enumerate(["mixed", "held", "own", "elsewhere", "missing"])
+    ]
+    rows = asyncio.run(memory_repo.with_parent_heads(chunks, org="o", namespace="n", ch=ch))
+    assert {
+        r["parent_memory_key"]: (sorted(r["parent_classes"]), r["parent_attested"]) for r in rows
+    } == {
+        "mixed": (["asserted", "external"], True),
+        "held": (["external", "imported"], False),
+        "own": (["extracted"], True),
+        "elsewhere": (["asserted"], True),
+        "missing": ([], False),
+    }
+
+
 def test_a_parent_read_of_chunks_with_no_parent_key_reads_nothing() -> None:
     ch = _ChunksThenParents([], {})
     rows = asyncio.run(
-        memory_repo.with_parent_classes([_CHUNK_ROWS[3]], org="o", namespace="n", ch=ch)
+        memory_repo.with_parent_heads([_CHUNK_ROWS[3]], org="o", namespace="n", ch=ch)
     )
     assert ch.calls == [] and rows == [
         {**_CHUNK_ROWS[3], "parent_classes": [], "parent_attested": False}
@@ -409,7 +457,7 @@ def test_memory_ask_reads_the_parents_of_every_injected_chunk_once(monkeypatch: 
 
     monkeypatch.setattr(memory_repo, "find_by_identifier", facts)
     monkeypatch.setattr(memory_repo, "find_chunks_by_identifier", chunks)
-    monkeypatch.setattr(memory_repo, "with_parent_classes", parents)
+    monkeypatch.setattr(memory_repo, "with_parent_heads", parents)
     monkeypatch.setattr(memory_repo, "read_your_writes_enabled", lambda: False)
     monkeypatch.setattr(settings, "memory_ask_identifier_inject_chunks", 2)
     monkeypatch.setattr(settings, "memory_ask_decisive_chunks", 2)
@@ -514,7 +562,7 @@ def test_memory_ask_names_the_class_of_each_mention_window_chunk(monkeypatch: An
         raise RuntimeError("no embedder")
 
     monkeypatch.setattr(memory_repo, "find_chunks_by_session_date", find)
-    monkeypatch.setattr(memory_repo, "with_parent_classes", with_parents)
+    monkeypatch.setattr(memory_repo, "with_parent_heads", with_parents)
     monkeypatch.setattr(identifiers, "is_mention_time_question", lambda q: True)
     monkeypatch.setattr("server.embedding.get_embedder", no_embedder)
     question = "what did I say on 2024-05-02?"

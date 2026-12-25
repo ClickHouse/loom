@@ -781,7 +781,7 @@ class _MemorySearchHit(
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
     # Private: for a chunk hit, a fact hit that shows a copied chunk's passage and a session
-    # digest hit, whether the memories its text repeats attest their content
+    # digest hit, whether the `external` memories its text repeats attest their content
     # (`SearchHit.text_attested`), which probation reads in place of `verified`. None for
     # every other hit.
     _text_attested: bool | None = None
@@ -983,8 +983,11 @@ class _MemorySearchHit(
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""
-    # Provenance class: asserted | extracted | observed |
-    # derived | imported | external; '' when unrecorded.
+    # Provenance class: asserted | extracted | observed | derived | imported | external; ''
+    # when unrecorded. A chunk hit, the neighbour served beside it, a session digest hit, an
+    # entity summary hit and a set chunk converted into its row's hit name only the copied
+    # class (imported | external), '' meaning Loom's own text; a fact hit that shows a
+    # copied set chunk's passage names the stricter of its own class and the chunk's.
     source_class: str = ""
     # Who may read the row: its namespace's audience label (`public`, `internal`,
     # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row

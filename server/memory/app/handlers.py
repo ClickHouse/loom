@@ -125,7 +125,7 @@ from server.memory.store.delete_checks import (
 from server.memory.store.embeddings import vector_models
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
-from server.memory.store.lookups import with_parent_classes
+from server.memory.store.lookups import with_parent_heads
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
 from server.memory.store.rows import (
     Identity,
@@ -339,7 +339,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     loom.memory_chunks, plus chunk_index ±1 neighbors, stitched into the
     `value` field so callers get a coherent passage. The passage names the class of
     the strictest of its chunks (`provenance.chunk_class`), from their traces and their
-    parents' classes (`with_parent_classes`)."""
+    parents' classes (`with_parent_heads`)."""
     # `chunk:<session_id>:<chunk_index>` — the session id may itself carry colons
     # (`memory.set:<memory_key>`), so the index is the last field, not the third.
     session_id, idx = split_chunk_key(input.memory_key)
@@ -412,7 +412,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     stitched = "\n\n".join(str(r["content"]) for r in rows)
     # The passage is built from several chunks: it takes the strictest of their classes.
     copied = chunk_class(
-        *await with_parent_classes(rows, org=input.org, namespace=input.namespace, ch=ch)
+        *await with_parent_heads(rows, org=input.org, namespace=input.namespace, ch=ch)
     )
 
     return MemoryGetOutput(

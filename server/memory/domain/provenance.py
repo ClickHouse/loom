@@ -71,8 +71,9 @@ def copied_of(*stored: str) -> str:
 # such as `okf:type:<type>` and `okf:verified_by:<actor>`.
 OKF_TRACE_PREFIX: Final = "okf:"
 
-# The source `memory.import_evidence` stores on an imported chunk sent with none of its
-# own. It is no `okf:` mark (`is_okf_trace`), but the chunk it names was imported.
+# A source some stored chunks carry from an evidence import of a chunk sent with none;
+# `memory.import_evidence` stores `okf:import` there (`okf_evidence.imported_trace`). It is
+# no `okf:` mark (`is_okf_trace`), but the chunk it names was imported.
 OKF_IMPORT_SOURCE: Final = "okf-import"
 
 # source_trace conventions already in the data → class.

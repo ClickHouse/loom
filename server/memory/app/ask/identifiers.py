@@ -102,7 +102,7 @@ def _is_chunk_row(row: Any) -> bool:
 
 async def _with_chunk_parents(search_input: Any, rows: list[Any]) -> list[Any]:
     """`rows` with the classes and attestation of every chunk's parent key, read once over
-    all the chunks among them (`with_parent_classes`). A failed read leaves the chunks with
+    all the chunks among them (`with_parent_heads`). A failed read leaves the chunks with
     no parent named, so each is served as copied text (`provenance.chunk_class`)."""
     import server.memory.store as memory_repo
 
@@ -111,7 +111,7 @@ async def _with_chunk_parents(search_input: Any, rows: list[Any]) -> list[Any]:
         return rows
     try:
         read = iter(
-            await memory_repo.with_parent_classes(
+            await memory_repo.with_parent_heads(
                 chunks,
                 org=getattr(search_input, "org", ""),
                 namespace=getattr(search_input, "namespace", ""),

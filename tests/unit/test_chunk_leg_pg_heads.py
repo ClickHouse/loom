@@ -41,8 +41,8 @@ class _Stored(NamedTuple):
 
 class _Heads:
     """`pg_memory.parent_heads` over a fixed set of heads, recording the keys read: each
-    exact key's head, and each key's newest dates, its classes and whether every one
-    attests its content, over its live heads."""
+    exact key's head, and each key's newest dates, its classes and whether every `external`
+    one attests its content, over its live heads."""
 
     def __init__(self, heads: dict[tuple[str, str, str, str], _Stored]) -> None:
         self.heads = heads
@@ -63,7 +63,7 @@ class _Heads:
                     max((h.anchor for h in live if h.anchor), default=None),
                     max((h.valid for h in live if h.valid), default=None),
                     tuple(sorted({h.source_class for h in live})),
-                    all(h.attested for h in live),
+                    all(h.attested for h in live if h.source_class == "external"),
                 )
         return pg_memory.ParentRead(found, dates)
 
@@ -334,14 +334,17 @@ async def test_a_chunk_names_the_copied_class_of_its_parent_key_s_live_heads(
     """A chunk is served under the strictest class of its parent key's live heads, under
     any identity and whatever dates it, `""` when every one was written in Loom; a deleted
     head counts for none, and a chunk whose parent has no live head is `imported`. Its
-    text is attested when every live head attests its content."""
+    text is attested when every live `external` head attests its content: an unattested
+    head of another class does not hold it back."""
     heads = _Heads(
         {
-            ("bot", "u", "s1", "p"): _head(attested=True),
+            # an attested external head beside an unattested head of Loom's own
+            ("bot", "u", "s1", "p"): _head(),
             ("bot", "u", "s3", "p"): _head("superseded", source_class="external", attested=True),
-            ("bot", "u", "s4", "p"): _head(deleted=True, source_class="imported"),
+            ("bot", "u", "s4", "p"): _head(deleted=True, source_class="external"),
+            # an unattested external head beside an attested imported one
             ("bot", "u", "s1", "k"): _head(source_class="imported", attested=True),
-            ("bot", "u", "s2", "k"): _head(source_class="imported"),
+            ("bot", "u", "s2", "k"): _head(source_class="external"),
             ("bot", "u", "s1", "own"): _head(source_class="extracted"),
             ("bot", "u", "s5", "gone"): _head(deleted=True),
         }
@@ -381,7 +384,7 @@ async def test_a_chunk_names_the_copied_class_of_its_parent_key_s_live_heads(
         "chunk:s1:0": True,
         "chunk:s2:0": True,
         "chunk:memory.set:k:0": False,
-        "chunk:s1:1": False,
+        "chunk:s1:1": True,
         "chunk:s6:0": False,
         "chunk:s7:0": False,
     }
@@ -404,7 +407,7 @@ async def test_clickhouse_chunk_statements_read_the_parent_classes_beside_their_
     _sql1, (sql2, _p2) = ch.query_all_calls
     assert "groupUniqArray(source_class) AS parent_classes" in sql2
     assert "pd.parent_classes AS parent_classes" in sql2
-    assert "min(verified) AS parent_attested" in sql2
+    assert "countIf(source_class = 'external' AND verified = 0) = 0 AS parent_attested" in sql2
     assert "pd.parent_attested AS parent_attested" in sql2
     # the candidate branch, the window branch and the statement over them
     assert sql2.count("c.source_url AS source_url") == 3
@@ -416,7 +419,7 @@ async def test_clickhouse_chunk_statements_read_the_parent_classes_beside_their_
         sql, _params = _chunk_neighbor_sql([("s1", 3)], q=query, base_params={**_p2})
         assert "pd.parent_classes AS parent_classes" in sql
         assert "groupUniqArray(source_class) AS parent_classes" in sql
-        assert "min(verified) AS parent_attested" in sql
+        assert "countIf(source_class = 'external' AND verified = 0) = 0 AS parent_attested" in sql
         assert "pd.parent_attested AS parent_attested" in sql
         assert "c.source_url AS source_url" in sql
 
@@ -477,7 +480,8 @@ async def test_the_parent_heads_read_names_each_key_s_classes(
     }
     (sql,) = calls
     assert "array_agg(DISTINCT coalesce(c.row->>'source_class', ''))" in sql
-    assert "c.row->>'verified_sha256' = c.content_sha256)" in sql
+    assert "NOT coalesce(bool_or(c.row->>'source_class' = 'external'" in sql
+    assert "c.row->>'verified_sha256' = c.content_sha256, false))" in sql
 
 
 @pytest.mark.asyncio
@@ -572,10 +576,12 @@ _CLASSES = {
 }
 # The class each chunk of `_SERVED` is served under, in both modes.
 _SERVED_CLASSES = ["", "imported", "imported", "external", "", ""]
-# The parent rows that attest their content, by (session, key): s1's chunk is attested,
-# and s10's is not, since the live s12 row of its key does not attest.
-_ATTESTED = {("s1", "live"), ("s10", "shared")}
-_SERVED_ATTESTED = [True, False, False, False, False, False]
+# The parent rows that attest their content, by (session, key). Only `external` rows count:
+# s10's chunk is attested, since the external s12 row of its key attests and the
+# unattested s10 row is Loom's own; the set chunk's parent is imported, the orphan's has no
+# row, and every other parent is Loom's own.
+_ATTESTED = {("s12", "shared")}
+_SERVED_ATTESTED = [True, True, False, True, True, True]
 
 
 def _class(session: str, key: str) -> str:

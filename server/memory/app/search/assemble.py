@@ -149,7 +149,8 @@ def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
 
 def _summary_hit_to_wire(ns: str, h: Any) -> _MemorySearchHit:
     """The wire hit for a session digest, entity summary or observation hit, which names
-    the class its text is served with (`source_class`)."""
+    the class its text is served with (`source_class`) and keeps the attestation probation
+    reads (`_stamp_row_fields`)."""
     return _stamp_row_fields(
         h,
         _MemorySearchHit(

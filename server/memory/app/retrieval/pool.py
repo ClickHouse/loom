@@ -140,11 +140,11 @@ def _is_set_chunk(h: Any) -> bool:
     )
 
 
-def _folded_fields(row: SearchHit, chunk: SearchHit) -> dict[str, Any]:
+def _folded_fields(row: SearchHit, chunk: SearchHit, *, lift_class: bool) -> dict[str, Any]:
     """The fields a row takes when a chunk of its value folds onto it: one more folded
     chunk and, when the chunk out-scored it, the chunk's score, distance and passage, with
-    the stricter class of the two and the chunk's attestation when the chunk's text was
-    copied."""
+    (`lift_class`) the stricter class of the two and the chunk's attestation when the
+    chunk's text was copied."""
     components = dict(row.score_components or {})
     components["folded_chunks"] = float(components.get("folded_chunks", 0.0)) + 1.0
     if float(chunk.rank_score or 0.0) <= float(row.rank_score or 0.0):
@@ -161,8 +161,11 @@ def _folded_fields(row: SearchHit, chunk: SearchHit) -> dict[str, Any]:
     # A chunk names only a copied class, '' for Loom's own text, and the row its stored
     # one: the row keeps its own unless the passage was copied. Under shared scope the
     # chunk may be another writer's, cut from a copied value at the same key, so the
-    # passage is attested only as the chunk is, whatever the row's own attestation.
-    if chunk.source_class:
+    # passage is attested only as the chunk is, whatever the row's own attestation. Under
+    # private scope the chunk is cut from the row's own current value (`_set_chunk_rows`),
+    # which the row's class and attestation already describe, where the chunk's are read
+    # over every writer's rows at the key.
+    if lift_class and chunk.source_class:
         lifted["source_class"] = copied_of(row.source_class, chunk.source_class)
         lifted["text_attested"] = chunk.text_attested
     return lifted
@@ -199,7 +202,7 @@ def fold_set_chunks(hits: list[SearchHit], rows: Mapping[ChunkId, SetChunkRow]) 
         cid = _chunk_id(h)
         return rows.get(cid) if cid is not None else None
 
-    return _fold(hits, named, _row_place)
+    return _fold(hits, named, _row_place, lift_class=False)
 
 
 def _row_place(who: RowIdentity | None, key: str) -> tuple[str, ...]:
@@ -210,17 +213,20 @@ def _row_place(who: RowIdentity | None, key: str) -> tuple[str, ...]:
 def fold_shared_set_chunks(hits: list[SearchHit]) -> list[SearchHit]:
     """Under shared scope, where the writer's own row is never served, a chunk folds onto
     a pooled fact of its key, or becomes the hit of the key's promoted row."""
-    return _fold(hits, lambda h: _SHARED_SET_CHUNK_ROW, lambda who, key: (key,))
+    return _fold(hits, lambda h: _SHARED_SET_CHUNK_ROW, lambda who, key: (key,), lift_class=True)
 
 
 def _fold(
     hits: list[SearchHit],
     named: Callable[[SearchHit], SetChunkRow | None],
     place: Callable[[RowIdentity | None, str], tuple[str, ...]],
+    *,
+    lift_class: bool,
 ) -> list[SearchHit]:
     """Fold each set chunk onto the pooled hit of the row `named` gives it, or add it as
     that row's hit (a chunk `named` gives none is dropped). `place` keys a row, pooled or
-    named, by its identity and key, so a chunk meets its pooled row."""
+    named, by its identity and key, so a chunk meets its pooled row; `lift_class` lets a
+    copied passage lift its class and attestation onto the row (`_folded_fields`)."""
     if not hits or not any(_is_set_chunk(h) for h in hits):
         return hits
     out = [h for h in hits if not _is_set_chunk(h)]
@@ -234,7 +240,7 @@ def _fold(
         target = place(row.identity, str(h.parent_memory_key))
         if target in at:
             parent = out[at[target]]
-            out[at[target]] = replace(parent, **_folded_fields(parent, h))
+            out[at[target]] = replace(parent, **_folded_fields(parent, h, lift_class=lift_class))
             continue
         index = _chunk_index(h)
         _, _, session = row.identity

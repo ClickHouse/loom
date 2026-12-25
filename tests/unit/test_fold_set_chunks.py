@@ -299,6 +299,27 @@ def test_a_lifted_passage_keeps_the_class_of_its_copied_text(
     assert (kept.content_excerpt, kept.source_class) == ("lesson_a", fact)
 
 
+@pytest.mark.parametrize(("chunk", "attested"), [("imported", False), ("external", True)])
+def test_under_private_scope_a_lifted_passage_keeps_the_row_s_class_and_attestation(
+    chunk: str, attested: bool
+) -> None:
+    """Under private scope a chunk folds only onto the row whose current value cuts it
+    (`_set_chunk_rows`), so its passage is that row's text: the row keeps its own class and
+    attestation, where the chunk's are read over every writer's rows at the key."""
+    row = replace(
+        _hit("lesson_a", 0.5), identity=("a", "u", "s2"), source_class="asserted", verified=True
+    )
+    copied = replace(_writer_chunk("u", "the passage"), source_class=chunk, text_attested=attested)
+    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, ())}
+    (folded,) = fold_set_chunks([row, copied], rows)
+    assert (folded.content_excerpt, folded.rank_score) == ("the passage", 0.9)
+    assert (folded.source_class, folded.verified, folded.text_attested) == (
+        "asserted",
+        True,
+        None,
+    )
+
+
 @pytest.mark.parametrize("attested", [True, False])
 def test_a_lifted_copied_passage_is_attested_as_its_chunk_is(attested: bool) -> None:
     """The passage a copied chunk lifts onto a fact is another writer's text, so the fact
