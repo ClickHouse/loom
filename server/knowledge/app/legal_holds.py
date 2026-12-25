@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from server.auth import authz, machines, sharing
+from server.auth import authz, machines, reach, sharing
 from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
@@ -1832,9 +1832,13 @@ def release_audit_subject(input: KnowledgeLegalHoldReleaseInput, response: Any) 
 
 async def admin_held_sets(org: str, namespaces: Iterable[str]) -> dict[str, HeldSet]:
     """The held set of each namespace of `namespaces` the caller administers, from one
-    read of their active holds. A namespace whose holds could not be read (all of them
+    read of their active holds; none for a request narrowed to an audience, whoever the
+    caller and the audience are, as the hold ops answer no such request
+    (`NARROW_REFUSED_PREFIXES`). A namespace whose holds could not be read (all of them
     when the read fails) is left out, logged and noted in `degraded`: a read never fails
     on holds."""
+    if reach.narrowed():
+        return {}
     names = list(dict.fromkeys(namespaces))
     admin = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
     mine = [n for n, ok in zip(names, admin, strict=True) if ok]
@@ -1878,8 +1882,9 @@ async def fill_document_rows(
     org: str, rows: Sequence[Any], *, namespace: str | None = None
 ) -> None:
     """Set `on_hold` and `hold_ids` on each row (its `namespace`, or `namespace`, its
-    `source_uri` and `tags`) of a namespace the caller administers: one admin check and
-    at most one held set per namespace of the page."""
+    `source_uri` and `tags`) of a namespace the caller administers, on a request not
+    narrowed to an audience (`admin_held_sets`): at most one admin check and one held set
+    per namespace of the page."""
     if not rows:
         return
     held = await admin_held_sets(org, [namespace or r.namespace for r in rows])
@@ -1906,8 +1911,10 @@ async def documents_on_hold(
 
 async def fill_sources(org: str, namespace: str, entries: Sequence[Any]) -> HeldSet | None:
     """Set `on_hold`, `hold_ids`, `documents_on_hold` and `deferred_deletions` on each
-    source entry (its `name`) of `namespace` for an admin of it, and answer its held set;
-    None, with the fields left None, for anyone else or when the holds cannot be read."""
+    source entry (its `name`) of `namespace` for an admin of it whose request is not
+    narrowed to an audience (`admin_held_sets`), and answer its held set; None, with the
+    fields left None, for anyone else, for a narrowed request or when the holds cannot be
+    read."""
     held = (await admin_held_sets(org, [namespace])).get(namespace)
     if held is None:
         return None

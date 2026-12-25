@@ -343,7 +343,8 @@ class MemoryCrossPromoteInput(BaseModel):
     copy is embedded in the call under the deployment's embedder, so a search finds it
     once the call answers. A 'high' or episodic copy gets no search document, as from
     memory.set, and no search returns it. A profile copy gets none either, and
-    loom_search's profile leg finds it as it finds any profile section.
+    loom_search's profile leg finds it as it finds any profile section. A row refused by
+    memory.copy_to as labelled is refused here too (422 LABELLED_COPY_REFUSED).
     """
 
     from_org: str = Field(..., description="Source namespace's org.")
@@ -390,10 +391,14 @@ class MemoryCopyToInput(BaseModel):
     The user-facing counterpart to memory.cross_promote (which is operator-only:
     ADMIN on both ends, addressed by UUID). Here ANY user may copy a memory they
     can READ into any namespace they can WRITE — no ADMIN — and it is addressed
-    by (namespace, memory_key), the way the dashboard holds a memory. Non-destructive:
-    the source stays; the target records cross_promoted_from_* lineage and is
-    embedded in the call under the deployment's embedder, so a search finds it once the
-    call answers. A 'high' or episodic copy gets no search document, as from memory.set,
+    by (namespace, memory_key), the way the dashboard holds a memory. A memory written
+    from reads of other namespaces, or one that carries a removal, is refused (422
+    LABELLED_COPY_REFUSED): the copy would be served to every reader of the target. A
+    removal of the target itself is refused too, since it would stop the target's snapshot
+    and export; a copy into the memory's own namespace keeps its removals.
+    Non-destructive: the source stays; the target records cross_promoted_from_* lineage
+    and is embedded in the call under the deployment's embedder, so a search finds it
+    once the call answers. A 'high' or episodic copy gets no search document, as from memory.set,
     and no search returns it. A profile copy gets none either, and loom_search's profile
     leg finds it as it finds any profile section.
     """

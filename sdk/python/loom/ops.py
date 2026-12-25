@@ -8759,6 +8759,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "attribution_opt_out_remove": "",
         "dry_run": "",
         "facet_person_grouping": "",
+        "label_person_writes": "label_person_writes",
     },
     "conversation.search": {"page": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
@@ -16174,6 +16175,7 @@ class CollectionEntry(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class OptOutEntryOut(TypedDict, total=False):
@@ -16218,6 +16220,7 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetBody(TypedDict, total=False):
@@ -16233,6 +16236,7 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetOutput(TypedDict, total=False):
@@ -16242,6 +16246,7 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class AttributionPreview(TypedDict, total=False):
@@ -34503,6 +34508,7 @@ class MemoryDemonstrateOutput(TypedDict, total=False):
     abstain: NotRequired[bool]
     abstain_reason: NotRequired[str]
     few_shot_block: NotRequired[str]
+    source_class: NotRequired[str]
     examined: NotRequired[int]
     labelled: NotRequired[int]
 
@@ -34512,6 +34518,7 @@ class DemonstrationRow(TypedDict, total=False):
     text: Required[str]
     label: Required[str]
     similarity: Required[float]
+    source_class: NotRequired[str]
 
 
 class MemoryDemoteInput(TypedDict, total=False):
@@ -38699,6 +38706,7 @@ class Suggestion(TypedDict, total=False):
     target_set_aside: NotRequired[str]
     reason: Required[str]
     quote: NotRequired[str]
+    source_class: NotRequired[str]
     said_by: Required[Literal["user", "assistant", "mixed"]]
     said_by_person: NotRequired[str]
     said_by_you: NotRequired[bool]
@@ -39176,6 +39184,7 @@ class UserCorrectionEvent(TypedDict, total=False):
     msg_id: NotRequired[str]
     dismissed: NotRequired[bool]
     offer_id: Required[str]
+    source_class: NotRequired[str]
 
 
 class UserCorrectionOffer(TypedDict, total=False):
@@ -39189,6 +39198,7 @@ class UserCorrectionOffer(TypedDict, total=False):
     stated_key: NotRequired[str]
     sessions: NotRequired[list["UserCorrectionSession"]]
     reopened_at: NotRequired[Optional[str]]
+    source_class: NotRequired[str]
 
 
 class UserCorrectionSession(TypedDict, total=False):
@@ -39867,6 +39877,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
+    label_person_writes: NotRequired[Optional[bool]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
 
