@@ -30,7 +30,8 @@ import { DecisionSampleMode } from "./DecisionSample";
 // person (decision.review_queue), newest meeting or conversation first, and in the Marked
 // wrong view the decisions whose mark stands. Every filter is the server's: the list is never
 // filtered here, so a page, its count and its cursor agree. Its Sample mode is a decision
-// sample's precision half (DecisionSample.tsx), whose decisions open as this tab's rows.
+// sample's precision half (DecisionSample.tsx), whose meeting and chat decisions open as
+// this tab's rows and the others in the memory drawer.
 
 const PAGE = 20;
 /** The default window, in days: the server's. */
@@ -124,7 +125,9 @@ export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; 
         <ButtonGroup
           aria-label="Decisions"
           options={MODES.map((m) =>
-            m.value === "sample" && reason ? { ...m, "aria-disabled": true, "aria-describedby": reasonId } : m,
+            m.value === "sample" && reason
+              ? { ...m, "aria-disabled": true, "data-unavailable": "group", "aria-describedby": reasonId }
+              : m,
           )}
           selected={mode}
           onClick={pick}
@@ -602,32 +605,37 @@ function MoreQuotes({
   );
 }
 
-/** A sampled decision in Sample mode: **Open decision** reads it as the tab's own row, by
- *  its key at every date on the mode's scope, with its review actions; each review made
- *  there reads the sample again. */
+/** The origins whose waiting decisions the queue lists (decision.review_queue). */
+const QUEUE_ORIGINS: readonly string[] = ["meeting", "chat"];
+
+/** A sampled decision in Sample mode: **Open decision** reads a meeting or chat decision
+ *  as the tab's own row, by its key at every date on the mode's scope, with its review
+ *  actions. A decision the queue does not list (another origin's, or one that no longer
+ *  waits) opens in the memory drawer, which offers the same review actions. A review made
+ *  in the row reads the sample again; the mode reads it again after a drawer's write. */
 function SampledDecision({ item, scope, onReviewed }: { item: LabelItem; scope: SuitesScope; onReviewed: () => void }) {
-  const [read, setRead] = useState<{ row: QueueRow | null; degraded: string[] } | null>(null);
+  const inspect = useStore((s) => s.inspect);
+  const [read, setRead] = useState<{ row: QueueRow; degraded: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
+  const inDrawer = () => inspect(item.memory_key, { agent: "*", namespace: scope.namespace });
+  const open = () => {
+    if (!QUEUE_ORIGINS.includes(item.origin)) return inDrawer();
+    setBusy(true);
+    listReviewQueue(scope, { memoryKey: item.memory_key, windowDays: 0, limit: 1 })
+      .then((p) => {
+        const row = p.rows[0];
+        if (row) setRead({ row, degraded: p.degraded ?? [] });
+        else inDrawer();
+      })
+      .catch((e) => toastError("Couldn't open the decision", e, { read: true }))
+      .finally(() => setBusy(false));
+  };
   if (read === null)
     return (
-      <Button
-        type="secondary"
-        htmlType="button"
-        className="mt-2"
-        disabled={busy}
-        onClick={() => {
-          setBusy(true);
-          listReviewQueue(scope, { memoryKey: item.memory_key, windowDays: 0, limit: 1 })
-            .then((p) => setRead({ row: p.rows[0] ?? null, degraded: p.degraded ?? [] }))
-            .catch((e) => toastError("Couldn't open the decision", e, { read: true }))
-            .finally(() => setBusy(false));
-        }}
-      >
+      <Button type="secondary" htmlType="button" className="mt-2" disabled={busy} onClick={open}>
         Open decision
       </Button>
     );
-  if (read.row === null)
-    return <p className="m-0 mt-2 text-sm text-text-muted">This decision does not wait for a review here now.</p>;
   return (
     <ul className="m-0 mt-2 list-none p-0">
       <QueueRowView

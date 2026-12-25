@@ -200,9 +200,11 @@ it needs.
   decisions and no seed, and after the draw shows the rule's sentence. Both places show
   each origin's progress and **Close task**, which asks first.
 - **Review sampled decisions.** In Sample mode a writer takes sampled decisions with
-  **Take 5 decisions**. Each one opens the tab's own decision row with its review
-  actions, reads **Reviewed** once a person's review stands on it, and goes back with
-  **Give back**.
+  **Take 5 decisions**. A meeting or chat decision opens the tab's own decision row with
+  its review actions; a decision the queue does not list (an email, issue or document
+  decision, or one that no longer waits) opens in the memory drawer, which offers the
+  same review actions. Each reads **Reviewed** once a person's review stands on it, and
+  goes back with **Give back**.
 - **Label documents.** In Decision labelling a writer takes whole sets with **Take sets**
   and opens a document of a set with **Label**. The form shows the document's turns, or
   its paragraphs when it has none, and never a mined decision. Each decision is a row.
@@ -213,10 +215,13 @@ it needs.
   here** points to it. **Save** sends the label. The third holder of a set whose two
   labels of an item disagree sees both and sends the final list with **Adjudicate**.
   **Give back** returns the whole set after asking.
-- **Refusals keep the draft.** A problem with one decision shows on its row. A label
-  saved in another tab or window offers **Reload**, which shows the saved label and lets
-  the next **Save** replace it. A document that moved, or a closed task, turns **Save**
-  unavailable with the reason. Leaving with unsaved edits asks first.
+- **Refusals keep the draft.** A problem with one decision shows on its row, and a
+  decision with no place it is stated is caught before it is sent. A label saved in
+  another tab or window offers **Reload**, which shows the saved label and lets the next
+  **Save** replace it. A document that changed since it was read offers **Read it
+  again**; a document that changed after it was labelled, or a closed task, turns
+  **Save** unavailable with the reason. Leaving the page, opening another document or
+  switching tabs with unsaved edits asks first.
 - **Report.** In Decision labelling an admin computes a report with **Report**: a table
   per origin, each figure as its value and interval with its state, the per-source
   table, and the origins Loom's public stratum passed. The stored latest report shows
@@ -248,8 +253,9 @@ privacy removal would miss it. `get` answers throughout.
 
 - `knowledge.suites.decision_sample`
   ([reference](../../reference/operations/knowledge.md#knowledgesuitesdecision_sample)):
-  the dashboard's Decision labelling tab and Sample mode draw, report on and close a task,
-  and the Health page's Decision quality card reads its stored report
+  the dashboard's Decision labelling tab draws, reports on and closes a task, Sample mode
+  draws and closes one, and the Health page's Decision quality card reads its stored
+  report
   ([in the dashboard](#in-the-dashboard)); `loom call knowledge.suites.decision_sample`
   with the namespace and the action (`draw`, `get`, `report` or `close`). It is not
   offered over MCP.

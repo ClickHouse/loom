@@ -489,6 +489,13 @@ body {
   [role="tab"][data-unavailable][data-state="active"]:not(:disabled) {
     border-color: var(--click-tabs-basic-color-stroke-active);
   }
+  /* An unavailable ButtonGroup option (`data-unavailable="group"`): Click UI's button group
+     disabled look, hover included. */
+  [data-unavailable="group"]:not(:disabled) {
+    background: var(--click-button-group-color-background-disabled);
+    color: var(--click-button-group-color-text-disabled);
+    font: var(--click-button-group-typography-label-disabled);
+  }
   /* An unavailable ChoiceGroup option (components/ui/ChoiceGroup): Click UI's radio and
      label disabled look, which Click UI keys on Radix's `data-disabled`. */
   [role="radio"][aria-disabled="true"]:not([data-disabled]) {

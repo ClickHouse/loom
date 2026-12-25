@@ -22,7 +22,8 @@ export interface SampleRule {
   since?: string | null;
   until?: string | null;
   sources: string[];
-  seed?: number | null;
+  /** 0 to 2^63 - 1; sent as decimal text, which carries a seed past 2^53 exactly. */
+  seed?: number | string | null;
 }
 
 /** One origin's progress through the task. */

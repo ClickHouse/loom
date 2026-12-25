@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { codePointSpan, codePoints, decisionRef, linesByRow, paragraphs } from "./decisionSpans";
+import { codePointSpan, codePoints, decisionRef, labelProblems, linesByRow, paragraphs } from "./decisionSpans";
 
 // A label's spans count code points, as the server's turns do; a text area's selection
 // counts UTF-16 units. These fail if an emoji before a selection shifts the span, if a
-// paragraph's start is counted in UTF-16 units, or if a refusal's line lands on the wrong
-// decision row.
+// paragraph's start is counted in UTF-16 units, if a refusal's line lands on the wrong
+// decision row, or if a draft the label's shape refuses is let through to the server.
 
 describe("codePointSpan", () => {
   it("counts a selection after an emoji in code points", () => {
@@ -63,5 +63,34 @@ describe("linesByRow", () => {
 
   it("names rows d1 to dn", () => {
     expect([0, 1, 9].map(decisionRef)).toEqual(["d1", "d2", "d10"]);
+  });
+});
+
+describe("labelProblems", () => {
+  const row = (support: number, sameAs = 0) => ({
+    support: Array.from({ length: support }),
+    sameAs: Array.from({ length: sameAs }),
+  });
+
+  it("lets a draft that fits through", () => {
+    expect(labelProblems([])).toBeNull();
+    expect(labelProblems([row(1), row(8, 8)])).toBeNull();
+  });
+
+  it("puts each break of the shape on its row, and too many decisions above the rows", () => {
+    const problems = labelProblems([row(1), row(0), row(9, 9), ...Array.from({ length: 48 }, () => row(1))]);
+    expect(problems?.byRow).toEqual(
+      new Map([
+        [1, ["Decision 2: mark where the document states it."]],
+        [
+          2,
+          [
+            "Decision 3: at most 8 places where the document states it.",
+            "Decision 3: at most 8 places in other documents.",
+          ],
+        ],
+      ]),
+    );
+    expect(problems?.other).toEqual(["A label holds at most 50 decisions."]);
   });
 });

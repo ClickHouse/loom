@@ -453,8 +453,9 @@ _INSTEAD: dict[str, str] = {
     ),
     "knowledge.suites.decision_sample": operator_read(
         "on the dashboard's Regression suites page, the Decision labelling tab, where a "
-        "namespace admin draws, reports on and closes a decision sample of the namespace, "
-        "and on its Health page, which shows the latest report",
+        "namespace admin draws, reports on and closes a decision sample of the namespace; "
+        "in the Review queue's Meetings and chat tab in Sample mode, where the admin draws "
+        "and closes one; and on its Health page, which shows the latest report",
         "the CLI's `loom call` with this operation, the namespace and the action",
     ),
     "cost.summary": operator_read(

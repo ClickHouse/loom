@@ -74,3 +74,27 @@ export function linesByRow(lines: readonly string[], rows: number): { byRow: Map
   }
   return { byRow, other };
 }
+
+/** What a label's shape allows (`GoldDecisionIn`, `DecisionLabelInput`): 1 to 8 places a
+ *  decision is stated, at most 8 pointers a decision and at most 50 decisions. */
+const MAX_SUPPORT = 8;
+const MAX_POINTERS = 8;
+const MAX_DECISIONS = 50;
+
+/** The lines a draft breaks the label's shape with, by row and worded as `linesByRow`
+ *  words a refusal's; null when it fits. */
+export function labelProblems(
+  rows: readonly { support: readonly unknown[]; sameAs: readonly unknown[] }[],
+): { byRow: Map<number, string[]>; other: string[] } | null {
+  const byRow = new Map<number, string[]>();
+  rows.forEach((row, i) => {
+    const lines = [
+      row.support.length === 0 && "mark where the document states it.",
+      row.support.length > MAX_SUPPORT && `at most ${MAX_SUPPORT} places where the document states it.`,
+      row.sameAs.length > MAX_POINTERS && `at most ${MAX_POINTERS} places in other documents.`,
+    ].flatMap((line) => (line ? [`Decision ${i + 1}: ${line}`] : []));
+    if (lines.length > 0) byRow.set(i, lines);
+  });
+  const other = rows.length > MAX_DECISIONS ? [`A label holds at most ${MAX_DECISIONS} decisions.`] : [];
+  return byRow.size > 0 || other.length > 0 ? { byRow, other } : null;
+}
