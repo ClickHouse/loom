@@ -228,7 +228,7 @@ def _revoke_token(url: str, bearer: str) -> None:
 
 
 def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
-    deployment: Deployment, tmp_path: Path
+    deployment: Deployment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a step of the runbook fails on the surviving replica, when its reconcile
     neither makes again nor lists a restrictive change the journal holds, or places one
@@ -298,8 +298,9 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
         if r.record_id not in records or records[r.record_id]["status"] == "re-issue"
     }
     # The returning server can infer the replicated layout from the existing ledger.
-    recovered = {**stack.env, **_ON_B}
+    recovered = {**stack.env, **_ON_B, "LOOM_ENV_FILE": "", "LOOM_SETTINGS_FILE": ""}
     recovered.pop("LOOM_CH_REPLICATED_MERGETREE")
+    monkeypatch.delenv("LOOM_CH_REPLICATED_MERGETREE", raising=False)
     with loom_server("recovered", recovered, ready_timeout=_BOOT_S) as url_b:
         for kind in sorted(again):
             if kind == "revoked_tokens":
