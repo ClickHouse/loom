@@ -474,7 +474,8 @@ promotion. `memory.promote` and `memory.demote` need `admin`. A row written from
 other namespaces, which is served only to a reader of all of them, or one that carries a
 removal ([labels](../architecture/labels.md)), is not promoted (422
 `LABELLED_COPY_REFUSED`): the shared layer carries no label. `memory.cross_promote` copies a
-row into another namespace, with provenance, for a caller who is admin on both.
+row into another namespace, with provenance and a label computed from the row, for a caller
+who is admin on both.
 
 A `definition` is promoted only:
 

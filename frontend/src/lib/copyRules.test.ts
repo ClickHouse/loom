@@ -536,7 +536,7 @@ describe("runWords", () => {
     const stopped = {
       owner_lost_access: "Stopped: the owner no longer reads the source or writes here by a grant.",
       owner_revoked: "Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.",
-      restricted: "Stopped: a scheduled run never reads a restricted namespace or one with a default label.",
+      restricted: "Stopped: a scheduled run never reads a restricted namespace.",
       rule_too_wide: "Stopped: the rule selects more than 1,000 memories. Narrow it.",
       usage_unavailable: "Stopped: read receipts are off, so the served-to condition cannot be checked.",
       conditions_unreadable: "Stopped: this server cannot read what the rule selects.",

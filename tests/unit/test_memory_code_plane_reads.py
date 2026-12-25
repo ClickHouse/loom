@@ -256,6 +256,8 @@ async def _lessons(
     has_mirror: bool = True,
     checked_ids: set[str] | None = None,
     changed_read: list | None = None,
+    verified: bool = False,
+    scopes: tuple[str, ...] = ("agent-a", "code-a"),
 ) -> list:
     from server.code.app import memory_links
     from server.code.domain.anchor import Definition
@@ -280,7 +282,7 @@ async def _lessons(
         return has_mirror
 
     async def served(org, nss, memories, *, limit, changed):
-        assert nss == ["agent-a", "code-a"]  # the lesson scope bounds the read
+        assert nss == list(scopes)  # the lesson scope bounds the read
         # each memory is read by the identity its link was made from
         assert set(memories) <= {code_links.linked_memory(a) for a in links}
         assert limit == 3
@@ -307,7 +309,12 @@ async def _lessons(
     monkeypatch.setattr(store, "served_excerpts", served)
     monkeypatch.setattr("server.memory.app.code_link_reads.current_links", current)
     return await code_plane_reads.lessons_for_symbol(
-        "o", ns, qualified_name=qn, paths=[path], namespaces=["agent-a", "code-a"]
+        "o",
+        ns,
+        qualified_name=qn,
+        paths=[path],
+        namespaces=list(scopes),
+        fresh_at_commit=f"head-of-{ns}" if verified else "",
     )
 
 
@@ -1005,6 +1012,56 @@ async def test_a_lesson_names_what_the_memory_was_written_as_when_the_code_was_r
     # a branch that still has the code under the old name is told nothing: its text is right
     old = {("src/a.py", "src.a::Reader::fetch"): Definition("src/a.py", "q", "fetch")}
     assert code_plane_reads._moved_here(links[0], "fresh", old) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ns", ["code-a", "code-a-26-8"])
+@pytest.mark.parametrize("more", [False, True])
+async def test_verified_lesson_checks_hidden_dependencies_before_spending_a_slot(
+    monkeypatch, ns, more
+) -> None:
+    from server.memory.app import code_link_reads
+
+    async def unreadable(org: str, nss: set[str]) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", unreadable)
+    mark = {"path": "private.py", "name": "f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    bad = _link("m1", deps=[] if more else [mark]) | {"deps_more": int(more)}
+    rows = [_excerpt("m1", "k1"), _excerpt("m2", "k2")]
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+    # Both links resolve to the same symbol. Their order must not decide the verdict.
+    for mixed in ([_link("m1"), bad], [bad, _link("m1")]):
+        kept = await _lessons(monkeypatch, [*mixed, _link("m2")], rows, defs, ns=ns, verified=True)
+        assert [row["memory_key"] for row in kept] == ["k2"]
+    restored = await _lessons(monkeypatch, [_link("m1")], rows, defs, ns=ns, verified=True)
+    assert [row["memory_key"] for row in restored] == ["k1"]
+
+
+@pytest.mark.asyncio
+async def test_verified_definition_uses_only_a_single_readable_lesson_scope(monkeypatch) -> None:
+    from server.memory.app.code_link_reads import inputs_hash
+    from server.memory.app.search import dispute_mark
+
+    row = _excerpt("m1", "definition/term") | dict(
+        memory_type="definition", version=7, user_id="-", agent="-", session_id="-"
+    )
+    link = _link("m1") | {"inputs_hash": inputs_hash("a" * 64, [], "code-a", "-")}
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+    compared = []
+
+    async def marks(org, namespace, wanted, **kwargs):
+        if not wanted:
+            return {}
+        compared.append((org, namespace, wanted[0].key, wanted[0].version))
+        return {0: dispute_mark.Mark("none")}
+
+    monkeypatch.setattr(dispute_mark, "_marks_of", marks)
+    mixed = await _lessons(monkeypatch, [link], [row], defs, verified=True)
+    assert mixed[0]["use_guidance"]["dispute"] == "unknown"
+    single = await _lessons(monkeypatch, [link], [row], defs, verified=True, scopes=("agent-a",))
+    assert single[0]["use_guidance"]["dispute"] == "none"
+    assert compared == [("o", "agent-a", "definition/term", 7)]
 
 
 @pytest.mark.asyncio

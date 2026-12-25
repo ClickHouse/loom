@@ -3167,6 +3167,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("grants.create", &[("field_classes", "")]),
+    ("grants.revoke", &[("dry_run", "dry_run")]),
     (
         "insights.query",
         &[("doc_sets", "doc_sets"), ("audience", "audience")],
@@ -30962,6 +30963,15 @@ pub enum CodeRepoSetAccessOutputAudienceGrantsSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct WithheldTarget {
+    pub namespace: String,
+    pub rows: Integer,
+    #[serde(default = "default_withheld_target_counted")]
+    pub counted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RepoAudiencePreview {
     #[serde(default = "default_repo_audience_preview_namespaces")]
     pub namespaces: Vec<String>,
@@ -30972,6 +30982,10 @@ pub struct RepoAudiencePreview {
     #[serde(default = "default_repo_audience_preview_rows")]
     pub rows: Integer,
     pub preview_sha256: String,
+    #[serde(default = "default_repo_audience_preview_withheld")]
+    pub withheld: Vec<WithheldTarget>,
+    #[serde(default = "default_repo_audience_preview_withheld_truncated")]
+    pub withheld_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33711,6 +33725,33 @@ pub struct CodeSearchOutput {
     pub partial_reason: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeDeliveredRange {
+    pub path: String,
+    pub start_line: Integer,
+    pub end_line: Integer,
+    pub commit: String,
+    pub blob_sha: String,
+}
+impl CodeDeliveredRange {
+    pub fn new(
+        path: impl Into<String>,
+        start_line: impl Into<Integer>,
+        end_line: impl Into<Integer>,
+        commit: impl Into<String>,
+        blob_sha: impl Into<String>,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            start_line: start_line.into(),
+            end_line: end_line.into(),
+            commit: commit.into(),
+            blob_sha: blob_sha.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum CodeSearchInputBodies {
@@ -33841,6 +33882,12 @@ pub struct CodeSearchInput {
     )]
     pub consumer: Option<String>,
     pub query: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub delivered_ranges: Option<Vec<CodeDeliveredRange>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -34048,6 +34095,7 @@ impl CodeSearchInput {
             user_id: None,
             consumer: None,
             query: query.into(),
+            delivered_ranges: None,
             report: None,
             top_k: None,
             token_budget: None,
@@ -34131,6 +34179,10 @@ impl CodeSearchInput {
     }
     pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
         self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn delivered_ranges(mut self, delivered_ranges: Vec<CodeDeliveredRange>) -> Self {
+        self.delivered_ranges = Some(delivered_ranges);
         self
     }
     pub fn report(mut self, report: impl Into<String>) -> Self {
@@ -53637,6 +53689,12 @@ pub struct GrantsRevokeOutput {
     pub revoked: bool,
     #[serde(default = "default_grants_revoke_output_revoked_at")]
     pub revoked_at: Option<String>,
+    #[serde(default = "default_grants_revoke_output_dry_run")]
+    pub dry_run: bool,
+    #[serde(default = "default_grants_revoke_output_withheld")]
+    pub withheld: Vec<WithheldTarget>,
+    #[serde(default = "default_grants_revoke_output_withheld_truncated")]
+    pub withheld_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53655,6 +53713,12 @@ pub struct GrantsRevokeInput {
     )]
     pub namespace: Option<String>,
     pub subject: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
 }
 impl GrantsRevokeInput {
     pub fn new(subject: impl Into<String>) -> Self {
@@ -53662,6 +53726,7 @@ impl GrantsRevokeInput {
             org: None,
             namespace: None,
             subject: subject.into(),
+            dry_run: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -53670,6 +53735,10 @@ impl GrantsRevokeInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
         self
     }
     pub async fn send(
@@ -160965,6 +161034,15 @@ fn default_repo_audience_preview_files() -> Integer {
 fn default_repo_audience_preview_rows() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_withheld_target_counted() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_repo_audience_preview_withheld() -> Vec<WithheldTarget> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_repo_audience_preview_withheld_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_repo_set_access_output_audience_preview() -> Option<RepoAudiencePreview> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -164521,6 +164599,15 @@ fn default_resolved_grant_granted_by() -> Option<String> {
 }
 fn default_grants_revoke_output_revoked_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_grants_revoke_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_revoke_output_withheld() -> Vec<WithheldTarget> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_grants_revoke_output_withheld_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_grants_unshare_agent_output_revoked_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

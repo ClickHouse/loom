@@ -1160,12 +1160,21 @@ leaves these ambiguous keys out of event matches in both directions.
 
 A handler registered inside an `if` branch, a conditional expression, a switch or
 match case, or a loop body or increment keeps the qualifier `conditionally`.
-The same applies on the right side of a short-circuit expression or assignment
-and to an optional member access such as `bus?.on("paid", bill)`. The `receiver` field prefixes the
-emitter tokens with `conditional:`. The handler contributes no candidate in either
-direction. A matching emitter reports the first conditional registration's path and
-line and a count of any others. An unguarded registration on that bus still counts.
-The check stops at a function boundary and does not infer conditions from early exits.
+The same applies to exception handlers, a Python `try` statement's `else` branch,
+the right side of a short-circuit expression or assignment and an optional member
+access such as `bus?.on("paid", bill)`.
+
+An earlier statement in the same block can skip a registration. For example,
+`if (!enabled) return;` can skip the next call to `bus.on`. The check follows
+explicit returns and raises or throws up to the function boundary. A JavaScript
+`catch` or bare Python `except` stops an exception from the `try` body. A typed
+handler might let it through. An exit from the body still runs `finally`.
+
+These checks also apply to additions to callback lists. The `receiver` field
+prefixes the emitter or list tokens with `conditional:`. The handler contributes
+no candidate in either direction. A matching emitter reports the first conditional
+registration's path and line and a count of any others. An unguarded registration
+on that bus still counts.
 
 When the receiver at the requested function's registration or dispatch site has no
 token, the candidate lookup skips that site. The answer's `note` gives the first such

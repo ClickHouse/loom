@@ -672,6 +672,7 @@ server/memory/app/kind_edges.py::link_structural::1                             
 server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
 server/memory/app/kind_status.py::after_erased_user::1                                 write
 server/memory/app/labels.py::set_stored::1                                             write  # announces a label set its Postgres commit stored with the row: the answer is whole, and the sets' TTL bounds what other processes keep
+server/memory/app/labels.py::supersede_other_name::1                                   write  # the stored row stands; reads resolve the two names by the served version
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
 server/memory/app/loom_search/parked.py::park_live::1                                  noted_by_caller  # reply_budget._fitted names live_handle_unstored in the reply's degraded when no handle is returned
 server/memory/app/loom_search/plan.py::_prepare_knowledge::1                           noted_by_caller  # the knowledge section raises it, and note_dropped() notes the leg
@@ -832,7 +833,6 @@ server/memory/app/value_updates.py::link_value_updates._one::1                  
 server/memory/app/value_updates.py::link_value_updates::1                              write
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write
 server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
-server/memory/app/write.py::_supersede_other_name::1                                   write  # the stored row stands; reads resolve the two names by the served version
 server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error
 server/tracker/app/contract.py::warm_at_boot::1                                        logged_only_nonanswer  # the boot warm-up; a failed source is checked lazily on its first read
 server/tracker/app/dupcheck_candidates.py::_LegRetry.run::timeout::1                   noted_by_caller  # dupcheck_legs.leg_report notes each leg the cut retry leaves unavailable
