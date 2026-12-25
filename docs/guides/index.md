@@ -55,6 +55,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Cite a report from two collections, with a third outside the reply's audience.
 - [Answer repository questions without a checkout](repository-questions.md).
   Retrieve code and cite its file, lines, and revision.
+- [Give Claude Code a code index of a large repository](code-index-for-claude-code.md).
+  Install the plugin's code shunt, choose code-only or full mode, or wrap grep in `claude --bare`.
 - [Make the agent use the code index in Cursor, Copilot CLI, Gemini CLI and OpenCode](code-hook-in-other-clients.md).
   Install the code hook with `loom install --client <client>`, and remove it.
 - [The agent got a wrong answer from the index](code-hook-wrong-answer.md).
@@ -74,6 +76,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   and code retrieval as an optional service and check that agents actually call it.
 - [Resume an AI agent after a crash](trace-and-resume.md#resume-an-ai-agent-after-a-crash).
   Retry a committed item and check that its result is stored once.
+- [Track coding agent runs and pull request history](track-agent-runs-and-pr-history.md).
+  Record runs, link commits and `Loom-Run:` trailers to merged PRs, and query symbol history.
 - [Grade runs from CI](grade-runs-from-ci.md). Write a check's verdict on the runs of a
   session the pipeline started, and read it beside the facts the session was served.
 - [Post task results to GitHub or Linear](post-task-results.md). Comment a finished task's
