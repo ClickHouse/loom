@@ -239,7 +239,10 @@ after the move, as on the source.
   which `loom authority switch --abort` keeps): run `loom authority switch --abort` if
   ClickHouse records `migrating`, then `loom authority migrate --abort` with
   `LOOM_PG_DSN` naming the copy's Postgres, which empties the copy and deletes the mark,
-  as for an abandoned pre-copy.
+  as for an abandoned pre-copy. Both need that Postgres: when it is gone, delete the
+  marker's row and record `clickhouse` above the freeze by hand, as the
+  [authority migration](../architecture/authority-migration.md#--apply) describes for a
+  copy whose Postgres is gone.
   What the move copied stays on its target: start nothing on it, and empty or drop it
   before a move names it again, which refuses it until then.
 - **Parallelism.** `--parallel N` copies N tables at once (default 4). Each partition is

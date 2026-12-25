@@ -2901,6 +2901,35 @@ def test_a_labelled_write_answered_pending_is_written_again_to_judge_its_label()
     assert report.failures == []
 
 
+class _Publishing(_Deployment):
+    """A deployment that answers its first `pending` labelled writes still publishing."""
+
+    pending = 3
+
+    def call(self, op: str, body: dict[str, Any], *, timeout: float = 60, run: str = "") -> Any:
+        answer = super().call(op, body, timeout=timeout, run=run)
+        if op == "memory.set" and body["memory_key"].startswith("labelled-") and self.pending:
+            self.pending -= 1
+            return dict(deployment_scenario.PENDING)
+        return answer
+
+
+def test_three_labelled_writes_answered_pending_add_nothing_unless_the_label_is_required() -> None:
+    """Fails when a seed whose label is not required stops on three writes that answered
+    still publishing, or expects one of them where no answer said it landed; with the label
+    required, the step fails."""
+    deployment = _Publishing()
+    expected = deployment_scenario.seed(
+        deployment, org="acme", tag="a", namespaces=["team", "notes"], owner="owner@example.com"
+    )
+    deployment_scenario.add_labelled(deployment, expected, "notes", "team")
+    assert "labelled" not in expected["namespaces"]["notes"]
+    deployment.pending = 3
+    with pytest.raises(deployment_scenario.Unlabelled, match="three labelled writes .* pending"):
+        deployment_scenario.add_labelled(deployment, expected, "notes", "team", required=True)
+    assert "labelled" not in expected["namespaces"]["notes"]
+
+
 def test_a_derived_memory_this_build_stores_unlabelled_fails_the_label_step() -> None:
     """`scenario label` runs on this build with sign-in on, where the memory must land in
     the shadow: one stored in the namespace itself would leave every later move without a

@@ -28,8 +28,9 @@ A build refuses to boot, and a CLI command that connects to the stores for the o
 refuses to run, on a ClickHouse record of an authority other than the configured one. In
 this build only the offline switch writes `migrating`, since `--apply` is not a command, so
 every refusal on one says to finish with `loom authority switch --apply` or undo with
-`loom authority switch --abort`. `--abort` connects past it too, and thaws only a freeze
-its copy's row records. Every other mismatch says to set `LOOM_STORAGE_AUTHORITY` to match,
+`loom authority switch --abort`. `loom authority migrate --abort` connects past it too, and
+thaws only a freeze its copy's row records; on the switch's freeze it refuses and names the
+switch's `--abort`. Every other mismatch says to set `LOOM_STORAGE_AUTHORITY` to match,
 and a process configured for the Postgres authority names `loom deployment move --to-postgres`
 on a `clickhouse` record ([deployment moves](../operations/deployment-moves.md)).
 
@@ -838,8 +839,9 @@ one. In order:
    `loom mint-token`, or from an identity provider's org claim) serves as a new org.
 2. **Bind and mark**, as a first `--precopy` pass does, under its pass lock, which the
    switch holds through step 4: another `loom authority` command that takes the lock
-   refuses meanwhile, `--abort` among them. It reads the epoch Postgres records for the
-   run.
+   refuses meanwhile, `--abort` among them. Under the lock it reads ClickHouse's record
+   again and refuses unless it is the one the checks read, since an `--abort` may have run
+   between the two. It reads the epoch Postgres records for the run.
 3. **Freeze.** ClickHouse records `migrating` at the next epoch, so a process that starts
    refuses.
 4. **The copy.** `--precopy`'s pass copies and verifies every unit that changed: a scope's
@@ -868,7 +870,9 @@ one. In order:
 
 The freeze, the switch and the thaw below each write ClickHouse's record on a majority of
 the replicas (`insert_quorum`, as `--apply`'s freeze writes it), so a process that boots
-afterwards reads it with sequential consistency.
+afterwards reads it with sequential consistency. The switch checks that quorum, and the
+marker's on a first pass, before it changes anything, and the abort before it moves
+Postgres's record, as `--precopy` does.
 
 A run cut off before step 5 commits runs again from the bind and copies only the scopes
 that changed; after it, it writes step 6 alone, and without `--apply` says that step 6 is
@@ -886,7 +890,10 @@ copies only what changed: the deployment's erasures, redactions, privacy purges 
 deletions reach it, so they need `LOOM_PG_DSN` until `loom authority migrate --abort`
 empties it and deletes the marker. That command does not thaw a switch's freeze, which the
 copy's row does not record: on a `migrating` record it refuses until the switch's own
-`--abort` has run.
+`--abort` has run. The abort refuses a Postgres that holds no switch of the deployment:
+when the copy's Postgres is gone, the operator deletes the marker's row and records
+`clickhouse` above the freeze by hand, as after a freeze whose copy's Postgres is gone
+([`--apply`](#--apply)).
 
 ## The window
 

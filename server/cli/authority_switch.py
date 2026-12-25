@@ -271,6 +271,9 @@ async def abort(ch: Any) -> int:
             return 0
         deployment = str(recorded["deployment_id"])
         epoch = int(recorded["epoch"]) + 1
+        # Before Postgres's epoch moves: a thaw a sequentially consistent read would not see
+        # refuses here, with nothing changed.
+        await mover.check_quorum(ch, "loom.storage_authority")
         async with pg.dedicated() as conn, conn.transaction():
             held = None
             if await conn.fetchval("SELECT to_regclass('loom.authority') IS NOT NULL"):
@@ -280,7 +283,10 @@ async def abort(ch: Any) -> int:
             if held is None or held["deployment_id"] != deployment:
                 raise Refused(
                     f"this Postgres holds no switch of deployment {deployment}: point "
-                    "LOOM_PG_DSN at the Postgres the switch copies into"
+                    "LOOM_PG_DSN at the Postgres the switch copies into; when that Postgres "
+                    "is gone, delete the marker's row and record `clickhouse` one epoch above "
+                    "the freeze by hand, as docs/architecture/authority-migration.md says for "
+                    "a copy whose Postgres is gone"
                 )
             if held["authority"] == "postgres":
                 raise Refused(
@@ -298,7 +304,7 @@ async def abort(ch: Any) -> int:
 
 async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) -> int:
     from server.cli import authority_mover as mover
-    from server.core import pg_profile
+    from server.core import authority_copy, pg_profile
 
     mover.check_settings()
     recorded = await pg_profile.ch_record_if_migrated(ch, warn=False)
@@ -340,13 +346,27 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
         print("✓ the checks pass; run again with --apply to switch")
         return 0
     await wait_for_mutations(ch)
+    # The freeze's and the switch's record writes: one a sequentially consistent read would
+    # not see refuses here, with nothing changed.
+    await mover.check_quorum(ch, "loom.storage_authority")
     # The epoch the deployment had under ClickHouse: a frozen record is one above it.
     epoch = int(recorded["epoch"]) - (1 if recorded["authority"] == "migrating" else 0)
     # From the first look at the copy to the last pass's write to it, as `--precopy` holds
     # it: another `loom authority` command that takes it refuses meanwhile, `--abort`
     # among them. Step 5 runs after it, on the long session place the lock holds.
     async with mover.pass_lock():
+        # The record read above, before the lock: an `--abort` that ran since moved it, and
+        # this switch would copy while the deployment serves on ClickHouse again.
+        if _record_key(await pg_profile.ch_record_if_migrated(ch, warn=False)) != _record_key(
+            recorded
+        ):
+            raise Refused(
+                "ClickHouse's authority record changed since this switch read it (an "
+                "`--abort` ran meanwhile): run the switch again"
+            )
         marked = await mover.one_marker(ch)
+        if marked is None:
+            await mover.check_quorum(ch, authority_copy.MARKER)
         copy = await mover.bind_postgres({"deployment_id": deployment, "epoch": epoch}, marked)
         # The epoch Postgres records for this run: an `--abort` moves it, and step 5 refuses.
         bound = await _pg_record()
@@ -386,6 +406,13 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
         print(f"  ✓ loom.{table}: {n} rows")
     print(f"✓ the memory authority is Postgres (epoch {epoch + 2})")
     return 0
+
+
+def _record_key(record: Mapping[str, Any] | None) -> tuple[str, int, str] | None:
+    """What of an authority record a switch's run reads twice compares."""
+    if record is None:
+        return None
+    return str(record["authority"]), int(record["epoch"]), str(record["deployment_id"])
 
 
 async def _switch_postgres(ch: Any, deployment: str, epoch: int, bound: int) -> dict[str, int]:

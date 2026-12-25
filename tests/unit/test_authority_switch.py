@@ -7,6 +7,7 @@ import json
 import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -160,9 +161,13 @@ def frozen(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         events.append("pass lock")
         yield
 
+    async def quorum(_ch: Any, table: str) -> None:
+        events.append(f"quorum {table}")
+
     monkeypatch.setattr(pg_profile, "ch_record_if_migrated", ch_record)
     monkeypatch.setattr(pg_profile, "write_ch_record", ch_write)
     monkeypatch.setattr(authority_mover, "pass_lock", unlocked)
+    monkeypatch.setattr(authority_mover, "check_quorum", quorum)
     return events
 
 
@@ -179,12 +184,15 @@ async def test_an_abort_moves_postgres_s_epoch_before_clickhouse_thaws(
 ) -> None:
     """Fails when an `--abort` writes ClickHouse's `clickhouse` record before Postgres's
     record commits at the thaw's epoch, or outside the pass lock: a step 5 beside it could
-    then commit `postgres` and flip ClickHouse at the epoch the thaw took."""
+    then commit `postgres` and flip ClickHouse at the epoch the thaw took. Or when it moves
+    Postgres's record before it checks the thaw's quorum: a thaw that then refused would
+    leave the record moved and ClickHouse frozen."""
     conn = _Conn(events=frozen)
     _session(monkeypatch, conn)
     assert await authority_switch.abort(object()) == 0
     assert frozen == [
         "pass lock",
+        "quorum loom.storage_authority",
         "UPDATE loom.authority",
         "commit",
         "clickhouse clickhouse 5",
@@ -200,7 +208,7 @@ async def test_an_abort_refuses_once_postgres_took_the_authority(
     _session(monkeypatch, _Conn({"authority": "postgres", "epoch": 5, "deployment_id": DEPLOYMENT}))
     with pytest.raises(authority_switch.Refused, match="Postgres already took the authority"):
         await authority_switch.abort(object())
-    assert frozen == ["pass lock"]
+    assert frozen == ["pass lock", "quorum loom.storage_authority"]
 
 
 async def test_an_abort_refuses_a_postgres_holding_no_switch_of_the_deployment(
@@ -211,7 +219,7 @@ async def test_an_abort_refuses_a_postgres_holding_no_switch_of_the_deployment(
     _session(monkeypatch, _Conn({"authority": "migrating", "epoch": 3, "deployment_id": "d-2"}))
     with pytest.raises(authority_switch.Refused, match="holds no switch of deployment d-1"):
         await authority_switch.abort(object())
-    assert frozen == ["pass lock"]
+    assert frozen == ["pass lock", "quorum loom.storage_authority"]
 
 
 async def test_an_abort_refuses_while_a_switch_holds_the_pass_lock(
@@ -228,6 +236,120 @@ async def test_an_abort_refuses_while_a_switch_holds_the_pass_lock(
     with pytest.raises(authority_mover.Refused, match="holds this Postgres"):
         await authority_switch.abort(object())
     assert frozen == []
+
+
+def _applied(
+    monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]], postgres: list[Any]
+) -> list[Any]:
+    """A stopped deployment whose checks pass, whose ClickHouse answers `records` in turn
+    and whose Postgres records `postgres` in turn (the last answer repeats); returns what
+    the switch does, in order."""
+    events: list[Any] = []
+    copy = SimpleNamespace(copy_id="c1")
+    markers = iter([None, copy])
+
+    async def ch_record(_ch: Any, *, warn: bool = True) -> dict[str, Any]:
+        return records.pop(0) if len(records) > 1 else records[0]
+
+    async def pg_record() -> Any:
+        return postgres.pop(0) if len(postgres) > 1 else postgres[0]
+
+    async def passes(*_: Any, **__: Any) -> None:
+        return None
+
+    async def quorum(_ch: Any, table: str) -> None:
+        events.append(f"quorum {table}")
+
+    @contextlib.asynccontextmanager
+    async def lock() -> AsyncIterator[None]:
+        events.append("pass lock")
+        try:
+            yield
+        finally:
+            events.append("pass lock freed")
+
+    async def one_marker(_ch: Any) -> Any:
+        return next(markers)
+
+    async def bind(record: dict[str, Any], marked: Any) -> Any:
+        events.append(("bind", record["epoch"]))
+        return copy
+
+    async def mark(_ch: Any, c: Any) -> None:
+        events.append("mark")
+
+    async def ch_write(
+        _ch: Any, authority: str, epoch: int, deployment_id: str, *, quorum: bool = False
+    ) -> None:
+        assert quorum
+        events.append((authority, epoch))
+
+    async def precopy(_ch: Any, c: Any, threads: int) -> Any:
+        events.append("pass")
+        return SimpleNamespace(
+            scopes=1, orgs=1, rows=2, seconds=0.1, deferred=0, not_copied=lambda: "none left"
+        )
+
+    async def step_5(_ch: Any, deployment: str, epoch: int, bound: int) -> dict[str, int]:
+        events.append(("step 5", epoch, bound))
+        return {}
+
+    monkeypatch.setattr(authority_mover, "check_settings", lambda: None)
+    monkeypatch.setattr(pg_profile, "ch_record_if_migrated", ch_record)
+    monkeypatch.setattr(pg_profile, "write_ch_record", ch_write)
+    monkeypatch.setattr(authority_switch, "_pg_record", pg_record)
+    for name in ("check_stopped", "check_erasures_ended", "wait_for_mutations"):
+        monkeypatch.setattr(authority_switch, name, passes)
+    monkeypatch.setattr(authority_switch, "check_directory_settled", passes)
+    for name in ("check_ingestions_drained", "check_no_ttl"):
+        monkeypatch.setattr(authority_mover, name, passes)
+    monkeypatch.setattr(authority_mover, "check_quorum", quorum)
+    monkeypatch.setattr(authority_mover, "pass_lock", lock)
+    monkeypatch.setattr(authority_mover, "one_marker", one_marker)
+    monkeypatch.setattr(authority_mover, "bind_postgres", bind)
+    monkeypatch.setattr(authority_mover, "mark", mark)
+    monkeypatch.setattr(authority_mover, "precopy", precopy)
+    monkeypatch.setattr(authority_switch, "_switch_postgres", step_5)
+    return events
+
+
+async def test_a_switch_hands_step_5_the_epoch_postgres_records_after_its_bind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when step 5 checks an epoch other than the one Postgres records after this
+    run's bind (read before it, Postgres records none), or when the switch writes a record
+    before it checked the quorum of the record and of the marker."""
+    record = {"authority": "clickhouse", "epoch": 1, "deployment_id": DEPLOYMENT}
+    after_bind = {"authority": "migrating", "epoch": 7, "deployment_id": DEPLOYMENT}
+    events = _applied(monkeypatch, [dict(record)], [None, after_bind])
+    assert await authority_switch.switch(object(), 4, apply=True, forget_deleted=False) == 0
+    assert events == [
+        "quorum loom.storage_authority",
+        "pass lock",
+        "quorum loom.authority_copy",
+        ("bind", 1),
+        "mark",
+        ("migrating", 2),
+        "pass",
+        "pass lock freed",
+        ("step 5", 3, 7),
+        ("postgres", 3),
+    ]
+
+
+async def test_a_switch_refuses_a_record_an_abort_moved_before_its_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a switch run again over its frozen record binds and copies after an
+    `--abort` that ran between its checks and its lock thawed ClickHouse: it would copy
+    while the deployment serves on ClickHouse, and flip at the thaw's epoch."""
+    frozen = {"authority": "migrating", "epoch": 4, "deployment_id": DEPLOYMENT}
+    thawed = {"authority": "clickhouse", "epoch": 5, "deployment_id": DEPLOYMENT}
+    held = {"authority": "migrating", "epoch": 5, "deployment_id": DEPLOYMENT}
+    events = _applied(monkeypatch, [frozen, thawed], [held])
+    with pytest.raises(authority_switch.Refused, match="record changed since this switch read"):
+        await authority_switch.switch(object(), 4, apply=True, forget_deleted=False)
+    assert events == ["quorum loom.storage_authority", "pass lock", "pass lock freed"]
 
 
 # A Postgres column of a stored answer the switch leaves to its default: a claim's lease

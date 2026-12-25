@@ -388,11 +388,17 @@ def add_labelled(
 ) -> None:
     """Write into `ns` of the seeded org a memory derived from `source`, and add it to what
     `exp` expects there. With `required`, raise `Unlabelled` unless its label names
-    `source` and it reads back by naming `ns`."""
+    `source` and it reads back by naming `ns`. Without it, three writes answered pending add
+    nothing: no answer named their label, so no check could judge where they landed."""
     n = exp["namespaces"][ns]
     held = n.get("labelled", [])
     base = {"org": exp["org"], "namespace": ns}
-    key, value, names = _labelled(api, base, n["agent"], exp["tag"], source, len(held))
+    wrote = _labelled(api, base, n["agent"], exp["tag"], source, len(held))
+    if wrote is None:
+        if required:
+            raise Unlabelled(f"three labelled writes in {exp['org']}/{ns} answered pending")
+        return
+    key, value, names = wrote
     if required:
         if source not in names:
             raise Unlabelled(f"{key} in {exp['org']}/{ns} is stored with label {names}")
@@ -404,15 +410,15 @@ def add_labelled(
 
 def _labelled(
     api: Api, base: dict[str, str], agent: str, tag: str, source: str, i: int
-) -> list[Any]:
+) -> list[Any] | None:
     """A memory written in a run that read `source`'s pinned memory. A build that labels
     writes stores it in this namespace's derived shadow, which only a reader who holds
     `source` too reads (docs/architecture/labels.md). It lands in the namespace itself on
     a build without labels, on a server with sign-in off (Loom Lite), whose writes have no
     principal to label, and while the fleet is below the run-reads gate, which stores a
-    write unchecked. Its key, its value and the namespaces its label names. A write that
-    answers before it is published (`PENDING`) names no label: it stays, unchecked, and
-    another is written under a key of its own, up to three times."""
+    write unchecked. Its key, its value and the namespaces its label names, or None when
+    three writes answered before they were published (`PENDING`): such an answer names no
+    label, so the write stays, unchecked, and another is written under a key of its own."""
     for attempt in range(3):
         began = api.call("run.begin", {**base, "agent": agent, "goal": f"labelled write {tag}"})
         run = _find(began, "run_id")
@@ -431,7 +437,7 @@ def _labelled(
             print(f"labelled write {key} in {base['org']}/{base['namespace']}: label names {names}")
             return [key, value, list(names)]
         print(f"labelled write {key} in {base['org']}/{base['namespace']}: publication pending")
-    raise Unlabelled(f"three labelled writes in {base['org']}/{base['namespace']} answered pending")
+    return None
 
 
 def _find(answer: Any, key: str) -> Any:

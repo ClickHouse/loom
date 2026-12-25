@@ -2280,15 +2280,14 @@ _PASS_HELD = (
 
 @asynccontextmanager
 async def pass_lock() -> AsyncIterator[None]:
-    """Hold this Postgres for one `--precopy` or `--abort`, or one `loom authority switch`'s
-    passes or `--abort`, from its first check of the copy to its last write to the copy: a
-    session lock, which takes no table. Held through the whole ClickHouse copy, so on a
-    connection of its own, whose closing frees it: no unlock,
-    which on a connection that went would replace the command's refusal with the
-    connection's error. A long place, so the command's own short sessions, its migrations
-    included, still open under a cap of 1. A pass whose connection went (an idle timeout, a
-    failover) holds the lock no more, so each of its writes to the copy and its marker also
-    checks `_check_held`."""
+    """Hold this Postgres for one `--precopy` or `--abort`, or one `loom authority switch`'s passes
+    or `--abort`, from its first check of the copy to its last write to the copy: a session lock,
+    which takes no table. Held through the whole ClickHouse copy, so on a connection of its own,
+    whose closing frees it: no unlock, which on a connection that went would replace the command's
+    refusal with the connection's error. A long place, so the command's own short sessions, its
+    migrations included, still open under a cap of 1. A pass whose connection went (an idle timeout,
+    a failover) holds the lock no more, so each of its writes to the copy and its marker also checks
+    `_check_held`."""
     async with pg.dedicated(session_class="long") as lock:
         if not await lock.fetchval("SELECT pg_try_advisory_lock($1)", _PASS_LOCK):
             raise Refused(_PASS_HELD)
@@ -2714,8 +2713,17 @@ async def fence_record(conn: Any, copy_id: str) -> Fence | None:
 
 def _check_own_freeze(frozen_epoch: int | None, recorded: Mapping[str, Any]) -> None:
     """Refuse a `migrating` record `recorded` at another epoch than the copy's freeze,
-    `frozen_epoch`: another Postgres's `--apply` wrote it, and only that Postgres undoes it.
-    """
+    `frozen_epoch`: another Postgres's `--apply` wrote it, and only that Postgres undoes it,
+    or, with no freeze recorded, the offline switch did, whose `--abort` undoes it."""
+    if frozen_epoch is None:
+        # No freeze of this copy at all: the offline switch's, which its copy's row does
+        # not record, or another Postgres's.
+        raise Refused(
+            f"ClickHouse records `migrating` at epoch {recorded['epoch']}, which this "
+            "Postgres's copy did not write: undo an offline switch's freeze with "
+            "`loom authority switch --abort`, or point LOOM_PG_DSN at the Postgres whose "
+            "`--apply` froze the deployment"
+        )
     if frozen_epoch != int(recorded["epoch"]):
         raise Refused(
             f"ClickHouse records `migrating` at epoch {recorded['epoch']}, which this "
