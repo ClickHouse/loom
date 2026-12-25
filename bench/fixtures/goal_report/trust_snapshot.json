@@ -1,0 +1,35 @@
+{
+  "agreement": 0.93,
+  "agreement_lower": 0.8734,
+  "alpha": null,
+  "broken": 2,
+  "cost_ratio": 0.42,
+  "coverage": 1.0,
+  "coverage_by_tier": [],
+  "created_at": "2026-03-14T00:00:00Z",
+  "fingerprint": "jf1:5f7886b7e2d18962ebdd7d5121d20853",
+  "fpr": 0.03,
+  "grounding_agreement": null,
+  "grounding_human_agreement": null,
+  "judge_usd_per_item": 0.0031,
+  "labels": 140,
+  "labels_by_cohort": [
+    [
+      "cohort-a",
+      80
+    ],
+    [
+      "cohort-b",
+      60
+    ]
+  ],
+  "n_neg": 50,
+  "n_pos": 90,
+  "self_agreement": 0.95,
+  "tpr": 0.93,
+  "undecided_rate": 0.0,
+  "version": 1,
+  "wrong_recall": 0.9,
+  "wrong_recall_lower": 0.7699,
+  "youden_j": 0.9
+}

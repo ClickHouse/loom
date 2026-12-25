@@ -282,7 +282,14 @@ def test_gate_pairs_one_fact_with_two_fact_inside_an_episode() -> None:
     # question is 100 points worse, far below the -4 margin.
     args = pi_llm._parse(["--gate", "--gate-min-delta", "-4"])
     gate = gate_from_args(
-        args, a, b, clusters=clusters, expected=planned, broken_a=broken_a, broken_b=broken_b
+        args,
+        a,
+        b,
+        judge=None,
+        clusters=clusters,
+        expected=planned,
+        broken_a=broken_a,
+        broken_b=broken_b,
     )
     assert (gate.n, gate.clusters) == (59, 20)
     assert (gate.accuracy_a, gate.accuracy_b, gate.verdict) == (1.0, 0.0, "fail")
@@ -298,6 +305,7 @@ def _gate_of(rows: list[dict[str, Any]], planned: list[tuple[int, int, str]]) ->
         pi_llm._parse(["--gate"]),
         a,
         b,
+        judge=None,
         clusters=clusters,
         expected=planned,
         broken_a=broken_a,
