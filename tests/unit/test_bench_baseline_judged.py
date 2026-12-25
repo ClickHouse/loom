@@ -11,19 +11,29 @@ import json
 import math
 import shutil
 import stat
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from loom.parity import replay
 from loom.parity.recording import read_id_map, read_recording
 
+from bench import _gate, baseline_replay
 from bench import baseline_judged as bj
-from bench import baseline_replay
 from bench import beir_knowledge as bk
 from bench.judge_configs import fingerprint_of
 from server.tracker.domain.test_signal import wilson_lower
-from tests.unit.judged_fake import BODY, EDITED, HEALTH, Judge, by_suffix, serve_judged
+from tests.unit.judged_fake import (
+    BODY,
+    EDITED,
+    HEALTH,
+    REAL_CLIENT,
+    Judge,
+    by_suffix,
+    serve_judged,
+)
 from tests.unit.parity_fake import FIXTURES, TOKENS, ParityServer
 
 BASE = "http://loom.example.test"
@@ -135,6 +145,10 @@ def test_judged_flags_refuse_before_any_request(
                 ("--judge-workers", "2"),
             )
         ),
+        (
+            ("--from-judged", str(tmp_path / "j.jsonl"), "--human-audit-share", "0.5"),
+            "--human-audit-share is read by --judge alone: --from-judged draws the sample again",
+        ),
     ):
         with pytest.raises(SystemExit) as e:
             baseline_replay.main(argv(out, *extra))
@@ -168,6 +182,12 @@ def test_judged_flags_refuse_before_any_request(
     with pytest.raises(SystemExit) as e:
         judged(out)
     assert e.value.code == "embedding model 'fake-embed' is unknown or fake: no numbers"
+    # A health answer that is no JSON object, such as a proxy's page, refuses the run.
+    for page in (httpx.Response(200, text="<html>sign in</html>"), httpx.Response(200, json=[])):
+        srv.override = lambda path, body, token, page=page: page
+        with pytest.raises(SystemExit) as e:
+            judged(out)
+        assert e.value.code == f"parity: {BASE}/v1/health answered no JSON object: no judged run"
     assert set(srv.paths()) == {"/v1/health"}
     assert judge.requests == []
     assert not out.exists()
@@ -236,12 +256,20 @@ def test_the_pool_is_the_union_by_link(srv: ParityServer, judge: Judge, tmp_path
     out = tmp_path / "out"
     assert judged(out) == 0
     assert "doc:s2-x" in judge.relevance() and "doc:s2-c" not in judge.relevance()
-    # The judged phase reads each document as its query's time saw it, as the replay does.
-    last_search = max(n for n, p in enumerate(srv.paths()) if p == "/v1/knowledge.search")
-    reads = srv.requests[last_search + 1 :]
+    # The judged phase reads each document as its query's time saw it, as the replay does,
+    # each read under the request id the phase gives it, which no other phase's carries.
+    of = rows(out / "judged.jsonl")[0]["replay"]
+    reader = {f"Bearer {TOKENS['BOT_TOKEN']}": "bot", f"Bearer {TOKENS['PERSON_TOKEN']}": "person"}
+
+    def judged_get(body: dict[str, Any], headers: dict[str, str]) -> bool:
+        key = f"{body.get('namespace')}|{body.get('source_uri')}|{body.get('known_as_of')}"
+        label = reader.get(headers.get("authorization", ""), "")
+        return headers.get("x-request-id") == replay.request_id(of, "judged-get", label, key)
+
+    reads = [(path, body) for path, body, headers in srv.requests if judged_get(body, headers)]
     recorded_at = {q.query_id: q.recorded_at for q in read_recording(RECORDING).queries}
-    assert reads and {p for p, _, _ in reads} == {"/v1/knowledge.get"}
-    for _, body, _ in reads:
+    assert reads and {p for p, _ in reads} == {"/v1/knowledge.get"}
+    for _, body in reads:
         qid = body["source_uri"].removeprefix("doc:").split("-", 1)[0]
         stamp = recorded_at[qid].isoformat(timespec="milliseconds").replace("+00:00", "Z")
         assert (body["known_as_of"], body["consumer"]) == (stamp, replay.CONSUMER), body
@@ -342,6 +370,53 @@ def test_a_judge_error_breaks_the_query_in_both_arms(
     assert lenient["verdict"] != "withheld" and lenient["n"] == 2
 
 
+def ask(
+    judge: Judge,
+    call: Callable[[httpx.AsyncClient], Awaitable[Any]],
+    failures: Sequence[int | None] = (),
+) -> tuple[Any, int]:
+    """`call`'s result over a client whose first sends fail as `failures` says (a status,
+    or None for a timeout) and whose later ones `judge` answers, and the sends made."""
+    sent = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        if sent > len(failures):
+            return await judge.handler(request)
+        if (status := failures[sent - 1]) is None:
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(status, json={"error": {"message": "busy"}})
+
+    async def asked() -> Any:
+        async with REAL_CLIENT(transport=httpx.MockTransport(handler)) as client:
+            return await call(client)
+
+    return asyncio.run(asked()), sent
+
+
+def test_a_call_the_provider_failed_is_sent_again(judge: Judge) -> None:
+    def grade(client: httpx.AsyncClient) -> Awaitable[tuple[int | None, str]]:
+        return bj.grade_one(client, MODEL, "q", "doc:s1-a. text")  # graded 2
+
+    # A 429, a 5xx or a timeout is the provider's: the request goes again, and a rate
+    # limit that outlasts every send is a judge error.
+    assert ask(judge, grade, [429]) == ((2, ""), 2)
+    assert ask(judge, grade, [None, 503]) == ((2, ""), 3)
+    failed = (None, "call_failed: HTTPStatusError")
+    assert ask(judge, grade, [429] * bj.JUDGE_ATTEMPTS) == (failed, bj.JUDGE_ATTEMPTS)
+    assert ask(judge, grade, [401]) == (failed, 1)  # a refused request goes once
+    compared = ask(judge, lambda client: bj.compare_once(client, MODEL, "q", "a", "b"), [500])
+    assert compared == ("tie", 2)
+    # A grade given as a digit reads as one, as a comparison's "1" or 1 does.
+    for reply, want in (
+        ('{"grade": "1"}', (1, "")),
+        ('{"grade": true}', (None, "unparsed")),
+        ('{"grade": "3"}', (None, "unparsed")),
+    ):
+        assert ask(Judge(lambda address, reply=reply: reply), grade) == (want, 1)
+
+
 def test_the_audit_sample_is_seeded_and_blind(
     srv: ParityServer, judge: Judge, tmp_path: Path
 ) -> None:
@@ -407,18 +482,29 @@ def test_agreement_from_labels(
     refused = ("--from-judged", str(out / "judged.jsonl"), "--human-audit-labels", str(bad))
     assert baseline_replay.main(argv(tmp_path / "bad", *refused)) == 2
     assert "labels file names zz, which this seed did not draw" in capsys.readouterr().err
-    # Another share draws another sample than the one people labelled.
-    assert {r["audit_share"] for r in rows(out / "judged.jsonl")} == {0.2}
-    assert baseline_replay.main(argv(tmp_path / "other", *extra, "--human-audit-share", "0.5")) == 2
-    assert (
-        f"--from-judged {out / 'judged.jsonl'} was judged with --human-audit-share 0.2, not 0.5"
-        in capsys.readouterr().err
-    )
+    # The second step draws the sample again with the share the judged file records.
+    half = tmp_path / "half"
+    assert judged(half, "--human-audit-share", "0.5") == 0
+    assert {r["audit_share"] for r in rows(half / "judged.jsonl")} == {0.5}
+    reread = tmp_path / "reread"
+    assert baseline_replay.main(argv(reread, "--from-judged", str(half / "judged.jsonl"))) == 0
+    assert report(reread)["judged"]["audit"]["drawn"] == len(rows(half / "audit.jsonl")) == 6
+    mixed = tmp_path / "mixed.jsonl"
+    edited = rows(half / "judged.jsonl")
+    edited[0]["audit_share"] = 0.2
+    mixed.write_text("".join(json.dumps(r) + "\n" for r in edited))
+    capsys.readouterr()
+    assert baseline_replay.main(argv(tmp_path / "other", "--from-judged", str(mixed))) == 2
+    assert f"--from-judged {mixed} records no one audit share" in capsys.readouterr().err
     assert not (tmp_path / "other").exists()
 
 
 def test_gate_needs_labels_and_is_advisory_without_snapshot(
-    srv: ParityServer, judge: Judge, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    srv: ParityServer,
+    judge: Judge,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     out = tmp_path / "out"
     assert judged(out) == 0
@@ -430,20 +516,38 @@ def test_gate_needs_labels_and_is_advisory_without_snapshot(
     assert "judged" in report(tmp_path / "unlabelled")  # the other reports still print
 
     reuse += ["--human-audit-labels", str(label_all(out))]
-    assert baseline_replay.main(argv(tmp_path / "advisory", *reuse)) == 0
-    ndcg = gate(report(tmp_path / "advisory")["judged"], "semantic", "ndcg")
-    assert (ndcg["verdict"], ndcg["statistical_verdict"]) == ("advisory", "fail")
-    assert ndcg["trust"] == f"no trust snapshot for {FP}"
-
     trusted = json.loads(SNAPSHOT.read_text())
-    for fingerprint, code, verdict in ((FP, 1, "fail"), ("jf1:" + "0" * 32, 0, "advisory")):
-        snapshot = tmp_path / f"{code}-snapshot.json"
-        snapshot.write_text(json.dumps({**trusted, "fingerprint": fingerprint}))
-        named = tmp_path / f"snapshot-{code}"
-        assert baseline_replay.main(argv(named, *reuse, "--trust-snapshot", str(snapshot))) == code
-        block = report(named)["judged"]
-        assert gate(block, "semantic", "ndcg")["verdict"] == verdict
-        assert block["verdict"] == verdict
+
+    def run(name: str, fingerprint: str | None) -> tuple[int, dict[str, Any]]:
+        extra: tuple[str, ...] = ()
+        if fingerprint:
+            snapshot = tmp_path / f"{name}-snapshot.json"
+            snapshot.write_text(json.dumps({**trusted, "fingerprint": fingerprint}))
+            extra = ("--trust-snapshot", str(snapshot))
+        code = baseline_replay.main(argv(tmp_path / name, *reuse, *extra))
+        return code, report(tmp_path / name)["judged"]
+
+    # Four queries are too few for the interval alone: the sign-flip test does not confirm
+    # its fail, so even a trusted judge's gate reads unresolved.
+    for name, fingerprint, verdict, statistical in (
+        ("few", None, "advisory", "unresolved"),
+        ("few-trusted", FP, "unresolved", None),
+    ):
+        code, block = run(name, fingerprint)
+        ndcg = gate(block, "semantic", "ndcg")
+        assert (code, ndcg["verdict"], ndcg["statistical_verdict"]) == (0, verdict, statistical)
+        assert ndcg["small_sample"]["side"] == "less" and ndcg["small_sample"]["confirms"] is False
+    # A class of FEW_CLUSTERS queries carries the interval's verdict alone, as the fixture's
+    # four do with the rule lifted.
+    monkeypatch.setattr(_gate, "FEW_CLUSTERS", 0)
+    code, block = run("advisory", None)
+    ndcg = gate(block, "semantic", "ndcg")
+    assert (code, ndcg["verdict"], ndcg["statistical_verdict"]) == (0, "advisory", "fail")
+    assert ndcg["trust"] == f"no trust snapshot for {FP}"
+    for fingerprint, want, verdict in ((FP, 1, "fail"), ("jf1:" + "0" * 32, 0, "advisory")):
+        code, block = run(f"snapshot-{want}", fingerprint)
+        assert code == want
+        assert gate(block, "semantic", "ndcg")["verdict"] == block["verdict"] == verdict
 
 
 def test_pairwise_runs_both_orders_length_matched(
@@ -503,6 +607,11 @@ def test_from_judged_reuses_and_checks_one_fingerprint(
     assert baseline_replay.main(argv(tmp_path / "k2", *extra, "--k", "2")) == 2
     assert "is of another replay" in capsys.readouterr().err
     assert not (tmp_path / "k2").exists()
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("")
+    capsys.readouterr()
+    assert baseline_replay.main(argv(tmp_path / "empty", "--from-judged", str(empty))) == 2
+    assert f"{empty}: no judge fingerprint" in capsys.readouterr().err
     mixed = tmp_path / "mixed.jsonl"
     lines = (out / "judged.jsonl").read_text().splitlines()
     lines[0] = json.dumps({**json.loads(lines[0]), "judge": other})

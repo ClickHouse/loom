@@ -163,6 +163,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.from_judged:
         for flag in _given(ap, args, JUDGING_ONLY):
             ap.error(f"{flag} is read by --judge alone: --from-judged calls no judge")
+        if _given(ap, args, ("--human-audit-share",)):
+            ap.error(
+                "--human-audit-share is read by --judge alone: --from-judged draws the sample "
+                "again with the share its file records"
+            )
     if not 0 <= args.gate_failure_limit <= 1:
         ap.error("--gate-failure-limit takes a share from 0 to 1")
     base_url = args.server or os.environ.get("LOOM_BASE_URL")

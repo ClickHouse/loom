@@ -188,8 +188,9 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
             ("max_tokens", "JUDGE_MAX_TOKENS"),
             ("doc_chars", "JUDGE_DOC_CHARS"),
             ("answer_chars", "ANSWER_CHARS"),
+            ("attempts", "JUDGE_ATTEMPTS"),
         ),
-        scoring=("grade_one", "compare", "compare_once", *_ACHAT_WIRE, "_reply", "outcome"),
+        scoring=("grade_one", "compare", "compare_once", "_ask", *_ACHAT_WIRE, "_reply", "outcome"),
         constants=("_GRADES", "_BETTER", "_JSON_OBJECT", *_ACHAT_CONSTANTS),
     ),
     "beam": JudgeSpec(

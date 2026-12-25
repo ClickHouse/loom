@@ -2795,18 +2795,20 @@ baseline's per class. It spends one judge call per pooled document, and two per 
 query with `--pairwise`, so run it only when a paid run is asked for. `loom parity run`
 never runs it.
 
-| Step     | What it does                                                                                                                                                                                                         |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pool     | per measured query, the union of each system's first k documents, one item per document: a hit joins an earlier one of its link, else of its address                                                                 |
-| Grade    | the judge grades each pooled document 0, 1 or 2 against the query, from the first 6,000 characters `knowledge.get` reads under the query's token at its time (the passages of that time for a document edited since) |
-| Audit    | `--human-audit-share` (default 0.2) of the graded documents, drawn with `--seed` over the sorted pool, written for people to grade without the judge's grades                                                        |
-| Measures | per query and system, nDCG@k with the grade as the gain and recall@k over the documents graded above 0, unjudged documents left out of the ranking                                                                   |
-| Gates    | per class and measure, Loom against the baseline through the bench gate's paired bootstrap over queries                                                                                                              |
-| Pairwise | with `--pairwise`, the judge compares the two result lists twice, each shown first once and both cut to one length                                                                                                   |
+| Step     | What it does                                                                                                                                                                                                                                     |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Pool     | per measured query, the union of each system's first k documents, one item per document: a hit joins an earlier one of its link, else of its address                                                                                             |
+| Grade    | the judge grades each pooled document 0, 1 or 2 against the query, from the first 6,000 characters `knowledge.get` reads under the query's token at its time (the passages of that time for a document edited since)                             |
+| Audit    | `--human-audit-share` (default 0.2) of the graded documents, drawn with `--seed` over the sorted pool, written for people to grade without the judge's grades                                                                                    |
+| Measures | per query and system, nDCG@k with the grade as the gain and recall@k over the documents graded above 0, unjudged documents left out of the ranking                                                                                               |
+| Gates    | per class and measure, Loom against the baseline through the bench gate's paired bootstrap over queries; a class of fewer than 50 queries keeps a pass or fail only when the paired sign-flip test confirms it, and reads `unresolved` otherwise |
+| Pairwise | with `--pairwise`, the judge compares the two result lists twice, each shown first once and both cut to one length                                                                                                                               |
 
 A document Loom holds no text of for the query's principal, such as an unmapped, excluded or
 missing one, is unjudged: the report counts it per system and never grades it 0, which would
-reward the system that missed it. A judge error breaks its query in both systems, and past
+reward the system that missed it. A judge request the provider fails with a 429, a 5xx or a
+transport error is sent again with backoff, up to four sends; one that still fails, or a reply
+that is no grade, is a judge error. A judge error breaks its query in both systems, and past
 `--gate-failure-limit` the class's gate is withheld. A query whose pool holds nothing graded
 above 0 has no measure and counts as `no_relevant`. A comparison whose verdict changes with
 the order is a tie; a failed comparison is a judge error, never a tie.
@@ -2836,12 +2838,12 @@ of one document take the majority, and a tie leaves it unlabelled. The same seed
 same sample, and a label of a document it did not draw refuses the file.
 
 `--from-judged` calls no model, so `--judged-out`, `--human-audit-out` and
-`--judge-workers` are refused beside it, and it draws the sample again only with the
-`--human-audit-share` the file was judged with. Once the replay has run, and before any
-report is written, it refuses a file of another replay (its recording, map, `--k`,
-`--classes`, `--as-of`, `--sample` or `--seed` differ, or Loom pooled other documents), one
-that judges a document the replay did not pool, and one that compares a query in one order
-only under `--pairwise`. With `--from-judged`, `--judge-model` may name only the judge the
+`--judge-workers` are refused beside it. It draws the sample again with the share the file
+records, so `--human-audit-share` is refused beside it too. Once the replay has run, and
+before any report is written, it refuses a file of another replay (its recording, map,
+`--k`, `--classes`, `--as-of`, `--sample` or `--seed` differ, or Loom pooled other
+documents), one that judges a document the replay did not pool, and one that compares a
+query in one order only under `--pairwise`. With `--from-judged`, `--judge-model` may name only the judge the
 file's fingerprint is of, and the report then names it. The report gives the judge's exact
 agreement with people and its agreement on whether a document helps at all (graded above
 0), each with a Wilson lower bound, and the count of each pair of grades.
@@ -2853,20 +2855,23 @@ would count as unjudged. Run `--judge` again for the whole pool.
 
 Each of these refusals comes before any query or judge call:
 
-| Line                                                                       | Exit | When                                                                                                                                                                                                                                    |
-| -------------------------------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--judge needs --judge-model`                                              | 2    | `--judge` names no model                                                                                                                                                                                                                |
-| `pass --judge to judge or --from-judged to reuse judgements, not both`     | 2    | both flags are given                                                                                                                                                                                                                    |
-| `embedding model '<model>' is unknown or fake: no numbers`                 | 1    | the server's `/v1/health` names no embedder or a fake one                                                                                                                                                                               |
-| `judge model '<model>' is unknown or fake: no judged numbers`              | 1    | the judge model starts with `fake`, `stub`, `mock` or `echo`                                                                                                                                                                            |
-| `<flag> is read by the judged phase alone: pass --judge or --from-judged`  | 2    | a judged-phase or gate flag without `--judge` or `--from-judged`                                                                                                                                                                        |
-| `--judge-calibration does not apply: ...`                                  | 2    | `--judge-calibration` is given: nDCG and recall are graded scores, which take no calibration                                                                                                                                            |
-| `the server: ...`                                                          | 2    | `--server` or `LOOM_BASE_URL` is no http(s) URL with a host, or holds `user:password@`: nothing is sent to it                                                                                                                           |
-| `<flag> <path> ...`                                                        | 2    | a `--from-judged` or `--human-audit-labels` file cannot be read or holds a line that is not a label or a JSON object, a `--from-judged` file ends in a `stopped` row, or a `--judged-out` or `--human-audit-out` file cannot be written |
-| `<path>: ...`                                                              | 2    | a `--trust-snapshot` or `--trust-thresholds` file cannot be read, or the rows of a `--from-judged` file name two judges                                                                                                                 |
-| `--judge-model <model> judges as <fingerprint>, not as <fingerprint>, ...` | 2    | `--judge-model` with `--from-judged` names another judge than the file's                                                                                                                                                                |
-| `<flag> is read by --judge alone: --from-judged calls no judge`            | 2    | `--judged-out`, `--human-audit-out` or `--judge-workers` with `--from-judged`                                                                                                                                                           |
-| `--from-judged <path> was judged with --human-audit-share <share>, ...`    | 2    | `--human-audit-share` with `--from-judged` differs from the share the file was judged with, which drew the sample people labelled                                                                                                       |
+| Line                                                                       | Exit | When                                                                                                                                                                                                                                                                  |
+| -------------------------------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--judge needs --judge-model`                                              | 2    | `--judge` names no model                                                                                                                                                                                                                                              |
+| `pass --judge to judge or --from-judged to reuse judgements, not both`     | 2    | both flags are given                                                                                                                                                                                                                                                  |
+| `parity: <server>/v1/health was not answered (<error>): no judged run`     | 1    | the server's `/v1/health` could not be reached                                                                                                                                                                                                                        |
+| `parity: <server>/v1/health answered <status>: no judged run`              | 1    | the server's `/v1/health` answered another status than 200                                                                                                                                                                                                            |
+| `parity: <server>/v1/health answered no JSON object: no judged run`        | 1    | the server's `/v1/health` answered 200 with a body that is no JSON object, such as a proxy's page                                                                                                                                                                     |
+| `embedding model '<model>' is unknown or fake: no numbers`                 | 1    | the server's `/v1/health` names no embedder or a fake one                                                                                                                                                                                                             |
+| `judge model '<model>' is unknown or fake: no judged numbers`              | 1    | the judge model starts with `fake`, `stub`, `mock` or `echo`                                                                                                                                                                                                          |
+| `<flag> is read by the judged phase alone: pass --judge or --from-judged`  | 2    | a judged-phase or gate flag without `--judge` or `--from-judged`                                                                                                                                                                                                      |
+| `--judge-calibration does not apply: ...`                                  | 2    | `--judge-calibration` is given: nDCG and recall are graded scores, which take no calibration                                                                                                                                                                          |
+| `the server: ...`                                                          | 2    | `--server` or `LOOM_BASE_URL` is no http(s) URL with a host, or holds `user:password@`: nothing is sent to it                                                                                                                                                         |
+| `<flag> <path> ...`                                                        | 2    | a `--from-judged` or `--human-audit-labels` file cannot be read or holds a line that is not a label or a JSON object, a `--from-judged` file ends in a `stopped` row or records no one audit share, or a `--judged-out` or `--human-audit-out` file cannot be written |
+| `<path>: ...`                                                              | 2    | a `--trust-snapshot` or `--trust-thresholds` file cannot be read, or the rows of a `--from-judged` file name two judges                                                                                                                                               |
+| `--judge-model <model> judges as <fingerprint>, not as <fingerprint>, ...` | 2    | `--judge-model` with `--from-judged` names another judge than the file's                                                                                                                                                                                              |
+| `<flag> is read by --judge alone: --from-judged calls no judge`            | 2    | `--judged-out`, `--human-audit-out` or `--judge-workers` with `--from-judged`                                                                                                                                                                                         |
+| `--human-audit-share is read by --judge alone: ...`                        | 2    | `--human-audit-share` with `--from-judged`, which draws the sample with the share its file records                                                                                                                                                                    |
 
 `--gate` before people graded the whole sample still writes the report, then exits 1 with
 this line:
@@ -2884,6 +2889,22 @@ of this judge's fingerprint that passes its thresholds
 `--gate`, a trusted `fail` exits 1, and phases 1 and 2 set the exit code as before. The JSON
 report's `judged` block holds the pool, the measures, each gate, the audit's agreement and
 the pairwise counts, and the Markdown report gives them under "Judged".
+
+**A trust snapshot of the judge.** `bench/judge_calibration.py --mode snapshot` builds it
+from the audit sample people labelled ([judge trust](./methodology.md#judge-trust)). It
+measures how steady the judge is too, so it needs each drawn document judged twice or more:
+run the first step again with the same flags into another `--out`, which pools the same
+documents and draws the same sample. The audit file names each drawn document's `audit_id`,
+`query_id` and `link`, which find its grade in each judged file. The judge's labels go to
+`--judgments`, a line per drawn document: `answer_id` its `audit_id`, `item_id` its
+`query_id`, `cohort` the query's class, `judge` the judged files' fingerprint,
+`repeat_labels` its grade in each judged file as a label (`CORRECT` above 0, `WRONG` for 0,
+`ERROR` for a judge error), and `usd` and `budget_usd` 0, since the phase records no cost.
+People's labels go to `--labels`, a line per label: `answer_id` the `audit_id`, `label`
+`correct` for a grade above 0 and `wrong` for 0, `labeler` the label's key and
+`labeler_kind` `person`. A grade above 0 counts as correct, as in the report's binary
+agreement, and each class is a cohort, so `min_per_cohort` counts each class's labelled
+documents.
 
 **Private files.** The audit file holds query text, and the judged file query ids and
 document links; both are written readable by their owner alone. Delete them, and the

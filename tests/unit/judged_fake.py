@@ -7,7 +7,7 @@ file's found addresses, and the addresses only its searches name) answers found,
 document's text; `EDITED`, edited since its query's time, answers as a read at a past time
 does, with no content and the passages of that time. `Judge` answers on the chat
 completions wire and keeps every request it was sent; `install` routes the judged phase's
-judge client to it.
+judge client to it and sends a failed call again with no wait.
 """
 
 from __future__ import annotations
@@ -152,4 +152,5 @@ class Judge:
         monkeypatch.setenv("OPENAI_BASE_URL", JUDGE_URL)
         monkeypatch.setenv("OPENAI_API_KEY", "judge-key")
         monkeypatch.setattr(baseline_judged, "judge_client", self.client)
+        monkeypatch.setattr(baseline_judged, "JUDGE_BACKOFF_S", 0.0)  # a failed call's resends
         return self

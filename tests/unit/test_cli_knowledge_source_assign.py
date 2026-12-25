@@ -3,7 +3,6 @@ counts `list` names: what each run sends, prints and exits with, against a fake 
 
 from __future__ import annotations
 
-import argparse
 import json
 import shlex
 from typing import Any
@@ -11,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.cli import knowledge_source as cli
+from tests.unit.knowledge_source_cli import run_source
 
 HASH = "c3" * 32
 ASSIGN = ["assign", "--namespace", "docs", "--org", "acme", "--name", "notes"]
@@ -32,13 +32,6 @@ PREVIEW = {
     "readers": 3,
     "preview_sha256": HASH,
 }
-
-
-def _run(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser()
-    cli.register_knowledge_source_cli(parser.add_subparsers())
-    args = parser.parse_args(["source", *argv, "--server-url", "http://x", "--token", "t"])
-    return int(args.func(args))
 
 
 class _Server:
@@ -77,7 +70,7 @@ def test_a_widening_without_its_hash_prints_the_preview_and_the_confirming_comma
         "message": "widening needs a preview",
         "reason": "preview_required",
     }
-    assert _run([*ASSIGN, "--access", "namespace"]) == 2
+    assert run_source([*ASSIGN, "--access", "namespace"]) == 2
     out, err = capsys.readouterr()
     assert [op for op, _ in server.requests] == [
         "knowledge.source.worker_assign",
@@ -111,7 +104,7 @@ def test_a_changed_preview_says_to_preview_again_and_exits_2(
         "message": "changed",
         "reason": "preview_changed",
     }
-    assert _run([*ASSIGN, "--access", "namespace", "--preview-sha256", HASH]) == 2
+    assert run_source([*ASSIGN, "--access", "namespace", "--preview-sha256", HASH]) == 2
     assert server.requests[0][1]["preview_sha256"] == HASH
     assert len(server.requests) == 1
     assert capsys.readouterr().err.strip() == (
@@ -124,7 +117,7 @@ def test_another_refusal_prints_its_line_and_exits_1(
 ) -> None:
     """Fails when a refusal other than a widening's is read as one."""
     server.refusal = {"code": "SOURCE_RETIRING", "message": "still being retired"}
-    assert _run([*ASSIGN, "--access", "mirrored"]) == 1
+    assert run_source([*ASSIGN, "--access", "mirrored"]) == 1
     assert len(server.requests) == 1
     assert "SOURCE_RETIRING" in capsys.readouterr().err
 
@@ -134,12 +127,12 @@ def test_a_dry_run_prints_the_switch_and_its_hash(
 ) -> None:
     """Fails when a dry run of a widening does not name it, its counts and its hash, or
     does not exit 0; and when an assign without --access sends one."""
-    assert _run([*ASSIGN, "--access", "namespace", "--dry-run"]) == 0
+    assert run_source([*ASSIGN, "--access", "namespace", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "This widens who reads the copies" in out
     assert f"preview_sha256: {HASH}" in out
     assert "--preview-sha256" in out and "Nothing was written." in out
-    assert _run([*ASSIGN, "--dry-run"]) == 0
+    assert run_source([*ASSIGN, "--dry-run"]) == 0
     assert "access" not in server.requests[-1][1]
 
 
@@ -172,10 +165,10 @@ def test_the_owner_fields_are_sent_only_when_given(
     """Fails when a run without --owner-webhook or --derived sends either, which would
     clear what the source's card holds, when one with them sends other values, or when
     the confirming command a dry run prints leaves them out."""
-    assert _run([*ASSIGN, "--dry-run"]) == 0
+    assert run_source([*ASSIGN, "--dry-run"]) == 0
     assert not {"owner_webhook", "derived"} & set(server.requests[-1][1])
     sent = [*ASSIGN, "--owner-webhook", "", "--derived", "true", "--access", "namespace"]
-    assert _run([*sent, "--dry-run"]) == 0
+    assert run_source([*sent, "--dry-run"]) == 0
     assert (server.requests[-1][1]["owner_webhook"], server.requests[-1][1]["derived"]) == (
         "",
         True,

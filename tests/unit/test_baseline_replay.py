@@ -107,13 +107,13 @@ def test_neither_the_harness_nor_the_package_imports_the_server_or_clickhouse() 
 
 def test_the_harness_loads_no_server_module_without_the_judged_phase() -> None:
     probe = (
-        "import sys; sys.path[:0] = ['.', 'sdk/python']; from bench import baseline_replay; "
-        "print(sorted({m.split('.')[0] for m in sys.modules}))"
+        "import json, sys; sys.path[:0] = ['.', 'sdk/python']; from bench import baseline_replay; "
+        "print(json.dumps(sorted({m.split('.')[0] for m in sys.modules})))"
     )
     out = subprocess.run(
         [sys.executable, "-I", "-c", probe], cwd=ROOT, capture_output=True, text=True, check=True
     )
-    loaded = set(json.loads(out.stdout.replace("'", '"')))
+    loaded = set(json.loads(out.stdout))
     assert not loaded & {"server", "openai", "anthropic", "clickhouse_connect"}
 
 

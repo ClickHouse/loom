@@ -13,20 +13,24 @@ on request: it spends one judge call per pooled document, two per compared query
 2. Grade. The judge grades each pooled document's text, read with `knowledge.get` under
    the query's principal's token at the query's time (for a document edited since, the
    passages of that time), 0, 1 or 2 against the query, at temperature 0 and in sorted
-   (query, link) order. Every grade goes to `--judged-out` with the judge's fingerprint
-   and the replay's identity, also from a phase stopped part way; `--from-judged` reads a
-   whole phase's back instead of calling the judge, for the same replay only.
+   (query, link) order; a request the provider fails (a 429, a 5xx, a transport error)
+   is sent again with backoff, up to `JUDGE_ATTEMPTS` sends, before it counts as a judge
+   error. Every grade goes to `--judged-out` with the judge's fingerprint and the
+   replay's identity, also from a phase stopped part way; `--from-judged` reads a whole
+   phase's back instead of calling the judge, for the same replay only.
 3. Audit. `--human-audit-share` of the pooled documents with text, drawn with `--seed`
    over the sorted pool, go to `--human-audit-out` without the judge's grades, so people
    grade them blind; `--human-audit-labels` reads their grades back, and the report gives
    the judge's exact and binary agreement with them with Wilson lower bounds. The judged
-   file records the share, and `--from-judged` draws the same sample only with it.
+   file records the share, and `--from-judged` draws the sample again with it.
 4. Measures and gates. Per query and system, nDCG@k with the grade as the gain and
    recall@k over the documents graded above 0, unjudged documents left out of the
    ranking. A judge error breaks its query in both systems; a query with nothing graded
    above 0 has no measure. Per class and measure, Loom is compared with the baseline by
-   `_gate.paired_score_gate`, whose verdict reads advisory unless people labelled every
-   drawn document and a trust snapshot of the judge's fingerprint passes.
+   `_gate.paired_score_gate` over queries, a class of fewer than `_gate.FEW_CLUSTERS`
+   keeping a verdict only when the sign-flip test confirms it; the verdict reads advisory
+   unless people labelled every drawn document and a trust snapshot of the judge's
+   fingerprint passes.
 5. Pairwise (`--pairwise`). The judge compares each query's two result lists twice, each
    shown first once and both cut to one length; a verdict that changes with the order is
    a tie, and a judge error is broken, never a tie.
@@ -41,6 +45,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import math
@@ -84,6 +89,10 @@ PAIRWISE_SYSTEM = (
     '{"better": "1"|"2"|"tie"} naming the list that answers it better.'
 )
 JUDGE_MAX_TOKENS = 20
+# Sends of one judge request: a 429, a 5xx or a transport error is the provider's, not the
+# judgement, so the request goes again after JUDGE_BACKOFF_S, doubled before each next send.
+JUDGE_ATTEMPTS = 4
+JUDGE_BACKOFF_S = 1.0
 # Characters of a document's text the judge reads, from its start.
 JUDGE_DOC_CHARS = 6_000
 # Characters of a result list the order-swapped comparison shows, both lists cut to one.
@@ -183,6 +192,38 @@ def _reply(text: str) -> dict[str, Any]:
     return {}
 
 
+async def _ask(client: httpx.AsyncClient, model: str, system: str, prompt: str) -> str:
+    """The judge's reply to one request. A 429, a 5xx or a transport error sends it again,
+    up to JUDGE_ATTEMPTS sends in all, and the last send's error raises."""
+    send = functools.partial(
+        judges.achat,
+        client,
+        model,
+        prompt,
+        max_tokens=JUDGE_MAX_TOKENS,
+        system=system,
+        json_object=True,
+    )
+    for attempt in range(JUDGE_ATTEMPTS - 1):
+        try:
+            reply, _ = await send()
+            return reply
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 429 and e.response.status_code < 500:
+                raise
+        except httpx.TransportError:
+            pass
+        await _backoff(attempt)
+    reply, _ = await send()
+    return reply
+
+
+async def _backoff(attempt: int) -> None:
+    """The wait before a failed judge request's next send. It is no part of the judgement,
+    so the judge's fingerprint leaves it out."""
+    await asyncio.sleep(JUDGE_BACKOFF_S * 2**attempt)
+
+
 async def grade_one(
     client: httpx.AsyncClient, model: str, query: str, doc: str
 ) -> tuple[int | None, str]:
@@ -190,18 +231,11 @@ async def grade_one(
     call or a reply that is not a grade."""
     prompt = f"Search query: {query}\n\nDocument:\n{doc}"
     try:
-        reply, _ = await judges.achat(
-            client,
-            model,
-            prompt,
-            max_tokens=JUDGE_MAX_TOKENS,
-            system=RELEVANCE_SYSTEM,
-            json_object=True,
-        )
+        reply = await _ask(client, model, RELEVANCE_SYSTEM, prompt)
     except (httpx.HTTPError, ValueError) as e:
         return None, f"call_failed: {type(e).__name__}"
-    grade = _reply(reply).get("grade")
-    return (grade, "") if type(grade) is int and grade in _GRADES else (None, "unparsed")
+    grade = str(_reply(reply).get("grade"))  # 2 or "2", as compare_once reads "1" or 1
+    return (int(grade), "") if grade in {str(g) for g in _GRADES} else (None, "unparsed")
 
 
 def _cut(text: str, n: int) -> str:
@@ -233,14 +267,7 @@ async def compare_once(
     call or a reply that names neither."""
     prompt = f"Search query: {query}\n\nList 1:\n{first}\n\nList 2:\n{second}"
     try:
-        reply, _ = await judges.achat(
-            client,
-            model,
-            prompt,
-            max_tokens=JUDGE_MAX_TOKENS,
-            system=PAIRWISE_SYSTEM,
-            json_object=True,
-        )
+        reply = await _ask(client, model, PAIRWISE_SYSTEM, prompt)
     except (httpx.HTTPError, ValueError):
         return None
     better = str(_reply(reply).get("better")).lower()
@@ -389,7 +416,12 @@ async def _health(server: str) -> dict[str, Any]:
         ) from e
     if r.status_code != 200:
         raise SystemExit(f"parity: {shown} answered {r.status_code}: no judged run")
-    health: dict[str, Any] = r.json()
+    try:
+        health = r.json()
+    except ValueError:  # such as a proxy's page at the address given
+        health = None
+    if not isinstance(health, dict):
+        raise SystemExit(f"parity: {shown} answered no JSON object: no judged run")
     return health
 
 
@@ -398,20 +430,33 @@ class Prepared:
     """What the judged phase reads before the replay's first request, so a stand-in model
     or a bad file refuses the run before it spends anything: the server's embedder and
     build, which the report records; the judge's context, its gold set once people
-    labelled the sample; the rows `--from-judged` names; and each label's (audit id,
-    grade)."""
+    labelled the sample; the rows `--from-judged` names; each label's (audit id, grade);
+    and the share of the graded documents the audit sample draws."""
 
     instrument: dict[str, Any]
     judge: _gate.JudgeContext
     reused: list[dict[str, Any]]
     votes: list[tuple[str, int]]
+    audit_share: float
+
+
+def _recorded_share(rows: Sequence[Mapping[str, Any]], path: Path) -> float:
+    """The audit share a judged file's rows record: the one that drew the sample people
+    labelled, so `--from-judged` draws it again."""
+    share = rows[0].get("audit_share")
+    one = all(row.get("audit_share") == share for row in rows)
+    if not one or type(share) not in (int, float) or not 0 < share <= 1:
+        raise replay.InputError(
+            f"--from-judged {path} records no one audit share; judge again with --judge"
+        )
+    return float(share)
 
 
 def prepare(args: argparse.Namespace, base_url: str) -> Prepared:
     """The phase's inputs, checked before any query or judge call: `SystemExit` with the
     line for a stand-in embedder or judge, `replay.InputError` for a server address the
-    replay would refuse, a file the phase could not read or write, or a `--judge-model` or
-    `--human-audit-share` other than the one `--from-judged` was judged with."""
+    replay would refuse, a file the phase could not read or write, or a `--judge-model`
+    other than the one `--from-judged` was judged with."""
     try:
         server = checked_base_url(base_url)
     except LoomError as e:  # the replay's refusal, before anything is sent
@@ -427,13 +472,6 @@ def prepare(args: argparse.Namespace, base_url: str) -> Prepared:
             raise replay.InputError(
                 f"--from-judged {args.from_judged} is of a judged phase that stopped part way; "
                 "judge again with --judge"
-            )
-        # The share draws the audit sample: another one draws a sample people did not label.
-        if (shares := {row.get("audit_share") for row in reused}) != {args.human_audit_share}:
-            raise replay.InputError(
-                f"--from-judged {args.from_judged} was judged with --human-audit-share "
-                f"{', '.join(sorted(map(str, shares)))}, not {args.human_audit_share}: pass "
-                "that share, which drew the sample people labelled"
             )
     else:
         for flag, path in (
@@ -458,6 +496,9 @@ def prepare(args: argparse.Namespace, base_url: str) -> Prepared:
         )
     except ValueError as e:  # a mixed fingerprint, or a trust file that cannot be read
         raise replay.InputError(str(e)) from e
+    share = args.human_audit_share
+    if args.from_judged:  # rows_fingerprint has refused a file of no rows
+        share = _recorded_share(reused, args.from_judged)
     if args.from_judged and args.judge_model:
         # The report names the model beside the file's fingerprint: they must agree.
         named = fingerprint_of(FINGERPRINT_NAME, models=(args.judge_model,))
@@ -467,7 +508,7 @@ def prepare(args: argparse.Namespace, base_url: str) -> Prepared:
                 f"--from-judged {args.from_judged} names"
             )
     votes = read_labels(args.human_audit_labels) if args.human_audit_labels else []
-    return Prepared(measured, ctx, reused, votes)
+    return Prepared(measured, ctx, reused, votes, share)
 
 
 def judge_client() -> httpx.AsyncClient:
@@ -835,6 +876,8 @@ def gates(
                 broken_a=broken,
                 broken_b=broken,
                 failure_limit=args.gate_failure_limit,
+                # A class of few queries: the bootstrap interval alone carries no verdict.
+                confirm_few_clusters=_gate.FEW_CLUSTERS,
             )
             out.append((cls, measure, result))
     return out
@@ -909,12 +952,12 @@ def _audit(
     queries: Sequence[RecordedQuery],
     pools: Mapping[str, list[PoolItem]],
     grades: Grades,
-    votes: Iterable[tuple[str, int]],
+    prepared: Prepared,
 ) -> tuple[list[AuditItem], dict[str, int]]:
     """The sample drawn for people from the documents the judge graded, written to
     `--human-audit-out` by a `--judge` run, and the grades people's labels give."""
     graded = [i for q in queries for i in pools[q.query_id] if (q.query_id, i.link) in grades]
-    drawn = draw_audit(graded, args.human_audit_share, args.seed)
+    drawn = draw_audit(graded, prepared.audit_share, args.seed)
     if args.judge:
         text = {q.query_id: q.query for q in queries}
         _write_private(
@@ -930,7 +973,7 @@ def _audit(
                 for a in drawn
             ),
         )
-    return drawn, majority(votes, {a.audit_id for a in drawn})
+    return drawn, majority(prepared.votes, {a.audit_id for a in drawn})
 
 
 async def run(
@@ -947,7 +990,7 @@ async def run(
         judged = reuse(prepared.reused, args.from_judged, pools, of=of, pairwise=args.pairwise)
     else:
         judged = await judge(args, replayed, queries, pools, fp, of)
-    drawn, labels = _audit(args, queries, pools, judged.grades, prepared.votes)
+    drawn, labels = _audit(args, queries, pools, judged.grades, prepared)
     gold: _gate.GoldProvenance | None = (
         "person_verified" if drawn and len(labels) == len(drawn) else None
     )

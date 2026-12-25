@@ -103,17 +103,22 @@ def test_parity_is_known_and_every_miss_explained_before_cutover(
         TOKENS["REF_TOKEN"],
     ]
     assert max(checked) < min(n for n, p in enumerate(paths) if p != "/v1/whoami")
+    # The queries' own reads: a search of a recorded query, a read of a mapped document.
     recorded_at = {q.query_id: q.recorded_at for q in recording.queries}
     by_text = {q.query: q.query_id for q in recording.queries}
+    mapped = {entry.address for entry in id_map.entries.values()}
+    read: set[str] = set()
     for path, body, _ in srv.requests:
-        if path == "/v1/knowledge.search":
+        if path == "/v1/knowledge.search" and body["query"] in by_text:
             qid = by_text[body["query"]]
-        elif path == "/v1/knowledge.get":
+        elif path == "/v1/knowledge.get" and body["source_uri"] in mapped:
             qid = body["source_uri"].removeprefix("doc:").split("-", 1)[0]
         else:
             continue
         stamp = recorded_at[qid].isoformat(timespec="milliseconds").replace("+00:00", "Z")
         assert body["known_as_of"] == stamp, (path, body)
+        read.add(qid)
+    assert read == set(recorded_at)
 
     # 3. `loom knowledge source locate`: each hit the report counts missing, by its link.
     for cell in printed["phase1"]:
