@@ -5881,7 +5881,7 @@ export interface CredentialHolder {
 export interface CredentialsListInput {
   /** The org to list; default the caller's own. */
   org?: string | null;
-  /** org: the org's credentials; deployment: the deployment's own too, sent by /v1/admin/credentials.list alone, for a platform admin. */
+  /** org: the org's credentials; deployment: the deployment's own credentials alone, sent by /v1/admin/credentials.list alone, for a platform admin. */
   scope?: "org" | "deployment";
   /** Only these kinds; default every one. */
   kinds?: Array<"source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key">;

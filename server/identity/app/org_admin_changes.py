@@ -1,9 +1,10 @@
-"""Making and removing org admins. A platform admin does it in any org with `org.update`
-(`add_org_admin`, `remove_org_admin`); an org admin does it in its own org with
-`org.admin.add` and `org.admin.remove`, which never remove the org's last org admin. An
-org admin row (`server.core.org_admins`) puts org_admin in the account's tokens from its
-next sign-in; a removal also ends the tokens carrying org_admin in the org that were issued
-to it before (docs/architecture/security.md, "Org admins")."""
+"""Making and removing org admins. A platform admin adds one with `org.update`
+(`add_org_admin`) only in an org open to it (`orgs._refuse_unless_open`), and removes one in
+any org (`remove_org_admin`); an org admin does both in its own org with `org.admin.add` and
+`org.admin.remove`. No removal takes the org's last org admin. An org admin row
+(`server.core.org_admins`) puts org_admin in the account's tokens from its next sign-in; a
+removal also ends the tokens carrying org_admin in the org that were issued to it before
+(docs/architecture/security.md, "Org admins")."""
 
 from __future__ import annotations
 

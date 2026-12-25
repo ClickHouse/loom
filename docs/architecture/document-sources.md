@@ -4962,16 +4962,14 @@ statements and census keys against these, and its tests pin each one:
   even after a merge, while timestamps order marked writes.
 - Marked `erasure.request` replies carry codes only for every caller, since the
   idempotent answer can be replayed after a role change. `erasure.status` and
-  `erasure.list` carry codes only unless the current caller is a flat platform admin;
-  namespace and org admins receive zero counts, empty residue, no census and no
-  verification timestamp. These placeholders never prove verified absence. Masking
-  the whole receipt prevents a caller subtracting its namespace's counts to discover
-  a mirror's size. Ordinary receipts keep their counts. Marked completion and
-  abandonment audit rows persist no counts. Failed marked receipts and audit rows
-  answer `ERASURE_FAILED` for every cause and withhold step progress, so a residue
-  failure reveals no special code or failed stage. Full internal evidence remains
-  available for recovery and authorized
-  platform-admin status reads.
+  `erasure.list` carry codes only too: every caller receives zero counts, empty
+  residue, no census and no verification timestamp. These placeholders never prove
+  verified absence. Masking the whole receipt prevents a caller subtracting its
+  namespace's counts to discover a mirror's size. Ordinary receipts keep their counts.
+  Marked completion and abandonment audit rows persist no counts. Failed marked
+  receipts and audit rows answer `ERASURE_FAILED` for every cause and withhold step
+  progress, so a residue failure reveals no special code or failed stage. Full
+  internal evidence remains available for recovery.
 - An owner's deletion and a namespace erasure remove the upstream token a person
   authorized for a source worker account, which the worker's secret mount holds: the
   worker deletes it before the account row that names it goes, and the erasure fails as
