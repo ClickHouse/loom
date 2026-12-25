@@ -12,17 +12,18 @@ first descendant is the first build that carried the change (`lower_bound`). The
 
 Verdicts: `built`, `not_yet_built` (every base in the window was checked and none descends),
 `unknown` with causes `tracker_unbound | tracker_unavailable | sha_unknown |
-candidates_exhausted` (bases remained unchecked: more than the ten checked, or all of them
-for a commit the mirror did not place). `note` states what the view does not show: the
-numbered master builds (`pull_request_number = 0`) and docker tags (empty upstream) are not
-in it.
+candidates_exhausted` (bases remained unchecked: more than the ten read, one git gave no
+answer for, or all of them for a commit the mirror did not place). `note` states what the
+view does not show: the numbered master builds (`pull_request_number = 0`) and docker tags
+(empty upstream) are not in it.
 
 The subject is known only inside what the namespace's index holds (`blame.IndexedView`): the
 ledger read carries the head bound, and a commit the mirror holds outside the view is left
 as a sha the mirror lacks. A subject the ledger or the mirror holds outside it is not asked
 of the tracker either, whose runs would name it: the answer is the one for a subject no
-build names. A commit inside it, sent with a pull request the ledger holds outside it or
-could not be read to place, is asked of the tracker without that pull request's number.
+build names. A commit the mirror places inside it, sent with a pull request the ledger
+holds outside it or could not be read to place, is asked of the tracker without that pull
+request's number.
 """
 
 from __future__ import annotations
@@ -101,8 +102,8 @@ class Subject:
         """Whether the commit is known to be merged: the ledger holds its merge, or an
         indexed head contains it. With nothing indexed it is when a configured branch
         contains it (`in_a_branch`)."""
-        placed = self.placed and (self.bounded or in_a_branch)
-        return bool(self.sha and (self.ledger_known or placed))
+        contained = self.placed and (self.bounded or in_a_branch)
+        return bool(self.sha and (self.ledger_known or contained))
 
 
 def _naive(v: Any) -> datetime | None:
@@ -168,6 +169,8 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     try:
         sub.branches = await gitrepo.branches_containing(git_dir, sub.sha)
     except gitrepo.GitError as e:
+        # With nothing indexed, no branch read is a commit no branch is known to contain.
+        degradations.partial("git_mirror", "containing_branches_unread", e)
         logger.debug("first_build: branch --contains failed: %s", e)
 
 
@@ -191,21 +194,23 @@ async def _resolve(
 async def _first_carrier(
     git_dir: str, sha: str, candidates: list[fb.BaseCandidate]
 ) -> tuple[fb.BaseCandidate | None, int, bool]:
-    """(the earliest base descending from `sha`, bases checked, whether
-    unchecked bases remained). The sha itself as a base is a descendant."""
-    checked = 0
+    """(the earliest base descending from `sha`, bases git answered for, whether
+    unchecked bases remained: more than the ten read, or one git gave no answer for, a
+    base the mirror lacks among them). The sha itself as a base is a descendant."""
+    checked, unanswered = 0, False
     for c in candidates[: fb.MAX_CANDIDATES]:
-        checked += 1
-        if c.base_sha == sha:
-            return c, checked, False
         try:
-            ok = await gitrepo.is_ancestor(git_dir, sha, c.base_sha)
+            ok = c.base_sha == sha or await gitrepo.is_ancestor(git_dir, sha, c.base_sha)
         except gitrepo.GitError as e:
             logger.info("first_build: is-ancestor failed (%s)", e)
             ok = None
+        if ok is None:
+            unanswered = True
+            continue
+        checked += 1
         if ok:
             return c, checked, False
-    return None, checked, len(candidates) > fb.MAX_CANDIDATES
+    return None, checked, unanswered or len(candidates) > fb.MAX_CANDIDATES
 
 
 async def _descend(
@@ -213,7 +218,7 @@ async def _descend(
 ) -> tuple[fb.BaseCandidate | None, int, bool]:
     """`_first_carrier` for a commit the mirror placed. No base is checked against one it
     did not place, so every base remains unchecked."""
-    if not (sub.sha and sub.placed):
+    if not sub.placed:
         return None, 0, True
     with code_span("first_build.descend", seeds=len(candidates)):
         return await _first_carrier(git_dir, sub.sha, candidates)
@@ -265,7 +270,7 @@ async def handle_code_first_build(input: Any) -> Any:
     naming: list[dict[str, Any]] = []
     after: list[dict[str, Any]] = []
     qa_ok = False
-    if source is not None and sub.outside and not sub.known:
+    if source is not None and sub.outside and not sub.known and not sub.placed:
         qa_ok = True  # not asked: the answer of a subject no build names
     elif source is not None and (sub.sha or sub.pr_number):
         with code_span("first_build.qa"):

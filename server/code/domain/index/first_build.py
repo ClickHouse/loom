@@ -208,7 +208,8 @@ def verdict_of(
     only when every base in the window was checked and none descends.
     `unknown` names why: the tracker record could not be read, the subject is
     unknown everywhere, or bases remained unchecked (`exhausted`): the ≤ 10
-    checked were all stale while more remained, or none could be checked."""
+    read held no descendant while more remained, git gave no answer for one,
+    or none could be checked."""
     if not qa_ok:
         return UNKNOWN, ["tracker_unavailable"], "lower_bound"
     if named:
