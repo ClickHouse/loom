@@ -1017,6 +1017,13 @@ async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await whole_rows(ORG, NS, [head], ch=ch)
 
 
+async def _memory_webhooks(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import webhooks
+
+    await webhooks.namespace_webhooks(ORG, NS, ch=ch)
+    await webhooks.live_webhooks(ch=ch)
+
+
 async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
     from server.memory.domain.repair_walk import KeySlice
@@ -1661,6 +1668,7 @@ def cases() -> list[Case]:
             _memory_finders,
             {"scope": ("private", "shared"), "user_id": (False, True), "vector": (False, True)},
         ),
+        Case("memory_repo.webhooks", MR, _memory_webhooks, {}),
         Case("memory_repo.workers", MR, _memory_workers, {"filters": (False, True)}),
         Case("memory_repo.entity_write", MR, _entity_write, {}, rows=_entity_rows()),
         Case(

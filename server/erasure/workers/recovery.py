@@ -67,6 +67,9 @@ class RecoveryResult:
     # and ledger rows past LOOM_ERASURE_LEDGER_DAYS swept.
     ledger_copied: int = 0
     ledger_swept: int = 0
+    # Completed erasures whose owner notices the pass rewrote: settled by their
+    # deliveries' ends, or sent.
+    notices_settled: int = 0
 
 
 async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
@@ -116,6 +119,7 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
 
         await _keep_pg_ledger(result, cfg)
         await _publish_saga_states()
+        await _settle_owner_notices(result)
         rec.outcome = {
             "scanned": result.scanned,
             "resumed": result.resumed,
@@ -123,6 +127,7 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
             "failed_permanently": result.failed_permanently,
             "ledger_copied": result.ledger_copied,
             "ledger_swept": result.ledger_swept,
+            "notices_settled": result.notices_settled,
         }
 
     if result.scanned:
@@ -172,6 +177,18 @@ async def _keep_pg_ledger(result: RecoveryResult, cfg: RecoveryConfig) -> None:
     except Exception as e:  # noqa: BLE001 — the sagas' recovery above must not fail on it
         log.warning("erasure_recovery: the ledger sweep failed: %s", error_summary(e))
         pass_context.note_failure(e, "erasure.ledger")
+
+
+async def _settle_owner_notices(result: RecoveryResult) -> None:
+    """The owner notices of completed erasures settled by their deliveries' ends, and the
+    pending ones sent."""
+    from server.erasure.app import owner_notices
+
+    try:
+        result.notices_settled = await owner_notices.settle()
+    except Exception as e:  # noqa: BLE001 — the sagas' recovery above must not fail on it
+        log.warning("erasure_recovery: owner notices unsettled: %s", error_summary(e))
+        pass_context.note_failure(e, "erasure.owner_notices")
 
 
 async def _recover_one(

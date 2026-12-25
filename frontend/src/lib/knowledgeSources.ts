@@ -717,6 +717,25 @@ export interface KnowledgeSourceRateBudget {
   classes: Record<string, number>;
 }
 
+/** The contract a table or push source is read under, and whether the checks of its last
+ *  turn passed. A failed check's name and what it found reach a namespace admin alone: ""
+ *  to anyone else. */
+export interface KnowledgeSourceTableContract {
+  contract: number;
+  /** "table" or "push"; "namespace" or "per_document"; "column", "snapshot" or
+   *  "listing". A later server may send a value this dashboard does not know. */
+  kind: string;
+  access: string;
+  deletion_mode: string;
+  permission_lag_s: number | null;
+  /** When the turn reported it, ISO 8601. */
+  checked_at: string;
+  /** null when the reader ran no check. */
+  kit_passed: boolean | null;
+  kit_check: string;
+  kit_detail: string;
+}
+
 export interface KnowledgeSource {
   /** Whether an active legal hold names the source, the holds that do, the source's
    *  documents any hold preserves, and per cause the deletions of its documents that wait
@@ -749,6 +768,10 @@ export interface KnowledgeSource {
   follow_store?: boolean;
   /** A recording source's Zoom check, answered to a namespace admin alone. */
   store_check?: StoreCheck | null;
+  /** The table or push contract an assigned source's last turn reported, while the source
+   *  stays on the profile that turn ran; null before then and for any other source, absent
+   *  from an older server. */
+  table_contract?: KnowledgeSourceTableContract | null;
   /** A recording source: whether its credential reads meeting participants, and when
    *  "unavailable", the scope it lacks; "" for any other source. */
   participants?: "" | "available" | "unavailable";

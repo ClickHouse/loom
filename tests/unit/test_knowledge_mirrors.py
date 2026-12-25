@@ -262,13 +262,18 @@ def test_an_erasure_fails_on_any_row_left_in_a_mirror(
     registry: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     counted = _counted(monkeypatch, left_in_mirror=1)
-    from server.erasure.app import saga
+    from server.erasure.app import owner_notices, saga
 
     async def checkpoint(**kw: Any) -> None:
         assert kw["row"]["mirror_marked"]
 
+    async def no_owner(*_: Any) -> int:
+        return 0
+
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     monkeypatch.setattr(saga, "authority_steps", lambda _: [])
+    monkeypatch.setattr(owner_notices, "capture_namespace", no_owner)
+    monkeypatch.setattr(owner_notices, "notify_namespace", no_owner)
     holder: dict[str, Any] = {}
     row: Any = {}
     with pytest.raises(saga_steps.ErasureStepError) as failed:

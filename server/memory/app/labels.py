@@ -175,10 +175,10 @@ DERIVED_SOURCE_TEXT: Final = (
     "This source carries content built from Loom reads: send labels or derived_from_run "
     "with each entry."
 )
-REACH_ADMIN_UNREAD_TEXT: Final = (
-    "A grant that decides whether you may erase the rows another namespace holds labelled "
-    "with a namespace this erasure names could not be read; no erasure was started. Send "
-    "the same request again."
+REACH_PLAN_UNREAD_TEXT: Final = (
+    "A grant or label set that decides whether you may erase the rows another namespace "
+    "holds labelled with a namespace this erasure names could not be read; no erasure was "
+    "started. Send the same request again."
 )
 # The entries of one bulk call written alone for their label, at most; each past them is
 # refused on its own. It is the most sets the Python SDK coalesces into one
@@ -1283,9 +1283,10 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
     set ids of its rows the caller's label scope admits (0 for a target's unlabelled rows,
     a shadow's readable sets), at most `label_removals_max` of them. A row the plan leaves
     out stays, counted as outside the erasure's scope. A retryable 503 `grants_unread`
-    when a target's admin check could not be read: the saga keeps the plan for every run
-    and replay, so a target the caller may administer is never left out as one it does
-    not."""
+    when a target's admin check could not be read, or when a reached shadow's label scope
+    is not whole (`shadows_unread`: its sets, or the grant of a namespace one names, could
+    not be read): the saga keeps the plan for every run and replay, so a target the caller
+    may administer, or a set it may read, is never left out as one it may not."""
     from server.auth import authz
     from server.auth.context import current_auth
 
@@ -1300,11 +1301,15 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
         administers = await authz.row_reach(org, target, Role.ADMIN)
         if administers is None:
             raise BackendUnavailableError(
-                REACH_ADMIN_UNREAD_TEXT, reason="grants_unread", retryable=True
+                REACH_PLAN_UNREAD_TEXT, reason="grants_unread", retryable=True
             )
         if not administers:
             continue
         scope = await label_scope.scope(org, [target])
+        if scope.shadows_unread and naming.shadow_of(target) in reached:
+            raise BackendUnavailableError(
+                REACH_PLAN_UNREAD_TEXT, reason="grants_unread", retryable=True
+            )
         for n in (target, naming.shadow_of(target)):
             if (r := reached.get(n)) is None:
                 continue
