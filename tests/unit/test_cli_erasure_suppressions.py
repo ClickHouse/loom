@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from loom import cli
-from loom.erasure import CONFIRM_IS_ENTRY_ID, N1_REMOVE_WORDS, REMOVE_DIALOG
+from loom.erasure import CONFIRM_IS_ENTRY_ID, HELD_OUT_UNREAD, N1_REMOVE_WORDS, REMOVE_DIALOG
 
 from server.erasure.domain import keep_out
 from tests.unit.test_cli_curator import _wired
@@ -205,6 +205,22 @@ def test_the_list_counts_the_documents_kept_out_whole_and_says_what_a_limited_en
     assert lines[2] == f"    {keep_out.LIMITED_LINE}"
 
 
+def test_a_count_the_server_could_not_read_is_not_shown_as_none_kept_out_whole(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a count the server could not read (null) prints as no document kept out
+    whole, or when an answer with no count (a server a release behind) says it was not read."""
+    unread = {**ENTRY, "documents_held_out": None}
+    wired((200, {"entries": [unread, ENTRY], "next_cursor": None}))
+    assert cli.main(["erasure", "suppressions", "list", "--namespace", "eng"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    kept = "14 turns kept out of 3 documents, last 2026-12-09"
+    assert (lines[0], lines[2]) == (
+        f"{ENTRY_ID}  2026-12-03  {kept}; {HELD_OUT_UNREAD}",
+        f"{ENTRY_ID}  2026-12-03  {kept}",
+    )
+
+
 def _ts_constant(path: str, name: str) -> str:
     source = (ROOT / path).read_text(encoding="utf-8")
     found = re.search(rf'export const {name} =\s*"((?:[^"\\]|\\.)*)";', source)
@@ -217,4 +233,5 @@ def test_the_words_are_the_dashboards_and_the_servers() -> None:
     assert _ts_constant(api, "REMOVE_DIALOG") == REMOVE_DIALOG
     assert _ts_constant(api, "N1_REMOVE_WORDS") == N1_REMOVE_WORDS
     assert _ts_constant(api, "CONFIRM_IS_ENTRY_ID") == CONFIRM_IS_ENTRY_ID
+    assert _ts_constant(api, "HELD_OUT_UNREAD") == HELD_OUT_UNREAD
     assert CONFIRM_IS_ENTRY_ID == keep_out.CONFIRM_IS_ENTRY_ID
