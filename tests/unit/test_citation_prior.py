@@ -1,6 +1,6 @@
 """The citation prior's reorder: only free hits move, within the slots free hits held and
-within their literal runs, by a base that keeps the list's order when nothing is cited,
-and a credit decides a tie."""
+within their literal runs, by a weight of their place that keeps the list's order when
+nothing is cited, and a credit decides a tie."""
 
 from __future__ import annotations
 
@@ -12,8 +12,7 @@ from server.knowledge.domain.citation_prior import Key, reorder
 @dataclass(frozen=True)
 class Hit:
     uri: str
-    score: float
-    rerank_score: float | None = None
+    level: float | None
     pinned: bool = False
     literal: bool = False
 
@@ -29,7 +28,7 @@ def _ranked(hits: list[Hit], credits: dict[str, int], prior: float = 0.5) -> lis
         counts,
         prior,
         key=_key,
-        score=lambda h: h.score if h.rerank_score is None else h.rerank_score,
+        level=lambda h: h.level,
         pinned=lambda h: h.pinned,
         literal=lambda h: h.literal,
     )
@@ -43,7 +42,7 @@ def test_a_prior_of_zero_keeps_the_very_hits_and_marks_none() -> None:
         {_key(hits[1]): 4},
         0.0,
         key=_key,
-        score=lambda h: h.score,
+        level=lambda h: h.level,
         pinned=lambda h: h.pinned,
         literal=lambda h: h.literal,
     )
@@ -54,7 +53,7 @@ def test_a_prior_of_zero_keeps_the_very_hits_and_marks_none() -> None:
 
 
 def test_no_credit_keeps_the_order_and_marks_none() -> None:
-    hits = [Hit("a", 0.9), Hit("b", 0.95), Hit("c", 0.1)]  # b above a: not by score
+    hits = [Hit("a", 0.9), Hit("b", 0.95), Hit("c", 0.1)]  # b above a: not by level
     assert _ranked(hits, {}) == [("a", False), ("b", False), ("c", False)]
     assert _ranked(hits, {"z": 3}) == [("a", False), ("b", False), ("c", False)]
     pinned = [Hit("a", 0.2), Hit("g", 0.0, pinned=True), Hit("b", 0.1)]
@@ -62,19 +61,52 @@ def test_no_credit_keeps_the_order_and_marks_none() -> None:
 
 
 def test_a_tie_goes_to_the_credited_hit() -> None:
-    assert _ranked([Hit("a", 0.6), Hit("b", 0.6)], {"b": 3}) == [("b", True), ("a", False)]
+    """Hits of one level share a place, so any raise passes the uncredited one."""
+    tied = [Hit("a", 0.6), Hit("b", 0.6)]
+    assert _ranked(tied, {"b": 3}, prior=0.001) == [("b", True), ("a", False)]
 
 
-def test_a_credited_hit_passes_only_what_its_raised_base_beats() -> None:
-    """0.5 raised by half at most is 0.75: below 0.9, above 0.7."""
+def test_a_hit_with_no_level_ties_none() -> None:
+    """A reranker that gives no score ordered these: b keeps the second place's weight."""
+    unscored = [Hit("a", None), Hit("b", None)]
+    assert _ranked(unscored, {"b": 3}, prior=0.01) == [("a", False), ("b", True)]
+
+
+def test_a_credited_hit_passes_only_the_places_its_raised_weight_beats() -> None:
+    """At prior 0.02 the third place weighs 1.02 / 63: above 1 / 62, below 1 / 61."""
     hits = [Hit("a", 0.9), Hit("b", 0.7), Hit("c", 0.5)]
-    assert _ranked(hits, {"c": 2}) == [("a", False), ("c", True), ("b", False)]
+    assert _ranked(hits, {"c": 2}, prior=0.02) == [("a", False), ("c", True), ("b", False)]
+    assert _ranked(hits, {"c": 2}, prior=0.5) == [("c", True), ("a", False), ("b", False)]
 
 
 def test_the_raise_is_relative_to_the_most_credited_hit() -> None:
-    """At most credits 4, a hit with 1 is raised by an eighth at prior 0.5."""
-    hits = [Hit("a", 0.6), Hit("b", 0.55), Hit("c", 0.38)]
-    assert _ranked(hits, {"b": 1, "c": 4}) == [("b", True), ("a", False), ("c", True)]
+    """One credit raises b by 0.02 when it is the most, enough to pass a; by 0.005 beside
+    a hit with 4, which is not."""
+    hits = [Hit("a", 0.9), Hit("b", 0.8), Hit("c", 0.7), Hit("d", 0.6), Hit("e", 0.5)]
+    assert _ranked(hits, {"b": 1}, prior=0.02)[:2] == [("b", True), ("a", False)]
+    assert _ranked(hits, {"b": 1, "e": 4}, prior=0.02) == [
+        ("a", False),
+        ("b", True),
+        ("c", False),
+        ("e", True),
+        ("d", False),
+    ]
+
+
+def test_the_weight_follows_the_served_order_not_the_level() -> None:
+    """A level does not weigh a hit, so a scale that is not monotone in the served order
+    (a reranked head's fused scores) or that falls below 0 (a cross-encoder's logits)
+    moves a credited hit no further than its place allows."""
+    fused = [Hit("a", 0.030), Hit("b", 0.016), Hit("c", 0.033), Hit("d", 0.025)]
+    assert _ranked(fused, {"d": 1}, prior=0.01) == [
+        ("a", False),
+        ("b", False),
+        ("c", False),
+        ("d", True),
+    ]
+    logits = [Hit("a", -0.3), Hit("b", -2.0), Hit("c", -5.0), Hit("d", -6.0)]
+    assert _ranked(logits, {"d": 1}, prior=0.01)[3] == ("d", True)
+    assert _ranked(logits, {"d": 1}, prior=1.0)[0] == ("d", True)
 
 
 def test_pinned_hits_keep_their_slots_and_carry_no_reason() -> None:
@@ -93,7 +125,7 @@ def test_pinned_hits_keep_their_slots_and_carry_no_reason() -> None:
 
 
 def test_a_literal_run_boundary_is_never_crossed() -> None:
-    """The literal matches lead whatever they scored; each run's base is its own."""
+    """The literal matches lead whatever they scored; each run's places start at 1."""
     hits = [
         Hit("l1", 0.2, literal=True),
         Hit("l2", 0.1, literal=True),
@@ -106,29 +138,14 @@ def test_a_literal_run_boundary_is_never_crossed() -> None:
         ("n2", True),
         ("n1", False),
     ]
-    assert _ranked(hits, {"n2": 9}, prior=0.1) == [
+    assert _ranked(hits, {"n2": 9}, prior=0.01) == [
         ("l1", False),
         ("l2", False),
         ("n1", False),
         ("n2", True),
     ]
     assert _ranked(hits, {"l2": 9, "n2": 9}, prior=1.0)[:2] == [("l2", True), ("l1", False)]
-
-
-def test_a_reranked_list_moves_by_the_rerank_score() -> None:
-    """The fused scores say b first; the reranker ordered a first, and its score decides."""
-    hits = [Hit("a", 0.01, rerank_score=0.9), Hit("b", 0.03, rerank_score=0.5)]
-    assert _ranked(hits, {"b": 1}) == [("a", False), ("b", True)]
-    assert _ranked(hits, {"b": 1}, prior=1.0) == [("b", True), ("a", False)]
-
-
-def test_a_negative_score_floors_at_zero_and_the_tie_goes_to_credits() -> None:
-    hits = [Hit("a", 0.4), Hit("b", -0.2), Hit("c", -0.5)]
-    assert _ranked(hits, {"c": 1}) == [("a", False), ("c", True), ("b", False)]
-
-
-def test_a_later_higher_score_is_bounded_by_the_score_above_it() -> None:
-    """A hit served below one that scored less keeps the base of the one above, so an
-    uncredited hit never passes the hit above it."""
-    hits = [Hit("a", 0.5), Hit("b", 0.4), Hit("c", 0.9)]
-    assert _ranked(hits, {"b": 1}, prior=0.1) == [("a", False), ("b", True), ("c", False)]
+    # A level the last literal hit shares with the first of the next run ties nothing.
+    across = [Hit("l1", 0.9, literal=True), Hit("l2", 0.5, literal=True), Hit("n1", 0.5)]
+    across += [Hit("n2", 0.4)]
+    assert _ranked(across, {"n2": 1}, prior=0.01)[2:] == [("n1", False), ("n2", True)]

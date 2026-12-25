@@ -4717,12 +4717,15 @@ A credit in a namespace the hit is not in, or in another org, moves nothing.
 
 **Only the served hits.** The prior runs after every step that drops a hit (the filters,
 the similarity floor, the page cut, the glossary), so it adds no hit and drops none, and a
-document no search serves is never counted. Each hit is weighed from the lowest score at
-or above its place among the hits on its side of the literal boundary (its reranker score
-when the reranker scored it), multiplied by `1 + citation_prior × c / c_max`, where `c` is
-its citers and `c_max` the most citers of a hit being reordered. A hit with no citer keeps
-its weight, so a cited hit passes it only when the factor lifts it above; between equal
-weights the more cited hit comes first, then the served order.
+document no search serves is never counted. Each hit is weighed by its place among the
+hits on its side of the literal boundary, as fusion weighs a rank, `1 / (60 + place)`,
+multiplied by `1 + citation_prior × c / c_max`, where `c` is its citers and `c_max` the
+most citers of a hit being reordered. The place follows the served order whatever ordered
+it, a reranker included; consecutive hits of equal score (the reranker's when it scored
+them) share one place, and the hits a reranker ordered without a score share none. A hit
+with no citer keeps its weight, so a cited hit passes it only when the factor lifts it
+above: at `citation_prior: 0.1`, the most cited hit at place 10 passes the six above it.
+Between equal weights the more cited hit comes first, then the served order.
 
 **Hits that keep their place.** A glossary passage, a noise section, a hit an open mark
 ranked lower, and a hit a live document replaces stay at their slots, and the others

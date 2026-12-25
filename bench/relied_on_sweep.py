@@ -21,7 +21,7 @@ document`), whose gold keys are source URIs: a hit's key is its document's
 
     python bench/relied_on_sweep.py --op knowledge.search \\
         --dataset bench/datasets/relied_on_documents/<org>__<namespace>.json \\
-        --top-k 10 --arms '[{}, {"citation_prior": 0.25}, {"citation_prior": 0.5}]'
+        --top-k 10 --arms '[{}, {"citation_prior": 0.05}, {"citation_prior": 0.2}]'
 
 A document set's gold was credited by the run that asked each question, and the
 citation prior counts that credit. On such a set every arm's comparison is made

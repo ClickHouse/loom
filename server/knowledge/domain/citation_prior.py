@@ -11,8 +11,7 @@ stays literal first. Pure: the app layer reads the counts (docs/features/knowled
 
 from __future__ import annotations
 
-import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from typing import Final
 
 from server.core.evidence import MatchedBy
@@ -23,6 +22,9 @@ Key = tuple[str, str, str]
 # The match kind a hit the prior raised carries.
 REASON: Final[MatchedBy] = "citation_prior"
 
+# A free hit's place is weighed as fusion weighs a leg's rank: 1 / (RRF_K + place).
+RRF_K: Final = 60.0
+
 
 def reorder[H](
     hits: Sequence[H],
@@ -30,7 +32,7 @@ def reorder[H](
     prior: float,
     *,
     key: Callable[[H], Key],
-    score: Callable[[H], float],
+    level: Callable[[H], Hashable | None],
     pinned: Callable[[H], bool],
     literal: Callable[[H], bool],
 ) -> list[tuple[H, bool]]:
@@ -38,10 +40,12 @@ def reorder[H](
     a free hit whose document has a credit. A pinned hit carries none: the prior does not
     place it.
 
-    Only free hits move, and only among the slots free hits held. A free hit's base is
-    the running minimum of `score` (the score that ordered the list) down its literal run,
-    floored at 0, so with no credit every hit is already in order. Each moves by
-    (run, -base * (1 + prior * credits / most credits of a free hit), -credits, position):
+    Only free hits move, and only among the slots free hits held. A free hit is weighed
+    by its place among the free hits of its literal run, from 1: 1 / (RRF_K + place), which
+    falls down the served order whatever scale ordered it, a reranker's that gives no
+    score or a negative one included. Consecutive hits of equal `level` (the value that
+    ordered them; None ties none) share the first one's place. Each moves by
+    (run, -weight * (1 + prior * credits / most credits of a free hit), -credits, position):
     stable, and a tie goes to the more credited hit."""
     ranked = [(h, False) for h in hits]
     if prior <= 0:
@@ -52,14 +56,19 @@ def reorder[H](
     if most <= 0:
         return ranked
     rank: dict[int, tuple[int, float, int, int]] = {}
-    run, low = -1, math.inf
+    run, seen, place = -1, 0, 0
     last: bool | None = None
+    above: Hashable | None = None
     for i in free:
-        matched = literal(hits[i])
+        matched, at = literal(hits[i]), level(hits[i])
         if matched != last:
-            run, last, low = run + 1, matched, math.inf
-        low = min(low, score(hits[i]))
-        rank[i] = (run, -max(low, 0.0) * (1 + prior * credits[i] / most), -credits[i], i)
+            run, last, seen, above = run + 1, matched, 0, None
+        seen += 1
+        if at is None or at != above:
+            place = seen
+        above = at
+        weight = (1 + prior * credits[i] / most) / (RRF_K + place)
+        rank[i] = (run, -weight, -credits[i], i)
     for slot, i in zip(free, sorted(free, key=rank.__getitem__), strict=True):
         ranked[slot] = (hits[i], credits[i] > 0)
     return ranked

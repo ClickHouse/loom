@@ -969,7 +969,7 @@ knowledge.search` at `--top-k 10` with the prior's values as arms, baseline firs
 ```bash
 python bench/relied_on_sweep.py --op knowledge.search \
   --dataset bench/datasets/relied_on_documents/<org>__<namespace>.json \
-  --top-k 10 --arms '[{}, {"citation_prior": 0.25}, {"citation_prior": 0.5}]' \
+  --top-k 10 --arms '[{}, {"citation_prior": 0.05}, {"citation_prior": 0.2}]' \
   --out docs/benchmarks/citation-prior-sweep.json
 ```
 

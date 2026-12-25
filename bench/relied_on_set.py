@@ -216,10 +216,10 @@ def document_pairs(
     agent and returned_keys (the run's served documents, in served order); `credited`: rows
     with namespace, run_id and relied_keys (the documents the run credited);
     `crediting_runs`: how many runs credited each (namespace, document). Gold is the
-    credits the run was served, in served order. A gold document more runs credited than
-    the runs of `queries` that asked the same question is credited elsewhere. The pairs
-    by namespace, and how many credits named a document the run was not served
-    (dropped). Read receipts hold no rank, so a pair carries no shown ranks."""
+    credits the run was served, in served order. A gold document that more runs credited
+    than the runs of `queries` that asked the same question and credited it is credited
+    elsewhere. The pairs by namespace, and how many credits named a document the run was
+    not served (dropped). Read receipts hold no rank, so a pair carries no shown ranks."""
     credits = {
         (str(c["namespace"]), str(c["run_id"])): {str(k) for k in c["relied_keys"]}
         for c in credited
