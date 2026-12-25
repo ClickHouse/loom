@@ -378,16 +378,16 @@ class HttpLoom(_Ops):
     ) -> tuple[dict[str, Any], bool]:
         # A bound the call names holds for the request whole, as its caller plans it; the
         # op's own bounds each wait for a connection or the next bytes.
-        whole = timeout_s
-        if timeout_s is None:
-            timeout_s = BATCH_TIMEOUT_S if op == "put_batch" else REQUEST_TIMEOUT_S
+        per_wait = timeout_s
+        if per_wait is None:
+            per_wait = BATCH_TIMEOUT_S if op == "put_batch" else REQUEST_TIMEOUT_S
         try:
             headers = {"Authorization": f"Bearer {self._token()}"}
             if key:
                 headers["Idempotency-Key"] = key
-            async with asyncio.timeout(whole):
+            async with asyncio.timeout(timeout_s):
                 response = await self._client.post(
-                    f"/v1/{_OPS}{op}", json=arguments, headers=headers, timeout=timeout_s
+                    f"/v1/{_OPS}{op}", json=arguments, headers=headers, timeout=per_wait
                 )
         except (OSError, httpx.HTTPError):  # the token file, the connection or the bound
             raise LoomError("UNAVAILABLE") from None

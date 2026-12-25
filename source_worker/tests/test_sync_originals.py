@@ -198,6 +198,8 @@ class _Files(_Upstream):
         self.opened: list[str] = []
         # What a row's fetch costs on the clock besides `fetch_s`.
         self.fetch_costs: dict[str, float] = {}
+        # Whether each listed row names the checkpoint after it.
+        self.checkpoints = True
 
     def revision(self, document_id: str) -> str:
         return "r-" + _sha(self.rows[document_id])[:12]
@@ -209,6 +211,9 @@ class _Files(_Upstream):
         listing's order, as a page's checkpoint is."""
         after = {key: str(place) for place, key in enumerate(sorted(self.documents), start=1)}
         async for page in super().list_since(checkpoint, full=full, deadline=deadline):
+            if not self.checkpoints:
+                yield page
+                continue
             items = [dataclasses.replace(item, checkpoint=after[item.id]) for item in page.items]
             yield dataclasses.replace(page, items=items)
 
@@ -882,20 +887,22 @@ async def test_an_extractor_that_finishes_no_file_ends_the_turn_after_passing_on
 
 
 @pytest.mark.parametrize(
-    ("refusal", "error", "passed"),
+    ("refusal", "passed"),
     [
-        ("extractor", "internal", {"failed": 2}),
-        ("signature", "reconnect_required", {"failed": 1, "object_refused": 1}),
+        ("extractor", {"failed": 2}),
+        ("signature", {"failed": 1, "object_refused": 1}),
     ],
 )
 async def test_a_file_on_a_page_that_keeps_its_cursor_is_passed_once_no_hold_is_left(
-    refusal: str, error: str, passed: dict[str, int]
+    refusal: str, passed: dict[str, int]
 ) -> None:
     """Fails when a turn passes a file it gives up on a page where a row before it failed
     for now, while the claim lets the turn keep the cursor there: the position after the
     file would pass that row too, which no turn would then read again before the next
-    full listing. Each such turn ends at the file and says it kept the cursor, so the
-    turn that may keep it no more passes the file and stores the rows after it."""
+    full listing. Each such turn ends `partial` at the file and says it kept the cursor,
+    with no error that would wait for a person or a back-off, such as the
+    `reconnect_required` of a refused signature, so the turn that may keep it no more
+    passes the file and stores the rows after it."""
     server, files = _FileServer(), _Files({key: key.encode() for key in "abc"})
     server.hold_left, files.page_size = HOLD_PASSES, 3
     files.fails["a"] = "timeout"
@@ -906,9 +913,9 @@ async def test_a_file_on_a_page_that_keeps_its_cursor_is_passed_once_no_hold_is_
 
     reports = [await _file_turn(server, files) for _ in range(HOLD_PASSES + 1)]
 
-    assert [(report.error, report.held) for report in reports] == [
-        *[(error, True)] * HOLD_PASSES,
-        ("", False),
+    assert [(report.error, report.listing, report.held) for report in reports] == [
+        *[("", "partial", True)] * HOLD_PASSES,
+        ("", "complete", False),
     ]
     assert files.started == [None] * (HOLD_PASSES + 1)
     assert files.fetched == ["a", "b"] * HOLD_PASSES + ["a", "b", "c"]
@@ -949,6 +956,38 @@ async def test_a_signature_refused_before_any_read_passes_the_first_row_alone() 
 
     assert files.started[-1] == "1" and report.error == ""
     assert files.opened[2:] == ["b", "c"] and sorted(server.copies) == ["b", "c"]
+
+
+@pytest.mark.parametrize(
+    ("refusal", "error"),
+    [("extractor", "internal"), ("signature", "reconnect_required"), ("time", "")],
+)
+async def test_a_file_listed_without_the_position_after_it_is_never_passed(
+    refusal: str, error: str
+) -> None:
+    """Fails when a turn passes a file the reader listed without the position after it:
+    committing that empty position would start the listing over, and every later turn
+    would reach the file and pass it again. The turn ends at the file as one that
+    already stored a file does, and commits no position."""
+    clock = _LoopClock()
+    server, files = _FileServer(), _Files({key: key.encode() for key in "ab"})
+    files.checkpoints, files.clock = False, clock
+    if refusal == "extractor":
+        server.upload_answers["a"] = "extractor_unavailable"
+    elif refusal == "signature":
+        files.open_fails["a"] = SignatureRefused()
+    else:
+        # The whole of a turn carries it, but not what is left once its fetch took its time.
+        files.fetch_s = 10.0
+        window = server.turn_ends_in_s - COMMIT_RESERVE_S
+        files.sizes["a"] = (window - ORIGINAL_RESERVE_S - 5) * ORIGINAL_MIN_BYTES_PER_S
+
+    report = await _file_turn(server, files, clock=clock)
+
+    assert (report.listing, report.error) == ("partial", error)
+    assert files.fetched == ["a"] and server.copies == {} and server.checkpoint == ""
+    assert report.counts["failed"] == report.counts["object_refused"] == 0
+    assert report.counts["too_large"] == 0
 
 
 async def test_an_upload_gone_before_its_put_counts_failed() -> None:

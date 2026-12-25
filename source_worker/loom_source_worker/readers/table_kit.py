@@ -19,10 +19,15 @@ The checks, in the order they run:
 9. `snapshot_count`: a snapshot listing's count is the scope's `count()`.
 10. `access_freshness`: how many per-document rows are served to nobody for an access
     list that is missing or older than the profile's lag; never a failure.
+11. `object_endpoint`: a manifest's objects are read at hosts that resolve to an address
+    the profile allows, with a credential file that reads.
+12. `object_rows`: the sampled rows of a manifest match their objects, each read whole;
+    a failed row's id and reason are a detail line of the one finding.
 
 A turn runs 2 to 7 before its first read and 8 at the start of a full listing; a failure
-ends the turn with the check's code (KIT_CODES). A failure's text names a column, a type
-or a grant, never a row's value or a user's name.
+ends the turn with the check's code (KIT_CODES). A failure's text names a column, a type,
+a grant or a host, never a row's value or a user's name; only `object_rows` names a row,
+by its id.
 """
 
 from __future__ import annotations
@@ -109,14 +114,20 @@ _ENUM_LABEL = re.compile(r"'((?:[^'\\]|\\.)*)'\s*=\s*-?\d+")
 class Finding(NamedTuple):
     """One check's verdict: `text` says what was found, naming a column, a type or a
     grant and never a value. A type or a grant is the origin's text, so each place that
-    shows `text` escapes it (`escaped_for_terminal`)."""
+    shows `text` escapes it (`escaped_for_terminal`). `details` are the lines under it,
+    such as each failed row of `object_rows`, which no count of the checks reads."""
 
     check: str
     status: Status
     text: str
+    details: tuple[str, ...] = ()
 
     def line(self) -> str:
-        return f"{self.status} {self.check}: {escaped_for_terminal(self.text)}"
+        """The verdict's line, then each detail on an indented line of its own, which
+        starts with no status."""
+        shown = [f"{self.status} {self.check}: {escaped_for_terminal(self.text)}"]
+        shown += [f"    {escaped_for_terminal(detail)}" for detail in self.details]
+        return "\n".join(shown)
 
 
 @dataclass(frozen=True)
@@ -322,9 +333,61 @@ def judge_freshness(rows: Sequence[Mapping[str, Any]], lag_s: int) -> Finding:
     )
 
 
+def judge_endpoint(
+    hosts: Sequence[str], refused: Sequence[str], *, credential_read: bool
+) -> Finding:
+    """`object_endpoint`: each of `hosts` resolves to an address the profile allows but
+    those of `refused`, and the credential file reads when `credential_read`."""
+    failed = []
+    if refused:
+        verb = "resolves" if len(refused) == 1 else "resolve"
+        failed.append(f"{', '.join(refused)} {verb} to no allowed address")
+    if not credential_read:
+        failed.append("the credential file cannot be read")
+    if failed:
+        return Finding("object_endpoint", "FAIL", "; ".join(failed))
+    named = (
+        f"{hosts[0]} resolves to an allowed address"
+        if len(hosts) == 1
+        else f"the {len(hosts)} bucket hosts resolve to allowed addresses"
+    )
+    return Finding("object_endpoint", "PASS", f"{named}, and the credential file reads")
+
+
+def judge_object_rows(
+    matched: int, failed: Sequence[tuple[str, str]], unread: int, read: int, max_bytes: int
+) -> Finding:
+    """`object_rows`, over `matched` rows that match their objects, the `failed` rows by
+    id and reason, and `unread` rows whose objects `max_bytes` left unread, `read` bytes
+    read: a FAIL with a detail line for each failed row, else a PASS when a row matched,
+    else an INFO, which counts neither way. The rows left unread are named in each."""
+    unread_text = f"{_rows(unread)} not fetched: past --max-bytes {_size(max_bytes)}"
+    if failed:
+        text = f"{len(failed)} of {_rows(matched + len(failed))} failed"
+        details = tuple(f"{document_id}: {reason}" for document_id, reason in failed)
+    elif matched:
+        agree = "matches its object" if matched == 1 else "match their objects"
+        text = f"{_rows(matched)} {agree} ({_size(read)} read)"
+        details = ()
+    else:
+        text = unread_text if unread else "the table has no current row to check"
+        return Finding("object_rows", "INFO", text)
+    if unread:
+        text += f"; {unread_text}"
+    return Finding("object_rows", "FAIL" if failed else "PASS", text, details)
+
+
 def _rows(n: int) -> str:
     """`n` with the noun that agrees with it."""
     return f"{n} row" if n == 1 else f"{n} rows"
+
+
+def _size(n: int) -> str:
+    """`n` bytes in the largest binary unit it reaches, to a tenth at most."""
+    for unit, scale in (("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)):
+        if n >= scale:
+            return f"{n / scale:.1f}".removesuffix(".0") + f" {unit}"
+    return f"{n} B"
 
 
 __all__ = [
@@ -339,8 +402,10 @@ __all__ = [
     "judge_access_columns",
     "judge_clock",
     "judge_columns",
+    "judge_endpoint",
     "judge_freshness",
     "judge_grants",
+    "judge_object_rows",
     "judge_readonly",
     "judge_snapshot",
     "judge_unique",

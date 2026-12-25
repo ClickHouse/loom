@@ -203,6 +203,11 @@ after it (`Listed.checkpoint`) and goes on, and the next turn starts past it.
   that key alone, so only a key with a character other than letters, digits, `.`, `_`,
   `-` and `/` is passed.
 
+No file is passed on a page where a document before it failed for now while the claim
+lets the turn keep its cursor there, as the position after the file would pass that
+document too: in each case the turn ends `partial` at the file with its cursor kept, and
+the first turn the claim no longer lets keep it passes the file.
+
 Each document the turn fetched as a file counts once in `objects_audio`, `objects_video`
 or `objects_document`, by its media type. A row the reader refused to fetch, such as one
 outside the profile's buckets or with broken object columns, and a file withheld from
@@ -418,6 +423,9 @@ _COUNTS = (
     "objects_video",
     "objects_document",
 )
+# The count of a file whose media type is of each top-level type; `objects_document`
+# for any other.
+_MEDIA_COUNTS: Final = {"audio": "objects_audio", "video": "objects_video"}
 # What a put may answer besides `stored`; each is a count of the same name.
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
 # What a put of a file may answer besides `stored`, `upload_required` and
@@ -1459,7 +1467,7 @@ class _Turn(_Paced):
                 checked_at=_utc_now().isoformat(),
             ),
         )
-        arguments = {**self._scope(), **upload(document, with_access=True, with_dates=False)}
+        arguments = {**self._scope(), **text_put(document, with_access=True, with_dates=False)}
         try:
             answer = await self._exchange(self._loom.put, arguments)
         except LoomError as e:
@@ -2055,7 +2063,7 @@ class _Turn(_Paced):
         self._dropped.update(dict(document.dropped))
         if document.original is not None:
             # A file is put at the id it was listed at: a reader of files follows no move.
-            await self._original(reader, document, held)
+            await self._original(reader, document, held, item.checkpoint)
             return "", ""
         if document.id == item.id:
             await self._put(document, held)
@@ -2097,7 +2105,7 @@ class _Turn(_Paced):
             self._moved(retires, unsent)
             return
         try:
-            entry = upload(
+            entry = text_put(
                 document, with_access=self._mirrored and self._lists, with_dates=self._dates
             )
         except UnicodeError:  # text that is not UTF-8 is no document
@@ -2311,7 +2319,7 @@ class _Turn(_Paced):
         return True
 
     async def _original(
-        self, reader: SourceReader, document: SyncDocument, held: _Copy | None
+        self, reader: SourceReader, document: SyncDocument, held: _Copy | None, checkpoint: str
     ) -> None:
         """Put the file `document` names, whose stored copy is `held`. The first put
         names the file without its bytes; the server's answer is counted, and only
@@ -2322,7 +2330,8 @@ class _Turn(_Paced):
         listed after them. The read and the upload end ORIGINAL_RESERVE_S before the
         turn's deadline, which bounds the put that follows. A file this turn has no time
         left for at ORIGINAL_MIN_BYTES_PER_S is not read, and one read slower than that is
-        cut at that end (`_out_of_time`)."""
+        cut at that end (`_out_of_time`). `checkpoint` is the listing's position after the
+        file, where a turn that gives the file up passes it (`_give_up`)."""
         original = document.original
         assert original is not None  # the caller's test
         assert isinstance(reader, OriginalReader)  # a reader that names a file opens it
@@ -2350,7 +2359,7 @@ class _Turn(_Paced):
             if self._length_s < need:
                 counts["too_large"] += 1  # no turn of this length carries it
                 return
-            self._out_of_time()
+            self._out_of_time(checkpoint)
         # When the read and the upload end, on `now`'s clock and on the running loop's:
         # the put after them keeps ORIGINAL_RESERVE_S.
         cut = self._deadline - ORIGINAL_RESERVE_S
@@ -2380,18 +2389,18 @@ class _Turn(_Paced):
         except SignatureRefused:
             # A wrong secret ends the turn. A key whose path the store writes otherwise is
             # refused at each turn, so the turn that reached it first passes it.
-            self._give_up("object_refused", ReaderError("reconnect_required"))
+            self._give_up("object_refused", ReaderError("reconnect_required"), checkpoint)
         except ObjectRefused:
             counts["object_refused"] += 1
             return
         except TimeoutError:
-            self._out_of_time()
+            self._out_of_time(checkpoint)
         except ReaderError as e:
             # The reader's own deadline is the cut: a timeout before it is the store's,
             # which fails the turn as any reader's does.
             if e.code != "timeout" or self._now() < cut:
                 raise
-            self._out_of_time()
+            self._out_of_time(checkpoint)
         except LoomError as e:
             if e.code == _UPLOAD_MISMATCH:
                 counts["object_mismatch"] += 1
@@ -2405,42 +2414,47 @@ class _Turn(_Paced):
         # The put extracts the file before it answers: it takes the rest of the turn at
         # most, a wait the server asks for included, so the claim outlasts it.
         timeout_s = min(ORIGINAL_TIMEOUT_S, self._deadline - self._now())
-        if await self._put_original(arguments, timeout_s=timeout_s) == "upload_required":
+        answer = await self._put_original(arguments, timeout_s=timeout_s, checkpoint=checkpoint)
+        if answer == "upload_required":
             # The upload was gone before the put read it: the next listing sends it again.
             counts["failed"] += 1
 
-    def _out_of_time(self) -> NoReturn:
+    def _out_of_time(self, checkpoint: str) -> NoReturn:
         """End the turn at a file it has no time left to read and upload, unread or cut,
         or pass the file as `too_large` (`_give_up`)."""
-        self._give_up("too_large", _Spent())
+        self._give_up("too_large", _Spent(), checkpoint)
 
-    def _give_up(self, count: str, ended: Exception) -> NoReturn:
+    def _give_up(self, count: str, ended: Exception, checkpoint: str) -> NoReturn:
         """End the turn at a file it cannot carry now by raising `ended`, once the turn
         spent one of its uploads (`_put_original`) or committed: the next turn lists the
         file's page first and reaches it sooner. A turn that did neither reached the file
         as late as the next one would, and ending there would meet the file again at each
         turn and stall every document after it: the file counts `count`, and the
-        listing's position after it is committed (`_PassedOver`). A later file the turn
-        gives up then ends the turn, and the next one starts past the file it passed. On
-        a page whose cursor the turn may keep for a document that failed for now (`_sync`),
-        that position would pass the document too: the turn ends at the file and says it
-        kept the cursor, so the file is passed once the claim allows no more such turns."""
-        if self._seq or self._puts:
+        listing's position after it, `checkpoint`, is committed (`_PassedOver`). A later
+        file the turn gives up then ends the turn, and the next one starts past the file it
+        passed. Without a position after the file the turn ends too: committing '' would
+        start the listing over, and meet the file again. On a page whose cursor the turn
+        may keep for a document that failed for now (`_sync`), that position would pass
+        the document too: whatever `ended` is, the turn ends `partial` at the file and says
+        it kept the cursor, so the server starts the next one after its short wait and the
+        file is passed once the claim allows no more such turns."""
+        if self._seq or self._puts or not checkpoint:
             raise ended
         if self._page_transient and self._hold_left:
             self._cursor_held = True
-            raise ended
+            raise _Spent
         self._counts[count] += 1
         raise _PassedOver
 
     async def _put_original(
-        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None, checkpoint: str = ""
     ) -> str:
         """Send one put of a file and count its answer, but `upload_required`, which the
         caller acts on; '' for a put the server refused for this one document. A put
         answered `stored`, or one that names an upload answered `queued`, spends one of
         the turn's uploads. `extractor_unavailable` ends the turn at the file, as a server
-        busy for now does, or passes a file whose upload the put names (`_give_up`)."""
+        busy for now does, or passes the file at `checkpoint`, which only the put that
+        names its upload gives (`_give_up`)."""
         sent = "upload_id" in arguments
         send = functools.partial(self._loom.put, timeout_s=timeout_s)
         try:
@@ -2458,9 +2472,7 @@ class _Turn(_Paced):
             # incremental listing does not name again. A file the extractor never
             # finishes is answered so at each turn, so a turn that reached it first
             # passes it.
-            if sent:
-                self._give_up("failed", LoomError(_NO_EXTRACTOR))
-            raise LoomError(_NO_EXTRACTOR)
+            self._give_up("failed", LoomError(_NO_EXTRACTOR), checkpoint)
         self._count_put(status, _ORIGINAL_COUNTED)
         if status == "stored" or (sent and status == "queued"):
             # The next turn sends neither file again: a copy at its revision is not put,
@@ -2477,8 +2489,7 @@ def _answered(count: object) -> int:
 
 def _media_count(media_type: str) -> str:
     """The count a file of `media_type` is one of."""
-    kind = media_type.partition("/")[0]
-    return {"audio": "objects_audio", "video": "objects_video"}.get(kind, "objects_document")
+    return _MEDIA_COUNTS.get(media_type.partition("/")[0], "objects_document")
 
 
 def _declared(
@@ -2512,7 +2523,7 @@ def _declared(
     return arguments
 
 
-def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
+def text_put(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
     """The put op's arguments for `document`, less the turn's own: its text and what
     describes it, then what it declares (`_declared`). The keys keep their order: the
     put's body is their JSON."""

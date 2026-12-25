@@ -1358,12 +1358,15 @@ table-check: 8 passed, 1 failed
 | `unique_id`        | No two rows of the item that a listing names, by an id of 1 to 2,048 bytes, share an id, as the table is read (with `FINAL` when the profile sets it).                             |
 | `snapshot_count`   | With `deletion_mode: snapshot`: the count a listing reads with its first page is the item's `count()`.                                                                             |
 | `access_freshness` | With `access: per_document`: never fails; says how many rows have no `acl_checked_at` or one older than `permission_lag_s`.                                                        |
+| `object_endpoint`  | With `body_format: object`: each host the objects are read at resolves to an address the `objects` block allows, and the credential file reads.                                    |
+| `object_rows`      | With `body_format: object`: each sampled row matches the object it names ([a manifest of bucket objects](#a-manifest-of-bucket-objects)).                                          |
 
-A failed `profile`, `connect`, `readonly` or `grants` check runs no further one. A table
-with a `container` column is checked for one item: `--item`, or the profile's first. No
-line holds a row's value, a user's name or the password. `table-check` exits 0 when no
-check fails, 1 when one does, and 2 when the profile file cannot be read or `--item` is
-not one of the profile's items.
+A failed `profile`, `connect`, `readonly` or `grants` check runs no further one, and a
+failed `object_endpoint` runs no `object_rows`. A table with a `container` column is
+checked for one item: `--item`, or the profile's first. No line holds a row's value but
+the id of a row `object_rows` failed, a user's name or a credential. `table-check` exits
+0 when no check fails, 1 when one does, and 2 when the profile file cannot be read or
+`--item` is not one of the profile's items.
 
 Each turn runs the checks from `connect` to `clock` before its first read, and a full
 turn that starts a walk runs `unique_id` before it. A per-document source lists in full
@@ -1745,8 +1748,45 @@ next turn reaches it first.
 
 A turn passes none of these rows on a page where a row before it failed with `timeout`
 or `upstream_unavailable` while Loom lets the turn keep its cursor on that page: its
-place past the row would pass the failed row too. The turn ends at the row with its
-cursor kept, and the first turn that Loom no longer lets keep it passes the row.
+place past the row would pass the failed row too. The turn ends `partial` at the row
+with its cursor kept, whatever stopped it at the row, so Loom starts the next turn after
+its short wait for a kept cursor, and the first turn that Loom no longer lets keep it
+passes the row.
+
+#### Check a manifest against its objects
+
+For a profile of objects, [`table-check`](#check-the-table) checks the objects too, after
+the table's checks. `object_endpoint` resolves each host the turn asks, as a turn does,
+and reads the credential file. `object_rows` reads the 20 newest current rows (`--rows`,
+1 to 10,000), or the rows each `--row <id>` names, checks each row's object columns and
+buckets as a turn does, and reads its object whole through the same signed reads,
+checked against the row's size and SHA-256. It reads at most 1 GiB of objects
+(`--max-bytes`), and skips each row whose object would take it past that bound. A row
+it passes is one a turn can read.
+
+```bash
+loom-source-sync table-check --profile /etc/loom-source-sync/profiles/recordings.json --rows 50
+```
+
+The check prints one line, which the closing count counts once, with an indented line
+under it for each row that failed, naming the row's id and why:
+
+```text
+PASS object_endpoint: objects.example.com resolves to an allowed address, and the credential file reads
+FAIL object_rows: 2 of 50 rows failed
+    rec-1288: sha256 differs
+    rec-1201: missing
+table-check: 10 passed, 1 failed
+```
+
+The reasons are `size differs`, `sha256 differs`, `served encoded`, `missing` (404),
+`refused by the bucket` (any other refusal of the object), `outside the buckets`,
+`invalid <column>`, `no current row` for a `--row` the table holds no current row of,
+and a turn's error code, such as `upstream_unavailable` or `reconnect_required`, for a
+read that failed as a turn's would. A check whose bound left every row unread prints
+`INFO object_rows: <n> rows not fetched: past --max-bytes <bound>` and counts neither
+way. The checks have two minutes, plus the time `--max-bytes` takes at 4 MiB a second,
+the slowest read a turn plans for: a read still going then fails with `timeout`.
 
 ## Documents an owner's service pushes
 

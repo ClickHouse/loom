@@ -284,11 +284,12 @@ class ObjectReader:
     names the credential or the signature rather than the object, unless the file was
     replaced since the turn read it, when the read is sent once more signed with the new
     one. A store may write a character of a key otherwise than the signer in the
-    canonical path and answer `SignatureDoesNotMatch` for that key alone: once the
-    credential signed a read the store served, the answer is the object's
-    (`ObjectRefused`), and before that the turn decides for a key outside `_PLAIN_KEY`
-    (`SignatureRefused`). A bucket the store does not hold ends the turn
-    `upstream_unavailable`. `now` is the time a request is signed at."""
+    canonical path and answer `SignatureDoesNotMatch` for that key alone: once the store
+    took a read the credential signed, serving it or refusing it by a code of the
+    object's or of its policy's, the answer is the object's (`ObjectRefused`), and before
+    that the turn decides for a key outside `_PLAIN_KEY` (`SignatureRefused`). A bucket
+    the store does not hold ends the turn `upstream_unavailable`. `now` is the time a
+    request is signed at."""
 
     def __init__(
         self,
@@ -300,7 +301,7 @@ class ObjectReader:
         self._config, self._transport, self._resolve, self._now = config, transport, resolve, now
         self._endpoint = httpx.URL(config.endpoint)
         self._credential: Credential | None = None
-        # Whether the store served a read the current credential signed.
+        # Whether the store took a read the current credential signed (`open`).
         self._signed = False
         self._pinned: dict[str, httpx.URL] = {}
 
@@ -323,7 +324,12 @@ class ObjectReader:
                 response = await self._get(ref, deadline)
                 code = await _error_code(response, deadline)
             status, headers = response.status_code, response.headers
-            self._signed = self._signed or status == 200
+            # A store checks the signature before it looks up the object or applies its
+            # policy: an object it served, or a refusal it named by any code but one of
+            # the signing's, such as `NoSuchKey` or `AccessDenied`, shows the credential
+            # signs.
+            signed = status == 200 or (code != "" and code not in _SIGNING_REFUSED)
+            self._signed = self._signed or signed
             if status == 404:
                 if code == "NoSuchBucket":
                     # No row that names the bucket can be read: the turn ends at this one.
@@ -368,9 +374,9 @@ class ObjectReader:
         if asyncio.get_running_loop().time() >= deadline:
             raise ReaderError("timeout")
         config = self._config
-        virtual = config.addressing == "virtual"
-        host = f"{ref.bucket}.{self._endpoint.host}" if virtual else self._endpoint.host
+        host = self._host(ref.bucket)
         port = f":{self._endpoint.port}" if self._endpoint.port is not None else ""
+        virtual = config.addressing == "virtual"
         authority = f"{host}{port}" if virtual else self._endpoint.netloc.decode("ascii")
         path = object_path(ref, config.addressing)
         try:
@@ -403,6 +409,39 @@ class ObjectReader:
                     },
                 )
                 return await self._transport(host).handle_async_request(request)
+
+    def _host(self, bucket: str) -> str:
+        """The host a read of `bucket` asks: the endpoint's, or the bucket's own with
+        `virtual` addressing."""
+        endpoint = self._endpoint.host
+        return f"{bucket}.{endpoint}" if self._config.addressing == "virtual" else endpoint
+
+    @property
+    def hosts(self) -> tuple[str, ...]:
+        """The hosts the profile's reads ask, each once."""
+        return tuple(dict.fromkeys(self._host(bucket.bucket) for bucket in self._config.buckets))
+
+    async def refused_hosts(self, *, deadline: float) -> list[str]:
+        """The hosts of `hosts` whose name resolves to no address a read may go to
+        (`_pin`) by `deadline`. Each other host is pinned for the reads after it."""
+        refused = []
+        for host in self.hosts:
+            try:
+                with reader_errors():
+                    async with asyncio.timeout_at(deadline):
+                        await self._pin(host)
+            except ReaderError:
+                refused.append(host)
+        return refused
+
+    def credential_reads(self) -> bool:
+        """Whether the credential file reads, as it does at a turn's first read; what it
+        holds signs the reads after it."""
+        try:
+            self._credential = read_credential(Path(self._config.credential_file))
+        except OSError:
+            return False
+        return True
 
     def _renewed(self) -> bool:
         """Whether the credential file now holds another credential than the one the

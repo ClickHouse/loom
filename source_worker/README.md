@@ -1492,10 +1492,15 @@ approved: it connects with the profile's user and password file and prints one
 `PASS`, `FAIL` or `INFO` line a check (the profile, the connection, `readonly = 2`,
 the grants, the mapped columns' types and the columns `fields` keep, the access
 columns, the clock, unique ids, a snapshot table's count and a per-document table's
-access freshness). A failed profile, connection, `readonly` or grant check runs no
+access freshness). For a profile of objects it then checks the bucket hosts and the
+credential file, and reads the objects of the newest rows (`--rows N`, 20 by default)
+or of the rows `--row ID` names, each whole and checked against its row, up to
+`--max-bytes` (1 GiB by default), with an indented line under that check's line for
+each row that failed. A failed profile, connection, `readonly` or grant check runs no
 further one. It reads no settings file and calls no Loom op, and no line holds a
-row's value or the password. It exits 0 when no check fails, 1 when one does, and 2
-when the profile file cannot be read or `--item` is not one of the profile's items
+row's value but a failed row's id, or a credential. It exits 0 when no check fails, 1
+when one does, and 2 when the profile file cannot be read or `--item` is not one of
+the profile's items
 ([check the table](../docs/guides/document-worker-as-a-service.md#check-the-table)).
 
 **The loop.** After a turn that ended, the next claim follows at once. When

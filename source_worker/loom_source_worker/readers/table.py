@@ -100,12 +100,23 @@ from .._syntax import ProfileRefused, canonical, loads_once, utf8_size, visible_
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
 from ..objects import (
     ObjectReader,
+    ObjectRef,
     ObjectsConfig,
     allowed,
     parse_object_uri,
 )
 from ..sync_binding import SyncBinding
-from ..sync_types import Listed, OriginalRow, Page, ReaderError, SourceReader, SyncDocument
+from ..sync_types import (
+    Listed,
+    ObjectMismatch,
+    ObjectMissing,
+    ObjectRefused,
+    OriginalRow,
+    Page,
+    ReaderError,
+    SourceReader,
+    SyncDocument,
+)
 from ..upstream_http import REQUEST_TIMEOUT_S, Address, Resolver, SiteTransport
 from .grants import ENABLED_ROLES
 from .html_text import to_markdown
@@ -128,8 +139,10 @@ from .table_kit import (
     judge_access_columns,
     judge_clock,
     judge_columns,
+    judge_endpoint,
     judge_freshness,
     judge_grants,
+    judge_object_rows,
     judge_readonly,
     judge_snapshot,
     judge_unique,
@@ -191,6 +204,13 @@ MAX_PARTICIPANTS_BYTES = 1_000_000
 MAX_NAME_CHARS, MAX_EMAIL_CHARS = 200, 320
 _MEDIA_TYPE = re.compile(r"^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# What `table-check` reads of a profile's objects: the newest rows by default, and at most
+# MAX_SAMPLE_ROWS, each object read whole while the bytes read stay within a bound.
+SAMPLE_ROWS = 20
+MAX_SAMPLE_ROWS = 10_000
+SAMPLE_BYTES = 1024**3
+# How each way an object differs from its row reads in `table-check`'s detail line.
+_DIFFERS = {"size": "size differs", "sha256": "sha256 differs", "encoding": "served encoded"}
 # The columns of an object row, which a text profile maps none of.
 OBJECT_COLUMNS = (
     "object_uri",
@@ -1080,6 +1100,13 @@ def entry_facets(value: object) -> tuple[dict[str, tuple[str, ...]], int]:
     return kept, invalid
 
 
+def _hidden(config: _Config, row: dict[str, Any]) -> bool:
+    """Whether the row is gone for a source of `config`: marked deleted, or marked
+    private while the profile does not allow private rows. A mapped private mark that is
+    NULL names no audience, so it reads as private."""
+    return bool(row.get("deleted")) or (row.get("private", 0) != 0 and not config.allow_private)
+
+
 def _revision(row: dict[str, Any], at: int) -> str:
     """What names the row's content: its `revision` column, else its object's SHA-256
     on a profile of objects, and its time when neither is there or each is empty or
@@ -1119,6 +1146,53 @@ def _participants(row: dict[str, Any]) -> tuple[tuple[str, str], ...] | None:
             return None
         people.append((name, email))
     return tuple(people)
+
+
+class _InvalidColumn(ReaderError):
+    """An object column whose value the contract refuses: the row's defect (`protocol`),
+    which `table-check` names."""
+
+    def __init__(self, column: str) -> None:
+        super().__init__("protocol")
+        self.column = column
+
+
+def _object_of(row: dict[str, Any]) -> OriginalRow:
+    """The file an object row names, as the row states it; `_InvalidColumn` for the first
+    of its object columns whose value the contract refuses."""
+    ref = parse_object_uri(_text(row, "object_uri"))
+    if ref is None:
+        raise _InvalidColumn("object_uri")
+    # The statement lower-cases the media type and the SHA-256 (`_Statements`).
+    media_type = _text(row, "media_type")
+    if len(media_type) > MAX_MEDIA_TYPE_CHARS or not _MEDIA_TYPE.fullmatch(media_type):
+        raise _InvalidColumn("media_type")
+    size = answered_count(row.get("size_bytes"))
+    if size is None or not 0 < size <= MAX_OBJECT_BYTES:
+        raise _InvalidColumn("size_bytes")
+    sha256 = _text(row, "content_sha256")
+    if not _SHA256.fullmatch(sha256):
+        raise _InvalidColumn("content_sha256")
+    recording_link = _link(_text(row, "recording_link"))
+    # Half of a surrogate pair is no text the put can carry (`TableReader.fetch`).
+    if utf8_size(recording_link) is None:
+        raise _InvalidColumn("recording_link")
+    participants = _participants(row)
+    if participants is None:
+        raise _InvalidColumn("participants")
+    return OriginalRow(
+        bucket=ref.bucket,
+        key=ref.key,
+        # The key's last segment, never empty; its end holds the extension that names
+        # the file's format.
+        filename=ref.key.rsplit("/", 1)[-1][-MAX_FILENAME_CHARS:],
+        media_type=media_type,
+        size_bytes=size,
+        content_sha256=sha256,
+        started_at=iso_time(answered_ms(row.get("started_at"))),
+        recording_link=recording_link,
+        participants=participants,
+    )
 
 
 class _Read(NamedTuple):
@@ -1201,14 +1275,6 @@ class TableReader:
             "permission_lag_s": config.permission_lag_s,
             "kit": None if kit is None else dataclasses.asdict(kit),
         }
-
-    def _hidden(self, row: dict[str, Any]) -> bool:
-        """Whether the row is gone for this source: marked deleted, or marked private
-        while the profile does not allow private rows. A mapped private mark that is
-        NULL names no audience, so it reads as private."""
-        return bool(row.get("deleted")) or (
-            row.get("private", 0) != 0 and not self._config.allow_private
-        )
 
     async def _refuse_stale(self, deadline: float) -> None:
         """End the turn when the newest `fresh_until` of the item's rows has passed, by
@@ -1388,7 +1454,7 @@ class TableReader:
             passed.append(last)
             if last in skip:
                 continue
-            if self._hidden(row):
+            if _hidden(self._config, row):
                 gone.append(key)
             else:
                 # A revision that is no UTF-8 names nothing: the row is listed without
@@ -1477,7 +1543,7 @@ class TableReader:
         found = await self._session.rows(self._statements.body, values, most=1, deadline=deadline)
         # A row that left the item, or that is now marked deleted or private, is no
         # document; `removed` is the call that reports it gone.
-        if not found or self._hidden(found[0]):
+        if not found or _hidden(self._config, found[0]):
             raise ReaderError("protocol")
         row = found[0]
         access = None
@@ -1553,49 +1619,19 @@ class TableReader:
         )
 
     def _original(self, row: dict[str, Any]) -> OriginalRow:
-        """The file an object row names, as the row states it. A value the contract
-        refuses is the row's defect (`protocol`); an object outside the buckets and
-        prefixes the profile allows is refused `object_outside`, before any request."""
+        """The file an object row names (`_object_of`). A value the contract refuses is
+        the row's defect (`protocol`); an object outside the buckets and prefixes the
+        profile allows is refused `object_outside`, before any request."""
         objects = self._config.objects
         assert objects is not None  # set on every profile of objects (`_Config._admitted`)
-        ref = parse_object_uri(_text(row, "object_uri"))
-        # The statement lower-cases the media type and the SHA-256 (`_Statements`).
-        media_type = _text(row, "media_type")
-        size = answered_count(row.get("size_bytes"))
-        sha256 = _text(row, "content_sha256")
-        recording_link = _link(_text(row, "recording_link"))
-        participants = _participants(row)
-        if (
-            ref is None
-            or len(media_type) > MAX_MEDIA_TYPE_CHARS
-            or not _MEDIA_TYPE.fullmatch(media_type)
-            or size is None
-            or not 0 < size <= MAX_OBJECT_BYTES
-            or not _SHA256.fullmatch(sha256)
-            # Half of a surrogate pair is no text the put can carry (`fetch`).
-            or utf8_size(recording_link) is None
-            or participants is None
-        ):
-            raise ReaderError("protocol")
-        if not allowed(objects, ref):
+        original = _object_of(row)
+        if not allowed(objects, ObjectRef(original.bucket, original.key)):
             log.info(
                 "table source refused an object outside the profile's buckets: source=%r",
                 self._source,
             )
             raise ReaderError("object_outside")
-        return OriginalRow(
-            bucket=ref.bucket,
-            key=ref.key,
-            # The key's last segment, never empty; its end holds the extension that
-            # names the file's format.
-            filename=ref.key.rsplit("/", 1)[-1][-MAX_FILENAME_CHARS:],
-            media_type=media_type,
-            size_bytes=size,
-            content_sha256=sha256,
-            started_at=iso_time(answered_ms(row.get("started_at"))),
-            recording_link=recording_link,
-            participants=participants,
-        )
+        return original
 
     def open_original(
         self, original: OriginalRow, *, deadline: float
@@ -1691,7 +1727,7 @@ class TableReader:
             return "unknown"
         if not found:
             return "unknown"
-        return "gone" if self._hidden(found[0]) else "present"
+        return "gone" if _hidden(self._config, found[0]) else "present"
 
     def held_batches(self, document_ids: list[str]) -> Iterator[list[str]]:
         """`document_ids` in order, in batches of one `still_held` statement each: at
@@ -1723,7 +1759,36 @@ class TableReader:
             most=len(document_ids),
             deadline=deadline,
         )
-        return {_text(row, "id") for row in found if not self._hidden(row)} & set(document_ids)
+        held = {_text(row, "id") for row in found if not _hidden(self._config, row)}
+        return held & set(document_ids)
+
+
+@dataclass(frozen=True)
+class ObjectSample:
+    """The rows whose objects `table-check` reads whole: the `rows` newest current rows,
+    or the rows `ids` names, while the bytes read stay within `max_bytes`."""
+
+    rows: int = SAMPLE_ROWS
+    ids: tuple[str, ...] = ()
+    max_bytes: int = SAMPLE_BYTES
+
+
+async def _differs(reader: ObjectReader, original: OriginalRow, deadline: float) -> str:
+    """How the object `original` names differs from its row, read whole as a turn reads
+    it; '' for one that matches it."""
+    try:
+        async with reader.open(original, deadline=deadline) as body:
+            async for _ in body:
+                pass
+    except ObjectMismatch as e:
+        return _DIFFERS[e.what]
+    except ObjectMissing:
+        return "missing"
+    except ObjectRefused:
+        return "refused by the bucket"
+    except ReaderError as e:
+        return e.code
+    return ""
 
 
 class TableSource:
@@ -1856,17 +1921,23 @@ class TableSource:
         )
 
     @property
+    def reads_objects(self) -> bool:
+        """Whether the profile reads a manifest of objects (`body_format: object`)."""
+        return self._config.objects is not None
+
+    @property
     def items(self) -> tuple[str, ...]:
         """The items a source of this profile may read: WHOLE_TABLE alone without a
         container column."""
         return self._config.items if self._config.columns.container else (WHOLE_TABLE,)
 
-    async def check(self, item: str, *, deadline: float) -> list[Finding]:
+    async def check(self, item: str, *, deadline: float, sample: ObjectSample) -> list[Finding]:
         """`table-check`'s findings over `item`, one of `items`: the checks a turn runs
         before its first read (`_Session.inspect`), then the id check, a snapshot
-        table's count check and a per-document table's access freshness. A check whose
-        statement fails is a FAIL that names the failure's code, and a failed connection,
-        `readonly` or grant check runs no further one."""
+        table's count check, a per-document table's access freshness and a manifest's
+        objects (`_check_objects`, over `sample`). A check whose statement fails is a FAIL
+        that names the failure's code, and a failed connection, `readonly` or grant check
+        runs no further one."""
         config, statements = self._config, self._statements
         session = self._session(item)
         findings = await session.inspect(deadline=deadline)
@@ -1906,7 +1977,80 @@ class TableSource:
                 findings.append(await step())
             except ReaderError as e:
                 findings.append(Finding(check, "FAIL", e.code))
+        if config.objects is not None:
+            findings += await self._check_objects(session, config.objects, sample, deadline)
         return findings
+
+    async def _check_objects(
+        self, session: _Session, objects: ObjectsConfig, sample: ObjectSample, deadline: float
+    ) -> list[Finding]:
+        """`object_endpoint`, then `object_rows` once it passed, through the reader a turn
+        reads the objects with: a row this passes is one a turn can read."""
+        reader = ObjectReader(objects, self._transport_of, self._object_resolve, self._signed_at)
+        refused = await reader.refused_hosts(deadline=deadline)
+        endpoint = judge_endpoint(reader.hosts, refused, credential_read=reader.credential_reads())
+        if endpoint.status == "FAIL":
+            return [endpoint]
+        try:
+            rows = await self._object_rows(session, reader, objects, sample, deadline)
+        except ReaderError as e:
+            rows = Finding("object_rows", "FAIL", e.code)
+        return [endpoint, rows]
+
+    async def _object_rows(
+        self,
+        session: _Session,
+        reader: ObjectReader,
+        objects: ObjectsConfig,
+        sample: ObjectSample,
+        deadline: float,
+    ) -> Finding:
+        """`object_rows`: each row of `sample` read as a turn reads it, newest first, and
+        its object read whole and checked against it while the bytes read stay within the
+        sample's bound; a row whose object would pass it is not read. A statement that
+        fails raises its `ReaderError`."""
+        config, body = self._config, self._statements.body
+        ids = sample.ids or await self._newest(session, sample.rows, deadline)
+        values = {"participants_bytes": str(MAX_PARTICIPANTS_BYTES), **session.scope}
+        failed: list[tuple[str, str]] = []
+        matched = unread = spent = 0
+        for document_id in ids:
+            found = await session.rows(
+                body, {**values, "id": document_id}, most=1, deadline=deadline
+            )
+            if not found or _hidden(config, found[0]):
+                failed.append((document_id, "no current row"))
+                continue
+            try:
+                original = _object_of(found[0])
+            except _InvalidColumn as e:
+                failed.append((document_id, f"invalid {e.column}"))
+                continue
+            if not allowed(objects, ObjectRef(original.bucket, original.key)):
+                failed.append((document_id, "outside the buckets"))
+            elif spent + original.size_bytes > sample.max_bytes:
+                unread += 1
+            else:
+                spent += original.size_bytes
+                differs = await _differs(reader, original, deadline)
+                if differs:
+                    failed.append((document_id, differs))
+                else:
+                    matched += 1
+        return judge_object_rows(matched, failed, unread, spent, sample.max_bytes)
+
+    async def _newest(self, session: _Session, rows: int, deadline: float) -> tuple[str, ...]:
+        """The ids of the `rows` newest rows a listing names, less those gone for the
+        source (`_hidden`): the walk's first page."""
+        values = {
+            "at": _stamp(_TOP_MS),
+            "id": "",
+            "page_rows": str(rows),
+            "id_bytes": str(MAX_ID_BYTES),
+            **session.scope,
+        }
+        listed = await session.rows(self._statements.walk, values, most=rows, deadline=deadline)
+        return tuple(_text(row, "id") for row in listed if not _hidden(self._config, row))
 
     def _served_lag_s(self, binding: SyncBinding) -> int | None:
         """The age up to which a row's list is sent, None for a namespace source:

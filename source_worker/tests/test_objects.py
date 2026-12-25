@@ -587,6 +587,40 @@ async def test_a_signature_refused_for_one_key_is_the_objects_once_the_secret_si
     ]
 
 
+@pytest.mark.parametrize("first", ["NoSuchKey", "AccessDenied"])
+async def test_a_refusal_by_the_objects_code_shows_the_credential_signs(
+    key_file: Path, first: str
+) -> None:
+    """Fails when a missing object or a policy's refusal, which a store answers only once
+    the signature checked, leaves a later `SignatureDoesNotMatch` for one key read as
+    possibly a wrong secret, which ends a turn that committed a page `reconnect_required`
+    in place of counting the row `object_refused`; or when a refusal of the signing
+    itself is taken for such a sign."""
+    store = Bucket()
+    before = store.put("calls/before.mp3", b"a")
+    spaced = store.put("calls/Board Review (draft).mp3", b"b")
+    status = 404 if first == "NoSuchKey" else 403
+    store.instead[before.bucket, before.key] = _error(status, first)
+    store.instead[spaced.bucket, spaced.key] = _error(403, "SignatureDoesNotMatch")
+    reader = _reader(_config(key_file), store)
+
+    async def read(row: OriginalRow) -> None:
+        async with reader.open(row, deadline=_soon()):
+            pass
+
+    with pytest.raises(ObjectMissing if first == "NoSuchKey" else ObjectRefused):
+        await read(before)
+    with pytest.raises(ObjectRefused) as refused:
+        await read(spaced)
+    assert type(refused.value) is ObjectRefused
+
+    reader = _reader(_config(key_file), store)
+    store.instead[before.bucket, before.key] = _error(400, "ExpiredToken")
+    assert await _refused(read(before)) == "reconnect_required"
+    with pytest.raises(SignatureRefused):
+        await read(spaced)
+
+
 def test_a_session_token_is_read_up_to_its_longest(tmp_path: Path) -> None:
     """Fails when a temporary credential whose keys are each as long as they may be is
     refused for its file's size, or a token past its bound is read."""

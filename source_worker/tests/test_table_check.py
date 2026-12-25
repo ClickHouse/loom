@@ -3,6 +3,8 @@ meet the table contract, run against the scripted table of `table_fakes`."""
 
 from __future__ import annotations
 
+import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -12,13 +14,24 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from loom_source_worker import sync_main, table_check
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers import table_kit
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
 from loom_source_worker.service_backend import parse_profile
-from table_fakes import READ_GRANT, START_MS, Row, Table, described, document, secret
+from object_fakes import SECRET, Bucket, credential, objects_block
+from table_fakes import (
+    READ_GRANT,
+    START_MS,
+    Row,
+    Table,
+    described,
+    document,
+    object_document,
+    secret,
+)
 
 _LAG = {"access": "per_document", "permission_lag_s": 3600}
 _PASSED_START = [
@@ -52,22 +65,24 @@ def _check(
     table: Table,
     held: dict[str, Any],
     *arguments: str,
+    store: Bucket | None = None,
 ) -> tuple[int, list[str], str]:
     """The exit code, the lines `table-check` prints and what it writes to stderr for
     the profile `held` over `table`, whose columns are those a table profile maps
-    unless the test set them."""
+    unless the test set them, and over the objects of `store`."""
     path = Path(held["password_file"]).with_name("profile.json")
     path.write_text(json.dumps(held))
     if table.described is None and held.get("reader") == "table":
         table.described = described_of(held)
-    checks = partial(table_check.run_checks, transport=table, resolve=table.resolve)
+    objects = {} if store is None else {"object_transport": store, "object_resolve": store.resolve}
+    checks = partial(table_check.run_checks, transport=table, resolve=table.resolve, **objects)
     monkeypatch.setattr(table_check, "run_checks", checks)
     argv = ["loom-source-sync", "table-check", "--profile", str(path), *arguments]
     monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(SystemExit) as exited:
         sync_main.main()
     out, err = capsys.readouterr()
-    assert "first-password" not in out + err
+    assert "first-password" not in out + err and SECRET not in out + err
     return int(exited.value.code or 0), out.splitlines(), err
 
 
@@ -468,4 +483,240 @@ def test_a_count_agrees_with_its_rows() -> None:
         "no id repeats among 1 row",
         "1 row has no check time and 1 is past 60 s; they are served to nobody",
         "2 rows have no check time and 0 are past 60 s; they are served to nobody",
+    ]
+
+
+# The checks of a manifest's table that pass before its objects are read.
+_MANIFEST_PASSED = [
+    "PASS profile: table contract 1, access namespace, deletion_mode snapshot",
+    *_PASSED_START,
+    "PASS columns: 8 mapped columns have admitted types",
+    "PASS access_columns: the table has no access column",
+    "PASS clock: the newest updated_at is within 300 s of the table server's clock",
+]
+_ENDPOINT_PASSED = (
+    "PASS object_endpoint: objects.example.com resolves to an allowed address, and the "
+    "credential file reads"
+)
+
+
+def _manifest(password: Path, key_file: Path) -> dict[str, Any]:
+    return object_document(password, objects_block(key_file))
+
+
+def _object_row(row_id: str, at: int, key: str, data: bytes, **keys: Any) -> Row:
+    """A manifest row naming `data` at `key` in the store's bucket."""
+    return Row(
+        row_id,
+        at,
+        body=None,
+        object_uri=keys.pop("object_uri", f"s3://team-recordings/{key}"),
+        media_type=keys.pop("media_type", "application/pdf"),
+        size_bytes=keys.pop("size_bytes", len(data)),
+        object_sha256=keys.pop("object_sha256", hashlib.sha256(data).hexdigest()),
+        **keys,
+    )
+
+
+def _clean(store: Bucket, count: int) -> list[Row]:
+    """`count` rows whose objects the store holds as the rows state them, `row-1` the
+    oldest."""
+    rows = []
+    for n in range(1, count + 1):
+        data = f"the deck of week {n}".encode()
+        store.put(f"calls/week-{n}.pdf", data)
+        rows.append(_object_row(f"row-{n}", START_MS + n, f"calls/week-{n}.pdf", data))
+    return rows
+
+
+def test_a_manifest_whose_rows_match_their_objects_passes(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+) -> None:
+    """Fails when a manifest whose sampled rows each match the object they name fails a
+    check, when its endpoint or its objects are not checked, or when an object is not
+    read whole through the signed reads a turn sends."""
+    store = Bucket()
+    rows = _clean(store, 3)
+    held = _manifest(password, credential(tmp_path / "objects.json"))
+
+    code, lines, _ = _check(monkeypatch, capsys, Table(rows), held, store=store)
+
+    assert code == 0
+    assert lines == [
+        *_MANIFEST_PASSED,
+        "PASS unique_id: no id repeats among 3 rows",
+        "PASS snapshot_count: the listing's count and count() agree: 3",
+        _ENDPOINT_PASSED,
+        "PASS object_rows: 3 rows match their objects (54 B read)",
+        "table-check: 11 passed, 0 failed",
+    ]
+    assert [request.url.path for request in store.requests] == [
+        f"/team-recordings/calls/week-{n}.pdf" for n in (3, 2, 1)
+    ]
+    assert store.read == 54 and store.resolved == ["objects.example.com"]
+
+
+def test_rows_that_differ_from_their_objects_fail_once_with_a_line_each(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+) -> None:
+    """Fails when a row whose object differs from it, is missing or refused, lies outside
+    the profile's buckets or has a broken object column passes; when its line does not
+    name the row and why; when a detail line starts with a status, or the failed rows
+    count more than one failed check; or when an object outside the buckets is asked
+    for."""
+    store = Bucket()
+    rows = _clean(store, 1)
+    store.put("calls/edited.pdf", b"the deck, final draft")
+    store.put("calls/locked.pdf", b"a deck the policy refuses")
+    store.instead["team-recordings", "calls/locked.pdf"] = httpx.Response(403)
+    rows += [
+        _object_row("row-2", START_MS + 2, "calls/edited.pdf", b"the deck, first draft"),
+        _object_row("row-3", START_MS + 3, "calls/week-1.pdf", b"x", size_bytes=99),
+        _object_row("row-4", START_MS + 4, "calls/gone.pdf", b"a deck deleted from the bucket"),
+        _object_row("row-5", START_MS + 5, "calls/locked.pdf", b"a deck the policy refuses"),
+        _object_row("row-6", START_MS + 6, "", b"x", object_uri="s3://other-bucket/calls/x.pdf"),
+        _object_row("row-7", START_MS + 7, "calls/week-1.pdf", b"x", media_type="a deck"),
+    ]
+    held = _manifest(password, credential(tmp_path / "objects.json"))
+
+    code, lines, _ = _check(monkeypatch, capsys, Table(rows), held, store=store)
+
+    assert code == 1
+    assert lines[-9:] == [
+        _ENDPOINT_PASSED,
+        "FAIL object_rows: 6 of 7 rows failed",
+        "    row-7: invalid media_type",
+        "    row-6: outside the buckets",
+        "    row-5: refused by the bucket",
+        "    row-4: missing",
+        "    row-3: size differs",
+        "    row-2: sha256 differs",
+        "table-check: 10 passed, 1 failed",
+    ]
+    assert not any(line.lstrip().startswith(("PASS", "FAIL", "INFO")) for line in lines[-7:-1])
+    assert not any("other-bucket" in request.url.path for request in store.requests)
+
+
+def test_the_byte_bound_leaves_a_larger_object_unread_and_counts_neither_way(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+) -> None:
+    """Fails when an object past `--max-bytes` is read, when a check that read no object
+    passes or fails, or when the rows left unread are not named; or when a smaller
+    object after it is not read in the bound's room."""
+    store = Bucket()
+    rows = _clean(store, 2)
+    store.put("calls/talk.pdf", b"x" * 4096)
+    rows.append(_object_row("row-3", START_MS + 3, "calls/talk.pdf", b"x" * 4096))
+    held = _manifest(password, credential(tmp_path / "objects.json"))
+
+    code, lines, _ = _check(monkeypatch, capsys, Table(rows), held, "--max-bytes", "1", store=store)
+
+    assert (code, lines[-2:]) == (
+        0,
+        [
+            "INFO object_rows: 3 rows not fetched: past --max-bytes 1 B",
+            "table-check: 10 passed, 0 failed",
+        ],
+    )
+    assert store.requests == []
+
+    code, lines, _ = _check(
+        monkeypatch, capsys, Table(rows), held, "--max-bytes", "2048", store=store
+    )
+
+    assert (code, lines[-2]) == (
+        0,
+        "PASS object_rows: 2 rows match their objects (36 B read); 1 row not fetched: past "
+        "--max-bytes 2 KiB",
+    )
+    assert [request.url.path.rsplit("/", 1)[-1] for request in store.requests] == [
+        "week-2.pdf",
+        "week-1.pdf",
+    ]
+
+
+def test_the_rows_checked_are_the_newest_or_those_named(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+) -> None:
+    """Fails when `--rows` reads other rows than the newest, a row marked deleted is
+    checked among them, `--row` reads another row than it names, or an id it names that
+    is no current row passes."""
+    store = Bucket()
+    rows = _clean(store, 3)
+    rows[2].deleted = 1
+    held = {**_manifest(password, credential(tmp_path / "objects.json")), "deletion_mode": "column"}
+    held["columns"]["deleted"] = "deleted"
+
+    code, lines, _ = _check(monkeypatch, capsys, Table(rows), held, "--rows", "2", store=store)
+
+    assert (code, lines[-2]) == (0, "PASS object_rows: 1 row matches its object (18 B read)")
+    assert [request.url.path.rsplit("/", 1)[-1] for request in store.requests] == ["week-2.pdf"]
+
+    store.requests.clear()
+    named = ("--row", "row-1", "--row", "row-9")
+    code, lines, _ = _check(monkeypatch, capsys, Table(rows), held, *named, store=store)
+
+    assert (code, lines[-3:]) == (
+        1,
+        [
+            "FAIL object_rows: 1 of 2 rows failed",
+            "    row-9: no current row",
+            "table-check: 9 passed, 1 failed",
+        ],
+    )
+    assert [request.url.path.rsplit("/", 1)[-1] for request in store.requests] == ["week-1.pdf"]
+
+
+@pytest.mark.parametrize("fault", ["credential", "address"])
+def test_an_endpoint_no_read_could_reach_fails_and_no_object_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+    fault: str,
+) -> None:
+    """Fails when a credential file a turn could not read, or an endpoint whose name
+    resolves to a private address the profile does not allow, passes, when the line does
+    not say which, or when an object is read after it."""
+    store = Bucket()
+    rows = _clean(store, 1)
+    key_file = credential(tmp_path / "objects.json")
+    if fault == "credential":
+        key_file.chmod(0o644)
+    else:
+        store.address = ipaddress.IPv4Address("10.0.0.7")
+    held = _manifest(password, key_file)
+
+    code, lines, _ = _check(monkeypatch, capsys, Table(rows), held, store=store)
+
+    text = {
+        "credential": "the credential file cannot be read",
+        "address": "objects.example.com resolves to no allowed address",
+    }[fault]
+    assert (code, lines[-2:]) == (
+        1,
+        [f"FAIL object_endpoint: {text}", "table-check: 9 passed, 1 failed"],
+    )
+    assert store.requests == []
+
+
+def test_an_object_line_and_its_details_are_counted_once() -> None:
+    """Fails when a detail line of a finding carries a status a count would read, or a
+    row's id reaches the terminal unescaped."""
+    found = table_kit.judge_object_rows(0, [("row-\x1b[2J", "missing")], 0, 0, 1024)
+    assert found.line().splitlines() == [
+        "FAIL object_rows: 1 of 1 row failed",
+        "    row-\\x1b[2J: missing",
     ]
