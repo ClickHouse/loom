@@ -6340,8 +6340,9 @@ settings:
   # memory_ask_knowledge_top_k: 5
 
   # memory.ask keeps declared-external, unattested rows out of the synthesis pool and
-  # the derived aggregate its searches compute (they still surface as hits). Off = they
-  # are synthesized and counted like any other row. [live]
+  # the derived aggregate its searches compute (they still surface as hits), and the
+  # chunks, session digests, observations and shared-scope lifted facts that repeat one
+  # out of the pool. Off = they are synthesized and counted like any other row. [live]
   # memory_ask_exclude_unverified_external: true
 
   # Serve the earlier synthesized answer to the same question and shape, with no LLM

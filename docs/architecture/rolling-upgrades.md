@@ -19815,7 +19815,97 @@ in ClickHouse as before.
      `tests/unit/test_removal_report_hook.py` check N's side; the mixed-version gate does
      not check this rule.
 
-823. **A Go module the tier moved past without building** (no migration): N's
+823. **A chunk or summary hit names the class of the text it repeats** (no migration).
+     N's chunk hits of `memory.search`, the neighbours served beside them and the chunks
+     `memory.ask` injects name the copied class of the memory each chunk was cut from,
+     the strictest of that key's live rows, and of the chunk's own trace (an OKF import's
+     `okf:<file>`, the `okf:import` source `memory.import_evidence` stores on a chunk
+     sent with none, and the `okf-import` source some stored chunks carry read as
+     `imported`), and `imported` for a chunk no live row of its memory stands behind, a
+     raw-turn chunk that names no memory included (`provenance.chunk_class`); N's
+     `memory.get` of a `chunk:` key names the strictest class of the chunks it stitches.
+     N's session digest hits name the strictest class of the memories they repeat, its
+     entity summary hits name `imported`, and its current-state observation hit names the
+     copied class of the row it repeats, on the wire hit too. Under shared scope a fact
+     hit a copied set chunk's passage lifts in the fold takes the stricter class of the
+     two, and a set chunk made its key's hit names the chunk's class and carries its
+     probation flag, `imported` for a chunk of Loom's own text as rule 817 names it, and
+     `external` for one whose key's copied rows are all `external`, which rule 817 names
+     `imported`; under private scope the chunk is the row's own current value, so the row
+     keeps its class, and a set chunk made its row's hit names that row's class and
+     attestation, as rule 817 has it.
+     N-1 names `""` on those chunk, summary and observation hits and keeps the fact's
+     class on a lifted one. So over MCP, in the text block and in `structuredContent` for
+     a client whose model reads it, N fences a copied chunk's excerpt, a copied passage
+     and those hits' excerpts, which N-1 serves unfenced. On every transport N's
+     `memory.search` with `render="reader"` fences them in `reader_block` and its
+     `reader_instructions` carry the sentence that says what the markers mean, and N's
+     `context.pack` fences the section that prints them in `rendered`, sets that
+     section's `section_meta.<section>.copied` and counts the markers in its budget
+     (`fence_room`), so a pack near its budget can keep fewer lines on N; N-1 does none
+     of these for them. Over HTTP the other fields serve the text as stored on both
+     builds. While both builds serve, the same call reads that text fenced from N and
+     unfenced from N-1. N's reply budget counts the markers, so a reply near its budget
+     can be cut sooner on N.
+     A chunk, session digest or observation hit that `memory.ask`'s search retrieves
+     meets its probation (`LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL`) on N: N holds it
+     out of the synthesis pool, as it holds an unattested `external` row, when a live
+     `external` row at the key of the memory the chunk was cut from does not attest its
+     content (an `external` memory a digest repeats, the row an observation repeats),
+     whatever class the hit names, `imported` included; a row of another class counts for
+     none. Under shared scope N holds a fact hit that shows a lifted copied passage when
+     the chunk's key or the fact's own row holds such a row, where N-1 holds it by the
+     fact's own class and attestation. N also holds a set chunk made its key's hit when
+     the chunk's key holds such a row; N-1 never holds that hit, which it names `""`
+     (`imported` under rule 817) whatever the key's rows. Probation runs once, on the
+     search's hits: the chunks `memory.ask` injects by identifier or mention date and the
+     hits of its later legs skip it on both builds. N-1 names no class on those hits and
+     answers from them. So while both builds serve, an answer built on an unattested
+     `external` memory's chunks, digest or observation can differ between replicas.
+     N's `memory.ask` reads the `""` of a chunk, session digest, entity summary or
+     observation hit as Loom's own text when it names its answer's class
+     (`answer_class`), and their copied class as named: an answer built on chunks of
+     Loom's own text names `""` on N and `imported` on N-1, so N serves it unfenced where
+     N-1 fences it, and an answer whose copied chunks are all `external` names `external`
+     on N and `imported` on N-1, fenced on both. A memory's rows are read under any
+     identity of the namespace at its key: a chunk row carries its own session (a
+     `memory.set` chunk sits under `memory.set:<key>`), not its memory's identity, so the
+     read cannot be keyed by the writer. Another writer's copied row at the key makes the
+     caller's own chunk copied on N, and its unattested `external` row holds that chunk
+     out of `memory.ask` too. A memory write that declares no class and whose
+     `source_trace` is exactly `okf-import` stores `imported` on N and the op's default
+     on N-1, a downgrade its writer could declare on either build; both builds read the
+     stored class as stored. The same reading names a chunk whose `source_url` is exactly
+     `okf-import` `imported` in N's `memory.export_evidence`
+     (`okf_evidence.evidence_class`) whatever memories it is linked to, where N-1 names
+     `""` on one linked to memories of Loom's own alone, so `loom export` writes
+     `imported` in that chunk's `loom:` block from N and `""` from N-1; the
+     `loom export --own` of this release leaves such a chunk home, and an earlier CLI
+     writes it.
+     N reads the classes and attestation from columns both builds' schema holds:
+     `source_url` of `loom.memory_chunks` in the statements that already read each chunk,
+     and `source_class` and `verified` of `loom.memory_embeddings`. Only the chunk leg of
+     `memory.search` reads its chunks' parent rows elsewhere under the Postgres
+     authority: from the heads `pg_memory.parent_heads` reads, where on ClickHouse it
+     reads them in the date join it already runs. The observation leg's statement and the
+     read of a set chunk's row (`pool._set_chunk_rows`) read `loom.memory_embeddings`
+     under both authorities. `memory.ask`'s chunk reads and `memory.get` of a `chunk:`
+     key read only the parents' classes, from `loom.memory_embeddings` under both
+     authorities, in one keyed read over the chunks they took
+     (`lookups.with_parent_classes`). A digest's attestation comes from the source heads
+     its text is already checked against. N stores nothing, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_memory_ask.py`,
+     `tests/unit/test_set_chunk_rows_sql.py`, `tests/unit/test_chunk_leg_pg_heads.py`,
+     `tests/unit/test_chunk_hits_resolve_to_parent.py`,
+     `tests/unit/test_identifier_injection_reads.py`,
+     `tests/unit/test_summary_sources.py`,
+     `tests/unit/test_current_state_observation.py`,
+     `tests/unit/test_fold_set_chunks.py`,
+     `tests/unit/test_ask_pool_holds_out_untrusted_rows.py`,
+     `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+824. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -19823,7 +19913,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 824), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 825), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -19854,7 +19944,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 824) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 825) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -19893,7 +19983,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 824), which the move can
+     a mark that stands there other than a revision mark (rule 825), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -19999,7 +20089,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-824. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+825. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -20014,7 +20104,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     823), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     824), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's

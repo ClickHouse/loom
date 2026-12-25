@@ -170,6 +170,40 @@ async def find_by_identifier(
 _CHUNK_KEY = "org, namespace, session_id, chunk_index, content_sha256"
 
 
+async def with_parent_classes(
+    rows: list[dict[str, Any]], *, org: str, namespace: str, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """`rows`, chunk rows that name their `parent_memory_key`, each with `parent_classes`:
+    the classes the live rows of its parent key store under any identity in `namespace`
+    (`provenance.chunk_class`), `[]` for a chunk with no parent key or none the read finds.
+    One keyed read over the parent keys `rows` name, after the chunk reads: the parent
+    keys bound as constants let the `memory_key` skip index prune, where a join keyed by a
+    chunk read's subquery would run its scan of the chunks' text a second time."""
+    keys = sorted({str(r.get("parent_memory_key") or "") for r in rows} - {""})
+    found: list[dict[str, Any]] = []
+    if keys:
+        ch = ch or _default_client()
+        params: dict[str, Any] = {"org": org, "keys": keys}
+        names = await label_scope.where(params, org=org, targets=[namespace])
+        found = await ch.query_all(
+            f"""
+            SELECT memory_key, groupUniqArray(source_class) AS parent_classes
+            FROM loom.memory_embeddings FINAL
+            WHERE org = {{org:String}}
+              AND {names}
+              AND tombstoned_at IS NULL
+              AND memory_key IN {{keys:Array(String)}}
+            GROUP BY memory_key
+            """,
+            params=params,
+        )
+    parents = {str(p["memory_key"]): list(p["parent_classes"]) for p in found}
+    return [
+        {**r, "parent_classes": parents.get(str(r.get("parent_memory_key") or ""), [])}
+        for r in rows
+    ]
+
+
 async def find_chunks_by_identifier(
     *,
     org: str,
@@ -202,7 +236,9 @@ async def find_chunks_by_identifier(
     the question when a vector is given, else longest first. Rows come back in
     the hit shape the injector reads: `memory_key` is the chunk key
     `chunk:{session}:{idx}`, `content_excerpt` the chunk text, with the namespace
-    the chunk is stored in and its `parent_memory_key`."""
+    the chunk is stored in, its trace (`source_url`) and its `parent_memory_key`, whose
+    classes `with_parent_classes` reads once over every chunk an answer took
+    (`provenance.chunk_class`)."""
     ch = ch or _default_client()
     ids = [str(i).strip().lstrip("@") for i in (identifiers or []) if str(i).strip().lstrip("@")][
         :8
@@ -260,7 +296,8 @@ async def find_chunks_by_identifier(
                'episodic' AS memory_type,
                content AS content_excerpt,
                toString(created_at) AS created_at,
-               toString(created_at) AS valid_at
+               toString(created_at) AS valid_at,
+               source_url
         FROM loom.memory_chunks FINAL
         WHERE {where_sql}
           AND ({_CHUNK_KEY}) IN (
@@ -296,7 +333,8 @@ async def find_chunks_by_session_date(
     chunk leg (agent under scope `private` with an agent named, user when one
     is named). Rows come back
     in the injector's hit shape: `memory_key` = `chunk:{session}:{idx}`, with the
-    namespace the chunk is stored in and its `parent_memory_key`."""
+    namespace the chunk is stored in, its `source_url` and its `parent_memory_key`, as
+    `find_chunks_by_identifier` gives them."""
     ch = ch or _default_client()
     if int(limit) <= 0 or not start_date or not end_date:
         return []
@@ -341,7 +379,8 @@ async def find_chunks_by_session_date(
                'episodic' AS memory_type,
                c.content AS content_excerpt,
                toString(ss.session_date) AS created_at,
-               toString(ss.session_date) AS valid_at
+               toString(ss.session_date) AS valid_at,
+               c.source_url AS source_url
         FROM loom.memory_chunks AS c FINAL
         INNER JOIN (
             SELECT session_id AS ss_session_id, max(valid_at) AS session_date
