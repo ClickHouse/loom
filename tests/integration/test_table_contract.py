@@ -354,8 +354,10 @@ async def test_a_load_its_owner_signals_is_searchable_within_the_content_bound(
             assert asked.status_code == 200, asked.text[:300]
             signalled = time.monotonic()
             await _until_idle(loom, backend)
-            assert _entry(base, reader, org)["sync"]["status"] == "ok"
-            await until_searchable(lambda: found(2), signalled)
+            entry = _entry(base, reader, org)
+            assert entry["sync"]["status"] == "ok"
+            bound = entry["contract"]["lag_bounds"]["content_s"]
+            await until_searchable(lambda: found(2), signalled, bound)
         finally:
             await loom.aclose()
             await backend.aclose()

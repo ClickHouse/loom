@@ -307,8 +307,8 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # Whether a turn that is not `full` asks the container only for what changed.
     changed_since: bool
     items: list[KnowledgeSourceWorkerItem] = Field(default_factory=list)
-    # Whether this turn lists everything: asked for, owed by age, or the registration
-    # changed.
+    # Whether this turn lists everything: asked for, or, on a source the worker lists
+    # (every reader but `push`), owed by age or the registration changed.
     full: bool
     # The cursor the worker's last commit stored for this registration; '' = none.
     checkpoint: str = ""
@@ -322,8 +322,8 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # not stored.
     access: Literal["namespace", "mirrored"] = "namespace"
     # With `mirrored`: seconds a stored list is trusted after its `checked_at`; every
-    # turn lists everything, and a document whose stored list is older than half of this
-    # is uploaded again. 0 for `namespace`.
+    # turn lists everything (a push source's only on a full request), and a document
+    # whose stored list is older than half of this is uploaded again. 0 for `namespace`.
     permission_lag_bound_s: int = 0
     # From a server that lists `contract_v2`: qualify the spec before this turn's listing.
     # None asks for no qualification.

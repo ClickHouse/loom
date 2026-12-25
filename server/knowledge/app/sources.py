@@ -1246,7 +1246,9 @@ def assigned_interval(config: AssignedSourceConfig, *, access: str) -> int:
 
 def assigned_full_interval(src: KnowledgeSource) -> int:
     """Seconds between the full listings of a source assigned to a worker subject: 0 for
-    a mirrored one, whose every turn lists everything, so every list is read again."""
+    a mirrored one, whose every turn lists everything, so every list is read again. A
+    push source's turns do not read it: they list everything only on a full request
+    (`source_push_turns.periodic`)."""
     if src.access == domain.MIRRORED_ACCESS:
         return 0
     return int(settings.knowledge_source_sync_full_interval_seconds)

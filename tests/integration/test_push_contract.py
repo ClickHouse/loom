@@ -176,6 +176,7 @@ async def test_a_pushed_document_is_searchable_within_the_content_bound(
     org, token = _owner(base, mint_test_token, ch_client, worker_source_org, "push-found")
     viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
     word = f"kelp{secrets.token_hex(5)}"
+    bound = _sync(base, viewer, org)["contract"]["lag_bounds"]["content_s"]
     async with _agent(base, org, token) as agent:
         async with PushSession(agent, namespace=HOME, source="notes") as push:
             await push.put(_page("page-a", word=word))
@@ -189,7 +190,7 @@ async def test_a_pushed_document_is_searchable_within_the_content_bound(
         assert answer.status_code == 200, answer.text[:300]
         return word in json.dumps(answer.json()["results"])
 
-    await until_searchable(found, finished)
+    await until_searchable(found, finished, bound)
 
 
 async def test_a_mirrored_push_source_stores_an_entry_with_its_list_alone(

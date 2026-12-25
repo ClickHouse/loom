@@ -336,6 +336,45 @@ async def test_a_source_not_due_is_claimed_again_after_the_wait(
     assert len(fake.ops("knowledge.source.worker.claim")) == 4
 
 
+async def test_a_source_whose_turns_go_on_is_claimed_again_after_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `none` answer whose attention names a status the source's turns go on
+    under (`qualification_required`) raises PushNotDue at once, instead of claiming again
+    after the answer's wait as for another turn of the source that still runs."""
+    fake = FakeTurn()
+    attention = [{"namespace": "docs", "name": "pages", "status": "qualification_required"}]
+    fake.claims = [{"status": "none", "retry_after_s": 15, "attention": attention}]
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(push_module, "_sleep", sleep)
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        result = await push.finish()
+    assert (result.status, waits) == ("ok", [15])
+    assert len(fake.ops("knowledge.source.worker.claim")) == 2
+
+
+async def test_a_stored_answer_that_repeats_its_page_ends_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `stored` answer that names the page just read as the next one is read
+    again without end, instead of raising PushError (UNREADABLE) and ending the turn."""
+    fake = FakeTurn()
+    monkeypatch.setattr(fake, "_stored", lambda body: {"items": [], "next": "page-2"})
+    agent = await _agent(fake)
+    with pytest.raises(PushError) as caught:
+        async with PushSession(agent, namespace="docs", source="pages", full=True) as push:
+            await push.keep(["a"])
+            await push.finish()
+    assert caught.value.code == "UNREADABLE"
+    assert len(fake.ops("knowledge.source.worker.stored")) == 2
+    assert fake.ops("knowledge.source.worker.commit")[-1]["error"] == "internal"
+
+
 @pytest.mark.parametrize(
     ("answer", "max_wait_s", "waits", "retry_after_s"),
     [

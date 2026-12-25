@@ -89,6 +89,9 @@ def _detail(**changes: Any) -> tuple[int, dict[str, Any]]:
 def test_a_push_source_is_assigned_with_the_push_contract(
     registry: _Registry, cards: _Cards
 ) -> None:
+    """Fails when a push assignment with another profile digest, selection or items is
+    written, or its refusal does not name each such field; or when a push assignment with
+    the contract is refused, or writes a card row though it sent no owner field."""
     status, detail = _detail(
         **{**PUSH, "profile_digest": "ab" * 32, "selection": "selected", "items": [{"id": "a"}]}
     )
@@ -100,6 +103,8 @@ def test_a_push_source_is_assigned_with_the_push_contract(
 
 
 def test_owner_fields_belong_to_a_table_or_push_source(registry: _Registry, cards: _Cards) -> None:
+    """Fails when another reader's assignment that sets an owner field is written, or
+    one that sends the fields at their defaults is refused or writes a card row."""
     status, detail = _detail(owner_webhook=OWNER_HOOK)
     assert (status, detail["code"]) == (422, "BAD_CONFIG")
     assert detail["message"].startswith("owner_webhook: only a source of the reader table or push")
@@ -113,6 +118,9 @@ def test_owner_fields_belong_to_a_table_or_push_source(registry: _Registry, card
 def test_owner_fields_wait_for_the_fleet(
     registry: _Registry, cards: _Cards, sent: dict[str, Any]
 ) -> None:
+    """Fails when an owner field is set beside a process that would drop it on a card
+    write, or that refusal is not the rollout's 503 with its 30 s wait; or when a table
+    assignment that sets none is held back."""
     registry.fleet_behind = {OWNER_WEBHOOK_MIGRATION}
     status, detail = _detail(reader="table", **sent)
     assert (status, detail["code"]) == (503, "OVERLOADED")
@@ -141,6 +149,9 @@ def test_a_push_source_waits_for_the_fleet(registry: _Registry, cards: _Cards) -
 def test_webhook_register_of_the_notice_waits_for_the_fleet(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when a webhook for `source.erasure_notice` is registered beside a process
+    whose webhook.list cannot read the event back, or when the default registration of
+    the memory events names the notice."""
     registry.fleet_behind = {OWNER_WEBHOOK_MIGRATION}
     body = WebhookRegisterInput(
         org=ORG,
@@ -167,6 +178,8 @@ def test_webhook_register_of_the_notice_waits_for_the_fleet(
 def test_an_owner_webhook_is_the_namespaces_and_takes_the_notice(
     registry: _Registry, cards: _Cards, webhook_id: str
 ) -> None:
+    """Fails when an owner webhook that does not take the notice, is another
+    namespace's or does not exist is stored, or its refusal does not name the field."""
     status, detail = _detail(**PUSH, owner_webhook=webhook_id)
     assert (status, detail["code"]) == (422, "VALIDATION_FAILED")
     assert (detail["field"], detail["reason"]) == ("owner_webhook", "owner_webhook_unknown")
@@ -174,6 +187,9 @@ def test_an_owner_webhook_is_the_namespaces_and_takes_the_notice(
 
 
 def test_another_namespaces_webhook_is_not_taken(cards: _Cards) -> None:
+    """Fails when a webhook that takes the notice in one namespace is taken as the owner
+    webhook of a source in another."""
+
     async def check() -> bool:
         return await webhooks.takes(ORG, "elsewhere", OWNER_HOOK, ERASURE_NOTICE)
 
@@ -183,6 +199,10 @@ def test_another_namespaces_webhook_is_not_taken(cards: _Cards) -> None:
 def test_the_owner_fields_go_to_the_card_and_keep_what_it_holds(
     registry: _Registry, cards: _Cards, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Fails when the owner fields are not written to the card, when an assignment that
+    sends one of them drops the card's description, tags or the other field, when the
+    same values write a row again, when the log names the webhook's id, or when the
+    registry row holds either field."""
     out = _assign(**PUSH, owner_webhook=OWNER_HOOK, derived=True)
     assert out.created is True
     [first] = cards.written
@@ -211,6 +231,8 @@ def test_the_owner_fields_go_to_the_card_and_keep_what_it_holds(
 def test_a_preview_answers_a_card_change_and_writes_nothing(
     registry: _Registry, cards: _Cards
 ) -> None:
+    """Fails when a preview that would change only an owner field answers no change, or
+    writes a card row."""
     _assign(**PUSH)
 
     async def preview() -> Any:
@@ -225,6 +247,8 @@ def test_a_preview_answers_a_card_change_and_writes_nothing(
 def test_the_audit_subject_says_whether_a_webhook_is_named_never_which(
     registry: _Registry,
 ) -> None:
+    """Fails when the audit row of an assignment leaves out the owner fields it sent, or
+    names the owner webhook's id."""
     subject = assigned.worker_assign_audit_subject(
         _body(**PUSH, owner_webhook=OWNER_HOOK, derived=True),
         {"name": "notes", "source_id": "s-1", "created": True, "changed": True},
@@ -234,6 +258,8 @@ def test_the_audit_subject_says_whether_a_webhook_is_named_never_which(
 
 
 def test_a_viewer_reads_no_owner_webhook() -> None:
+    """Fails when anyone but a namespace admin reads a card's owner webhook, or a source
+    with no card shows an admin anything but the defaults."""
     row = {**catalog_store.CARD_DEFAULTS, "owner_webhook": OWNER_HOOK, "derived": True}
     viewer = with_owner(SourceCardSummary(), row, admin=False)
     assert (viewer.owner_webhook, viewer.derived) == (None, True)

@@ -187,6 +187,7 @@ from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     MAX_ITEM_ID_BYTES,
+    PUSH_READER,
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -673,7 +674,8 @@ def _unqualified(
 ) -> Iterator[KnowledgeSourceWorkerAttention]:
     """The mirrored sources among `offers` whose `document_permissions` a person must
     see to: unproven while the calling worker puts no access probe, or failed by the
-    leak probe. Their turns go on; each copy is read through its own access list."""
+    leak probe. Their turns go on; each copy is read through its own access list. A push
+    source is never among them: its owner sends each list, and no probe reads one."""
     waits = {"probe_failed"}
     if conformance.QUALIFY_CANARY not in features:
         waits.add("unproven")  # no turn of this worker puts a probe that proves it
@@ -683,6 +685,7 @@ def _unqualified(
         )
         for offer in offers
         if offer.access == MIRRORED_ACCESS
+        and offer.config.reader != PUSH_READER
         and not schedule.needs_person(offer.state, offer.version)
         and conformance.permissions_state(offer.detail, offer.config.profile_digest) in waits
     )

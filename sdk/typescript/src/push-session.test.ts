@@ -4,7 +4,7 @@
  * `stored` from them, stores what `put_batch` sends unless a test scripts its answer, and
  * retires what a commit's `absent` observations name.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
 import { NotAppliedError } from "./errors.js";
@@ -312,6 +312,44 @@ describe("PushSession", () => {
     expect((err as PushNotDue).retryAfterS).toBe(15);
     expect(waits).toEqual([15_000, 15_000, 15_000]);
     expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(4);
+  });
+
+  it("claims again after the wait when the attention names a status the turns go on under", async () => {
+    const fake = new FakeTurn();
+    const attention = [{ namespace: "docs", name: "pages", status: "qualification_required" }];
+    fake.claims = [{ status: "none", retry_after_s: 15, attention }];
+    const { bot } = harness(fake);
+    const waits: number[] = [];
+    const result = await PushSession.run(bot, { ...OPTS, sleep: async (ms) => void waits.push(ms) }, (push) =>
+      push.finish(),
+    );
+    expect([result.status, waits]).toEqual(["ok", [15_000]]);
+    expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(2);
+  });
+
+  it("ends the turn on a stored answer that repeats its page", async () => {
+    const fake = new FakeTurn();
+    Object.assign(fake, { stored: () => ({ items: [], next: "page-2" }) });
+    const { bot } = harness(fake);
+    const err = await PushSession.run(bot, FULL, async (push) => {
+      await push.keep(["a"]);
+      return push.finish();
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PushError);
+    expect((err as PushError).code).toBe("UNREADABLE");
+    expect(fake.ops("knowledge.source.worker.stored")).toHaveLength(2);
+    expect(fake.ops("knowledge.source.worker.commit").at(-1)).toMatchObject({ error: "internal" });
+  });
+
+  it("claims no turn where Web Crypto is missing", async () => {
+    vi.stubGlobal("crypto", {});
+    try {
+      const { fake, bot } = harness();
+      await expect(PushSession.open(bot, OPTS)).rejects.toThrow("Web Crypto");
+      expect(fake.sent).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   // Fails when a session sleeps a wait past `maxWaitS`, or any wait for a source the claim

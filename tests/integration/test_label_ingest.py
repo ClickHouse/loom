@@ -32,7 +32,6 @@ from server.memory.domain.labels import Claims, principal_of
 from server.observability import run_context
 from tests.integration._resources import unique_org
 from tests.integration.test_source_worker_turn_ch import (
-    DIGEST,
     HOME,
     _assigned,
     _claimed,
@@ -154,15 +153,6 @@ def _page(document_id: str, **declared: Any) -> dict[str, Any]:
     return _upload(document_id, text, **declared)
 
 
-def _claimed_table(base: str, worker: str, org: str) -> dict[str, Any]:
-    """The turn a claim of the org's one table source answers."""
-    poll = {"org": org, "readers": ["table"], "profile_digests": [DIGEST]}
-    answer = _post(base, worker, "knowledge.source.worker.claim", poll)
-    assert answer.status_code == 200, answer.text[:300]
-    assert answer.json()["status"] == "claimed", answer.text[:300]
-    return dict(answer.json())
-
-
 def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implicit(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
@@ -210,7 +200,7 @@ def test_a_derived_sources_turn_refuses_an_undeclared_item_and_goes_on(
         items=pages,
         derived=True,
     )
-    turn = _claimed_table(control_plane_url, worker, org)
+    turn = _claimed(control_plane_url, worker, org, reader="table")
     mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
 
     def put(document_id: str, **declared: Any) -> Any:
@@ -298,7 +288,7 @@ def test_a_derived_sources_batch_ends_at_its_undeclared_entry(
         items=pages,
         derived=True,
     )
-    turn = _claimed_table(control_plane_url, worker, org)
+    turn = _claimed(control_plane_url, worker, org, reader="table")
     mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
     entries = [_page("page-1", labels=[]), _page("page-2"), _page("page-3", labels=[])]
     batch = _batch(control_plane_url, worker, {**mine, "entries": entries})

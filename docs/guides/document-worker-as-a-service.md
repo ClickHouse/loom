@@ -1219,11 +1219,12 @@ const result = await PushSession.run(
 
 A session first asks for its turn (`knowledge.source.sync_now`), then claims it by the
 source's name, so the service never takes the turn of another source assigned to the
-same account. A claim the source is not due for is sent again after the answer's wait,
-four claims and `max_wait_s` of waiting at most (60 seconds by default); past them, the
-session raises `PushNotDue` with the answer's `retry_after_s`. A source that waits for a
-person (the claim answer's `attention`) raises `PushNotDue` at once, with no wait.
-`knowledge.source.inspect` names why, such as another turn of the source still running.
+same account. A claim answered `none` with no `attention` means that another turn of
+the source still runs or that the source is not due yet: the session claims again after
+the answer's `retry_after_s`, four claims and `max_wait_s` of waiting at most (60 seconds
+by default), and past them raises `PushNotDue` with that `retry_after_s`. An `attention`
+status such as `needs_reconnect` or `blocked` means a person must act: the session raises
+`PushNotDue` at once, with no wait, and `knowledge.source.inspect` names what to do.
 A document's `revision` changes whenever anything the document holds changes: one stored
 and searchable at its revision is not sent again and counts `unchanged`. A text over
 64 KiB is sent as gzip, and a batch carries at most 500 documents.

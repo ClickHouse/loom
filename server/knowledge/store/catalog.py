@@ -223,24 +223,6 @@ async def read_cards(
     }
 
 
-async def card_derived(
-    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
-) -> bool:
-    """Whether the card of `card_key` written for `source_id` says its source's documents
-    are produced from Loom reads; False for no card. A decision read: the flag decides
-    whether an entry that declares nothing is refused or labelled as from outside Loom."""
-    with decision_reads():
-        rows = await _select(
-            ("derived",),
-            "org = {org:String} AND namespace = {ns:String} "
-            "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))}",
-            {"org": org, "ns": namespace},
-            [(card_key, source_id)],
-            ch,
-        )
-    return bool(rows and rows[0]["derived"])
-
-
 async def read_card_tags(
     keys: Sequence[tuple[str, str, str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str, str, str], dict[str, Any]]:
@@ -349,20 +331,39 @@ async def withholding_cards(
     return [(str(r["namespace"]), str(r["card_key"]), str(r["source_id"])) for r in rows]
 
 
-async def card_authority(
-    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
-) -> str | None:
-    """The stored grade of the card of `card_key` written for the source `source_id` in
+async def _card_value(
+    org: str, namespace: str, card_key: str, source_id: str, column: str, ch: _CHClient | None
+) -> Any:
+    """`column` of the card of `card_key` written for the source `source_id` in
     `namespace`; None when there is no such card."""
     rows = await _select(
-        ("authority",),
+        (column,),
         "org = {org:String} AND namespace = {ns:String} "
         "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))}",
         {"org": org, "ns": namespace},
         [(card_key, source_id)],
         ch,
     )
-    return str(rows[0]["authority"]) if rows else None
+    return rows[0][column] if rows else None
+
+
+async def card_authority(
+    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
+) -> str | None:
+    """The stored grade of the card of `card_key` written for the source `source_id` in
+    `namespace`; None when there is no such card."""
+    grade = await _card_value(org, namespace, card_key, source_id, "authority", ch)
+    return None if grade is None else str(grade)
+
+
+async def card_derived(
+    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether the card of `card_key` written for `source_id` says its source's documents
+    are produced from Loom reads; False for no card. A decision read: the flag decides
+    whether an entry that declares nothing is refused or labelled as from outside Loom."""
+    with decision_reads():
+        return bool(await _card_value(org, namespace, card_key, source_id, "derived", ch))
 
 
 async def card_next_version(

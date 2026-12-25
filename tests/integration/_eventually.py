@@ -186,19 +186,12 @@ async def stamps_adopted() -> None:
     await asyncio.sleep(STAMP_CACHE_SECONDS + 1)
 
 
-async def until_searchable(found: Callable[[], bool], since: float) -> None:
-    """Asks `found` once a second until it holds; fails once the content lag bound of a
-    source on this deployment (its sync interval times the age objective factor, as the
-    catalogue's content clock reads it) has passed since `since`, a `time.monotonic()`."""
-    from server.knowledge.domain.source_contract import content_bound_s
-    from server.settings import settings
-
-    bound = content_bound_s(
-        settings.knowledge_source_sync_interval_seconds,
-        settings.knowledge_source_age_objective_factor,
-    )
+async def until_searchable(found: Callable[[], bool], since: float, bound_s: int) -> None:
+    """Asks `found` once a second until it holds; fails once `bound_s` has passed since
+    `since`, a `time.monotonic()`. `bound_s` is the source's content lag bound as the
+    server under test answers it (`contract.lag_bounds.content_s` of its list entry)."""
     while not found():
-        assert time.monotonic() - since <= bound, f"not searchable within {bound} s"
+        assert time.monotonic() - since <= bound_s, f"not searchable within {bound_s} s"
         await asyncio.sleep(1)
 
 

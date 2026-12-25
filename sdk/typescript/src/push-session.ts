@@ -68,6 +68,10 @@ const TAG_CHARS = 64;
 const ONE_ENTRY = new Set(["SECRET_REFUSED", "VALIDATION_FAILED", "SOURCE_ADDRESS_TAKEN", "CHECKS_REQUIRED"]);
 // Entry statuses the commit's counts name; any other refusal counts `failed`.
 const COUNTED = new Set(["too_large", "over_cap", "over_budget", "access_missing"]);
+// Attention statuses of a source whose turns go on: the claim waits for its turn as for one
+// not due. Any other status waits for a person.
+const TURNS_GO_ON = new Set(["qualification_required"]);
+const NO_WEB_CRYPTO = "a push session needs Web Crypto (globalThis.crypto.subtle)";
 
 /** Who may read a document, as the owner's system lists it when `checked_at` says. */
 export interface AccessList {
@@ -288,6 +292,9 @@ export class PushSession {
   }
 
   private async start(): Promise<void> {
+    // Checked before the claim: a turn claimed and never committed holds the source until
+    // its lease runs out.
+    if (!globalThis.crypto?.subtle) throw invalid(NO_WEB_CRYPTO);
     await this.call("knowledge.source.sync_now", {
       namespace: this.namespace,
       name: this.source,
@@ -315,7 +322,8 @@ export class PushSession {
       }
       if (claimed) break;
       // The claim names the source, so the attention it answers is that source's.
-      const [waiting] = Array.isArray(answer.attention) ? (answer.attention as Json[]) : [];
+      const attention = Array.isArray(answer.attention) ? (answer.attention as Json[]) : [];
+      const waiting = attention.find((a) => !TURNS_GO_ON.has(String(a.status)));
       if (waiting !== undefined) {
         const reason = waiting.reason ? ` (${String(waiting.reason)})` : "";
         throw new PushNotDue(
@@ -345,9 +353,7 @@ export class PushSession {
 
   private async openTurn(answer: Json): Promise<void> {
     this.claim = String(answer.claim);
-    const digest = await sha256Hex(new TextEncoder().encode(this.claim));
-    if (digest === undefined) throw new PushError("a push session needs Web Crypto (globalThis.crypto.subtle)");
-    this.keyPrefix = digest.slice(0, 32);
+    this.keyPrefix = (await sha256(new TextEncoder().encode(this.claim))).slice(0, 32);
     this.turnEndsInS = Number(answer.turn_ends_in_s ?? 0);
     this.endsAt = Date.now() + this.turnEndsInS * 1000;
     const turn = (answer.source ?? {}) as Json;
@@ -554,8 +560,11 @@ export class PushSession {
     for (;;) {
       const page = await this.turnCall("knowledge.source.worker.stored", { after, ...fields });
       items.push(...((page.items as Json[] | undefined) ?? []));
-      after = String(page.next ?? "");
-      if (!after) return items;
+      const following = String(page.next ?? "");
+      if (!following) return items;
+      // The same page again would never end.
+      if (following === after) throw new PushError("the stored answer is unreadable", { code: "UNREADABLE" });
+      after = following;
     }
   }
 
@@ -708,8 +717,7 @@ function checkDocument(doc: PushDocument): void {
 /** The put_batch entry of `doc`, which `checkDocument` passed. */
 async function toEntry(doc: PushDocument): Promise<Entry> {
   const raw = new TextEncoder().encode(doc.text);
-  const digest = await sha256Hex(raw);
-  if (digest === undefined) throw invalid("a push session needs Web Crypto (globalThis.crypto.subtle)");
+  const digest = await sha256(raw);
   let payload = doc.text;
   let encoding = "identity";
   if (raw.length > GZIP_ABOVE_BYTES) {
@@ -740,6 +748,13 @@ async function toEntry(doc: PushDocument): Promise<Entry> {
     if (doc[name] !== undefined) entry[wire] = doc[name];
   }
   return entry;
+}
+
+/** SHA-256 of `bytes` as hex. `start()` checks Web Crypto before the claim. */
+async function sha256(bytes: Uint8Array): Promise<string> {
+  const digest = await sha256Hex(bytes);
+  if (digest === undefined) throw invalid(NO_WEB_CRYPTO);
+  return digest;
 }
 
 /** Base64 of one gzip member of `bytes`. */
