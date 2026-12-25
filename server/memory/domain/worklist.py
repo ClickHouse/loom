@@ -230,9 +230,9 @@ KINDS: tuple[Kind, ...] = (
             "owner: one entry per person and namespace, with the count, whatever the "
             "decisions' dates, naming the oldest of them. A writer of the namespace reviews "
             "each one with decision.review. A decision stops counting once its own row "
-            "names another owner, or once it is superseded, rejected or deleted or its "
-            "outcome is known; a decision of the same key another writer records is a row "
-            "of its own and leaves it counted."
+            "names another owner, or once it is superseded, rejected, deleted or expired or "
+            "its outcome is known; a decision of the same key another writer records is a "
+            "row of its own and leaves it counted."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.

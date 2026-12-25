@@ -102,7 +102,15 @@ CASCADE_BATCH: Final = 500  # not a setting: the keys one cascade batch reads an
 ROTATE_EVERY_S: Final = 300  # not a setting: the pass interval; re-seeds the page order
 # The counts a pass's status row keeps (server.workers.status.PUBLIC_COUNTS).
 PUBLIC: Final = frozenset(
-    {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
+    {
+        "retired",
+        "deleted",
+        "kept",
+        "backfilled",
+        "namespaces",
+        "review_records_backfilled",
+        "owners_capped_orgs",
+    }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
 
@@ -346,22 +354,27 @@ async def _owners_gauge(orgs: Sequence[str], stop_at: float) -> None:
     """Publish `loom.decision.owners_inactive`: the open decisions of `orgs` whose owner left
     past the alert days, one org at a time until `stop_at` (monotonic), and log the org and
     namespace each waits in, the OWNERS_LOGGED with the most first. An org left unread once
-    time runs out, or a read that fails or would be a floor
-    (`decision_owners.DirectoryCapped`), which is noted, publishes nothing: the gauge goes
-    quiet an hour after the last whole count rather than report a smaller one."""
+    time runs out, or a read that fails, which is noted, publishes nothing: the gauge goes
+    quiet an hour after the last whole count rather than report a smaller one. An org whose
+    directory holds more people who left than one read takes adds its floor, counted in
+    `owners_capped_orgs`: a lasting state no operator clears is no failed leg, and the
+    alert asks only whether any wait."""
     now = utc_now()
     found: dict[tuple[str, str], int] = {}
+    capped = 0
     try:
         for org in orgs:
             pass_context.check_stop()
             if time.monotonic() > stop_at:
                 return
-            for namespace, n in (await decision_owners.aged_open(org, now)).items():
-                found[(org, namespace)] = n
+            counts, floor = await decision_owners.aged_open(org, now)
+            capped += floor
+            found.update(((org, namespace), n) for namespace, n in counts.items())
     except Exception as e:  # noqa: BLE001 — the owners gauge must not fail the cascade's pass
         pass_context.note_failure(e, "owners_inactive")
         return
     metrics_gauges.set_pass_count(metrics_gauges.DECISION_OWNERS_INACTIVE, sum(found.values()))
+    pass_context.public_counts(owners_capped_orgs=capped)
     if found:
         places = sorted(found.items(), key=lambda place: (-place[1], place[0]))
         more = len(places) - OWNERS_LOGGED

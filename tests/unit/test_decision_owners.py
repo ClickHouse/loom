@@ -18,6 +18,8 @@ from typing import Any
 import pytest
 
 from server.auth import scim
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.memory.app import decision_cascade
 from server.memory.app import decision_owners as app
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
@@ -26,6 +28,7 @@ from server.memory.store import decision_owners as store
 from server.memory.store.records import DecisionRecord
 from server.observability import metrics_gauges
 from server.settings import settings
+from server.workers import pass_context
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, KeptCH, LocalCH, ddl
 
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
@@ -59,6 +62,7 @@ def _row(
     version: int = 1,
     tombstoned: bool = False,
     expires: str | None = None,
+    label_set: int = 0,
 ) -> str:
     def at(value: str | None) -> str:
         return "NULL" if value is None else f"toDateTime('{value}')"
@@ -67,7 +71,7 @@ def _row(
         f"('{org}', '{namespace}', '{agent}', '{user}', '{session}', '{key}', '{_id(key, agent)}',"
         f" '{memory_type}', 'v', {version}, '{status}', {tags!r}, {at(said)},"
         f" toDateTime('2026-01-05 00:00:00'), {at(expires)},"
-        f" {at('2026-01-04 00:00:00' if tombstoned else None)})"
+        f" {at('2026-01-04 00:00:00' if tombstoned else None)}, {label_set})"
     )
 
 
@@ -75,7 +79,7 @@ def _insert(rows: list[str]) -> str:
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
         " memory_id, memory_type, value, version, status, tags, valid_at, created_at,"
-        " expires_at, tombstoned_at) VALUES " + ", ".join(rows)
+        " expires_at, tombstoned_at, label_set_id) VALUES " + ", ".join(rows)
     )
 
 
@@ -105,7 +109,10 @@ ROWS = [
     _row("restated", [_owner(ANN[0])], said="2026-01-02 00:00:00"),
     _row("restated", [_owner("person:cy")], agent="recorder", said="2026-01-02 00:00:00"),
     _row("elsewhere", [_owner(ANN[1])], namespace="m", said="2026-01-02 00:00:00"),
-    _row("derived", [_owner(ANN[0])], namespace="n~derived"),
+    # A row of the namespace's derived shadow, which a request reading its label set counts
+    # in the namespace, and its own row for the same writer and key there.
+    _row("derived", [_owner(ANN[0])], namespace="n~derived", label_set=7),
+    _row("open-1", [_owner(ANN[0])], namespace="n~derived", label_set=7),
     _row("other-org", [_owner(ANN[0])], org="p"),
     _row("someone-else", [_owner("person:cy")]),
 ]
@@ -113,18 +120,26 @@ OWNERS = {**{_owner(k): 1 for k in ANN}, _owner(BO[0]): 2}
 
 
 @needs_clickhouse
-async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the_org() -> None:
+async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when a decision that is no longer open counts (replaced, rejected, deleted,
     with a known outcome, expired, not a decision, or owned by a tag its newest version
     dropped), when a person holding two keys counts one decision twice, when a same-key
     row of another writer clears the row it restates, when the oldest decision is not
     named by its key, id and whole writer, when another namespace counts in the
-    namespace's read, or when the org's read does not count each namespace apart or
-    counts an internal namespace or another org."""
+    namespace's read, when the rows of its derived shadow the request reads are not
+    counted in the person's one entry for the namespace, or when the org's read does not
+    count each namespace apart or counts an internal namespace or another org."""
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=targets, shadows={"n~derived": (7,)} if targets else {})
+
+    monkeypatch.setattr(label_scope, "scope", scope)
     ch = LocalCH(ddl("memory"), _insert(ROWS))
     counted = await store.count_by_owner("o", "n", OWNERS, ch=ch)  # type: ignore[arg-type]
     assert [tuple(c) for c in counted] == [
-        ("n", 1, 3, "2026-01-01 00:00:00", "open-2", _id("open-2"), ("bot", "u-1", "s-1")),
+        ("n", 1, 5, "2026-01-01 00:00:00", "open-2", _id("open-2"), ("bot", "u-1", "s-1")),
         ("n", 2, 1, "2026-01-05 00:00:00", "open-bo", _id("open-bo"), BOT),
     ]
     whole = await store.count_by_owner("o", None, OWNERS, ch=ch)  # type: ignore[arg-type]
@@ -428,7 +443,7 @@ async def test_the_gauge_counts_the_decisions_of_people_who_left_past_the_alert_
         ]
 
     monkeypatch.setattr(app.store, "count_by_owner", counted)
-    assert await app.aged_open("o", NOW) == {"n": 3, "m": 2}
+    assert await app.aged_open("o", NOW) == ({"n": 3, "m": 2}, False)
     assert asked == [(None, {_owner(k): 1 for k in ANN})]
     published: list[tuple[str, int]] = []
     monkeypatch.setattr(decision_cascade, "utc_now", lambda: NOW)
@@ -452,31 +467,50 @@ async def test_nobody_who_left_long_enough_reads_no_decision(
         raise AssertionError("no decision read when nobody left long enough")
 
     monkeypatch.setattr(app.store, "count_by_owner", counted)
-    assert await app.aged_open("o", NOW) == {}
+    assert await app.aged_open("o", NOW) == ({}, False)
 
 
-@pytest.mark.parametrize("cause", ["failed", "capped"])
-async def test_a_gauge_read_that_fails_or_is_capped_is_noted_and_publishes_nothing(
-    monkeypatch: pytest.MonkeyPatch, directory: _Directory, cause: str
+async def test_a_gauge_read_that_fails_is_noted_and_publishes_nothing(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
 ) -> None:
-    """Fails when a directory read that failed, or one that left people out (those who left
-    longest ago), publishes a count, is not noted, or fails the pass."""
-    if cause == "failed":
-        directory.error = RuntimeError("directory down")
-    else:
-        monkeypatch.setattr(app, "INACTIVE_MAX", 1)
-        directory.users = [("ann@example.com", NOW), ("bo@example.com", NOW - timedelta(days=99))]
-        directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
-        with pytest.raises(app.DirectoryCapped):
-            await app.aged_open("o", NOW)
-    noted: list[str] = []
+    """Fails when a directory read that failed publishes a count, is not noted, or fails
+    the pass."""
+    directory.error = RuntimeError("directory down")
     published: list[int] = []
     monkeypatch.setattr(metrics_gauges, "set_pass_count", lambda gauge, n: published.append(n))
-    monkeypatch.setattr(
-        decision_cascade.pass_context, "note_failure", lambda e, what="": noted.append(what)
+    with pass_context.ensure_pass(decision_cascade.WORKER) as ctx:
+        await decision_cascade._owners_gauge(["o"], math.inf)
+    assert ([f[0] for f in ctx.failures], published, ctx.public_counts) == (
+        ["owners_inactive"],
+        [],
+        {},
     )
-    await decision_cascade._owners_gauge(["o"], math.inf)
-    assert (noted, published) == (["owners_inactive"], [])
+
+
+async def test_a_capped_directory_counts_a_floor_that_is_published_and_no_failure(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when a directory read that left people out (those who left longest ago), a
+    state that lasts, publishes nothing, is noted as a failed leg, or is not counted on
+    the pass, or when the floor leaves out the decisions of the people it read."""
+    monkeypatch.setattr(app, "INACTIVE_MAX", 1)
+    directory.users = [
+        ("ann@example.com", NOW - timedelta(days=30)),
+        ("bo@example.com", NOW - timedelta(days=99)),
+    ]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+        assert owners == {_owner(k): 1 for k in ANN}
+        return [store.OwnerCount("n", 1, 2, NOW, "a", "m-1", BOT)]
+
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    assert await app.aged_open("o", NOW) == ({"n": 2}, True)
+    published: list[int] = []
+    monkeypatch.setattr(metrics_gauges, "set_pass_count", lambda gauge, n: published.append(n))
+    with pass_context.ensure_pass(decision_cascade.WORKER) as ctx:
+        await decision_cascade._owners_gauge(["o"], math.inf)
+    assert (ctx.failures, published, ctx.public_counts) == ([], [2], {"owners_capped_orgs": 1})
 
 
 @needs_clickhouse

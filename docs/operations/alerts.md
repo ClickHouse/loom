@@ -349,18 +349,19 @@ First steps:
 
 Open decisions have had an owner whose account was deactivated or removed for longer than
 `memory_decision_owner_inactive_alert_days` (14 by default), for an hour (gauge
-`loom.decision.owners_inactive`). An open decision is served, not superseded, rejected or
-deleted, and has no recorded outcome, whatever its date. The `decision_cascade` pass counts
-them over the orgs in its ring, those holding a mined decision: an org whose decisions are
-all recorded through `decision.record` raises no alert, and its worklist still lists them.
-The server compares each owner's departure with the live setting, so the rule reads no
-setting. The departure is when the identity provider's SCIM row for the person last
-changed, which a deactivation or a removal does. A repeated deactivation, or a later
-change of a departed person's SCIM user such as a new userName or email list, starts the
-count again. With more than 10,000 deactivated users the pass counts nothing, since one
-read leaves out those who left longest ago: the gauge goes quiet, the alert cannot fire,
-and each pass notes `owners_inactive` (`/v1/admin/workers.status`). Nothing is lost while
-the alert fires: the decisions keep being served, with their old owner.
+`loom.decision.owners_inactive`). An open decision is served, not superseded, rejected,
+deleted or expired, and has no recorded outcome, whatever its date. The `decision_cascade`
+pass counts them over the orgs in its ring, those holding a mined decision: an org whose
+decisions are all recorded through `decision.record` raises no alert, and its worklist
+still lists them. The server compares each owner's departure with the live setting, so
+the rule reads no setting. The departure is when the identity provider's SCIM row for the
+person last changed, which a deactivation or a removal does. A repeated deactivation, or a
+later change of a departed person's SCIM user such as a new userName or email list,
+starts the count again. With more than 10,000 deactivated users, one read keeps the most
+recent departures and leaves out those who left longest ago, so the gauge is a floor:
+the pass's `owners_capped_orgs` (`/v1/admin/workers.status`) counts the orgs it is one
+for, and the alert fires only on the decisions of the people the read kept. Nothing is
+lost while the alert fires: the decisions keep being served, with their old owner.
 
 First steps:
 
@@ -377,8 +378,8 @@ First steps:
   `ref`, and review it with `decision.review`. A decision stops counting once its own row
   names another owner, as when the writer that recorded it records it again with its new
   owner through `decision.record`, as the same agent, user and session, or once it is
-  superseded, rejected or deleted or its outcome is recorded. The entry then names the
-  next oldest at the next read.
+  superseded, rejected, deleted or expired or its outcome is recorded. The entry then
+  names the next oldest at the next read.
 
 ## LoomCatalogCardProbeFailing
 

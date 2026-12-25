@@ -335,7 +335,10 @@ a time, a read every org of the scope shares (under ClickHouse alone, every org)
 for `runtime_overrides_refresh_seconds` from when the read started; a read that fails is
 never kept. Each one's person keys in an org come from the one place a person resolves
 (`decision_filters.person_keys`), 16 people at a time, and are kept for an hour, so a
-refresh resolves only the people who left since. An owner is matched by the keys its
+refresh resolves only the people who left since. The kept keys are bounded
+(`memory.departed_keys`, five orgs' whole directory reads by default): past the bound,
+the least recently used are resolved again at their org's next refresh, and
+`process_cache_entries` raises it. An owner is matched by the keys its
 `decision:owner:<key>` tags hold, never by a name. A decision is open while its row
 is served (not deleted, superseded, rejected or expired) and carries no
 `decision:outcome-known` tag, whatever its date and whether a person confirmed it:
@@ -351,11 +354,13 @@ holds.
   statement per namespace counts the decisions by person: each row's owner tags are
   joined to the bound (tag, person) pairs, each list bound in as many parameters as one
   form field takes, so a decision tagged with two of a person's keys counts once and a
-  directory of many people who left fails no read. The decisions are read under the caller's label condition, so each caller's
-  call reads the kind on its own. The kind's `total` is the number of entries, a floor
-  (`capped`) when the directory holds more deactivated people than one read takes
-  (10,000). A directory read that fails makes the kind unavailable: no answer claims that
-  an owner left, or that none did.
+  directory of many people who left fails no read. The decisions are read under the
+  caller's label condition, so each caller's call reads the kind on its own, and the
+  rows of the namespace's derived shadow the condition lets in count in the namespace's
+  entry. The kind's `total` is the number of entries, a floor (`capped`) when the
+  directory holds more deactivated people than one read takes (10,000). A directory read
+  that fails makes the kind unavailable: no answer claims that an owner left, or that
+  none did.
 - **The gauge `loom.decision.owners_inactive`** counts, once each `decision_cascade`
   pass has stored its cursor and counts, the open decisions whose owner's SCIM user last
   changed longer than `memory_decision_owner_inactive_alert_days` ago (14 by default,
@@ -366,13 +371,16 @@ holds.
   counted, and its worklist still lists them. Only the tags of the people who left that
   long ago are bound. It carries no namespace or org label, by the metrics' cardinality
   rule: the pass logs each org and namespace that holds such decisions with its count,
-  the 20 with the most first, and the worklist names them too. No org's count starts
-  past 95% of the pass's deadline, so a pass whose ring stopped at its 80% share still
-  counts them. A read that fails, or one past the 10,000 people a directory read takes,
-  which keeps the most recent departures and so leaves out those who left longest ago,
-  is noted on the pass. Either one, or a pass past 95% of its deadline before every org
-  is read, publishes nothing, so the gauge goes quiet an hour after its last whole
-  count. `LoomDecisionOwnersInactive` fires when it stays above 0 for an hour.
+  the 20 with the most first, and the worklist names them too. Like every org-wide read,
+  it reads no derived shadow, so it counts each namespace's own rows. No org's count
+  starts past 95% of the pass's deadline, so a pass whose ring stopped at its 80% share
+  still counts them. A read that fails is noted on the pass and, like a pass past 95% of
+  its deadline before every org is read, publishes nothing, so the gauge goes quiet an
+  hour after its last whole count. A directory read past the 10,000 people it takes keeps
+  the most recent departures and so leaves out those who left longest ago. That size
+  lasts and no operator clears it, so it is not noted, which would fail every pass: the
+  gauge adds the org's count as a floor, and the pass's `owners_capped_orgs` counts such
+  orgs. `LoomDecisionOwnersInactive` fires when the gauge stays above 0 for an hour.
 
 A writer reviews each decision with `decision.review`, which reads it by the entry's
 `ref` (`loom review show`). A decision stops counting once its own row's newest version

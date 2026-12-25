@@ -1226,8 +1226,10 @@ def _register_worker_gauges(meter: Any) -> None:
         callbacks=[_pass_count(DECISION_OWNERS_INACTIVE)],
         description="Open decisions whose owner's account was deactivated or removed longer "
         "than memory_decision_owner_inactive_alert_days ago, as the decision_cascade pass last "
-        "counted them over the orgs in its ring, those holding a mined decision. Reported for "
-        "an hour after that pass, by its process.",
+        "counted them over the orgs in its ring, those holding a mined decision; a floor for "
+        "an org whose directory holds more people who left than one read takes "
+        "(owners_capped_orgs on the pass). Reported for an hour after that pass, by its "
+        "process.",
         unit="{decision}",
     )
 

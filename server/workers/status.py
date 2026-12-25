@@ -146,7 +146,15 @@ def _numbers_and_flags(outcome: Any) -> dict[str, Any]:
 PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     "knowledge_source_retire": frozenset({"expired_silent", "expired_waiting", "silent_over_day"}),
     "decision_cascade": frozenset(
-        {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
+        {
+            "retired",
+            "deleted",
+            "kept",
+            "backfilled",
+            "namespaces",
+            "review_records_backfilled",
+            "owners_capped_orgs",
+        }
     ),
     "doc_decision_links": frozenset(
         {

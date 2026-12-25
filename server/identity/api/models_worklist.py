@@ -209,7 +209,7 @@ class WorklistEntry(BaseModel):
     # other kind.
     open_drafts: list[OpenDraftOut] | None = None
     # Under `decision_owner_inactive`, the person's open decisions: those not superseded,
-    # rejected or deleted, with no known outcome. Absent under every other kind.
+    # rejected, deleted or expired, with no known outcome. Absent under every other kind.
     open_count: int | None = None
 
     @model_serializer(mode="wrap")

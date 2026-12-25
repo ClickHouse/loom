@@ -1355,10 +1355,10 @@ below it is not shown who left, and it counts only the decisions the caller's la
 it read. A writer reviews each decision with `decision.review` (`settle_role: writer`).
 A decision stops counting once its own row names another owner, as when the writer that
 recorded it records it again with its new owner as the same agent, user and session, or
-once it is superseded, rejected, deleted or has a known outcome; a decision of the same
-key another writer records is a row of its own and leaves it counted. When the directory
-cannot be read the kind is in `not_listed` with `cause: unavailable`. After each
-`decision_cascade` pass, the gauge `loom.decision.owners_inactive` counts the open
+once it is superseded, rejected, deleted or expired or has a known outcome; a decision
+of the same key another writer records is a row of its own and leaves it counted. When
+the directory cannot be read the kind is in `not_listed` with `cause: unavailable`. After
+each `decision_cascade` pass, the gauge `loom.decision.owners_inactive` counts the open
 decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago
 in the orgs holding a mined decision, and
 [`LoomDecisionOwnersInactive`](../operations/alerts.md#loomdecisionownersinactive) fires
