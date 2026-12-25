@@ -157,7 +157,7 @@ def test_a_narrowed_list_without_the_widely_spoken_revision_warns_once_per_value
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
     caplog.set_level(logging.WARNING, logger=mcp_config.log.name)
-    monkeypatch.setattr(mcp_config, "_WARNED_VALUE", None)
+    monkeypatch.setattr(mcp_config, "_WARNED", set())
     for value in ("", "2026-07-28,2025-11-25"):
         settings_override(mcp_protocol_versions=value)
         warn_if_narrowed_past_clients()
@@ -168,6 +168,11 @@ def test_a_narrowed_list_without_the_widely_spoken_revision_warns_once_per_value
     (record,) = caplog.records
     assert "mcp_protocol_versions" in record.getMessage()
     assert "plugins" in record.getMessage() and "SDK toolset helper" in record.getMessage()
+    # Served again, then narrowed again: the next narrowing warns anew.
+    for value in ("", MODERN):
+        settings_override(mcp_protocol_versions=value)
+        warn_if_narrowed_past_clients()
+    assert len(caplog.records) == 2
 
 
 def test_the_attached_transport_checks_the_served_revisions_at_every_adopt() -> None:

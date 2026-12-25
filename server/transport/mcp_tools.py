@@ -1041,6 +1041,16 @@ def tools_follow_loading_header(schema_profile: str | None) -> bool:
     return names_plugin_profile(schema_profile)
 
 
+def private_listing(method: str, toolset: str | None, schema_profile: str | None) -> bool:
+    """Whether a list answer follows the request's headers: the repository header
+    (`lists_follow_code_scope`), or `X-Loom-Tool-Loading` for a plugin connection's
+    `tools/list` (`tools_follow_loading_header`). Its `cacheScope` is then `private`. A
+    public one is the same for every URL whose toolset and profile resolve alike."""
+    return lists_follow_code_scope(toolset, schema_profile) or (
+        method == "tools/list" and tools_follow_loading_header(schema_profile)
+    )
+
+
 def _without_dead_pointers(text: str, op_name: str, listed: Set[str], *, writes: bool) -> str:
     """``text`` without each clause pointing at an op (`OP_POINTERS`) the listing's client
     cannot call."""

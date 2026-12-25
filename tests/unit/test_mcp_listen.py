@@ -44,6 +44,7 @@ from server.transport.mcp_listen import (
     token_ended,
 )
 from server.transport.request_scope import HTTPApplication
+from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import principal
 
 MODERN = "2026-07-28"
@@ -262,32 +263,66 @@ def test_the_stream_ends_at_its_bound() -> None:
     assert frames[0]["params"]["notifications"] == {}
 
 
+@pytest.mark.parametrize("refresh_s", [0, -5])
+def test_a_refresh_interval_under_a_second_ticks_each_second(
+    settings_override: Any, refresh_s: float
+) -> None:
+    """As the boot's refresh loop bounds it: a stream never loops without waiting."""
+    settings_override(runtime_overrides_refresh_seconds=refresh_s)
+    clock = ManualClock()
+
+    async def same(_name: str) -> str:
+        return "same"
+
+    async def collect() -> list[str]:
+        stream = listen_frames(
+            "sub-1",
+            {"toolsListChanged": True},
+            digest=same,
+            ended=lambda: clock.t >= 3,
+            disconnected=_not_gone,
+            clock=clock.monotonic,
+            sleep=clock.async_sleep,
+        )
+        return [frame async for frame in stream]
+
+    assert _decoded(asyncio.run(collect()))[1:] == [_FINAL]
+    assert clock.sleeps == [1.0, 1.0, 1.0]
+
+
 def test_streams_on_one_public_listing_build_it_once_a_tick_and_a_private_one_each(
     monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
-    settings_override(runtime_overrides_refresh_seconds=10)
-    now = [1000.0]
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
-    built: list[str] = []
+    settings_override(
+        runtime_overrides_refresh_seconds=10, mcp_toolset="core", mcp_schema_profile="compact"
+    )
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    built: list[tuple[str | None, str | None]] = []
 
-    async def lists(_method: str, toolset: str | None, _profile: str | None) -> dict[str, Any]:
-        assert toolset is not None
-        built.append(toolset)
-        # The `coding` listing here follows the request's headers.
-        scope = "private" if toolset == "coding" else "public"
-        return {"tools": [{"name": toolset}], "ttlMs": LIST_TTL_MS, "cacheScope": scope}
+    async def lists(_method: str, toolset: str | None, profile: str | None) -> dict[str, Any]:
+        built.append((toolset, profile))
+        # A `coding` connection whose URL asks for `compact` lists by the repository header.
+        scope = "private" if (toolset, profile) == ("coding", "compact") else "public"
+        tools = [{"name": f"{toolset}:{profile}"}]
+        return {"tools": tools, "ttlMs": LIST_TTL_MS, "cacheScope": scope}
 
-    def digest(toolset: str) -> str:
-        listing: dict[str, str | None] = {"toolset": toolset, "schema_profile": None}
+    def digest(toolset: str | None, profile: str | None = None) -> str:
+        listing = {"toolset": toolset, "schema_profile": profile}
         opened = contextvars.copy_context()
         return asyncio.run(listing_digest("tools/list", listing, lists, opened))
 
-    assert digest("core") == digest("core") == list_digest([{"name": "core"}])
-    assert digest("coding") == digest("coding") == list_digest([{"name": "coding"}])
-    assert built == ["core", "coding", "coding"]
-    now[0] += 10
+    # One listing however the URL names the deployment's toolset.
+    assert digest(None) == digest("core") == digest("CORE") == digest("bogus")
+    assert built == [(None, None)]
+    # The deployment's compact profile lists `coding` alike for every caller; a URL that
+    # asks for `compact` lists by its own request and reads no shared digest.
+    assert digest("coding") == digest("coding") != digest("coding", "compact")
+    assert digest("coding", "compact") == list_digest([{"name": "coding:compact"}])
+    assert built[1:] == [("coding", None), ("coding", "compact"), ("coding", "compact")]
+    clock.advance(10)
     digest("core")
-    assert built[-1] == "core" and len(built) == 4
+    assert built[-1] == ("core", None) and len(built) == 5
 
 
 # ---------------------------------------------------------------- the token

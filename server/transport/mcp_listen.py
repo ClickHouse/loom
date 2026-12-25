@@ -30,6 +30,7 @@ from server.core import admission, tenant_slots
 from server.core.errors import LoomServerError
 from server.core.ratelimit import caller_org
 from server.core.ttl_cache import TtlCache
+from server.operations.toolsets import resolve_toolset
 from server.tasks.app.watch_routes import SSE_HEADERS
 from server.transport.mcp_config import (
     INVALID_PARAMS,
@@ -38,6 +39,8 @@ from server.transport.mcp_config import (
     _err,
 )
 from server.transport.mcp_modern import modern_result
+from server.transport.mcp_schemas import resolve_schema_profile
+from server.transport.mcp_tools import private_listing
 
 # The notices a client may ask for, each with the list it watches.
 _WATCHED = {
@@ -110,15 +113,17 @@ def list_digest(items: Any) -> str:
 
 
 def _tick_s() -> float:
+    """The settings refresh interval, between 1 s and `KEEPALIVE_S`, as the boot's refresh
+    loop bounds it below: a stream never loops without waiting."""
     from server.settings import settings
 
-    return float(min(settings.runtime_overrides_refresh_seconds, KEEPALIVE_S))
+    return float(min(max(1.0, settings.runtime_overrides_refresh_seconds), KEEPALIVE_S))
 
 
 # The digest of each listing that is alike for every caller (`cacheScope` public), by its
-# list method and connection selectors, kept one tick: the streams that watch one listing
-# build it once a tick between them, not once each.
-_PUBLIC_DIGESTS: TtlCache[tuple[str, str | None, str | None], str] = TtlCache(
+# list method and the toolset and profile its URL resolves to, kept one tick: the streams
+# that watch one listing build it once a tick between them, not once each.
+_PUBLIC_DIGESTS: TtlCache[tuple[str, str, str], str] = TtlCache(
     _tick_s, name="transport.mcp_listen_digests"
 )
 
@@ -128,16 +133,29 @@ async def listing_digest(
 ) -> str:
     """The digest of ``method``'s answer under the connection's ``listing`` selectors, built
     in a copy of ``opened``, the context the request opened with. A public listing's is
-    shared for a tick (`_PUBLIC_DIGESTS`); a private one follows the request's headers, so
-    each stream builds its own."""
-    key = (method, listing["toolset"], listing["schema_profile"])
-    if (shared := _PUBLIC_DIGESTS.get(key)) is not None:
-        return shared
+    shared for a tick (`_PUBLIC_DIGESTS`), under the toolset and profile the selectors
+    resolve to, so `?toolset=CORE` and no toolset under the default `core` share one. A
+    private one follows the request's headers (`private_listing`), so each stream builds
+    its own and reads no shared one."""
+    from server.settings import settings
+
+    toolset, profile = listing["toolset"], listing["schema_profile"]
+    key = None
+    if not private_listing(method, toolset, profile):
+        key = (
+            method,
+            resolve_toolset(toolset, settings.mcp_toolset),
+            resolve_schema_profile(profile, settings.mcp_schema_profile),
+        )
+        if (shared := _PUBLIC_DIGESTS.get(key)) is not None:
+            return shared
     started = time.monotonic()
-    answer = lists(method, listing["toolset"], listing["schema_profile"])
-    listed: dict[str, Any] = await asyncio.create_task(answer, context=opened.copy())
+    listed: dict[str, Any] = await asyncio.create_task(
+        lists(method, toolset, profile), context=opened.copy()
+    )
     taken = list_digest(listed[method.removesuffix("/list")])
-    if listed.get("cacheScope") == "public":
+    # The answer's own scope too: a settings change since the check may have made it private.
+    if key is not None and listed.get("cacheScope") == "public":
         _PUBLIC_DIGESTS.put(key, taken, started=started)
     return taken
 

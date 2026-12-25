@@ -260,8 +260,9 @@ request is not batched: a batch entry that names `2026-07-28` is refused `-32600
 - **Answers.** Every result carries `resultType: "complete"` and
   `_meta["io.modelcontextprotocol/serverInfo"]`. `server/discover` declares `listChanged`
   for tools, prompts and resources, which a [listen stream](#listen-streams) reports.
-  The session methods `initialize`, `notifications/initialized`, `ping` and
-  `logging/setLevel` were removed from the revision and answer `-32601` at HTTP 404.
+  The session methods `initialize`, `ping` and `logging/setLevel` were removed from the
+  revision and answer `-32601` at HTTP 404. A `notifications/initialized` notification
+  is accepted and ignored, as every notification is: HTTP 202 with no body.
 - **Who writes.** The agent a request writes as is the `clientInfo` name, read as
   `initialize` reads it, or `unknown` without one. Its ledger row carries the revision
   and the client's version in `args` (`mcp_revision`, `mcp_client_version`), and the
@@ -1696,7 +1697,7 @@ The two eras answer some errors apart:
 
 | Error                                       | `2026-07-28`                     | Session revisions                |
 | ------------------------------------------- | -------------------------------- | -------------------------------- |
-| Unknown or removed method                   | `-32601` at HTTP 404             | `-32601` at HTTP 200             |
+| Request of an unknown or removed method     | `-32601` at HTTP 404             | `-32601` at HTTP 200             |
 | Missing `_meta` revision or capabilities    | `-32602` at HTTP 400             | not checked                      |
 | Standard header missing or differing        | `-32020` at HTTP 400             | not checked                      |
 | Revision not served                         | `-32022` at HTTP 400             | `-32022` at HTTP 400             |
