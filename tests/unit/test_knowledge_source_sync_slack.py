@@ -872,6 +872,40 @@ def test_a_person_s_message_past_retention_counts_only_while_a_hold_keeps_it(
     assert again.kind_state["bot_threads_left_out"] == (0 if held else 1)
 
 
+def test_a_thread_left_out_whole_under_a_hold_is_not_read_again_while_the_hold_stands(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source-wide legal hold has a thread the rule left out fetched at every
+    listing though the rule judged it with the messages the hold keeps from the retention
+    cut: the hold changes nothing about such a judgment. Its entry says so (`uncut`), and
+    one judged with the cut stays the revision alone. Lifting the hold reads it no more."""
+    src = _added(world)
+    _bot_rule(world, src, monkeypatch, retention_days=1)
+    cutoff = world.now[0] - timedelta(days=1)
+    at = slack_domain.day_start(cutoff.date()) + timedelta(minutes=1)
+    assert at < cutoff  # on the cut-off's day, which leg 1 lists and the walk floor keeps
+    ts = _alert_thread(world, DESIGN, at, [cutoff + timedelta(hours=1)])
+    world.held = HeldSet({src.name: (1,)}, {})
+    first = _turn(world, src, monkeypatch)
+    assert first.kind_state["bot_threads_left_out"] == 1 and docs.written() == []
+    revision = source_sync.stamp_of(cutoff + timedelta(hours=1))
+    assert _detail(world)[source_sync_slack.BOT_THREADS_SEEN] == {
+        f"{DESIGN}/{ts}": {"revision": revision, "uncut": True}
+    }
+    for _ in range(2):
+        world.slack.requests.clear()
+        world.advance(900)
+        again = _turn(world, src, monkeypatch)
+        assert again.kind_state["bot_threads_left_out"] == 1
+        assert not _requests_of(world, "conversations.replies") and docs.written() == []
+    world.held = HeldSet({}, {})
+    world.slack.requests.clear()
+    world.advance(900)
+    lifted = _turn(world, src, monkeypatch)
+    assert lifted.kind_state["bot_threads_left_out"] == 1
+    assert not _requests_of(world, "conversations.replies") and docs.written() == []
+
+
 def test_a_hold_without_retention_reads_no_left_out_thread_again(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

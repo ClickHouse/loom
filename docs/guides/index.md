@@ -116,6 +116,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   The shared memory and the code index for a software factory. The proposed pilot reports no result.
 - [ClickHouse Loom vs code index and code graph tools](best-code-index-for-coding-agents.md).
   CodeGraphContext, Claude Context and codebase-memory-mcp, from each project's README.
+- [Shared code index and self-hosted code graph MCP server for coding agents](shared-code-index-and-code-graph-mcp.md).
+  Compare ClickHouse Loom with SpannerCG, Graphify, Repowise, Sourcegraph MCP, CodeGraph, codebase-memory-mcp, Serena and CodeGraphContext, with Streamable HTTP MCP quickstart.
 
 ## Evaluate a workflow
 

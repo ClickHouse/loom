@@ -28478,6 +28478,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     next_due_at: NotRequired[str]
     paused_until: NotRequired[str]
     reader_stats: NotRequired[dict[str, int]]
+    dropped_elements: NotRequired[dict[str, int]]
     profile_changed: NotRequired[bool]
     fields: NotRequired[Optional["KnowledgeSourceSyncFields"]]
     slack_changes_reflected_at: NotRequired[str]
@@ -30039,6 +30040,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     revision_contract: NotRequired[Optional["DeclaredContract"]]
     held: NotRequired[bool]
     failed_reasons: NotRequired[dict[str, int]]
+    dropped_elements: NotRequired[dict[str, int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -30178,6 +30180,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     revision_contract: NotRequired[Optional["DeclaredContract"]]
     held: NotRequired[bool]
     failed_reasons: NotRequired[dict[str, int]]
+    dropped_elements: NotRequired[dict[str, int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
