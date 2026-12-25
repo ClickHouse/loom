@@ -1134,6 +1134,61 @@ async def test_a_go_batch_whose_window_diff_fails_waits_with_its_watermark_unmov
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mirror_here", ["behind", "lost"])
+async def test_a_go_batch_marks_every_file_it_does_not_list_where_the_window_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, mirror_here: str
+) -> None:
+    """The window from `E`, the watermark's commit, deletes the root's `go.work`, which no
+    live row names, and changes `b/y.go` alone. The entry's mirror here has not fetched
+    the batch's commit yet (`behind`), or holds it but lost `E` after the branch was
+    rewritten (`lost`): the window is unknown, so `b`'s batch marks each Go file with
+    compiler rows it does not list, `a/x.go`, which the deleted workspace's `replace`
+    reached, and `c/z.go`, but not another tier's `web/app.ts`, reads no layout, and
+    moves."""
+    from server.code.app.index import gitrepo
+
+    async def mirror(org: str, ns: str, commit: str) -> str:
+        return "" if mirror_here == "behind" else "mirror.git"
+
+    async def lost(git_dir: str, shas: list[str], **kw: object) -> list[str]:
+        return [sha for sha in shas if sha == E]
+
+    async def not_later(git_dir: str, commit: str, other: str) -> bool:
+        return False
+
+    monkeypatch.setattr(scip_delta, "_mirror_here", mirror)
+    monkeypatch.setattr(gitrepo, "missing_commits", lost)
+    monkeypatch.setattr(gitrepo, "is_ancestor", not_later)
+    repo = _Behind([_module_b()], rows={"a/x.go", "b/y.go", "c/z.go", "web/app.ts"}, written=[])
+    repo.modules = ["a/go.mod", "b/go.mod"]
+    await _run(monkeypatch, repo)
+    marked = {k for kind, marks in repo.writes if kind == "marks" for k in marks}
+    assert marked == {"scip_stale:go:a/x.go", "scip_stale:go:c/z.go"}
+    assert not repo.layout_reads
+    assert "b0 applied" in repo.statuses
+
+
+@pytest.mark.asyncio
+async def test_a_go_window_no_mirror_here_holds_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deployment mirrors the entry, and the mirror here lacks the batch's commit, as
+    one fetch behind the upload: the window is unknown (None). Where no entry mirrors the
+    namespace, nothing is read."""
+
+    async def behind(org: str, ns: str, commit: str) -> str:
+        return ""
+
+    async def unmirrored(org: str, ns: str, commit: str) -> None:
+        return None
+
+    monkeypatch.setattr(scip_delta, "_mirror_here", behind)
+    assert await scip_delta.window_files_named("o", "n", E, C, ("go.mod",)) is None
+    monkeypatch.setattr(scip_delta, "_mirror_here", unmirrored)
+    assert await scip_delta.window_files_named("o", "n", E, C, ("go.mod",)) == []
+
+
+@pytest.mark.asyncio
 async def test_a_go_window_read_that_fails_makes_the_batch_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

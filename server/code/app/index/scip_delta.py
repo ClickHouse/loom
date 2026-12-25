@@ -1438,21 +1438,26 @@ async def window_files_named(
 ) -> list[str] | None:
     """The files named one of `names` that the window from the watermark's commit `held`
     to a batch's `commit` changes, by the entry's mirror, as a Go module's `go.mod`: none
-    while the watermark is unset or holds `commit`, and None where no mirror here holds both
-    commits (logged where the deployment mirrors the entry). `OrderUnread` where a read of
-    it fails, and the batch waits: read as no change, the window's `go.mod` would leave
-    the files it reaches as their older build wrote them, and the move would vouch for
-    them."""
+    while the watermark is unset or holds `commit`, or where no entry mirrors the namespace
+    here (`_mirror_here`), which no read finds. None, logged, where the deployment mirrors
+    the entry but no mirror here holds both commits, as one a fetch behind the upload, or
+    one that lost `held` after the branch was rewritten: the window is unknown, and read
+    as no change, the window's `go.mod`, or a `go.work` it deletes, which no live row
+    names, would leave the files it reaches as their older build wrote them, and the move
+    would vouch for them. `OrderUnread` where a read of it fails, and the batch waits."""
     from server.code.app.index import gitrepo
 
     if not held or held == commit:
         return []
     try:
         if (git_dir := await _mirror_here(org, ns, commit)) is None:
-            return None
+            return []
         if not git_dir or await gitrepo.missing_commits(git_dir, [held, commit]):
             logger.info(
-                "compiler tier: %s: no mirror here holds %s and %s", ns, held[:12], commit[:12]
+                "compiler tier: %s: no mirror here holds %s and %s: the window is unknown",
+                ns,
+                held[:12],
+                commit[:12],
             )
             return None
         changed = await gitrepo.diff_name_only(git_dir, held, commit, limit=sys.maxsize)

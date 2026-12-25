@@ -991,14 +991,17 @@ async def _mark_unbuilt_modules(
     rebuild a module for them too (`scip_go_delta._module_file_changed`), and each of those
     files of the batch's commit that is a link where the window changed the file it leads
     to, which no diff of its own path shows (`go_links_changed`): a row the fast tier
-    wrote before the previous move is older than the stamp, and one an earlier batch's move
-    did not read, as its mirror lacked its commit and the fast tier had not written it, is
-    in no later window. A change both reads miss stays unmarked: one in a window no mirror
-    here read whose row is older than the previous move's stamp, and a deleted manifest
-    outside a window read, as the rows' age reads live rows only. A file's module is the
-    nearest `go.mod` above it (`_reaching`): a nested module whose own `go.mod` stayed is
-    not marked, nor is a file below a changed `go.work` of a module above it, but where the
-    read of the module layout stopped at its cap (`go_named_dirs`), nor is a file whose
+    wrote before the previous move is older than the stamp. Where the deployment mirrors
+    the entry but no mirror here holds both commits, as one a fetch behind the upload, or
+    one that lost the watermark's after the branch was rewritten, the window is unknown,
+    and each Go file with compiler rows the batch does not list is marked, its layout
+    unread: the producer's batches of the other modules of the commit apply theirs and end
+    those marks. Only where no entry mirrors the namespace does a change both reads miss
+    stay unmarked: one whose row is older than the previous move's stamp, and a deleted
+    manifest, as the rows' age reads live rows only. A file's module
+    is the nearest `go.mod` above it (`_reaching`): a nested module whose own `go.mod`
+    stayed is not marked, nor is a file below a changed `go.work` of a module above it, but
+    where the read of the module layout stopped at its cap (`go_named_dirs`), nor is a file whose
     newest build read each changed manifest that reaches it as the batch's commit holds it,
     as another module's batch of that commit does (`_built_at`), a link read through to the
     file it leads to. Where that read stopped at its cap, a changed `go.mod` or `go.sum` in a
@@ -1012,11 +1015,8 @@ async def _mark_unbuilt_modules(
     The `go.work` files are read only where a `go.mod` or `go.sum` changed, and one past
     their read's cap is taken at the root. Each file costs its depth, in a thread. The
     marks are written `MARKS_PAGE` at a time."""
-    from server.code.app.index.scip_delta import (
-        go_links_changed,
-        go_named_dirs,
-        window_files_named,
-    )
+    from server.code.app.index.scip_delta import go_links_changed, window_files_named
+    from server.code.domain.index.compiler_tiers import owns_path
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
     from server.code.workers.scip_go_delta import _MODULE_FILES, _WORKSPACE_FILES
     from server.core.ch import own_write_reads
@@ -1038,32 +1038,23 @@ async def _mark_unbuilt_modules(
         changed += page
         if len(page) < MARKS_PAGE:
             break
-    window: list[str] = []
+    window: list[str] | None = []
     if since is None:  # the window is the same for the call in the fence
         with own_write_reads():
             entry = await repo.get_state_entry(org, ns, watermark_key_for("go")) or {}
         held = sha_text(entry.get("value"))
         names = (*_MODULE_FILES, *_WORKSPACE_FILES)
-        window = await window_files_named(org, ns, held, delta.commit, names) or []
-        if held and held != delta.commit:
+        window = await window_files_named(org, ns, held, delta.commit, names)
+        if window is not None and held and held != delta.commit:
             links = await go_links_changed(org, ns, held, delta.commit)
             window += sorted(links - set(window))
-    if not (changed or window):
+    if window is not None and not (changed or window):
         return
     rowed = await repo.live_scip_rowed_paths(org, ns)
-    every = [*changed, *window]
-    named = [p.rpartition("/") for p in every]
-    modules, cut = await go_named_dirs(repo, org, ns, "go.mod", delta.commit)
-    modules |= {d for d, _, name in named if name == "go.mod"}
-    workspaces: set[str] = set()
-    if any(name in _MODULE_FILES for _, _, name in named):
-        found, works_cut = await go_named_dirs(repo, org, ns, "go.work", delta.commit)
-        workspaces = {""} if works_cut else found
-    # a file's directories, not the manifests times the files, off the loop
-    reach = await asyncio.to_thread(
-        _reaching, rowed - listed, every, modules, workspaces=workspaces, cut=cut
-    )
-    asked = sorted(set(reach) - await _built_at(repo, org, ns, delta.commit, reach, changed))
+    if window is None:  # unknown: any manifest may have changed, so every file is unverified
+        asked = sorted(p for p in rowed - listed if owns_path("go", p))
+    else:
+        asked = await _unbuilt_modules(repo, org, ns, delta, rowed - listed, changed, window)
     prefix = f"{SCIP_STALE_PREFIX}go:"
     for start in range(0, len(asked), MARKS_PAGE):
         keys = [prefix + p for p in asked[start : start + MARKS_PAGE]]
@@ -1078,6 +1069,38 @@ async def _mark_unbuilt_modules(
         }
         if marks:
             await repo.set_states(org, ns, marks)
+
+
+async def _unbuilt_modules(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    delta: ScipDelta,
+    unlisted: set[str],
+    changed: list[str],
+    window: list[str],
+) -> list[str]:
+    """Of `unlisted`, the Go files with compiler rows a batch does not list, those a
+    change of `changed`, the manifests whose rows the fast tier wrote again, or of
+    `window`, those the window changes, reaches and whose newest build did not read each
+    as the batch's commit holds it, by the module layout of that commit
+    (`_mark_unbuilt_modules`)."""
+    from server.code.app.index.scip_delta import go_named_dirs
+    from server.code.workers.scip_go_delta import _MODULE_FILES
+
+    every = [*changed, *window]
+    named = [p.rpartition("/") for p in every]
+    modules, cut = await go_named_dirs(repo, org, ns, "go.mod", delta.commit)
+    modules |= {d for d, _, name in named if name == "go.mod"}
+    workspaces: set[str] = set()
+    if any(name in _MODULE_FILES for _, _, name in named):
+        found, works_cut = await go_named_dirs(repo, org, ns, "go.work", delta.commit)
+        workspaces = {""} if works_cut else found
+    # a file's directories, not the manifests times the files, off the loop
+    reach = await asyncio.to_thread(
+        _reaching, unlisted, every, modules, workspaces=workspaces, cut=cut
+    )
+    return sorted(set(reach) - await _built_at(repo, org, ns, delta.commit, reach, changed))
 
 
 def _reached_by(

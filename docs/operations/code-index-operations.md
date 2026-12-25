@@ -3825,11 +3825,14 @@ manifest row whose bytes the batch's commit lacks, as one a fast tier ahead of t
 wrote, read as the batch reads the rows of the files it lists, still marks the file, as
 does every manifest change where no mirror here holds the batch's commit or its read
 fails; where the read of the window between the watermark's commit and the batch's
-fails, the batch waits for one that works. A change neither read finds stays unmarked: one
-in a window no mirror here read (no entry mirrors the namespace, or the mirror lacked a
-commit) whose row the
-fast tier wrote before the previous move, and a deleted `go.mod` or `go.work` outside a
-window the mirror read.
+fails, the batch waits for one that works. Where the deployment mirrors the entry but no
+mirror here holds both commits (`the window is unknown` in the log), as one a fetch behind
+the upload or one that lost the watermark's commit after the branch was rewritten, the
+batch marks each Go file with compiler rows that it does not list, and reads no module
+layout: the producer's batches of the commit's other modules apply their files and end
+those marks. A change neither read finds stays unmarked only where no entry mirrors the
+namespace: one whose row the fast tier wrote before the previous move, and a deleted
+`go.mod` or `go.work`.
 
 That read misses a file whose module the branch removed while the file stayed as it
 was. Before it builds a module, the producer uploads a batch that deletes each Go file

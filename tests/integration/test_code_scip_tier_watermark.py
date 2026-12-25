@@ -1605,14 +1605,15 @@ async def test_a_go_mod_change_the_fast_tier_indexed_before_the_last_move_marks_
 
 
 @pytest.mark.asyncio
-async def test_a_go_mod_change_a_batch_without_its_commit_missed_marks_its_module_later(
+async def test_a_go_batch_whose_mirror_lacks_its_commit_marks_every_file_it_does_not_hold(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """`2` changes `a/go.mod` and `b/y.go`, and `3` only `b/y.go`; `a` fails to build at
     both. `b`'s batch of `2` applies on a host whose mirror lacks `2`, before the fast tier
-    indexed it, so it reads no changed manifest. The fast tier then writes `a/go.mod` again,
-    and `b`'s batch of `3`, whose mirror window from `2` holds no manifest, finds that row
-    newer than the watermark's time and marks `a/x.go`."""
+    indexed it, so no read finds the changed manifest: the window is unknown, and the batch
+    marks at `2` each Go file with compiler rows it does not hold, `a/x.go` and the nested
+    module's `a/sub/z.go`, and moves. The fast tier then writes `a/go.mod` again, and `b`'s
+    batch of `3`, on a host whose mirror holds the window, leaves both marks standing."""
     nested = "a/sub/z.go"
     root = tmp_path / "mirror"
     go_mod = "module example.com/a\n\ngo 1.22\n"
@@ -1651,15 +1652,15 @@ async def test_a_go_mod_change_a_batch_without_its_commit_missed_marks_its_modul
     await _upload(repo, org, ns, c["2"], GO_B)
     await _apply_uploads(org, monkeypatch, _ago(150))
     assert await repo.get_state(org, ns, "scip_commit_go") == c["2"]
-    assert GO_A not in await repo.scip_stale_marks(org, ns, "go")
+    assert await repo.scip_stale_marks(org, ns, "go", value=c["2"]) == {GO_A, nested}
     _entry(monkeypatch, org, ns, str(root / ".git"))
     at_3 = {p: _git(root, "rev-parse", f"{c['3']}:{p}") for p in ("a/go.mod", GO_B)}
     _fast_tier_writes(ch_client, org, ns, ["a/go.mod", GO_B], _ago(120), c["3"], at_3)
     await _upload(repo, org, ns, c["3"], GO_B)
     await _apply_uploads(org, monkeypatch, _ago(60))
     assert await repo.get_state(org, ns, "scip_commit_go") == c["3"]
-    assert await repo.scip_stale_marks(org, ns, "go", value=c["3"]) == {GO_A}
-    assert await repo.scip_stale_paths(org, ns, [GO_A, nested]) == {GO_A}
+    assert await repo.scip_stale_marks(org, ns, "go", value=c["2"]) == {GO_A, nested}
+    assert await repo.scip_stale_paths(org, ns, [GO_A, nested, GO_B]) == {GO_A, nested}
 
 
 def _two_symbols(path: str, end: int) -> ScipFile:
