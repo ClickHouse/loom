@@ -1522,8 +1522,8 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue
     # card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as
     # `registration/<live source>`; `entity:<kind>/<key>` reads an entity record in
-    # `entity` and the items that mention it in `graph`. Leave it unset with `items`: a
-    # call names one of the two (reason `source_uri_required`).
+    # `entity_record` and the items that mention it in `graph`. Leave it unset with
+    # `items`: a call names one of the two (reason `source_uri_required`).
     source_uri: str = ""
     # Several documents in one call, answered in `items` in this order, each read as
     # current and whole or by its own `lines` or `chars`, at most
@@ -2031,7 +2031,7 @@ class DocumentAnswer(FetchEvidence):
             data.pop("machine_omitted", None)
         # The hold fields ride only on an answer to a namespace admin, the fresh ones only
         # on an answer to a request that sent `fresh`, the facet ones only on an answer
-        # about an item that has facets, and `entity` only on an entity address's.
+        # about an item that has facets, and `entity_record` only on an entity address's.
         omitted = omit_none(
             data,
             (
@@ -2042,7 +2042,7 @@ class DocumentAnswer(FetchEvidence):
                 "facets",
                 "facet_explain",
                 "unfurled",
-                "entity",
+                "entity_record",
             ),
         )
         return self._shaped(project(omitted, self._projection))
@@ -2278,7 +2278,7 @@ class DocumentAnswer(FetchEvidence):
 
     # For an `entity:<kind>/<key>` address: the entity record you read there, which has no
     # text, revision or draft. Absent for a document.
-    entity: EntityOut | None = None
+    entity_record: EntityOut | None = None
 
     # The audience the namespace that stores the document's row declares, read from its
     # reach settings: `public`, `internal`, `members`, `personal`,

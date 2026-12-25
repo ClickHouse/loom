@@ -72,6 +72,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.api.models_links import Graph
 from server.knowledge.app import discussion_hits, field_masking, fresh_reads, item_links_read
 from server.knowledge.app.item_links_read import LinkWalk
+from server.knowledge.domain.addresses import parse_entity
 from server.memory.app import person_identity
 from server.memory.app.entity_read import Served
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -450,8 +451,8 @@ def _as_item(answer: KnowledgeGetOutput, namespace: str) -> FetchItemOut:
     """`answer`, a read of one document, as an item read in `namespace`, with what it keeps
     unserved: its projection and what its read receipt names. An entity record's keeps
     the namespace that holds the record, which a read of its address alone names."""
-    if answer.entity is not None:
-        namespace = answer.entity.namespace
+    if answer.found and answer.namespace and parse_entity(answer.source_uri) is not None:
+        namespace = answer.namespace
     values = {name: getattr(answer, name) for name in DocumentAnswer.model_fields}
     item = FetchItemOut.model_construct(
         answer.model_fields_set | {"namespace"}, **{**values, "namespace": namespace}

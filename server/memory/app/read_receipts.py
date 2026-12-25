@@ -69,6 +69,7 @@ from server.core.past_time import record_bound_ns
 from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
 from server.insights.domain.audit_chain import MarkRemoved
 from server.knowledge.app import live_search
+from server.knowledge.domain.addresses import parse_entity
 from server.memory.app import read_batch, recall_credit, receipt_commit
 from server.memory.app.served_reads import printed_rows, reader, served_hits, stack_keys
 from server.memory.domain.read_receipts import (
@@ -1355,7 +1356,7 @@ def knowledge_get_items(input: Any, out: Any) -> list[Item] | None:
     return [
         _fetched_item(item)
         for item in out.items or ()
-        if item.found and not item.deferred and item.entity is None
+        if item.found and not item.deferred and parse_entity(item.source_uri) is None
     ]
 
 

@@ -19666,7 +19666,7 @@ async def test_catalogue_records_reach_no_reader_of_another_namespace(
     live_catalogue_stub: Any, mint_test_token: Any
 ) -> None:
     """`catalogue_records`: the records an entity catalogue wrote into the live source's
-    namespace A. A viewer of B alone describes A's record as a missing one, resolves its
+    namespace A. A viewer of B alone reads A's record as a missing one, resolves its
     address to nothing, and is refused A's catalogue cards as a namespace it holds no
     grant on; a viewer of A and B reads the record with its live binding (the positive
     control). Fails when a catalogue's records, their binding or its state reach a reader
@@ -19693,7 +19693,7 @@ async def test_catalogue_records_reach_no_reader_of_another_namespace(
         held = current_auth_var.set(reader)
         try:
             return (
-                await entity_read.describe(stub.org, address),
+                (await entity_read.served_records(stub.org, [address])).get(address),
                 await entity_read.resolve(stub.org, [address]),
             )
         finally:
@@ -19703,7 +19703,7 @@ async def test_catalogue_records_reach_no_reader_of_another_namespace(
     assert hidden is None
     assert unresolved[address] == entity_read.UNRESOLVED
     shown, resolved = await as_viewer(NS, other)
-    assert shown is not None and shown.namespace == NS and shown.live is not None
+    assert shown is not None and shown.record.namespace == NS and shown.live is not None
     assert resolved[address] != entity_read.UNRESOLVED
     outsider = _live_targets.token(mint_test_token, stub.org, other, "viewer")
     refused = await _live_targets.post(
@@ -20578,7 +20578,7 @@ async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller
     """A viewer of Z resolves `entity:` addresses through Z alone. Alias rows for the same
     address in A, which sorts first and holds more of them than one address's bound,
     change neither the targets nor the outcome, an address only A's records hold stays
-    unresolved, and A's record describes as a missing one. Fails when an unreadable
+    unresolved, and A's record reads as a missing one. Fails when an unreadable
     namespace's rows reach the read, crowd Z's out of it or show in the answer."""
     from server.auth import machines
     from server.auth.context import current_auth_var
@@ -20641,14 +20641,15 @@ async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller
         alone = await as_viewer(entity_read.resolve(org, asked))
         await put(hidden, *(f"r-{i:02}" for i in range(ENTITY_ALIASES_PER_KEY + 8)))
         crowded = await as_viewer(entity_read.resolve(org, asked))
-        hidden_view = await as_viewer(entity_read.describe(org, "entity:service/r-00"))
-        shown_view = await as_viewer(entity_read.describe(org, "entity:service/billing"))
+        views = await as_viewer(
+            entity_read.served_records(org, ["entity:service/r-00", "entity:service/billing"])
+        )
     billing = entity_read.Resolution(("entity:service/billing",), "strong", "exact")
     assert alone["entity:service/pay"] == billing == alone["entity:service/billing"]
     assert crowded == alone
     assert crowded["entity:service/r-00"] == entity_read.UNRESOLVED
-    assert hidden_view is None
-    assert shown_view is not None and shown_view.namespace == shown
+    assert "entity:service/r-00" not in views
+    assert views["entity:service/billing"].record.namespace == shown
 
 
 @pytest.mark.usefixtures("ch_target_required")
@@ -20738,7 +20739,7 @@ def test_an_entity_held_only_in_an_unreadable_namespace_fetches_as_an_unknown_ad
     assert end["state"] == "unresolved" and name not in seen.text and o.restricted not in seen.text
 
     shown = fetch(both, address).json()
-    assert (shown["found"], shown["entity"]["namespace"]) == (True, o.restricted)
+    assert (shown["found"], shown["entity_record"]["namespace"]) == (True, o.restricted)
     assert hops(shown["graph"]) == {address: 0, item: 1}
 
 

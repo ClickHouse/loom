@@ -57,8 +57,8 @@ async def test_the_call_is_that_of_the_record_a_read_serves(world: World) -> Non
     world.records += [_record("eng", "billing", seen=1), _record("ops", "billing", seen=5)]
     # ops's record is the newer, and ops binds nothing.
     assert await entity_read.live_calls("acme", ["entity:service/billing"]) == {}
-    view = await entity_read.describe("acme", "entity:service/billing")
-    assert view is not None and view.live is None
+    served = await entity_read.served_records("acme", ["entity:service/billing"])
+    assert served["entity:service/billing"].live is None
 
 
 async def test_no_key_is_read_where_no_readable_namespace_binds_a_call(world: World) -> None:

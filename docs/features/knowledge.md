@@ -8123,15 +8123,18 @@ loom call knowledge.get source_uri=entity:service/billing
 loom call knowledge.get source_uri=entity:service/billing links.relations=member_of links.direction=out
 ```
 
-- `entity` holds the record's identity alone: `address`, `kind`, `key`, the `namespace`
-  that holds it, its display `names`, its identity `attributes`, `state` (`live` or
-  `retired`, with `retired_at`), `first_seen` and `last_seen`, the `origin` that writes it
-  (`catalog:<source>/<operation>` or `stream:<source>`), the records `joined` to it by a
-  verified key or a decision, and `live`. Of the address's records in the namespaces of
-  its kind you read, the one last changed is served. When its namespace is another than
+- `entity_record` holds the record's identity alone: `address`, `kind`, `key`, the
+  `namespace` that holds it, its display `names`, its identity `attributes`, `state`
+  (`live` or `retired`, with `retired_at`), `first_seen` and `last_seen`, the `origin`
+  that writes it (`catalog:<source>/<operation>` or `stream:<source>`), the records
+  `joined` to it by a verified key or a decision, and `live`. Of the address's records in
+  the namespaces of its kind you read, the one last changed is served. When its namespace is another than
   the call's, it is checked as a namespace a call names is: a restricted one leaves its
   audit row, its rules judge the call, and one your request may not read answers as a
-  missing address. The namespace counts as one the answer was read from.
+  missing address. The namespace counts as one the answer was read from. A name or
+  attribute of a [field class](../architecture/sharing.md#field-classes) your access to
+  that namespace does not include reads `masked`, and over MCP the names and attributes
+  are fenced as data, as a catalogue read them from an upstream.
 - `live`, when the record's kind binds a live operation
   ([a live binding](#a-live-binding)), is the call that reads the record's current state:
   `registration`, `operation` and `params`, which hold the record's key under the
@@ -8157,8 +8160,8 @@ loom call knowledge.get source_uri=entity:service/billing links.relations=member
   no document. A record held in a restricted namespace leaves that namespace's audit row,
   as a read that names the namespace does.
 
-With `items`, an entity address is one item: it answers its record in `entity`, its
-`namespace` the one that holds the record, and with `links` the call's one graph walks
+With `items`, an entity address is one item: it answers its record in `entity_record`,
+its `namespace` the one that holds the record, and with `links` the call's one graph walks
 from it as from a document. The records of every entity item are found, and their
 namespaces checked, before any item is read, so a rule that refuses the call refuses it
 whether the reply budget serves the entity item or defers it. An entity item's own

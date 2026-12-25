@@ -209,12 +209,12 @@ async def test_a_fetch_over_http_and_mcp_answers_the_record_and_runs_nothing(
     )
 
     assert fetched.runs == []
-    entity = http["entity"]
+    entity = http["entity_record"]
     assert (http["found"], http["namespace"]) == (True, CAT)
     assert (entity["address"], entity["namespace"], entity["names"]) == (ADDRESS, CAT, ["API"])
     assert (entity["state"], entity["live"]) == ("live", LIVE)
     assert {n["address"]: n["hop"] for n in http["graph"]["nodes"]} == {ADDRESS: 0, ITEM: 1}
-    assert (shown["found"], shown["entity"]["address"], shown["entity"]["live"]) == (
+    assert (shown["found"], shown["entity_record"]["address"], shown["entity_record"]["live"]) == (
         True,
         ADDRESS,
         LIVE,
@@ -225,7 +225,7 @@ async def test_a_fetch_over_http_and_mcp_answers_the_record_and_runs_nothing(
 async def test_the_live_call_runs_as_the_readers_own_live_query(fetched: Fetched) -> None:
     """Fails when the call a fetch serves does not name an operation the reader may run,
     or runs with other parameters than the record's key."""
-    live = (await fetched.get(fetched.both, ADDRESS))["entity"]["live"]
+    live = (await fetched.get(fetched.both, ADDRESS))["entity_record"]["live"]
     call = {
         "id": "c0",
         "op": f"{CAT}/{live['registration']}/{live['operation']}",

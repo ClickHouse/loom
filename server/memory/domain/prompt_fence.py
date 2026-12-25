@@ -246,8 +246,10 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # under `top_entities`, a record there, where the taxonomy's are names): names the entity
 # graph and the rows hold as their memories wrote them, with no class, as `entity_via` is;
 # and the names and identity attributes of the entity record a fetch serves
-# (`EntityOut.names`, `.attributes` under `entity`), which its catalogue read from an
-# upstream or a writer stated, the answer keeping no class of the record.
+# (`EntityOut.names`, `.attributes` under `entity_record`, a key no other answer holds,
+# where an ontology entry's `entity` spec lists field names a register takes back), which
+# its catalogue read from an upstream or a writer stated, the answer keeping no class of
+# the record.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
@@ -263,7 +265,7 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "communities": frozenset({"label", "top_entities"}),
     "entities": frozenset({"value"}),
     "top_entities": frozenset({"entity"}),
-    "entity": frozenset({"names", "attributes"}),
+    "entity_record": frozenset({"names", "attributes"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and

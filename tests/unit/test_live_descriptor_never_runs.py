@@ -151,6 +151,6 @@ async def test_a_fetch_of_the_entity_without_fresh_runs_nothing(
 
     out = await document_reads.handle_knowledge_get(inp)
 
-    assert out.entity is not None and out.entity.live is not None
-    assert out.entity.live.model_dump() == LIVE and out.fresh_unavailable is None
+    assert out.entity_record is not None and out.entity_record.live is not None
+    assert out.entity_record.live.model_dump() == LIVE and out.fresh_unavailable is None
     assert ran == []

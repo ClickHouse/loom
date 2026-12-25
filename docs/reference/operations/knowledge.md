@@ -801,7 +801,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `hold_ids` | `list[str] \| None` | The holds that preserve it ("H-7"), lowest first. |
 | `facets` | `dict[str, list[str]] \| None` | The item's current facet values by field, each list sorted: the values its source's profile read of it, but none read from text the answer leaves out, and `["masked"]` for a field whose class your access does not include. |
 | `facet_explain` | `list[KnowledgeFacetExplain] \| None` | With `explain: "facets"`: one entry per facet value, naming its rule and where it came from. |
-| `entity` | `EntityOut \| None` | For an `entity:<kind>/<key>` address: the entity record you read there, which has no text, revision or draft. |
+| `entity_record` | `EntityOut \| None` | For an `entity:<kind>/<key>` address: the entity record you read there, which has no text, revision or draft. |
 | `audience_label` | `str` | The audience the namespace that stores the document's row declares, read from its reach settings: `public`, `internal`, `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`; `unknown` when they could not be read. |
 | `machine_authored` | `bool` | True when the document's stored author kind is a bot's or an agent's, or a turn of a meeting or chat that shares a character with `range` was written by a bot, an app or an agent, as its turn map stores the author. |
 | `_meta` | `ItemMeta \| None` | `{"ifc": {source_class, audience_label, machine_authored}}`: the document's information-flow label (`server.core.ifc`), `source_class` `unknown` when empty. |

@@ -8396,8 +8396,8 @@ pub struct FetchItemOut {
     pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_fetch_item_out_facet_explain")]
     pub facet_explain: Option<Vec<KnowledgeFacetExplain>>,
-    #[serde(default = "default_fetch_item_out_entity")]
-    pub entity: Option<EntityOut>,
+    #[serde(default = "default_fetch_item_out_entity_record")]
+    pub entity_record: Option<EntityOut>,
     #[serde(default = "default_fetch_item_out_audience_label")]
     pub audience_label: String,
     #[serde(default = "default_fetch_item_out_machine_authored")]
@@ -8775,8 +8775,8 @@ pub struct KnowledgeGetOutput {
     pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_knowledge_get_output_facet_explain")]
     pub facet_explain: Option<Vec<KnowledgeFacetExplain>>,
-    #[serde(default = "default_knowledge_get_output_entity")]
-    pub entity: Option<EntityOut>,
+    #[serde(default = "default_knowledge_get_output_entity_record")]
+    pub entity_record: Option<EntityOut>,
     #[serde(default = "default_knowledge_get_output_audience_label")]
     pub audience_label: String,
     #[serde(default = "default_knowledge_get_output_machine_authored")]
@@ -158110,7 +158110,7 @@ fn default_entity_out_retired_at() -> Option<String> {
 fn default_entity_out_live() -> Option<EntityLive> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_get_output_entity() -> Option<EntityOut> {
+fn default_knowledge_get_output_entity_record() -> Option<EntityOut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_audience_label() -> String {
@@ -158332,7 +158332,7 @@ fn default_fetch_item_out_facets() -> Option<std::collections::HashMap<String, V
 fn default_fetch_item_out_facet_explain() -> Option<Vec<KnowledgeFacetExplain>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_fetch_item_out_entity() -> Option<EntityOut> {
+fn default_fetch_item_out_entity_record() -> Option<EntityOut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_fetch_item_out_audience_label() -> String {

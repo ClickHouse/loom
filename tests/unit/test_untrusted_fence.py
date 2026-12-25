@@ -136,18 +136,35 @@ def test_an_entity_record_s_names_and_attributes_are_fenced() -> None:
         "joined": [],
         "live": {"registration": "inventory", "operation": "by_id", "params": {"id": "abc"}},
     }
-    answer = {"found": True, "source_uri": "entity:instance/abc", "entity": entity}
+    answer = {"found": True, "source_uri": "entity:instance/abc", "entity_record": entity}
 
     fenced, count = fence_untrusted(answer, NONCE)
 
     assert fenced == answer | {
-        "entity": entity
+        "entity_record": entity
         | {
             "names": [_fenced("names", _SAID)],
             "attributes": {"region": _fenced("attributes", _SAID)},
         }
     }
     assert count == 2
+
+
+def test_a_listed_entity_kinds_spec_is_left_as_written() -> None:
+    """Fails when the record fields an entity kind's spec names, which a register takes
+    back as listed, are fenced in a `namespace.list_ontology` answer as an entity record's
+    names are."""
+    answer = {
+        "entries": [
+            {
+                "kind": "entity_type",
+                "name": "instance",
+                "entity": {"key_pattern": "[a-z]+", "names": ["display_name"], "context": []},
+            }
+        ]
+    }
+
+    assert fence_untrusted(answer, NONCE) == (answer, 0)
 
 
 @pytest.mark.parametrize("source_class", ["imported", "external"])

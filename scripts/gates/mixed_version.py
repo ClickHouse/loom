@@ -1307,6 +1307,7 @@ class Scenario:
         self.fetch_fresh_across()
         self.links_across()
         self.catalog_section_across()
+        self.entity_address_across()
         self.guarded_writes_across()
         self.publication_across()
         self.stored_length_across()
@@ -6419,6 +6420,29 @@ class Scenario:
             self.check(
                 fetched.get("found") is False,
                 f"{label} answers the catalog:// address of an absent card as found: false",
+            )
+
+    def entity_address_across(self) -> None:
+        """`knowledge.get` of an `entity:` address no record answers (rule 865 of
+        `docs/architecture/rolling-upgrades.md`). N reads it as an entity record the
+        reader may not read, a base build without entity addresses as a document it does
+        not hold, and each answers `found: false` with no record, which confirms
+        nothing."""
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "source_uri": "entity:gate_kind/absent",
+        }
+        for label in self.builds:
+            try:
+                fetched = self.call(label, "knowledge.get", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers knowledge.get of an entity address")
+                continue
+            self.check(
+                fetched.get("found") is False and fetched.get("entity_record") is None,
+                f"{label} answers an entity address no record answers as found: false",
             )
 
     def publication_across(self) -> None:

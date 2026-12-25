@@ -15,13 +15,22 @@ import pytest
 
 from server.core import request_work
 from server.core.errors import ValidationError
+from server.core.field_classes import Masking
 from server.knowledge.api.models_knowledge import (
     EntityOut,
     FetchItemOut,
     KnowledgeGetInput,
     KnowledgeGetOutput,
 )
-from server.knowledge.app import document_reads, document_rules, fetch_items, item_labels
+from server.knowledge.app import (
+    document_reads,
+    document_rules,
+    fetch_items,
+    field_masking,
+    item_labels,
+)
+from server.knowledge.domain.catalogue_declaration import CatalogueColumns
+from server.live.app import catalogues
 from server.memory.app import entity_read, read_receipts
 from server.memory.app.entity_read import RecordView, Served
 from server.memory.domain.entity_kinds import LiveCall
@@ -33,6 +42,7 @@ from tests.unit.test_entity_read import _record as _stored
 
 ADDRESS = "entity:instance/abc"
 CALL = LiveCall("inventory", "instance_by_id", {"id": "abc"})
+LIVE = {"registration": "inventory", "operation": "instance_by_id", "params": {"id": "abc"}}
 SEEN = datetime(2026, 3, 1, tzinfo=UTC)
 LAST = datetime(2026, 3, 9, tzinfo=UTC)
 LINES = {"start": 1, "end": 5}
@@ -61,12 +71,13 @@ def _record(address: str = ADDRESS, *, namespace: str = "cat", **kw: Any) -> Rec
 
 class Records:
     """The entity records of the org, each served only where `world` reads its namespace,
-    and every address `served_records` was asked for."""
+    every address `served_records` was asked for and every record described."""
 
     def __init__(self, world: LinkWorld) -> None:
         self.world = world
         self.held: dict[str, RecordView] = {}
         self.asked: list[str] = []
+        self.described: list[str] = []
 
     async def served_records(self, org: str, addresses: Any) -> dict[str, Served]:
         self.asked += addresses
@@ -77,6 +88,7 @@ class Records:
         }
 
     async def describe_served(self, org: str, served: Served) -> RecordView:
+        self.described.append(served.record.address)
         return self.held[served.record.address]
 
 
@@ -157,7 +169,7 @@ async def test_an_entity_answers_its_identity_and_its_live_call(
     out = await _get()
 
     assert out["found"] is True and out["source_uri"] == ADDRESS
-    assert out["entity"] == {
+    assert out["entity_record"] == {
         "address": ADDRESS,
         "kind": "instance",
         "key": "abc",
@@ -177,7 +189,7 @@ async def test_an_entity_answers_its_identity_and_its_live_call(
         },
     }
     # The live call is the key under the binding's parameter, and nothing else.
-    assert out["entity"]["live"]["params"] == {"id": "abc"}
+    assert out["entity_record"]["live"]["params"] == {"id": "abc"}
     # No text, revision or hash of a document.
     assert [out.get(name) for name in ("content", "revision", "content_sha256")] == [None] * 3
     # The read writes no row.
@@ -208,7 +220,7 @@ async def test_the_graph_holds_the_readable_items_that_mention_it(
     graph = (await _get())["graph"]
 
     seed, *ends = graph["nodes"]
-    assert (seed["address"], seed["hop"], seed["live"]) == (ADDRESS, 0, out_live())
+    assert (seed["address"], seed["hop"], seed["live"]) == (ADDRESS, 0, LIVE)
     assert sorted((n["address"], n["hop"]) for n in ends) == [
         ("docs/a.md", 1),
         ("docs/b.md", 1),
@@ -223,10 +235,6 @@ async def test_the_graph_holds_the_readable_items_that_mention_it(
     # The item in a namespace the reader cannot read is absent and counted nowhere.
     assert "docs/c.md" not in json.dumps(graph)
     assert graph.get("cut") is None
-
-
-def out_live() -> dict[str, Any]:
-    return {"registration": "inventory", "operation": "instance_by_id", "params": {"id": "abc"}}
 
 
 async def test_links_sent_replace_the_mentions(
@@ -320,7 +328,7 @@ async def test_fresh_answers_unavailable_and_runs_nothing(
     out = await _get(fresh=True)
 
     assert out["fresh_unavailable"] == "unavailable"
-    assert out["entity"]["live"] == out_live()
+    assert out["entity_record"]["live"] == LIVE
     assert outcomes == ["unavailable"]
 
 
@@ -337,11 +345,124 @@ async def test_the_fetch_counts_found_and_missing(
 
 
 async def test_fields_keep_the_entity(records: Records, ch: RecordingCH) -> None:
-    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ADDRESS, fields=["entity"])
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ADDRESS, fields=["entity_record"])
     out = await document_reads.handle_knowledge_get(inp)
 
     kept = read_projection.project(out.model_dump(mode="json"), out._projection)
-    assert kept["entity"]["key"] == "abc" and "content" not in kept
+    assert kept["entity_record"]["key"] == "abc" and "content" not in kept
+
+
+async def test_a_graph_page_reads_no_record_it_does_not_serve(
+    world: LinkWorld, records: Records, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read whose `fields` leave the record out, as a cut graph's `next`
+    does, still reads the records joined to it or its masking."""
+
+    async def unread(*_: Any) -> Any:
+        raise AssertionError("a record the answer leaves out was masked")
+
+    monkeypatch.setattr(field_masking, "masking_for", unread)
+    out = await _get(fields=["source_uri"], links={"authority": "all"})
+
+    assert records.described == [] and out.get("entity_record") is None
+    assert {n["address"] for n in out["graph"]["nodes"]} >= {ADDRESS, "docs/a.md"}
+
+
+class Masked:
+    """The names namespace `cat` hides from the reader, and the columns the record's
+    catalogue fills it from (None: the catalogue is declared no more)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.hidden: dict[str, str] = {"acct": "customer_id"}
+        self.columns: CatalogueColumns | None = CatalogueColumns(
+            key="id", names=["label"], attributes={"account": "acct", "region": "region"}
+        )
+        self.counted: list[tuple[str, str, int]] = []
+        monkeypatch.setattr(field_masking, "masking_for", self.masking_for)
+        monkeypatch.setattr(catalogues, "record_columns", self.record_columns)
+        monkeypatch.setattr(
+            metrics,
+            "record_masked_values",
+            lambda *, cls, surface, n: self.counted.append((cls, surface, n)),
+        )
+
+    async def masking_for(self, org: str, storage: Any) -> Masking:
+        return Masking({ns: self.hidden for ns in storage if ns == "cat"})
+
+    async def record_columns(self, org: str, namespace: str, origin: str) -> Any:
+        assert (namespace, origin) == ("cat", "catalog:inventory/instances")
+        return self.columns
+
+
+@pytest.fixture
+def masked(records: Records, monkeypatch: pytest.MonkeyPatch) -> Masked:
+    records.held[ADDRESS] = _record(
+        names=("abc-01 for acct-4417",),
+        attributes={"account": "acct-4417", "region": "eu-west", "note": "ACCT-4417 owner"},
+    )
+    return Masked(monkeypatch)
+
+
+async def test_an_attribute_its_catalogue_reads_from_a_hidden_column_reads_masked(
+    masked: Masked, ch: RecordingCH
+) -> None:
+    """Fails when a reader without a class its record's namespace hides reads a value of
+    it in the record: the attribute the catalogue fills from the hidden column, or a
+    spelling of that value in a name or another attribute."""
+    record = (await _get())["entity_record"]
+
+    assert record["attributes"] == {
+        "account": "masked",
+        "region": "eu-west",
+        "note": "masked owner",
+    }
+    assert record["names"] == ["abc-01 for masked"]
+    # The address the caller sent and its live call stay.
+    assert (record["key"], record["live"]) == ("abc", LIVE)
+    assert masked.counted == [("customer_id", "fetch", 3)]
+
+
+async def test_an_attribute_or_names_column_under_a_hidden_name_reads_masked(
+    masked: Masked, ch: RecordingCH
+) -> None:
+    masked.hidden = {"region": "security_posture", "label": "contact"}
+
+    record = (await _get())["entity_record"]
+
+    assert record["attributes"] == {
+        "account": "acct-4417",
+        "region": "masked",
+        "note": "ACCT-4417 owner",
+    }
+    assert record["names"] == ["masked"]
+
+
+async def test_a_record_of_a_catalogue_declared_no_more_reads_masked_whole(
+    masked: Masked, ch: RecordingCH
+) -> None:
+    """Fails when a record whose columns cannot be known serves a name or an attribute
+    in a namespace that hides a name from the reader."""
+    masked.columns = None
+
+    record = (await _get())["entity_record"]
+
+    assert set(record["attributes"].values()) == {"masked"} and record["names"] == ["masked"]
+
+
+async def test_a_reader_with_every_class_reads_the_record_whole(
+    masked: Masked, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    masked.hidden = {}
+
+    async def unread(*_: Any) -> Any:
+        raise AssertionError("a namespace that hides nothing read the catalogue's columns")
+
+    monkeypatch.setattr(catalogues, "record_columns", unread)
+
+    record = (await _get())["entity_record"]
+
+    assert record["attributes"]["account"] == "acct-4417"
+    assert record["names"] == ["abc-01 for acct-4417"]
 
 
 async def test_an_item_of_several_answers_its_record_and_the_call_walks_from_it(
@@ -357,13 +478,17 @@ async def test_an_item_of_several_answers_its_record_and_the_call_walks_from_it(
     out = json.loads((await document_reads.handle_knowledge_get(inp)).model_dump_json())
 
     found, missing = out["items"]
-    assert found["entity"]["live"] == out_live() and found.get("graph") is None
+    assert found["entity_record"]["live"] == LIVE and found.get("graph") is None
     # The item names the namespace that holds the record, as a read of it alone does.
-    assert found["namespace"] == "cat" == found["entity"]["namespace"]
-    assert (missing["found"], missing.get("entity"), missing["namespace"]) == (False, None, "pub")
+    assert found["namespace"] == "cat" == found["entity_record"]["namespace"]
+    assert (missing["found"], missing.get("entity_record"), missing["namespace"]) == (
+        False,
+        None,
+        "pub",
+    )
     nodes = {n["address"]: n for n in out["graph"]["nodes"]}
     assert set(nodes) == {ADDRESS, "docs/a.md", "docs/b.md"}
-    assert (nodes[ADDRESS]["hop"], nodes[ADDRESS]["live"]) == (0, out_live())
+    assert (nodes[ADDRESS]["hop"], nodes[ADDRESS]["live"]) == (0, LIVE)
     # The walk and the item's read each serve the record: its namespace is asked once.
     assert gate.asked == [{"cat"}]
 
@@ -389,7 +514,7 @@ def test_no_read_receipt_names_an_entity_item() -> None:
         found=True,
         source_uri="",
         items=[
-            FetchItemOut(found=True, source_uri=ADDRESS, namespace="pub", entity=entity),
+            FetchItemOut(found=True, source_uri=ADDRESS, namespace="pub", entity_record=entity),
             FetchItemOut(found=True, source_uri="docs/a.md", namespace="pub", revision=2),
         ],
     )
@@ -403,7 +528,7 @@ async def test_the_records_namespace_passes_the_gate_and_is_noted_as_served(
     with request_work.collect_served() as served:
         out = await _get()
 
-    assert out["entity"]["namespace"] == "cat"
+    assert out["entity_record"]["namespace"] == "cat"
     assert gate.asked == [{"cat"}]
     assert {"cat"} <= served.namespaces
 
@@ -416,7 +541,7 @@ async def test_a_record_in_the_calls_namespace_asks_no_gate(
     with request_work.collect_served() as served:
         out = await _get()
 
-    assert out["entity"]["namespace"] == "pub" and gate.asked == []
+    assert out["entity_record"]["namespace"] == "pub" and gate.asked == []
     assert "pub" in served.namespaces
 
 
@@ -478,7 +603,7 @@ async def test_the_calls_document_flags_read_its_documents_and_leave_an_entity_i
 
         out = json.loads((await document_reads.handle_knowledge_get(inp)).model_dump_json())
 
-        assert out["items"][-1]["entity"]["live"] == out_live()
+        assert out["items"][-1]["entity_record"]["live"] == LIVE
     [doc] = read
     name, value = next(iter(flag.items()))
     assert doc.source_uri == "docs/a.md" and getattr(doc, name) == value
@@ -499,7 +624,7 @@ async def test_a_record_whose_namespace_the_gate_refuses_seeds_no_walk_of_severa
         out = json.loads((await document_reads.handle_knowledge_get(inp)).model_dump_json())
 
     [item] = out["items"]
-    assert (item["found"], item.get("entity")) == (False, None)
+    assert (item["found"], item.get("entity_record")) == (False, None)
     assert out["graph"]["nodes"] == [] and "cat" not in served.namespaces
     assert gate.asked == [{"cat"}]
 
@@ -558,6 +683,6 @@ async def test_an_item_with_a_space_before_its_entity_address_is_read_as_a_docum
         out = json.loads((await document_reads.handle_knowledge_get(inp)).model_dump_json())
 
     [item] = out["items"]
-    assert (item["found"], item.get("entity")) == (False, None) and read == [spaced]
+    assert (item["found"], item.get("entity_record")) == (False, None) and read == [spaced]
     assert records.asked == [] and gate.asked == []
     assert out["graph"]["nodes"] == [] and "cat" not in served.namespaces

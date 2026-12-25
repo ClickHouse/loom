@@ -60,6 +60,7 @@ from server.knowledge.api.models_drafts import KnowledgeDraftDecideOutput
 from server.knowledge.api.models_grep import GrepLine
 from server.knowledge.api.models_knowledge import (
     DocumentPassage,
+    EntityOut,
     KnowledgeFacetExplain,
     KnowledgeGetOutput,
     KnowledgeListOutput,
@@ -70,7 +71,9 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.api.models_links import GraphEdge
 from server.knowledge.domain import doc_lines
+from server.knowledge.domain.catalogue_declaration import CatalogueColumns
 from server.knowledge.domain.docset import FacetPredicate
+from server.knowledge.domain.entity_catalog import catalogue_of
 from server.knowledge.domain.facets import INPUT_TEXT, INPUT_TITLE
 from server.knowledge.domain.grep_match import CUT, LINE_CHARS_MAX
 from server.knowledge.store import field_classes as store
@@ -603,6 +606,47 @@ async def mask_graph(org: str, out: KnowledgeGetOutput) -> None:
         }
     )
     _record(walk.counts, "fetch")
+
+
+def mask_entity(
+    entity: EntityOut, hidden: Mapping[str, str], columns: CatalogueColumns | None
+) -> None:
+    """Mask `entity`, a record held in a namespace that hides the names `hidden` from the
+    caller, in place, as a live row is masked (`_masked_row`): an attribute read under a
+    hidden name, its own or the column of `columns` its catalogue fills it from, reads
+    MASKED, the names read [MASKED] when a names column is hidden, and each other name and
+    attribute is masked by the values those hold. A catalogue's record with no `columns`,
+    whose live source declares the catalogue no more, cannot tell which column filled
+    each, so every name and attribute reads masked, counted under the first hidden class.
+    Its address, key and live call name the address the caller sent, so they stay."""
+    if not hidden:
+        return
+    unknown = columns is None and catalogue_of(entity.origin) is not None
+    first = min(hidden.values())
+    read_from = columns.attributes if columns is not None else {}
+
+    def class_of(attribute: str) -> str | None:
+        if unknown:
+            return first
+        return hidden.get(attribute) or hidden.get(read_from.get(attribute, attribute))
+
+    classes = {a: cls for a in entity.attributes if (cls := class_of(a)) is not None}
+    name_columns = columns.names if columns is not None else ()
+    named = first if unknown else next((hidden[c] for c in name_columns if c in hidden), None)
+    values = [(cls, entity.attributes[a]) for a, cls in classes.items()]
+    counts: Counter[str] = Counter(classes.values())
+    if named is not None and entity.names:
+        values += [(named, n) for n in entity.names]
+        counts[named] += 1
+    else:
+        named = None
+    terms = Terms.of((cls, t) for cls, v in values for t in text_terms("keyword", v))
+    item = ItemMasking(hidden, terms, frozenset(cls for cls, _ in values), counts)
+    entity.attributes = {
+        a: MASKED if a in classes else item.text(v) for a, v in entity.attributes.items()
+    }
+    entity.names = [MASKED] if named is not None else [item.text(n) for n in entity.names]
+    _record(counts, "fetch")
 
 
 async def mask_decision(org: str, out: KnowledgeDraftDecideOutput) -> None:

@@ -200,8 +200,8 @@ binding is checked against the registration's approved spec when a register sets
 (an operation with an `audience`, or whose key parameter is not a string, is refused, since every
 reader of a record is handed it with the key); a register that sends the stored binding again,
 or a spec without `live`, keeps it unchecked. A later spec that gives the bound operation an
-`audience` is refused, and `entity_read.describe` carries the binding with the record's key as
-the parameter, never running it.
+`audience` is refused, and a read of a record (`entity_read.served_records`) carries the binding
+with the record's key as the parameter, never running it.
 
 The caller builds each record with `record_input`, after loading the entity hash key: the key,
 trimmed, matches `key_pattern` and holds no contact (`contact_in_clear`); attributes are the
@@ -516,10 +516,10 @@ for the same link (`entity_read.node_state`). A links read carries the resolutio
 edge (`entity`), and the live call of a node one record answers strongly
 ([fetching an entity](#fetching-an-entity)).
 
-`describe` serves one record and the records joined to it: the others of its namespace and kind
-that hold one of its match keys or that a `same` decision in force joins it to, less those a
-`different` keeps apart (at most 8, one hop). `joined` answers the same for a list of addresses,
-with one read of the holders and one of the decisions per kind.
+`describe_served` describes the record a read serves with the records joined to it: the others
+of its namespace and kind that hold one of its match keys or that a `same` decision in force
+joins it to, less those a `different` keeps apart (at most 8, one hop). `joined` answers the
+same for a list of addresses, with one read of the holders and one of the decisions per kind.
 
 `entity.decide` and `entity.history` take entity addresses as well as stored names; the
 [decisions](#decisions-on-entity-addresses) section covers what they do with them.
@@ -527,14 +527,21 @@ with one read of the holders and one of the decisions per kind.
 ## Fetching an entity
 
 `knowledge.get` of an entity address answers the record `served_records` serves the caller
-(`server/knowledge/app/entity_fetch.py`), the one `describe` serves: of the address's records in
-the namespaces of its kind the caller may read, the one last changed, by namespace on a tie. The
-answer's `entity` holds the record's identity alone, the fields `loom.entity_records` keeps: its
-address, kind, key and namespace, names, identity attributes, state, the times a write first and
-last recorded it, its origin and the records joined to it. Nothing else of an upstream reaches it,
-since a catalogue stores only declared identity columns, and the read stores nothing of the record:
-no row, no cache entry, and no read receipt, since the record is no document. The one row it can
-leave is the audit row of a restricted namespace that holds the record, below.
+(`server/knowledge/app/entity_fetch.py`): of the address's records in the namespaces of its kind
+the caller may read, the one last changed, by namespace on a tie. The answer's `entity_record`
+holds the record's identity alone, the fields `loom.entity_records` keeps: its address, kind, key
+and namespace, names, identity attributes, state, the times a write first and last recorded it,
+its origin and the records joined to it. Nothing else of an upstream reaches it, since a catalogue
+stores only declared identity columns, and the read stores nothing of the record: no row, no cache
+entry, and no read receipt, since the record is no document. The one row it can leave is the
+audit row of a restricted namespace that holds the record, below. A `fields` that leaves the
+record out, as a cut graph's `next` does, reads neither the records joined to it nor its masking.
+
+The record's names and identity attributes are masked by the field classes its namespace hides
+from the reader, by each attribute's own name and by the column of the catalogue's live
+operation it is read from ([field classes](sharing.md#field-classes)), and fenced as data over
+MCP whatever their class, as a catalogue read them from an upstream
+([provenance](../features/provenance.md)).
 
 The record's namespace may be another than the one the call names, so it passes the gate of a
 namespace a reference names before the record is served, as the namespace of an item of a read of
@@ -633,9 +640,9 @@ refuses every decision until they are replaced.
 
 A resolution applies a decision alias alone in its namespace, and a `same` between two records an
 address reaches keeps the kept one; a `different` stops a verified join and leaves both out of
-each other's joined records. `joined` and `describe` list a `same` partner only while the record
-read serves it, one key read of the partners outside the records asked about. A decision names
-its two ends only: no read joins A and C from decisions on (A, B) and (B, C).
+each other's joined records. `joined` and `describe_served` list a `same` partner only while the
+record read serves it, one key read of the partners outside the records asked about. A decision
+names its two ends only: no read joins A and C from decisions on (A, B) and (B, C).
 
 The dry run reads the `mentions` links of the affected addresses (the mention's, or both records'
 and the live aliases they own) from `item_link_ends` in its sort-key order, in blocks of one
@@ -871,8 +878,9 @@ the rollout. One that refuses entity addresses answers `entity.decide` and `enti
 nothing; the call succeeds on a replica of this build. A build that reads no entity record answers
 `knowledge.get` of an entity address as a missing document, which confirms nothing, serves
 entity nodes without `live`, and stores a new document at an entity address, which this build
-lists, searches and writes as one an earlier release stored. What an older build does with decisions, and
-what an erasure it runs leaves, while it serves beside this one is in
+lists, searches and writes as one an earlier release stored
+([rule 865](rolling-upgrades.md#the-rules)). What an older build does with decisions, and what
+an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 
 ## Related

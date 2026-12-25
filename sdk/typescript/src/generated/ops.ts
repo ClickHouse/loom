@@ -10877,7 +10877,7 @@ export interface FetchItemOut {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
-  entity?: EntityOut | null;
+  entity_record?: EntityOut | null;
   audience_label?: string;
   machine_authored?: boolean;
   _meta?: ItemMeta | null;
@@ -11021,7 +11021,7 @@ export interface KnowledgeGetOutput {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
-  entity?: EntityOut | null;
+  entity_record?: EntityOut | null;
   audience_label?: string;
   machine_authored?: boolean;
   _meta?: ItemMeta | null;
