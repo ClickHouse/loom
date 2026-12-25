@@ -126,6 +126,7 @@ async def test_read_keeps_file_commit_while_reconciliation_checks_head(
     git("add", ".")
     head = git("commit-tree", git("write-tree"), "-p", old, input="next fixture\n")
     blob = blob_sha(raw)
+    current = old
 
     class Repo:
         async def file_identities(self, org, namespace):
@@ -135,7 +136,7 @@ async def test_read_keeps_file_commit_while_reconciliation_checks_head(
             assert paths == ["src/lib.rs"]
             return {
                 "src/lib.rs": {
-                    "indexed_commit": old,
+                    "indexed_commit": current,
                     "blob_sha": blob,
                     "chunk_count": 1,
                     "lang": "rust",
@@ -185,3 +186,33 @@ async def test_read_keeps_file_commit_while_reconciliation_checks_head(
     assert result.trace_run_id and trace["trace_run_id"] == result.trace_run_id
     assert trace["org"] == "org" and trace["ns"] == "source"
     assert trace["op"] == "code.read" and trace["returned_paths"] == ["src/lib.rs"]
+
+    # A second ingest advances the file while an unmoved function can retain its chunk.
+    from server.code.api.models_symbol import CodeSymbolOutput
+    from server.code.app.symbol.edit_budget import pin_source
+    from server.code.domain.units import CodeUnit
+
+    changed = (tmp_path / "src/lib.rs").read_bytes() + b"fn other() {}\n"
+    (tmp_path / "src/lib.rs").write_bytes(changed)
+    git("add", "src/lib.rs")
+    current = git("commit-tree", git("write-tree"), "-p", head, input="edit another function\n")
+    blob = blob_sha(changed)
+    answer = CodeSymbolOutput(
+        definitions=[CodeUnit(path="src/lib.rs", start_line=1, end_line=1, body=raw.decode())]
+    )
+    if source_changed:
+        with pytest.raises(ValidationError, match="retained definition differ"):
+            await pin_source(answer, Repo(), "org", "source")
+    else:
+        await pin_source(answer, Repo(), "org", "source")
+        assert answer.edit_budget["indexed_commit"] == current
+        follow = await read.handle_code_read(
+            CodeReadInput(
+                org="org",
+                namespace="source",
+                path="src/lib.rs",
+                start_line=1,
+                expected_commit=answer.edit_budget["indexed_commit"],
+            )
+        )
+        assert follow.results[0].windows[0].text == raw.decode()

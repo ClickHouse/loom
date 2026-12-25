@@ -116,38 +116,30 @@ def test_no_budget_does_not_repackage():
 
 def test_handler_prices_the_final_envelope(monkeypatch):
     code_plane_on(monkeypatch)
-    row = dict(edit_row("f", "Cart::checkout", "src/cart.py"), indexed_commit=SHA)
-    full = run_edit_context(EditRepo([row]), name="src/cart.py:12")
+    from server.code.api.models_read import CodeReadWindow
+
+    async def fake_verify(repo, org, ns, spans):
+        spans[0].status = "complete"
+        spans[0].indexed_commit = SHA
+        spans[0].windows = [CodeReadWindow(start_line=10, end_line=10, text="<body f>")]
+
+    monkeypatch.setattr("server.code.app.read.fill_verified_ranges", fake_verify)
+    row = dict(edit_row("f", "Cart::checkout", "src/cart.py", end_line=10), indexed_commit="b" * 40)
+    full = run_edit_context(EditRepo([row]), name="src/cart.py:10")
     assert "edit_budget" not in full.model_dump()
-    out = run_edit_context(EditRepo([row]), name="src/cart.py:12", token_budget=600)
+    out = run_edit_context(EditRepo([row]), name="src/cart.py:10", token_budget=600)
     assert out.definitions and out.edit_budget["indexed_commit"] == SHA
     assert out.tokens_returned == estimate_json_tokens(out.model_dump(mode="json")) <= 600
 
     with pytest.raises(ValidationError, match="at least"):
-        run_edit_context(EditRepo([row]), name="src/cart.py:12", token_budget=600, reply_chars=90)
+        run_edit_context(EditRepo([row]), name="src/cart.py:10", token_budget=600, reply_chars=90)
 
 
-@pytest.mark.asyncio
-async def test_revision_comes_from_the_retained_lines_not_the_symbol_row():
-    from server.code.app.symbol.resolve import symbol_body
-
-    class Repo:
-        async def source_chunks_for_span(self, *args, with_revision=False, owner=None):
-            assert with_revision
-            return [
-                dict(
-                    start_line=1,
-                    end_line=1,
-                    content="def f(): pass",
-                    scope="f",
-                    kind="function",
-                    symbol_ids=["f"],
-                    indexed_commit=SHA,
-                )
-            ]
-
-    revisions = {}
-    row = dict(edit_row("f", "f", "cart.py", start_line=1, end_line=1), indexed_commit="b" * 40)
-    text = await symbol_body(Repo(), "org", "ns", row, model="m", revisions=revisions)
-    assert text.strip() == "def f(): pass"
-    assert revisions == {"f": SHA}
+def test_large_linked_lesson_counts_toward_total_omissions():
+    answer = _answer()
+    answer.lessons_left_out = 2
+    answer.definitions[0].lessons = [{"excerpt": "short"}, {"excerpt": "x" * 8000}]
+    out = pack_edit(answer, "src/cart.py:80", 400)
+    assert out.edit_budget["omitted"]["lessons"] == 1
+    assert out.lessons_left_out == 3
+    assert out.tokens_returned == estimate_json_tokens(out.model_dump(mode="json")) <= 400

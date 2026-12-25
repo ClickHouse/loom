@@ -131,11 +131,7 @@ def run_edit_context(
     from server.code.app.symbol import outline
     from server.code.app.symbol import symbol as h
 
-    async def body(
-        r: Any, org: str, ns: str, sym: dict[str, Any], *, expected_commit=None, revisions=None
-    ) -> str:
-        if revisions is not None:
-            revisions[sym["symbol_id"]] = sym.get("indexed_commit", "")
+    async def body(r: Any, org: str, ns: str, sym: dict[str, Any]) -> str:
         repo.bodies.append(sym["symbol_id"])
         return f"<body {sym['symbol_id']}>"
 

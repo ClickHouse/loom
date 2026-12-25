@@ -6,7 +6,35 @@ from typing import Any
 
 from server.code.api.models_symbol import CodeSymbolOutput
 from server.code.domain.units import CodeUnit, estimate_json_tokens
+from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+
+
+async def pin_source(answer: CodeSymbolOutput, repo: CodeRepo, org: str, ns: str) -> None:
+    """An unmoved chunk can predate a file edit. Pin only a verified, matching file."""
+    from server.code.api.models_read import CodeReadRange
+    from server.code.app.read import fill_verified_ranges
+
+    unit = answer.definitions[0]
+    if (
+        not unit.body
+        or unit.granularity != "unit"
+        or unit.elided
+        or not 0 < unit.start_line <= unit.end_line
+    ):
+        return
+    span = CodeReadRange(
+        path=unit.path, start_line=unit.start_line, end_line=unit.end_line, status="not_indexed"
+    )
+    await fill_verified_ranges(repo, org, ns, [span])
+    if span.status != "complete" or not span.indexed_commit or len(span.windows) != 1:
+        answer.edit_budget["source_unverified"] = True
+        return
+    if span.windows[0].text.removesuffix("\n") != unit.body.removesuffix("\n"):
+        raise ValidationError(
+            "The indexed file and retained definition differ. Resolve the edit again."
+        )
+    answer.edit_budget["indexed_commit"] = span.indexed_commit
 
 
 def _price(answer: CodeSymbolOutput) -> int:
@@ -74,7 +102,7 @@ def _minimum(answer: CodeSymbolOutput, budget: int) -> None:
     if (needed := _price(answer)) > budget:
         raise ValidationError(
             f"code.edit_context needs token_budget of at least {needed} for this evidence. "
-            "Narrow the request to a file and line or raise token_budget."
+            "Narrow the request or raise token_budget and any lower reply_chars limit."
         )
 
 
@@ -88,9 +116,13 @@ def _restore(answer: CodeSymbolOutput, budget: int, fields: list[tuple[Any, str,
             for n in range(1, min(len(value), 8) + 1):
                 setattr(obj, key, value[:n])
                 omitted[key] = len(value) - n
+                if key == "lessons":
+                    answer.lessons_left_out -= 1
                 if _price(answer) > budget:
                     setattr(obj, key, old)
                     omitted[key] += 1
+                    if key == "lessons":
+                        answer.lessons_left_out += 1
                     break
                 old = value[:n]
         else:
@@ -131,6 +163,7 @@ def pack_edit(answer: CodeSymbolOutput, name: str, budget: int) -> CodeSymbolOut
             omitted[key] = len(value) if isinstance(value, list) else 1
             setattr(obj, key, type(value)())
     answer.edit_budget["omitted"] = omitted
+    answer.lessons_left_out += omitted.get("lessons", 0)
     if lines:
         _window(answer, source, lines, focus, 0)
     _minimum(answer, budget)

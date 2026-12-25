@@ -64,10 +64,10 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemIn
         default="",
         description="Name, path:symbol, path:line or clue file.",
     )
+    # Literal text fragments or exact declarations.
     clues: list[GrepText] = Field(
         default_factory=list,
         max_length=255,
-        description="Literal fragments.",
     )
     # Batch of exact names or locations.
     names: list[_EditName] = Field(
@@ -103,7 +103,9 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemIn
     # Estimated-token cap on the definitions and candidates of a `diff` or `names`, but
     # the first read is answered whatever its size; 0 (default) is no cap. The names past
     # the cap are listed in names_not_read. A single edit counts its entire answer.
-    token_budget: int = Field(default=0, ge=0, description="Estimated tokens.")
+    token_budget: int = Field(
+        default=0, ge=0, description="Tokens for one reply or batch definitions, 0 uncapped."
+    )
 
 
 class RegistrationWire(BaseModel):

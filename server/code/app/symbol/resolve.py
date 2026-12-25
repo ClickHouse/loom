@@ -390,7 +390,6 @@ async def symbol_body(
     *,
     model: str | None = None,
     expected_commit: str | None = None,
-    revisions: dict[str, str] | None = None,
 ) -> str:
     """The whole retained definition, or no body when completeness is not established."""
     path = str(sym["path"])
@@ -409,7 +408,7 @@ async def symbol_body(
         and _indexed_commit(sym.get("_extent_commit")) != expected_commit
     ):
         owner = [str(sym["symbol_id"]), *(sym.get("_tier_ids") or [])]
-    if expected_commit is None and revisions is None:
+    if expected_commit is None:
         rows = await repo.source_chunks_for_span(org, ns, path, start, end, model)
     else:
         rows = await repo.source_chunks_for_span(
@@ -440,12 +439,7 @@ async def symbol_body(
             )
         )
     )
-    text = complete_source_span(rows, start, end, max_chars=0, own_declaration=own_declaration)
-    if revisions is not None and text:
-        commits = {_indexed_commit(row.get("indexed_commit")) for row in rows}
-        if len(commits) == 1:
-            revisions[str(sym["symbol_id"])] = commits.pop()
-    return text
+    return complete_source_span(rows, start, end, max_chars=0, own_declaration=own_declaration)
 
 
 def _indexed_commit(value: Any) -> str:

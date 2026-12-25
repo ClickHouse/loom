@@ -2112,13 +2112,12 @@ export interface CodeEditContextInput {
   consumer?: string;
   /** Name, path:symbol, path:line or clue file. */
   name?: string;
-  /** Literal fragments. */
   clues?: string[];
   names?: string[];
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
-  /** Estimated tokens. */
+  /** Tokens for one reply or batch definitions, 0 uncapped. */
   token_budget?: number;
   include_per_item?: boolean | "own" | null;
 }
