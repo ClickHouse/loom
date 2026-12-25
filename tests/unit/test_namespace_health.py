@@ -196,8 +196,8 @@ def test_service_caches_by_ttl(monkeypatch: pytest.MonkeyPatch, clock: ManualClo
 def test_an_answer_two_ttls_old_is_not_served(
     monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    """A namespace whose packs are hours apart waits for a new audit rather than open with
-    an advisory the user may have acted on since."""
+    """A namespace whose lookups are hours apart waits for a new audit rather than open
+    with an advisory the user may have acted on since."""
     ch = _wire(monkeypatch, _SICK)
 
     async def packs() -> None:
@@ -215,7 +215,8 @@ def test_a_failed_refresh_keeps_the_health_it_was_to_replace(
 ) -> None:
     """The past-due answer was good enough to serve while the audit ran, so a refused audit
     keeps it, without a note, and tries again after the failure's TTL; the kept answer still
-    ends at twice its life, and the pack then waits for the audit and hears of the failure."""
+    ends at twice its life, and the next lookup then waits for the audit and hears of the
+    failure."""
     ch = _wire(monkeypatch, _SICK)
     retry = 300
     monkeypatch.setattr(settings, "memory_namespace_health_failure_ttl_s", retry)
