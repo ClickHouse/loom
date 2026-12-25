@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 from collections import Counter
 from collections.abc import Iterator
@@ -551,6 +552,38 @@ def test_the_read_of_what_a_target_carries_finds_an_entry_only_a_derived_row_car
     assert {r["entry"] for r in rows} == {"n#0:everyone", "m#1:public", "d#0:everyone"}
 
 
+# A version of head `k`; the version a test writes carries `{entry}`.
+_VERSION = (
+    "INSERT INTO loom.memory_versions (org, namespace, memory_key, version, reach_removed)"
+    " VALUES ('{org}', 't', 'k', {version}, {removed})"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_entry_only_an_earlier_version_carries_is_counted_and_read() -> None:
+    """Run against every counted table, where head `k` no longer carries an entry its
+    second version, stored twice, does, as a rollback to the first version leaves it.
+    Fails when the count clears the entry, counts the version as a head row or counts it
+    twice, or when the read of what a target carries leaves it out: history and as-of
+    reads serve the version under the entry, so a revoke dry run would omit the target."""
+    setup = [
+        *_carrying_setup(),
+        f"INSERT INTO loom.memory (org, namespace, memory_key) VALUES ('{ORG}', 't', 'k')",
+        _VERSION.format(org=ORG, version=1, removed="[]"),
+        _VERSION.format(org=ORG, version=2, removed="['v#0:everyone']"),
+        _VERSION.format(org=ORG, version=2, removed="['v#0:everyone']"),
+        _VERSION.format(org=ORG, version=3, removed="[]"),
+    ]
+    tables = store.counted_tables()
+    count = {"org": ORG, "t": "t", "shadow": shadow_of("t"), "entries": ["v#0:everyone"]}
+    rows = run(setup, store.count_sql(tables), count)
+    assert [(r["entry"], int(r["heads"]), int(r["carried"])) for r in rows] == [
+        ("v#0:everyone", 0, 1)
+    ]
+    carried = {"org": ORG, "t": "t", "shadow": shadow_of("t"), "cap": store.CARRIED_MAX}
+    assert "v#0:everyone" in {r["entry"] for r in run(setup, store.carried_sql(tables), carried)}
+
+
 def test_a_count_reads_every_table_whose_rows_carry_removals(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -561,20 +594,21 @@ def test_a_count_reads_every_table_whose_rows_carry_removals(
     monkeypatch.setattr(pg, "enabled", lambda: False)
     carrying = {f"loom.{t}" for t in tables() if "reach_removed" in column_names(t)}
     assert label_sets.CARRYING_TABLES == carrying
-    assert set(store.counted_tables()) == carrying - store._UNCOUNTED.keys()
-    # The versions of a head and the link ends, which `item_links` counts.
-    assert set(store._UNCOUNTED) == {*label_scope.LABELLED_HISTORY, ENDS_TABLE}
+    assert set(store.counted_tables()) == carrying - store._UNCOUNTED
+    # The link ends, which `item_links` counts.
+    assert store._UNCOUNTED == {ENDS_TABLE}
 
 
 async def test_under_the_postgres_authority_its_tables_are_counted_there(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a count reads ClickHouse's projection of a table Postgres holds, leaves
-    out the thread heads Postgres holds, or counts a thread head, a derived row, as a head
-    row; or when the read of what a target carries leaves the thread heads out."""
+    """Fails when a count reads ClickHouse's copy of a table Postgres holds, leaves out
+    the document or thread heads Postgres holds, or counts a thread head, a derived row, as
+    a head row; or when the read of what a target carries leaves those heads out."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
     answers = {
         "loom.memory_current": [{"entry": "n#0:everyone", "n": 2}],
+        "loom.knowledge_heads": [{"entry": "n#0:everyone", "n": 1}],
         "loom.conversation_threads": [
             {"entry": "n#0:everyone", "n": 5},
             {"entry": "d#0:everyone", "n": 3},
@@ -590,12 +624,13 @@ async def test_under_the_postgres_authority_its_tables_are_counted_there(
     ch = _CH(strict=False)
     ch.install(monkeypatch)
     counted = await store.count_carriers(ORG, "t", ["n#0:everyone", "d#0:everyone"])
-    assert counted == {"n#0:everyone": 2, "d#0:everyone": 3}
+    assert counted == {"n#0:everyone": 3, "d#0:everyone": 3}
     [sql] = [sql for sql, _ in ch.sent if "count() AS n" in sql]
-    for held in ("loom.memory FINAL", "loom.working_memory", "loom.conversation_threads"):
-        assert f"FROM {held}" not in sql
+    for held in store._PG_HELD:
+        assert re.search(rf"FROM {re.escape(held)}\b", sql) is None
     assert await store.distinct_carried(ORG, "t") == {"n#0:everyone", "d#0:everyone"}
-    assert sum("FROM loom.conversation_threads," in sql for sql in asked) == 2
+    for held in ("loom.knowledge_heads", "loom.conversation_threads"):
+        assert sum(f"FROM {held}," in sql for sql in asked) == 2
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

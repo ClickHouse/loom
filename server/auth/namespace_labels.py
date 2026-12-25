@@ -1265,7 +1265,8 @@ async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], 
     from server.operations.base import Role
 
     newly = await newly_lapsing(org, change)
-    # A cleared entry still lapses, and a count found it on no row.
+    # A cleared entry still lapses, and a count found it on no row, an earlier version of a
+    # head included.
     live = {t: [r for r in held if not r.cleared] for t, held in newly.items()}
     targets = sorted(t for t, held in live.items() if held)
     out: list[Withheld] = []
