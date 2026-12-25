@@ -24,7 +24,7 @@ from server.memory.app import decision_review
 from server.memory.domain.lineage import LineageEdge, citation_prefix
 from server.memory.store import decision_reviews, decision_sources
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import pass_context, supervisor
 from server.workers.status import PUBLIC_COUNTS
 
 AGENT = "loom-decisions"
@@ -101,6 +101,7 @@ class _World:
         self.gauged: list[str] = []  # the orgs the owners gauge read, in order
         self.gauge_cost = 0.0  # the clock time each org's read takes
         self.owners: list[int] = []  # each owners gauge published
+        self.capped: set[str] = set()  # the orgs whose owners count is a floor
         self.stored_first: list[bool] = []  # whether the cursor was stored before each read
         self.leg_answers: dict[str, Any] = {}
         self.leg_cost = 0.0
@@ -196,12 +197,12 @@ class _World:
             self.clock.mono += self.leg_cost
             return got
 
-        async def aged_open(org: str, now: datetime) -> dict[str, int]:
+        async def aged_open(org: str, now: datetime) -> tuple[dict[str, int], bool]:
             ctx = pass_context.current()
             self.stored_first.append(ctx is not None and "namespaces" in ctx.public_counts)
             self.gauged.append(org)
             self.clock.mono += self.gauge_cost
-            return {"n1": 2}
+            return {"n1": 2}, org in self.capped
 
         def published(gauge: str, n: int) -> None:
             if gauge == dc.metrics_gauges.DECISION_OWNERS_INACTIVE:
@@ -502,7 +503,7 @@ async def test_a_pass_runs_inside_its_record_and_declares_public_counts(
     out, ctx = await world.run()
     assert recorded == ["decision_cascade"]
     assert out == {"backfilled": 1, "namespaces": 1}
-    assert ctx.public_counts == {"backfilled": 1, "namespaces": 1}
+    assert ctx.public_counts == {"backfilled": 1, "namespaces": 1, "owners_capped_orgs": 0}
     world.refused = None
     out, ctx = await world.run()
     assert out == {"idle": "cell_gate"} and ctx.idle
@@ -542,8 +543,28 @@ async def test_each_pass_publishes_the_owners_gauge_over_the_orgs_of_its_ring(
     an org twice or one outside its ring, or reads it before the pass's counts are
     stored."""
     world.discovered = [("o", "n1"), ("o", "n2"), ("p", "n1")]
-    await world.run()
+    _out, ctx = await world.run()
     assert (world.gauged, world.owners, world.stored_first) == (["o", "p"], [4], [True, True])
+    assert ctx.public_counts["owners_capped_orgs"] == 0
+
+
+async def test_a_capped_owners_count_publishes_its_floor_and_fails_no_leg(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org whose directory holds more people who left than one read takes,
+    a state that lasts, counts as a failed leg, so the worker's failure streak grows at
+    every pass, or when its floor is not published and counted on the pass."""
+    world.discovered = [("o", "n1"), ("p", "n1")]
+    world.capped = {"p"}
+    _out, ctx = await world.run()
+    assert (world.owners, ctx.failures, ctx.public_counts["owners_capped_orgs"]) == ([4], [], 1)
+    for name in ("_publish_partial", "_publish_streak", "_finish_pass"):
+        monkeypatch.setattr(supervisor, name, lambda *args, **kwargs: None)
+    spec = SimpleNamespace(name=dc.WORKER)
+    streak = supervisor._after_pass(
+        spec, None, ctx, supervisor.LoopState(), started=world.clock.mono, streak=2
+    )
+    assert streak == 0
 
 
 async def test_a_pass_out_of_time_publishes_no_owners_gauge(world: _World) -> None:

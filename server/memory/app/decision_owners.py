@@ -7,13 +7,16 @@ scope at a time, a read every org of the scope shares (under ClickHouse alone, e
 and kept for `runtime_overrides_refresh_seconds` from when it started. Each one's person
 keys in an org come from the one place a person resolves (`decision_filters.person_keys`),
 RESOLVE_AT_ONCE people at a time, and are kept KEYS_KEPT_S, so a refresh resolves only the
-people who left since. An org's people who left are kept as long as the directory read
-they come from; a read that fails is never kept. A decision whose owner tag holds one of
-those keys and that is still open (`store.decision_owners`) waits for a new owner: the
-worklist lists one entry per person and namespace with the count, and `aged_open` counts,
-by namespace, the decisions whose owner left longer than
-`memory_decision_owner_inactive_alert_days` ago. A decision stops counting once its own
-row's newest version names another owner, or once it is no longer open."""
+people who left since. The kept keys are bounded (`memory.departed_keys`, five orgs' whole
+directory reads by default): past the bound the least recently used are resolved again at
+their org's next refresh, and `process_cache_entries` raises it. An org's people who left
+are kept as long as the directory read they come from; a read that fails is never kept. A
+decision whose owner tag holds one of those keys and that is still open
+(`store.decision_owners`) waits for a new owner: the worklist lists one entry per person
+and namespace with the count, and `aged_open` counts, by namespace, the decisions whose
+owner left longer than `memory_decision_owner_inactive_alert_days` ago. A decision stops
+counting once its own row's newest version names another owner, or once it is no longer
+open."""
 
 from __future__ import annotations
 
@@ -26,7 +29,7 @@ from typing import Final, NamedTuple
 
 from server.auth import revocation, scim
 from server.core.background import bounded_gather
-from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.datetimes import to_naive_utc
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.memory.app.decision_filters import person_keys
@@ -39,7 +42,7 @@ from server.memory.store.records import active_decision_records
 from server.settings import settings
 
 # not a setting: the deactivated people one directory read takes, the most recently changed
-# first; past it the kind's count is a floor and the gauge counts nothing
+# first; past it the kind's count and the gauge's are floors
 INACTIVE_MAX: Final = 10_000
 # not a setting: the people whose keys are resolved at once, each a directory read
 RESOLVE_AT_ONCE: Final = 16
@@ -69,11 +72,6 @@ class InactiveOwners:
     owner_tags: Mapping[str, int] = field(default_factory=dict)
 
 
-class DirectoryCapped(Exception):
-    """The directory holds more people who left than one read takes: a count over the people
-    read would be smaller than the whole."""
-
-
 class _Departed(NamedTuple):
     users: tuple[tuple[str, datetime], ...]  # (email, `Inactive.since`), most recent first
     capped: bool
@@ -94,7 +92,7 @@ _departed: TtlCache[str, _Departed] = TtlCache(
     _refresh_s, name="memory.departed_users", maxsize=1_000
 )
 _reading_departed: SingleFlight[str, _Departed] = SingleFlight()
-# Each (org, email)'s person keys: five whole directory reads' worth.
+# Each (org, email)'s person keys: five orgs' whole directory reads by default.
 _keys: TtlCache[tuple[str, str], tuple[str, ...]] = TtlCache(
     KEYS_KEPT_S, name="memory.departed_keys", maxsize=5 * INACTIVE_MAX
 )
@@ -137,11 +135,7 @@ async def _departed_users(scope: str) -> _Departed:
 async def _read_departed(scope: str) -> _Departed:
     generation, started = _departed.generation, time.monotonic()
     users = await scim.inactive(scope, INACTIVE_MAX + 1)
-    found = _Departed(
-        tuple((email, as_aware_utc(since)) for email, since in users[:INACTIVE_MAX]),
-        len(users) > INACTIVE_MAX,
-        started,
-    )
+    found = _Departed(tuple(users[:INACTIVE_MAX]), len(users) > INACTIVE_MAX, started)
     _departed.put(scope, found, started=started, generation=generation)
     return found
 
@@ -168,8 +162,9 @@ async def owners_inactive(
     key, writer agent and id in `target_key`, `agent` and `ref`, and the owner's name as
     that decision's record quotes it in `label`. The count is the people's, a floor when
     the directory held more than one read takes. The decisions are read under the
-    request's label condition, so the kind's read is each caller's own. A directory read
-    that fails fails the kind."""
+    request's label condition, the rows of the namespace's derived shadow it lets in
+    counted with the namespace's, so the kind's read is each caller's own. A directory
+    read that fails fails the kind."""
     inactive = await inactive_keys(org)
     counts = await store.count_by_owner(org, namespace, inactive.owner_tags)
     listed = counts[:limit]
@@ -210,20 +205,18 @@ async def _quoted_owners(
     return names
 
 
-async def aged_open(org: str, now: datetime) -> dict[str, int]:
+async def aged_open(org: str, now: datetime) -> tuple[dict[str, int], bool]:
     """The open decisions of `org` whose owner's account left longer than
-    `memory_decision_owner_inactive_alert_days` before `now`, by namespace: one directory
-    read and, with someone who left that long ago, one statement over their tags alone.
-    Raises DirectoryCapped when the directory holds more people who left than one read
-    takes, since the read leaves out those who left longest ago."""
+    `memory_decision_owner_inactive_alert_days` before `now`, by namespace, and whether the
+    count is a floor: past the people one directory read takes, the read leaves out those
+    who left longest ago. One directory read and, with someone who left that long ago, one
+    statement over their tags alone."""
     inactive = await inactive_keys(org)
-    if inactive.capped:
-        raise DirectoryCapped(f"more than {INACTIVE_MAX} deactivated users")
     cutoff = now - timedelta(days=settings.memory_decision_owner_inactive_alert_days)
     aged = owner_tags([p for p in inactive.people if p.since <= cutoff])
     if not aged:
-        return {}
+        return {}, inactive.capped
     found: Counter[str] = Counter()
     for c in await store.count_by_owner(org, None, aged):
         found[c.namespace] += c.open
-    return dict(found)
+    return dict(found), inactive.capped

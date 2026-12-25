@@ -19,15 +19,15 @@ from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
 from server.memory.domain.temporal_sql import served_status_sql
 
-# Each open row's owner tags joined to the bound (tag, person) pairs, by namespace: a row
-# counts once per person (`uniqExact` over its sort key), however many of the person's keys
-# it holds, and the oldest by said time names the person's entry, ties broken by key then
-# id, with its whole writer, since rows of one key from other writers may name other
-# owners. FINAL keeps each row's newest version, so a tag a later write replaced matches
-# nothing.
+# Each open row's owner tags joined to the bound (tag, person) pairs, by place (the bound
+# namespace, or each namespace of an org-wide read: `count_by_owner`): a row counts once per
+# person (`uniqExact` over its sort key), however many of the person's keys it holds, and
+# the oldest by said time names the person's entry, ties broken by key then id, with its
+# whole writer, since rows of one key from other writers may name other owners. FINAL keeps
+# each row's newest version, so a tag a later write replaced matches nothing.
 _COUNT: Final = f"""
-SELECT m.namespace AS namespace, o.person AS person,
-       uniqExact(m.agent, m.user_id, m.session_id, m.memory_key) AS open,
+SELECT /*place*/ AS place, o.person AS person,
+       uniqExact(m.namespace, m.agent, m.user_id, m.session_id, m.memory_key) AS open,
        min(m.said) AS oldest_at,
        argMin(m.memory_key, (m.said, m.memory_key, m.memory_id)) AS oldest_key,
        argMin(m.memory_id, (m.said, m.memory_key, m.memory_id)) AS oldest_id,
@@ -42,8 +42,8 @@ FROM (
   WHERE org = {{org:String}} AND /*names*/ AND /*open*/
 ) AS m
 INNER JOIN (/*owners*/) AS o ON o.tag = m.tag
-GROUP BY namespace, person
-ORDER BY oldest_at, person, namespace"""
+GROUP BY place, person
+ORDER BY oldest_at, person, place"""
 
 
 def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str]) -> str:
@@ -62,7 +62,7 @@ def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str]) -> str:
 
 
 class OwnerCount(NamedTuple):
-    namespace: str
+    namespace: str  # one namespace's read counts its shadow's rows in it
     person: int  # the number `owners` gives the person's tags
     open: int
     oldest_at: datetime  # the oldest counted decision's said time, else its write time
@@ -79,18 +79,27 @@ async def count_by_owner(
     ch: _CHClient | None = None,
 ) -> list[OwnerCount]:
     """The open decisions of each person among `owners` (an owner tag to the number of the
-    person it names, each above 0) in each namespace, oldest first: in `namespace`, or with
-    None in every namespace of `org`, under the request's label condition. One statement;
+    person it names, each above 0), oldest first, under the request's label condition: in
+    `namespace`, one count per person, or with None one per person and namespace of `org`.
+    One namespace's condition also lets in the rows of its derived shadow the request
+    reads, which count in the namespace's; an org-wide one reads no shadow. One statement;
     none for no owners."""
     if not owners:
         return []
     params: dict[str, Any] = {"org": org}
+    if namespace is None:
+        place = "m.namespace"
+    else:
+        params["place"] = namespace
+        place = "{place:String}"
     tags = sorted(owners)
     pairs = ch_params.bound_rows(
         params, "owners", ("tag", "person"), ("String", "UInt32"), [(t, owners[t]) for t in tags]
     )
     sql = await label_scope.filled(
-        _COUNT.replace("/*open*/", open_owned_sql(params, tags)).replace("/*owners*/", pairs),
+        _COUNT.replace("/*place*/", place)
+        .replace("/*open*/", open_owned_sql(params, tags))
+        .replace("/*owners*/", pairs),
         params,
         org=org,
         targets=None if namespace is None else [namespace],
@@ -98,7 +107,7 @@ async def count_by_owner(
     rows = await (ch or _default_client()).query_all(sql, params)
     return [
         OwnerCount(
-            str(r["namespace"]),
+            str(r["place"]),
             int(r["person"]),
             int(r["open"]),
             r["oldest_at"],

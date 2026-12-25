@@ -156,8 +156,8 @@ async def deactivated_among(users: Sequence[tuple[str, str]]) -> list[tuple[str,
 
 async def inactive(org: str, limit: int) -> list[tuple[str, datetime]]:
     """The deactivated users of the cell and of `org` ('' the cell's alone), deleted ones
-    included: each email with its row's last change, the most recent first, at most
-    `limit`."""
+    included: each email with its row's last change (aware UTC), the most recent first, at
+    most `limit`."""
     rows = await pg.fetch(
         "SELECT email, updated_at FROM loom.scim_users"
         " WHERE org = ANY($1::text[]) AND NOT active AND email <> ''"
