@@ -22,7 +22,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
-from server.core.naming import is_shadow, named
+from server.core.naming import SENTINEL, is_shadow, named
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
@@ -235,25 +235,35 @@ def set_peers(conflict_result: Any) -> list[Any]:
     return out
 
 
+def restore_call(
+    input: MemorySetInput | MemoryBulkSetInput,
+    memory_key: str,
+    holder: ConflictPeer | MemoryBulkSetInput,
+) -> str:
+    """The memory.restore call for the row of `memory_key` the write of `input` replaced,
+    stored under the agent, user and session of `holder`. A restore reads one exact
+    identity, so the call is complete as written: it names the namespace and the agent,
+    since a private save is stored under others than its caller sent
+    (`private_notes.as_note`), and the user and session unless both rows hold the default,
+    which is what a restore reads for one left out."""
+    held = {f: getattr(holder, f) for f in ("user_id", "session_id")}
+    other = "".join(f", {f}={v!r}" for f, v in held.items() if {v, getattr(input, f)} != {SENTINEL})
+    return (
+        f"memory.restore(namespace={input.namespace!r}, memory_key={memory_key!r}, "
+        f"agent={holder.agent!r}{other})"
+    )
+
+
 def restore_calls(
     replaced: Iterable[ConflictPeer], input: MemorySetInput | MemoryBulkSetInput
 ) -> list[str]:
-    """The memory.restore call for each peer the write of `input` `replaced`. A restore
-    reads one exact identity: the call names the namespace and the agent, since a private
-    save is stored under others than its caller sent (`private_notes.as_note`), and the user
-    and session where the peer's differ from the write's. A peer outside the read scope, or
-    in a label's shadow, which no call reaches, has none."""
-    calls = []
-    for p in replaced:
-        if is_shadow(p.namespace) or not _peer_in_read_scope(p):
-            continue
-        held = {f: getattr(p, f) for f in ("user_id", "session_id")}
-        other = "".join(f", {f}={v!r}" for f, v in held.items() if v != getattr(input, f))
-        calls.append(
-            f"memory.restore(namespace={input.namespace!r}, memory_key={p.memory_key!r}, "
-            f"agent={p.agent!r}{other})"
-        )
-    return calls
+    """The `restore_call` of each peer the write of `input` `replaced`. A peer outside the
+    read scope, or in a label's shadow, which no call reaches, has none."""
+    return [
+        restore_call(input, p.memory_key, p)
+        for p in replaced
+        if not is_shadow(p.namespace) and _peer_in_read_scope(p)
+    ]
 
 
 def pinned_blocker(conflict_result: Any) -> tuple[str, str]:

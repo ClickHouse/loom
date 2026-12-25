@@ -254,11 +254,12 @@ def set_next_hint(
     return "verdict=merge: " + " ".join(hints) if hints else ""
 
 
-def retired_next_hint(memory_key: str, successor_key: str) -> str:
-    """The `next` of a batch entry that a later entry of the same call retired."""
+def retired_next_hint(successor_key: str, restore: str) -> str:
+    """The `next` of a batch entry that a later entry of the same call retired. `restore`:
+    the memory.restore call that brings it back."""
     return (
         f"status=superseded: {successor_key!r}, later in this call, replaces this entry. If "
-        f"both are true, bring it back: memory.restore(memory_key={memory_key!r})."
+        f"both are true, bring it back: {restore}."
     )
 
 

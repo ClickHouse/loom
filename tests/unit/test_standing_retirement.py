@@ -708,6 +708,7 @@ async def test_a_bulk_answer_names_every_row_the_call_replaced(
         org="o",
         namespace="ns",
         agent="a",
+        user_id="u",
         entries=[{"memory_key": r["memory_key"], "value": r["value"]} for r in rows],
     )
     await bulk_set._bulk_settle_verdicts(None, bulk, state, plan)
@@ -717,7 +718,9 @@ async def test_a_bulk_answer_names_every_row_the_call_replaced(
         "session_id='s')." in replaced.next
     )
     assert "'capital_new', later in this call" in replaced.next
-    assert replaced.next.endswith("memory.restore(memory_key='capital_old').")
+    assert replaced.next.endswith(
+        "memory.restore(namespace='ns', memory_key='capital_old', agent='a', user_id='u')."
+    )
     assert "capital_locked" not in replaced.next
     assert (kept.conflict_verdict, kept.next) == ("clear", "")
 

@@ -270,14 +270,13 @@ def apply_bulk_verdicts(
         if trimmed is v:
             continue
         verdicts[i] = trimmed
-        # Every peer it judged was rewritten: nothing left to mark or retire.
         left = trimmed.refined_peers if trimmed.verdict == "refines" else trimmed.peers
         if left:
             continue
         if trimmed.verdict == "refines" and trimmed.review:
             # A peer it did not replace stays live, unflagged: the row keeps its mark.
             verdicts[i] = dataclasses.replace(trimmed, verdict="clear", peers=[], refined_peers=[])
-        else:
+        else:  # every peer it judged was rewritten: nothing left to mark or retire
             stale.add(i)
     settling = _settling_rows(memory_rows, landed_rows)
     for idx, v in verdicts.items():

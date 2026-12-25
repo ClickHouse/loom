@@ -98,7 +98,7 @@ from server.memory.app.projections import (
 )
 from server.memory.app.provenance import evidence_stored, hold_mark, writer_actor
 from server.memory.app.reused_vectors import ReusedVectors
-from server.memory.app.set_commit import as_said, restore_calls, set_peers
+from server.memory.app.set_commit import as_said, restore_call, restore_calls, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
@@ -1254,7 +1254,7 @@ async def _record_intra_batch_retirements(
     )
 
 
-def _answer_retired(state: _BulkWriteState) -> None:
+def _answer_retired(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     """The entry whose row a later entry of the batch retired says so in `next`, after what
     its verdict against the stored rows said there: it can have retired one itself."""
     retired_by = {
@@ -1264,7 +1264,7 @@ def _answer_retired(state: _BulkWriteState) -> None:
     }
     for res in state.results:
         if successor := retired_by.get((res.memory_id, res.version)):
-            undo = retired_next_hint(res.memory_key, successor)
+            undo = retired_next_hint(successor, restore_call(input, res.memory_key, input))
             res.next = " ".join(filter(None, [res.next, undo]))
 
 
@@ -2057,7 +2057,7 @@ def _bulk_output(
 ) -> MemoryBulkSetOutput:
     """The response: each entry's result, the verdict lists and the write's phase times."""
     advise_branches(state, input.entries)
-    _answer_retired(state)
+    _answer_retired(input, state)
     return MemoryBulkSetOutput(
         written=state.results,
         retyped=state.retyped,

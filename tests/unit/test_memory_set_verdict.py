@@ -371,8 +371,8 @@ async def test_a_write_that_replaces_other_keys_names_the_calls_that_bring_them_
     monkeypatch,
 ) -> None:
     """A restore reads one exact identity, so the call names the namespace and the agent,
-    and the user and session that differ from the write's. A row in a label's shadow has no
-    such call."""
+    and the user and session unless both rows hold the default. A row in a label's shadow
+    has no such call."""
     own = _peer(agent="cursor", user_id="-", session_id="-")
     other = _peer(memory_id="o", memory_key="ops_day", agent="codex", user_id="-", session_id="s1")
     hidden = _peer(memory_id="h", memory_key="hidden_day", namespace="personal--derived")
@@ -394,6 +394,13 @@ async def test_a_write_that_replaces_other_keys_names_the_calls_that_bring_them_
             "memory.restore(namespace='personal', memory_key='ops_day', agent='codex', "
             "session_id='s1')."
         )
+    # A user the write and the peer share is named: a restore without it reads '-'.
+    peers[:] = [_peer(agent="cursor", user_id="u1", session_id="-")]
+    out = await write_mod.handle_memory_set(_input(user_id="u1"))
+    assert out.next.endswith(
+        "bring it back: memory.restore("
+        "namespace='personal', memory_key='deploy_day', agent='cursor', user_id='u1')."
+    )
 
 
 @pytest.mark.asyncio
