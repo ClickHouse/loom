@@ -12,10 +12,10 @@ import pytest
 
 from server.memory.domain.decision_attribution import (
     commitments,
+    due_committer,
     due_wording,
     explicit_makers,
     issue_assignee,
-    plain_statement,
     resolve_due,
 )
 
@@ -86,6 +86,10 @@ def test_i_is_the_speaker(quote: str) -> None:
         "we did not agree with Dana's call",
         "we disagreed with Dana's call",
         "it was not about Dana's call",
+        "Nobody agreed with Dana's call, so we kept the old plan.",
+        "No one went with Dana's call",
+        "Neither of us agreed with Dana's call",
+        "None of us went with Dana's final call",
         # A group or a pronoun is no one person.
         "We decided to ship on Monday",
         "The team decided to ship on Monday",
@@ -107,6 +111,10 @@ def test_i_is_the_speaker(quote: str) -> None:
         # one line break, which a wrapped line continues across.
         "I think J. Smith approved it",
         "If the load test passes on\nstaging, Dana decided to ship",
+        # A list item is read with the sentence that introduces its list.
+        "If staging is green on Thursday:\n- Dana decided to run the migration",
+        "If staging is green on Thursday:\n- the runbook is ready\n- Dana decided to ship",
+        "If staging is green on Thursday:\n\n- the runbook is ready\n\n- Dana approved it",
     ],
 )
 def test_no_attribution(quote: str) -> None:
@@ -134,6 +142,8 @@ def test_no_attribution(quote: str) -> None:
         ("Plan:\n- I'll take the cutover\n- maybe later", "Quinn", "Quinn"),
         ("Plan:\n1. maybe later\n2. I'll take the cutover", "Quinn", "Quinn"),
         ("Maybe we try plan B. Dana will own the rollout.", "Quinn", "Dana"),
+        # A list's question is no part of its items' statements.
+        ("Who takes the cutover?\n- I'll take it", "Quinn", "Quinn"),
     ],
 )
 def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> None:
@@ -179,8 +189,17 @@ def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> N
         "I expect Dana will take the cutover",
         # An abbreviation's dot ends no sentence, so the condition before it still counts.
         "If it holds, e.g. after the soak, Dana will ship it",
+        "If the dashboards, alerts etc. are green, I'll take the cutover.",
+        "If Dr. Lee agrees, I'll take the cutover",
         # One line break continues the sentence, as a wrapped line does.
         "If the load test passes on\nstaging, I'll take the cutover",
+        # A list item is read with the sentence that introduces its list, each of its
+        # sentences.
+        "If staging is green on Thursday:\n- I'll run the migration Friday",
+        "If staging is green on Thursday:\n- the runbook is ready\n- I'll run the migration",
+        "If staging is green on Thursday:\n1. run the checks\n2. I'll run the migration",
+        "If staging is green:\n- run the checks. I'll run the migration",
+        "Unless legal objects, the plan:\n\n- I'll run the migration Friday",
     ],
 )
 def test_no_commitment(quote: str) -> None:
@@ -318,8 +337,12 @@ def test_other_wording_names_no_date(text: str) -> None:
         ("I'll ship it Friday of the following week", "Friday", "Friday of the following week"),
         ("I'll ship it Friday the 13th", "Friday", "Friday the 13th"),
         ("I'll ship it Friday March 13", "Friday", "Friday March 13"),
+        # A comma or a bracket between two date words joins them.
+        ("I'll ship it Friday, March 20", "Friday", "Friday, March 20"),
+        ("I'll ship it Friday (March 20) at noon", "Friday", "Friday (March 20"),
         # The words beside the date that are no date's leave it as it is.
         ("I'll ship it by Friday so QA can test it", "Friday", "Friday"),
+        ("I'll ship it by Friday, so QA can test it", "Friday", "Friday"),
         ("I'll ship it by Friday so QA can test it", "by Friday", "by Friday"),
         ("I'll merge it Friday on the main branch", "Friday", "Friday"),
         ("I'll ship it Friday at noon", "Friday", "Friday"),
@@ -338,27 +361,35 @@ def test_no_wording_leaves_the_range_as_it_is() -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "plain"),
+    ("text", "committer"),
     [
-        ("I will ship the form by Friday", True),
-        ("Maybe it slips. I will ship the form by Friday.", True),
-        ("If the load test passes, I'll ship it Friday", False),
-        ("Can we have the form by Friday?", False),
-        ("I will not ship the form by Friday", False),
-        ("I won't have it by Friday", False),
-        ("We should have it by Friday", False),
-        ("", False),
+        ("I will ship the form by Friday", "Quinn"),
+        ("Maybe it slips. I will ship the form by Friday.", "Quinn"),
+        ("By Friday, I'll ship the form", "Quinn"),
+        ("the cleanup is assigned to Priya, due Friday", "Priya"),
+        # The commitment nearest before the date in its sentence, else the first after it.
+        ("Sam will review it and I'll ship the form by Friday", "Quinn"),
+        ("I'll ship the form by Friday and Sam will review it", "Quinn"),
+        ("Sam will review it by Friday and I'll ship the form", "Sam"),
+        # A commitment of no one person, or none in the date's sentence, ties it to no one.
+        ("I'll draft it and Dana and Sam will review it by Friday", ""),
+        ("I'll update the form. Legal needs it by Friday.", ""),
+        ("I'll own it. Maybe Friday.", ""),
+        ("Can we have the form by Friday?", ""),
+        ("", ""),
+        # A commitment hedged, conditional, negated or questioned ties it to no one.
+        ("If the load test passes, I'll ship it Friday", ""),
+        ("I will not ship the form by Friday", ""),
+        ("I won't have it by Friday", ""),
+        ("We should have it by Friday", ""),
+        ("I will ship the form by Friday?", ""),
+        ("If staging is green:\n- I'll ship the form Friday", ""),
     ],
 )
-def test_a_plain_statement_has_no_hedge_condition_negation_or_question(
-    text: str, plain: bool
-) -> None:
-    assert plain_statement(text, text.find("Friday")) is plain
-
-
-def test_a_plain_statement_is_read_in_the_sentence_holding_the_words() -> None:
-    text = "I'll own it. Maybe Friday."
-    assert plain_statement(text, 0) and not plain_statement(text, text.find("Friday"))
+def test_a_due_date_is_tied_to_the_commitment_of_its_sentence(text: str, committer: str) -> None:
+    """Fails when a date is read as the commitment of a person whose verb the sentence
+    does not tie it to, or of a statement that commits no one."""
+    assert due_committer(text, max(text.find("Friday"), 0), "Quinn") == committer
 
 
 def test_a_relative_date_needs_a_said_time() -> None:

@@ -196,8 +196,9 @@ DISCUSSION_SYSTEM: Final = (
     'the decision out: "I will" or "I\'ll" said by P, "P will", "P owns", '
     '"assigned to P". A suggestion, a question or a hope is no commitment. null '
     "otherwise.\n"
-    '- due: {"text": <the words that name the date>, "evidence": <quote>} only when a quote '
-    "names when the work is due. null otherwise.\n"
+    '- due: {"text": <the words that name the date>, "evidence": <quote>} only when the '
+    "owner's commitment names the date in its own sentence: \"I'll ship it by Friday\". "
+    "null otherwise.\n"
     "Each quote is copied character for character from the conversation, 3 to 30 words on "
     "one line, without the speaker's name. Every reason and every rejected option has its "
     "own evidence. One item per choice. Small talk, a status update, an agenda or a "

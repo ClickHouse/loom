@@ -2,17 +2,20 @@
 which date it is due: the checks a mined decision's people fields pass before they are
 stored. The model proposes a person and a quote; these read each verb the quote holds in
 the whole sentence that holds it, so a condition or a question the quote leaves out still
-counts. A sentence ends at a closing mark, a blank line or a list item's line; one line
-break alone continues it, as a wrapped line does. A statement in the first person names
-its speaker. Pure: no I/O.
+counts. A sentence ends at a closing mark, a blank line, a list item's line or the dot
+after a lettered option ("plan B."); one line break alone continues it, as a wrapped line
+does, and the dot of an initial or of a common abbreviation ("J.", "e.g.", "etc.") ends
+none. A list item is also read with the sentence that introduces its list ("If staging is
+green:"). A statement in the first person names its speaker. Pure: no I/O.
 
 A decision maker is the subject of an attribution: "<P> decided", "<P> made the call",
 "<P> signed off", "<P> approved", "we agreed with <P>'s call", or "I decided" said by P.
 An owner is the subject of a commitment: "I will", "I'll", "<P> will", "<P> owns",
-"assigned to <P>". A person is named by one to NAME_WORDS capitalised words; a pronoun,
-a group word ("we", "someone"), people joined as a group ("Dana and Sam", "Dana, Sam and
-Lee") or a questioned sentence names no one, nor does a sentence hedged, conditional or
-negated before its verb ("Maybe Dana decided", "I think Dana approved it", "did not agree
+"assigned to <P>", and a due date is the date in that commitment's sentence. A person is
+named by one to NAME_WORDS capitalised words; a pronoun, a group word ("we", "someone"),
+people joined as a group ("Dana and Sam", "Dana, Sam and Lee") or a questioned sentence
+names no one, nor does a sentence hedged, conditional or negated before its verb ("Maybe
+Dana decided", "I think Dana approved it", "did not agree with <P>'s call", "Nobody agreed
 with <P>'s call"), or for a commitment anywhere in it, in any of its clauses ("If the test
 passes, I'll ship it", "is not assigned to <P>", "will, however, not take it"). What was
 decided may itself be hedged or negated: "Dana decided we should wait" names Dana.
@@ -28,18 +31,25 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from itertools import pairwise
 from typing import Final
 
+from server.memory.domain.decision_people import MONTHS
+
 # not a setting: the most words a quoted name runs to ("Ana María López")
 NAME_WORDS: Final = 3
-# A line break before a blank line or a list item ("- ", "* ", "1. "), read as "\n"; an
-# abbreviation of single letters each with its dot ("J.R.", "e.g.", an initial's "J."),
-# whose dots end no sentence; a word, with apostrophes, dots and hyphens inside it
-# ("O'Neil", "I'll"); or one mark.
+# A line break before a blank line, read as "\n"; a line break with the list item's
+# marker after it ("- ", "* ", "1. "), read as "\n-", "\n1." and the like; a common
+# abbreviation with its dot ("etc.", "Dr."), or one of single letters each with its dot
+# ("J.R.", "e.g.", an initial's "J."), whose dots end no sentence; a word, with
+# apostrophes, dots and hyphens inside it ("O'Neil", "I'll"); or one mark.
 _TOKEN: Final = re.compile(
-    r"\n(?=[^\S\n]*(?:\n|(?:[-*+•]|\d+[.)])[^\S\n]))"
+    r"\n(?=[^\S\n]*\n)|\n[^\S\n]*(?:[-*+•]|\d+[.)])(?=[^\S\n])"
+    r"|\b(?i:etc|vs|approx|incl|mrs?|ms|dr|st|jr|sr)\."
     r"|\b(?:[^\W\d_]\.)+(?!\w)|[^\W_](?:[\w'’.-]*[^\W_])?|[^\w\s]"
 )
-# What ends a sentence: a hedge, a negation or a question is read across its commas.
+# The first character of a word that ends a sentence: a closing mark, or a line break
+# (`_TOKEN`). A hedge, a negation or a question is read across its commas.
 _SENTENCE_END: Final = frozenset(".!?\n")
+# A blank line's line break, as `_TOKEN` reads it; a list item's holds its marker too.
+_BLANK_LINE: Final = "\n"
 # Words a single letter names one of a set after ("plan B.", "option A."): that letter is
 # no initial, so its dot ends the sentence.
 _LABELLED: Final = frozenset(
@@ -89,6 +99,9 @@ _HEDGES: Final = frozenset(
 _NEGATIONS: Final = frozenset({"not", "never", "cannot"})
 # The verbs that take up another person's call: "we agreed with <P>'s call".
 _AGREEING: Final = frozenset({"agreed", "agree", "went", "go", "going"})
+# Words that say no one took up a call ("Nobody agreed with <P>'s call", "Neither of us
+# went with it"), beside "no one" (`_no_one`).
+_NO_ONE: Final = frozenset({"nobody", "none", "neither"})
 # The attribution verbs, each a run of words.
 _MAKER_VERBS: Final = (
     ("decided",),
@@ -137,15 +150,52 @@ def _capitalised(word: str) -> bool:
     return word[:1].isupper()
 
 
+def _ends(word: str) -> bool:
+    """Whether `word` ends a sentence: a closing mark, a blank line or a list item's line."""
+    return word[:1] in _SENTENCE_END
+
+
+def _line_break(word: str) -> bool:
+    """Whether `word` is a blank line's or a list item's line break (`_TOKEN`)."""
+    return word[:1] == "\n"
+
+
+def _item(word: str) -> bool:
+    """Whether `word` is a list item's line break, its marker with it."""
+    return _line_break(word) and word != _BLANK_LINE
+
+
 def _sentence(words: Sequence[str], at: int) -> tuple[int, int]:
     """[start, end) of the sentence holding word `at`, its closing mark at `end`."""
     start = at
-    while start > 0 and words[start - 1] not in _SENTENCE_END:
+    while start > 0 and not _ends(words[start - 1]):
         start -= 1
     end = at
-    while end < len(words) and words[end] not in _SENTENCE_END:
+    while end < len(words) and not _ends(words[end]):
         end += 1
     return start, end
+
+
+def _lead_in(words: Sequence[str], start: int) -> Sequence[str]:
+    """The words that introduce the list whose item holds the sentence starting at word
+    `start`: the last sentence before the list's first item, blank lines between items
+    aside ("If staging is green:" of "If staging is green:\\n- I'll run it\\n- Sam will
+    test it"); none for a sentence in no list item."""
+    at, listed = start, False
+    while True:
+        brk = at - 1
+        while brk >= 0 and not _line_break(words[brk]):
+            brk -= 1
+        # An earlier item of the list, or a blank line just before an item, leads on.
+        if brk < 0 or not (_item(words[brk]) or (listed and brk == at - 1)):
+            break
+        at, listed = brk, True
+    if not listed:
+        return ()
+    lead = at
+    while lead > 0 and not _ends(words[lead - 1]):
+        lead -= 1
+    return words[lead:at]
 
 
 def _negated(words: Sequence[str]) -> bool:
@@ -157,24 +207,21 @@ def _negated(words: Sequence[str]) -> bool:
     return ("no", "longer") in pairwise(folded)
 
 
+def _no_one(words: Sequence[str]) -> bool:
+    """Whether `words` say no one: "nobody", "none", "neither" or "no one"."""
+    folded = [w.casefold() for w in words]
+    return not _NO_ONE.isdisjoint(folded) or ("no", "one") in pairwise(folded)
+
+
 def _plain(words: Sequence[str], at: int, *, whole: bool = False) -> bool:
     """Whether the sentence holding word `at` states what it says: no hedge, condition or
-    negation before word `at` (in any of its clauses, when `whole`), and no question."""
+    negation before word `at` (in any of its clauses, when `whole`) or in the sentence that
+    introduces its list (`_lead_in`), and no question."""
     start, end = _sentence(words, at)
-    read = words[start : end if whole else at]
+    read = [*_lead_in(words, start), *words[start : end if whole else at]]
     if any(w.casefold() in _HEDGES for w in read) or _negated(read):
         return False
     return end == len(words) or words[end] != "?"
-
-
-def plain_statement(text: str, at: int = 0) -> bool:
-    """Whether the sentence of `text` holding character `at` states what it says: no hedge,
-    condition or negation in any of its clauses, and no question ("If the test passes, we
-    ship it Friday", "Can we have it by Friday?", "I won't have it by Friday")."""
-    words, starts = _scan(text)
-    if not words:
-        return False
-    return _plain(words, min(bisect_left(starts, at), len(words) - 1), whole=True)
 
 
 def _name(words: Sequence[str]) -> str:
@@ -246,7 +293,8 @@ def _possessor(word: str) -> str:
 
 def _call_at(words: Sequence[str], at: int) -> str:
     """The person of "<agreed|went|go> with <P>'s call" or "... with <P>'s final call", its
-    "call" word `at`; '' for none."""
+    "call" word `at`; '' for none, and where its sentence says no one agreed before the
+    verb ("Nobody agreed with <P>'s call", "Neither of us went with <P>'s call")."""
     p = at - 2 if at >= 2 and words[at - 1].casefold() == "final" else at - 1
     owner = _possessor(words[p]) if p >= 0 else ""
     if not owner:
@@ -254,9 +302,11 @@ def _call_at(words: Sequence[str], at: int) -> str:
     i = p - 1
     while i >= 0 and p - i < NAME_WORDS and _capitalised(words[i]):
         i -= 1
-    if i >= 1 and words[i - 1].casefold() in _AGREEING and words[i].casefold() == "with":
-        return _name([*words[i + 1 : p], owner])
-    return ""
+    if i < 1 or words[i - 1].casefold() not in _AGREEING or words[i].casefold() != "with":
+        return ""
+    if _no_one(words[_sentence(words, i)[0] : i - 1]):
+        return ""
+    return _name([*words[i + 1 : p], owner])
 
 
 def explicit_makers(
@@ -284,29 +334,59 @@ def explicit_makers(
     return tuple(dict.fromkeys(named))
 
 
+def _committed(words: Sequence[str], at: int, speaker: str) -> str | None:
+    """Whom word `at` commits as a commitment's verb: "I will", "I'll" and "I own" the
+    speaker, "<P> will" and "<P> owns" P, "assigned to <P>" (or "to me") P; '' for a
+    commitment made by a group word or no one; None for a word that is no such verb."""
+    folded = words[at].casefold()
+    if folded in _FIRST_PERSON_WILL:
+        return "" if _joined(words, at - 1, -1) else speaker
+    if folded in ("will", "owns", "own"):
+        who, first = _subject_before(words, at, speaker)
+        return None if folded == "own" and not first else who
+    if folded == "assigned" and at + 1 < len(words) and words[at + 1].casefold() == "to":
+        return _subject_after(words, at + 2, speaker)
+    return None
+
+
 def commitments(text: str, speaker: str, quoted: tuple[int, int] | None = None) -> tuple[str, ...]:
     """Everyone `text` commits to carry the decision out, in the order it says so, each at
-    a commitment inside its character range `quoted` (anywhere for None): "I will", "I'll"
-    and "I own" name the speaker, "<P> will" and "<P> owns" name P, "assigned to <P>" (or
-    "to me") names P. A commitment names no one when hedged, conditional or questioned,
-    with a negation anywhere in its sentence, the words outside `quoted` included, or made
-    by a group word or no one."""
+    a commitment's verb (`_committed`) inside its character range `quoted` (anywhere for
+    None). A commitment names no one when hedged, conditional or questioned, with a
+    negation anywhere in its sentence, the words outside `quoted` included, or made by a
+    group word or no one."""
     words, inside = _quoted_words(text, quoted)
-    named: list[str] = []
-    for at in inside:
-        folded = words[at].casefold()
-        who = ""
-        if folded in _FIRST_PERSON_WILL:
-            who = "" if _joined(words, at - 1, -1) else speaker
-        elif folded in ("will", "owns", "own"):
-            who, first = _subject_before(words, at, speaker)
-            if folded == "own" and not first:
-                continue
-        elif folded == "assigned" and at + 1 < len(words) and words[at + 1].casefold() == "to":
-            who = _subject_after(words, at + 2, speaker)
-        if who and _plain(words, at, whole=True):
-            named.append(who)
+    named = (
+        who
+        for at in inside
+        if (who := _committed(words, at, speaker)) and _plain(words, at, whole=True)
+    )
     return tuple(dict.fromkeys(named))
+
+
+def due_committer(text: str, at: int, speaker: str) -> str:
+    """Who committed to the date worded at character `at` of `text`: whom the commitment's
+    verb (`_committed`) of its sentence nearest before it commits, else the first after it
+    ("By Friday, I'll ship it"), so "Sam will review it and I'll ship it Friday" ties
+    Friday to the speaker, never to Sam. '' when that verb commits no one person, when the
+    sentence holds none ("I'll update the form. Legal needs it by Friday."), and when it
+    is hedged, conditional, negated or questioned ("If the test passes, I'll ship it
+    Friday", "Can we have it by Friday?")."""
+    words, starts = _scan(text)
+    if not words:
+        return ""
+    date_at = min(bisect_left(starts, at), len(words) - 1)
+    start, end = _sentence(words, date_at)
+    verbs = [
+        (verb, who)
+        for verb in range(start, end)
+        if (who := _committed(words, verb, speaker)) is not None
+    ]
+    if not verbs:
+        return ""
+    before = [v for v in verbs if v[0] < date_at]
+    verb, who = before[-1] if before else verbs[0]
+    return who if who and _plain(words, verb, whole=True) else ""
 
 
 _WEEKDAYS: Final = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -377,27 +457,24 @@ def resolve_due(text: str, said_at: datetime | None, tz: tzinfo) -> date | None:
     return _RELATIVE[phrase](said.astimezone(tz).date())
 
 
-_MONTHS: Final = (
-    *("january", "february", "march", "april", "may", "june", "july", "august"),
-    *("september", "october", "november", "december"),
-)
 # The words a date's wording runs over, beside a number ("Friday the 13th", "by
 # 2026-12-01"): a day or a period, and the words that place a day against another
 # ("Friday after next", "the end of next week", "a week from Friday", "early next week").
 _DATE_WORDS: Final = frozenset(
     {
         *_WEEKDAYS,
-        *_MONTHS,
-        *(m[:3] for m in _MONTHS),
+        *MONTHS,
+        *(m[:3] for m in MONTHS),
         *("sept", "today", "tomorrow", "end", "week", "weeks", "month", "months", "next"),
         *("following", "after", "before", "from", "until", "till", "every", "last"),
         *("coming", "early", "mid", "late"),
     }
 )
-# Words that join two date words into one wording ("Friday or Monday", "the end of the
-# week"), and end it anywhere else ("by Friday on the main branch").
+# Words and marks that join two date words into one wording ("Friday or Monday", "the end
+# of the week", "Friday, March 20", "Friday (March 20)"), and end it anywhere else ("by
+# Friday on the main branch", "by Friday, so QA can test it").
 _DATE_GLUE: Final = frozenset(
-    {"by", "on", "the", "this", "of", "and", "or", "to", "through", "&", "/"}
+    {"by", "on", "the", "this", "of", "and", "or", "to", "through", "&", "/", ",", "(", ")"}
 )
 
 

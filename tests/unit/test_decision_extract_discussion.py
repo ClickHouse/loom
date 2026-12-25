@@ -450,14 +450,14 @@ _OWNED = People(owner=PersonRef("Quinn Ito"), owner_basis="stated")
 @pytest.mark.parametrize(
     ("said", "due_evidence"),
     [
-        (f"{_COMMITTED}. If the load test passes, it ships Friday.", "it ships Friday"),
-        (f"{_COMMITTED}. Can we have it by Friday?", "Can we have it by Friday"),
-        (f"{_COMMITTED}. I won't have it by Friday.", "have it by Friday"),
+        (f"{_COMMITTED}. If the load test passes, I'll ship it Friday.", "I'll ship it Friday"),
+        (f"{_COMMITTED}. I'll ship it by Friday?", "I'll ship it by Friday"),
+        (f"{_COMMITTED}. I will not ship it by Friday.", "ship it by Friday"),
     ],
 )
 def test_a_due_date_said_in_no_plain_statement_is_dropped(said: str, due_evidence: str) -> None:
-    """Fails when a conditional, questioned or negated sentence of the owner's turn sets a
-    stated due date, its condition, question mark or negation left out of the quote."""
+    """Fails when a conditional, questioned or negated commitment of the owner's turn sets
+    a stated due date, its condition, question mark or negation left out of the quote."""
     loc = _located(lines=(_Line("Quinn Ito", said, _LINES[1].said_at),))
     cand = _cand(
         owner="Quinn Ito", owner_evidence=_COMMITTED, due_text="Friday", due_evidence=due_evidence
@@ -493,13 +493,13 @@ def test_a_due_date_is_stored_as_the_turn_words_it() -> None:
 
 
 def test_a_due_date_is_said_in_the_owner_s_turn() -> None:
-    """Fails when a date another speaker asks for, or one the owner states in another
-    turn, is stored as the date the owner committed to."""
+    """Fails when a date another speaker asks for, one the owner states in another turn,
+    or one the owner's turn ties to no commitment or to another person's, is stored as the
+    date the owner committed to."""
     lines = (
         _Line("Quinn Ito", f"{_COMMITTED}.", _LINES[0].said_at),
         _Line("Ben Okafor", "We need the refund form by Friday.", _LINES[1].said_at),
         _Line("Quinn Ito", "The refund form ships by Friday.", _LINES[2].said_at),
-        _Line("Quinn Ito", f"{_COMMITTED}. It ships by Friday.", _LINES[3].said_at),
     )
     loc = _located(lines=lines)
     for due_evidence in ("We need the refund form by Friday", "The refund form ships by Friday"):
@@ -510,14 +510,24 @@ def test_a_due_date_is_said_in_the_owner_s_turn() -> None:
             due_evidence=due_evidence,
         )
         assert de._stated_people(cand, loc) == _OWNED, due_evidence
-    # The owner quote located in its last turn, the due date's own.
-    cand = _cand(
-        owner="Quinn Ito",
-        owner_evidence=f"{_COMMITTED}. It ships",
-        due_text="by Friday",
-        due_evidence="It ships by Friday",
-    )
-    assert de._stated_people(cand, loc).due == date(2026, 11, 6)
+    # Said by the owner, a date outside the sentence of their commitment, or tied to
+    # another person's commitment in it, is not the date they committed to.
+    both = "Sam will review it and I'll ship the refund form by Friday"
+    for said, owner, owner_evidence, due_evidence in (
+        (f"{_COMMITTED}. It ships by Friday.", "Quinn Ito", _COMMITTED, "It ships by Friday"),
+        (f"{_COMMITTED}. Legal needs it by Friday.", "Quinn Ito", _COMMITTED, "needs it by Friday"),
+        (f"{both}.", "Sam", both, both),
+    ):
+        loc = _located(lines=(_Line("Quinn Ito", said, _LINES[1].said_at),))
+        cand = _cand(
+            owner=owner,
+            owner_evidence=owner_evidence,
+            due_text="by Friday",
+            due_evidence=due_evidence,
+        )
+        assert de._stated_people(cand, loc) == People(
+            owner=PersonRef(owner), owner_basis="stated"
+        ), said
 
 
 def test_the_quote_s_own_verb_and_due_date_are_read_in_their_sentence() -> None:
