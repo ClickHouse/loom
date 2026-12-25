@@ -60,6 +60,7 @@ class NativePublicExport(TestCase):
             "schedule": [slot],
             "schedule_sha256": digest([slot]),
             "solver": {"name": "claude-code", "version": "pinned"},
+            "attempt_budget_usd": "0.6",
             "files": {str(marker): hashlib.sha256(marker.read_bytes()).hexdigest()},
             "suite": {"adapter": "examples.software_factory.evals.flask.profile"},
             "public_reproduction": {
@@ -167,3 +168,4 @@ class NativePublicExport(TestCase):
         export_public(self.protocol, output)
         public = json.loads((output / "results.json").read_text())
         self.assertEqual(public["metadata"]["submission_note"], SUBMISSION_NOTE)
+        self.assertEqual(public["attempt_budget_usd"], "0.6")

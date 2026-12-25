@@ -260,7 +260,7 @@ class PublicLauncher(unittest.TestCase):
         for invalid in ("0", "-1", "NaN", "Infinity"):
             with self.assertRaises(launch.argparse.ArgumentTypeError):
                 launch.budget(invalid)
-        with self.assertRaisesRegex(launch.LaunchError, "without a spending cap"):
+        with self.assertRaisesRegex(launch.LaunchError, "not a gateway allowance"):
             launch.execute("run", self.output, "10", root=self.root, docker=docker)
         self.output.mkdir()
         docker.key = "fixture-key"
@@ -273,8 +273,32 @@ class PublicLauncher(unittest.TestCase):
         self.assertEqual(launch.execute("run", self.output, root=self.root, docker=docker), 0)
         record = launch.read(self.output / "launch.json")
         self.assertIsNone(record["budget_usd"])
+        self.assertIsNone(record["attempt_budget_usd"])
         create = next(args for args, _ in docker.calls if args[0] == "create")
         self.assertNotIn("--budget-usd", create)
+
+    def test_attempt_budget_is_frozen_for_every_coding_session(self):
+        described = launch.plan(pilot_task="pallets__flask-4230", attempt_budget_usd="0.6")
+        self.assertEqual(described["native_solver"]["options"]["max_budget_usd"], "0.6")
+        self.assertNotIn("max_budget_usd", launch.plan()["native_solver"]["options"])
+        docker = FakeDocker()
+        with self.assertRaisesRegex(launch.LaunchError, "--max-spend-usd"):
+            launch.execute(
+                "run",
+                self.output,
+                root=self.root,
+                docker=docker,
+                study="corrections",
+                attempt_budget_usd="0.6",
+            )
+        self.assertEqual(docker.calls, [])
+        self.assertEqual(
+            launch.execute(
+                "run", self.output, root=self.root, docker=docker, attempt_budget_usd="0.6"
+            ),
+            0,
+        )
+        self.assertEqual(launch.read(self.output / "launch.json")["attempt_budget_usd"], "0.6")
 
     def test_interrupt_gracefully_cleans_without_replaying_a_paid_run(self):
         docker = FakeDocker(interrupt=True)

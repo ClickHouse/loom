@@ -272,7 +272,7 @@ def prepare(
             "schedule",
             "schedule_sha256",
             "tasks",
-            "attempt_budget",
+            "attempt_budget_usd",
             "visible_test_call_limit",
         ],
         "timing": (
@@ -338,7 +338,7 @@ def prepare(
     agent = {
         "name": solver["name"],
         "model_name": plan["model_id"],
-        "kwargs": claude_code_options(solver),
+        "kwargs": claude_code_options(solver, plan["attempt_budget_usd"]),
         "override_setup_timeout_sec": float("inf"),
         "env": {
             **PROXY_ENV,

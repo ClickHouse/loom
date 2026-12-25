@@ -134,6 +134,7 @@ def plan(
     pilot_repeats=1,
     loom_schema_profile="standard",
     disable_prompt_caching=False,
+    attempt_budget_usd=None,
 ):
     if loom_schema_profile not in MCP_SCHEMA_PROFILES:
         raise LaunchError("Choose the standard or compact Loom MCP schema profile")
@@ -180,7 +181,10 @@ def plan(
         "project_guidance": guidance(locked["source_roots"]),
         "native_provider": "anthropic",
         "native_model": native_model(root),
-        "native_solver": {"name": solver["name"], "options": claude_code_options(solver)},
+        "native_solver": {
+            "name": solver["name"],
+            "options": claude_code_options(solver, attempt_budget_usd),
+        },
         "arms": list(ARMS),
         "cases": cases,
         "repeats": repeats,
@@ -569,9 +573,12 @@ def execute(
     disable_prompt_caching=False,
     study="primary",
     corrections=None,
+    attempt_budget_usd=None,
 ):
     if amount is not None:
-        raise LaunchError("Native coding evaluations run without a spending cap")
+        raise LaunchError("Native coding runs take --attempt-budget-usd, not a gateway allowance")
+    if study == "corrections" and attempt_budget_usd is not None:
+        raise LaunchError("The corrections study stops between attempts with --max-spend-usd")
     if study != "corrections" and any(
         (corrections or {}).get(key, default) != default
         for key, default in CORRECTIONS_DEFAULTS.items()
@@ -644,6 +651,7 @@ def execute(
                     workspace_manifest_path=manifest_path,
                     disable_prompt_caching=disable_prompt_caching,
                     corrections=corrections if study == "corrections" else None,
+                    attempt_budget_usd=attempt_budget_usd,
                 )
             finally:
                 if tunnel is not None:
@@ -664,6 +672,7 @@ def _execute(
     workspace_manifest_path,
     disable_prompt_caching,
     corrections=None,
+    attempt_budget_usd=None,
 ):
     path = output / "launch.json"
     if action == "run":
@@ -681,6 +690,7 @@ def _execute(
             output_root=str(output),
             source_sha256=source_hash(root, output),
             budget_usd=amount,
+            attempt_budget_usd=attempt_budget_usd,
             image_tag="loom-factory-controller:" + owner,
             image_id=None,
             containers=[],
@@ -868,6 +878,11 @@ def main(argv=None):
             default="standard",
             help="Freeze the Loom MCP catalog representation for all Loom arms",
         )
+        command.add_argument(
+            "--attempt-budget-usd",
+            type=budget,
+            help="End each coding session once Claude Code reports this spend",
+        )
     args = parser.parse_args(argv)
     if args.command == "plan":
         description = plan(
@@ -876,6 +891,7 @@ def main(argv=None):
             pilot_repeats=args.pilot_repeats,
             loom_schema_profile=args.loom_schema_profile,
             disable_prompt_caching=args.disable_prompt_caching,
+            attempt_budget_usd=args.attempt_budget_usd,
         )
         if args.json:
             print(json.dumps(description, indent=2))
@@ -907,6 +923,7 @@ def main(argv=None):
             corrections={
                 key: getattr(args, key, default) for key, default in CORRECTIONS_DEFAULTS.items()
             },
+            attempt_budget_usd=getattr(args, "attempt_budget_usd", None),
         )
     except ConventionsMissing as error:
         print(f"launch: {error}", file=sys.stderr)

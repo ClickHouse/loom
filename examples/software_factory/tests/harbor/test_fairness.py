@@ -211,7 +211,7 @@ class PublicPromptBytes(TestCase):
                         "agent": {
                             "name": "claude-code",
                             "model_name": "claude-sonnet-5-5",
-                            "kwargs": {"version": "pinned"},
+                            "kwargs": {"version": "pinned", "max_budget_usd": "0.6"},
                         }
                     }
                 },
@@ -250,6 +250,7 @@ class PublicPromptBytes(TestCase):
                 "model_id": "claude-sonnet-5-5",
                 "index_tier": "per-arm",
                 "solver": {"version": "pinned"},
+                "attempt_budget_usd": "0.6",
                 "project_guidance": instructions,
                 "files": {str(manifest): hashlib.sha256(manifest.read_bytes()).hexdigest()},
                 "historical_manifest": str(manifest),
