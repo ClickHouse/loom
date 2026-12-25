@@ -10297,7 +10297,10 @@ text put's: the probe that asks for the bytes refuses a declaration the put woul
 and an audio or video file's copy is stored with the label computed when its put queued
 the transcription. Its `links` and `facets` are kept with the copy as a text put's are,
 and its answer counts what was left out the same way, once a document: the probe's
-`upload_required` counts none, and the put that sends the bytes counts them. A source's
+`upload_required` counts none, nor does an answer that stores no copy, such as
+`no_extractor`, `extraction_failed` or `object_mismatch`, and the put that sends the bytes
+counts them; an audio or video file's copy is derived when its transcript is written, so
+its put counts only the declared values it left out. A source's
 open transcriptions count toward its `max_documents`, so a put past the cap answers
 `over_cap` before anything is transcribed. `payload_kind`
 `transcript` carries Loom's transcript JSON ([transcript uploads](#transcript-uploads)) in

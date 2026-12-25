@@ -2359,6 +2359,43 @@ def upload_counts(
     return counts
 
 
+# The answers of a put, and the results of a put_batch entry, that count the declared links
+# and facet values of their upload (`upload_counts`): a copy stored, kept, or refused once
+# its text was read, and an audio or video original queued, whose copy is derived when its
+# transcript is written. Any other counts none: one that stores no copy for them, such as
+# `too_large`, `no_extractor`, `extraction_failed` or `object_mismatch`; one answered before
+# the upload is checked, such as `access_missing`; and one sent again, which counts them
+# then: `failed`, `not_attempted`, `upload_required` and `extractor_unavailable`.
+COUNTED_ANSWERS: Final = frozenset({"stored", "unchanged", "queued", "over_cap", "over_budget"})
+
+
+@contextlib.contextmanager
+def derive_counted(turn: Turn, derive_counts: dict[str, WriteCounts]) -> Iterator[None]:
+    """Keep the counts of each copy the block's writes derive in `derive_counts`, by the
+    copy's address (`item_links_write.counts_into`), and read the source's profile once for
+    the turn's derives (`turn_profiles`)."""
+    with (
+        item_links_write.counts_into(derive_counts),
+        source_profile.pass_profiles(turn_profiles(turn)),
+    ):
+        yield
+
+
+def counted_answer(
+    answer: KnowledgeSourceWorkerPutOutput,
+    upload: Upload,
+    derive_counts: Mapping[str, WriteCounts],
+) -> KnowledgeSourceWorkerPutOutput:
+    """`answer` with what it counts of the checked `upload` and of its copy's derive
+    (`upload_counts`), for an answer of `COUNTED_ANSWERS` alone."""
+    if answer.status not in COUNTED_ANSWERS:
+        return answer
+    counts = upload_counts(
+        upload.links_invalid, upload.facets_invalid, derive_counts.get(answer.source_uri)
+    )
+    return answer.model_copy(update=counts)
+
+
 def checked_upload(input: KnowledgeSourceWorkerDocument) -> Upload:
     """The checked fields of an upload, or invalid input. No message echoes a field."""
     for field in ("document_id", "revision"):
@@ -2568,20 +2605,14 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
     upload = checked_upload(input)
     derive_counts: dict[str, WriteCounts] = {}
     async with mirror_scope(turn.src, home):
-        with (
-            item_links_write.counts_into(derive_counts),
-            source_profile.pass_profiles(turn_profiles(turn)),
-        ):
+        with derive_counted(turn, derive_counts):
             answer = await _store_upload(
                 turn, input, upload, text, permissions, home, now, declared
             )
-    # An answer the upload was checked for counts what of it its copy does not keep and
-    # its copy's derive did not store; `access_missing` and `too_large`, answered before,
-    # count none.
-    counted = upload_counts(
-        upload.links_invalid, upload.facets_invalid, derive_counts.get(answer.source_uri)
-    )
-    return answer.model_copy(update=counted)
+    # Each answer of the stored upload counts what of it its copy does not keep and its
+    # copy's derive did not store; `access_missing` and `too_large`, answered before, count
+    # none.
+    return counted_answer(answer, upload, derive_counts)
 
 
 async def put_home(

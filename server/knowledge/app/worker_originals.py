@@ -48,9 +48,7 @@ from server.knowledge.app import (
     extractors,
     ingest,
     ingest_jobs,
-    item_links_write,
     media_sources,
-    source_profile,
     suppression,
 )
 from server.knowledge.app import source_worker_turns as turns
@@ -86,12 +84,6 @@ _RULES_UNREAD_ERRORS = (
 )
 
 
-# The answers of an original's or a transcript's put that count none of its links and
-# facet values: `upload_required`, which the put that sends the bytes follows, and
-# `access_missing` and `too_large`, which a text put answers before its upload is checked.
-_UNCOUNTED = frozenset({"upload_required", "access_missing", "too_large"})
-
-
 async def put(
     turn: turns.Turn,
     input: KnowledgeSourceWorkerPutInput,
@@ -100,27 +92,20 @@ async def put(
 ) -> Answer:
     """A put of an original (`probe` without an `upload_id`, else `put_original`) or of a
     transcript (`put_transcript`), labelled from `declared` as a text put's copy is. Its
-    answer counts the declared links and facet values its copy does not keep, and what
-    its copy's derive in the put did not store (`turns.upload_counts`), as a text put's
-    does, once an item: no answer in `_UNCOUNTED` counts any."""
+    answer counts the declared links and facet values its copy does not keep, and what its
+    copy's derive in the put did not store, as a text put's does
+    (`turns.counted_answer`): a probe's `upload_required` counts none, so the put that
+    sends the bytes counts them once."""
     checked = turns.checked_upload(input)
     derive_counts: dict[str, WriteCounts] = {}
-    with (
-        item_links_write.counts_into(derive_counts),
-        source_profile.pass_profiles(turns.turn_profiles(turn)),
-    ):
+    with turns.derive_counted(turn, derive_counts):
         if input.payload_kind == "transcript":
             answer = await put_transcript(turn, input, checked, declared, now)
         elif not input.upload_id:
             answer = await probe(turn, input, checked, declared, now)
         else:
             answer = await put_original(turn, input, checked, declared, now)
-    if answer.status in _UNCOUNTED:
-        return answer
-    counted = turns.upload_counts(
-        checked.links_invalid, checked.facets_invalid, derive_counts.get(answer.source_uri)
-    )
-    return answer.model_copy(update=counted)
+    return turns.counted_answer(answer, checked, derive_counts)
 
 
 async def original_home(turn: turns.Turn) -> str:

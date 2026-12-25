@@ -16,7 +16,7 @@ import dataclasses
 import hashlib
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,14 +37,18 @@ from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutIn
 from server.knowledge.app import (
     attribution_optout,
     discussion_writes,
+    document_effects,
     extractors,
     ingest_jobs,
+    item_links_write,
     media_sources,
     upload_routes,
     worker_originals,
     writes,
 )
 from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.app.anchoring import AnchorOutcome
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain import access_list, hidden_text, media, screen
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
@@ -69,6 +73,9 @@ from tests.unit import test_source_worker_ops as ops
 from tests.unit.principals import acting_as
 from tests.unit.test_bulk_screening import CLOUD
 from tests.unit.test_bulk_screening import reads as reads  # the fixture
+from tests.unit.test_entry_links_derive import _link, _profile, _store_profile
+from tests.unit.test_item_links_write import Store
+from tests.unit.test_item_links_write import links as links  # the fixture
 from tests.unit.test_source_worker_mirrored import MIRROR, _list, _mirrored
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
@@ -362,6 +369,15 @@ def test_a_document_is_extracted_and_stored_with_its_file_as_its_original(
     assert ops._put(claim, _original(PDF + b" revised")).status == "upload_required"
 
 
+# A put's declared links and facets: one link and one facet value kept, two links and three
+# facet values left out.
+LINK = {"relation": "cites", "target": "https://acme.example.com/a"}
+DECLARED: dict[str, Any] = {
+    "links": [LINK, {"relation": " ", "target": "x"}, {**LINK, "attributes": {"k": 1}}],
+    "facets": {"team": ["core", "core", 3], " padded": ["a"], "region": "emea"},
+}
+
+
 def test_an_original_keeps_the_links_and_facets_it_can_and_counts_the_rest_once(
     world: ops._World, library: ops._Library, files: _Files
 ) -> None:
@@ -370,21 +386,78 @@ def test_an_original_keeps_the_links_and_facets_it_can_and_counts_the_rest_once(
     `upload_required` the put that sends the bytes follows."""
     src = world.assign()
     claim = ops._claim().claim
-    link = {"relation": "cites", "target": "https://acme.example.com/a"}
-    declared: dict[str, Any] = {
-        "links": [link, {"relation": " ", "target": "x"}, {**link, "attributes": {"k": 1}}],
-        "facets": {"team": ["core", "core", 3], " padded": ["a"], "region": "emea"},
-    }
-    asked = ops._put(claim, _original(**declared))
+    asked = ops._put(claim, _original(**DECLARED))
     assert (asked.status, asked.links_invalid, asked.facets_invalid) == ("upload_required", 0, 0)
     files.upload(PDF)
-    answer = ops._put(claim, _original(upload_id=UPLOAD_ID, **declared))
+    answer = ops._put(claim, _original(upload_id=UPLOAD_ID, **DECLARED))
     assert (answer.status, answer.links_invalid, answer.facets_invalid) == ("stored", 2, 3)
     metadata = json.loads(library.docs[assigned_uri(src.source_id, "page-1")]["metadata"])
-    assert metadata["entry_links"] == [{**link, "attributes": {}}]
+    assert metadata["entry_links"] == [{**LINK, "attributes": {}}]
     assert metadata["entry_facets"] == {"team": ["core"]}
-    again = ops._put(claim, _original(**declared))
+    again = ops._put(claim, _original(**DECLARED))
     assert (again.status, again.links_invalid, again.facets_invalid) == ("unchanged", 2, 3)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no_extractor", "too_large", "extraction_failed", "extractor_unavailable", "object_mismatch"],
+)
+def test_an_original_answer_that_stores_no_copy_counts_no_link_or_facet(
+    world: ops._World,
+    library: ops._Library,
+    files: _Files,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """Fails when an answer that stores no copy counts the put's declared links or facet
+    values: a document whose extraction failed is fetched again at each listing, and a put
+    answered `extractor_unavailable` is sent again, so each would count them again."""
+    world.assign()
+    claim = ops._claim().claim
+    files.upload(PDF)
+    if case == "no_extractor":
+        files.endpoint = ""
+    elif case == "too_large":
+        monkeypatch.setattr(settings, "knowledge_source_worker_max_original_bytes", len(PDF) - 1)
+    elif case == "extraction_failed":
+        files.raises = extractors.ExtractionFailed("corrupt", "not a PDF")
+    elif case == "extractor_unavailable":
+        files.raises = extractors.ExtractorUnavailable("down")
+    else:
+        files.upload(PDF + b" revised")
+    answer = ops._put(claim, _original(upload_id=UPLOAD_ID, **DECLARED))
+    counted = (answer.links_invalid, answer.facets_invalid, answer.links_refused)
+    assert (answer.status, counted, library.writes) == (case, (0, 0, {}), 0)
+
+
+def test_an_original_s_put_answers_what_its_copy_s_derive_did_not_store(
+    world: ops._World,
+    library: ops._Library,
+    files: _Files,
+    links: Store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an original's put leaves out of its answer a link its copy's derive did
+    not store, here one the relation registry refuses, or when a turn's puts of originals
+    read the source's profile more than once."""
+    src = world.assign()
+    _store_profile(links, _profile(), namespace=ops.HOME, name="notes", sid=src.source_id)
+
+    async def derive(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
+        # A write's effects, less the anchors no unit store holds: the copy's derive.
+        await item_links_write.on_wave(ctxs)
+        return [AnchorOutcome() for _ in ctxs]
+
+    monkeypatch.setattr(document_effects, "after_publish_many", derive)
+    claim = ops._claim().claim
+    declared = [_link(), _link("no_such")]
+    for document_id, data in (("page-1", PDF), ("page-2", PDF + b" two")):
+        files.upload(data)
+        sent = _original(data, document_id=document_id, upload_id=UPLOAD_ID, links=declared)
+        answer = ops._put(claim, sent)
+        assert (answer.status, answer.links_refused) == ("stored", {"relation_unknown": 1})
+        assert len(links.live(assigned_uri(src.source_id, document_id), ops.HOME)) == 1
+    assert links.profile_reads == [(ops.HOME, ["notes"])]
 
 
 def test_an_upload_of_other_bytes_than_the_put_names_stores_nothing(
@@ -871,6 +944,23 @@ def test_an_audio_original_is_queued_as_a_job_holding_the_copy_the_put_resolved(
     queue["latest"] = {"sha256": _sha(AUDIO), "state": "pending"}
     assert ops._put(claim, _original(AUDIO, filename="call.mp3")).status == "queued"
     assert len(queue["submitted"]) == 1
+
+
+def test_a_queued_audio_original_counts_the_declared_values_its_check_left_out(
+    world: ops._World, library: ops._Library, files: _Files, queue: dict[str, Any]
+) -> None:
+    """Fails when a queued recording's put counts other than what its check left out (its
+    copy is derived only when its transcript is written), or its job's copy drops a
+    well-formed link."""
+    world.assign()
+    claim = ops._claim().claim
+    files.upload(AUDIO, fmt="audio")
+    sent = _original(AUDIO, filename="call.mp3", upload_id=UPLOAD_ID, **DECLARED)
+    answer = ops._put(claim, sent)
+    counted = (answer.links_invalid, answer.facets_invalid, answer.links_refused)
+    assert (answer.status, counted) == ("queued", (2, 3, {}))
+    [job] = queue["submitted"]
+    assert job["worker"].metadata["entry_links"] == [{**LINK, "attributes": {}}]
 
 
 def test_an_audio_original_queues_nothing_once_its_turn_is_lost(
