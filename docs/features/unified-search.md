@@ -1264,9 +1264,9 @@ working memory, profile, pins or a guide change.
   the smaller of 300 ms and a quarter of the deadline, and for no more than half of the time the sections have left
   when its home answer is built; a namespace with no answer by then is left out and `degraded` names it. The checks
   a `knowledge` or `memory_stack` section runs after
-  the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the deadline; without
-  one the pack waits for every section, except that a pack that runs other sections waits for `mentor` and
-  `namespace_health` only while those run, with or without a deadline (below).
+  the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the deadline; without one
+  the pack waits for every section. With or without a deadline, a pack waits for `mentor` and `namespace_health` only
+  until its other sections finish, if it runs any (below).
 - `vocabulary` holds the namespace's [team vocabulary](./team-vocabulary.md#delivery): at startup an index of the
   terms agents are told, at most 100 tokens; in the other modes the lines of up to five terms `query` names, within
   `vocabulary_section_tokens` (250) or the caller's `section_token_budgets["vocabulary"]`, never under 80. It is
@@ -1287,7 +1287,7 @@ working memory, profile, pins or a guide change.
   lists the sources of the namespaces the knowledge section searched and the copies it withheld, as `loom_search`
   does, in the summary view.
 - `mentor` and `namespace_health` render only when they have something to say (`LOOM_MENTOR_TTL_SECONDS=0` /
-  `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each server process reads each one when a pack finds no fresh
+  `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each server process reads the advice when a pack finds no fresh
   answer and caches it for the packs that share it (the health per namespace, the mentor's profile per agent, window,
   token and host). A pack that runs other sections waits for it only while those run; on a cold cache the read goes on
   for later packs. `namespace_guide` renders only when the namespace has a

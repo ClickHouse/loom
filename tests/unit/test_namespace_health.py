@@ -486,7 +486,7 @@ async def test_a_pack_is_answered_without_the_audit_it_starts_and_the_next_one_i
     second = await asyncio.wait_for(context_pack.handle_context_pack(inp), 10)
     assert second.sections["namespace_health"].startswith("Namespace ns: 2 critical")
     assert _legs(second)["namespace_health"] == ("searched", None)
-    assert len(audits) == 1 and len(ch.sqls) == 6  # the test's call joined the pack's audit
+    assert len(audits) == 1 and len(ch.sqls) == 6
 
 
 async def test_a_pack_serves_the_audit_that_finishes_while_its_other_sections_run(
