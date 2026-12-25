@@ -54,13 +54,12 @@ LABEL = "svc"
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The delegation tokens' server, its operations behind the request tail a mirrored
     read needs, on a fleet this process alone stands for."""
-    from fastapi import FastAPI
-
     from server.auth import machines, oauth, revocation, routes
     from server.auth.context import set_current_auth
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
@@ -75,7 +74,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     set_query_tag("test.headless_bot_parity")
     async with _in_process.stores() as ch:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         app.include_router(admin_router)
         routes.attach(app)

@@ -3297,10 +3297,10 @@ A privacy removal's purge (`knowledge_document_purge`,
 [decision lineage](decision-lineage.md#purge)) runs the same statements for its
 addresses before any ClickHouse delete (`pg_documents.delete_pg_knowledge_by_uris`): in
 one transaction under the namespace's document lock, below each address's floor, it
-deletes the deleted heads (never a live one), their deliveries, the finished ingestion
-jobs created before the removal (a whole purge only) and the dataset catalog rows, keeps
-every removed `doc_id` in `loom.erased_documents`, so no write built from a purged
-revision commits, then waits out the removed deliveries' leases. It answers the
+deletes the deleted heads (never a live one), their deliveries, the ingestion jobs
+created before the removal, open or finished (a whole purge only) and the dataset catalog
+rows, keeps every removed `doc_id` in `loom.erased_documents`, so no write built from a
+purged revision commits, then waits out the removed deliveries' leases. It answers the
 addresses whose locked head was written since the purge read them, maybe not yet in
 ClickHouse, and the ClickHouse deletes leave those addresses' rows without a revision. A
 deadlock with a concurrent erasure runs the transaction again, three times in all.
@@ -3490,7 +3490,8 @@ Every job is Postgres's: no status, cancel, queue or run reads a
 job from ClickHouse, except that `knowledge.ingest_status` and `knowledge.ingest_cancel`
 read `loom.knowledge_ingestions` for an id Postgres does not hold and answer from it only
 for an ended job, one that ended before the deployment moved to this authority. An open row
-there is a job an erasure or the expiry deleted from Postgres, and both answer not found.
+there is a job an erasure, a privacy purge of every version of its address or the expiry
+deleted from Postgres, and both answer not found.
 
 - **Projection.** Once a version commits it is also inserted into
   `loom.knowledge_ingestions`, which reports and `knowledge.inspect` read. The insert is
@@ -3522,12 +3523,13 @@ there is a job an erasure or the expiry deleted from Postgres, and both answer n
   clock; the run renews it while it runs and clears it when it ends, and the queue offers
   no job whose lease is ahead. Each read of the job the run acts on, and each save, names
   that token: one that finds another token stops the run (`LeaseLost`), and one that finds
-  no row stops it as erased (`JobGone`). A renewal names the token too: one that finds
-  another token or no row ends the run as a lost lease (`LeaseLost`). A run whose lease
-  lapsed while it ran therefore saves nothing more and retires no chunk version of a later
-  taker; between those reads, its chunk and document inserts are guarded by the lease
-  (`lease.held`), as under ClickHouse. A job Postgres does not hold is not run, whatever
-  ClickHouse holds of it.
+  no row stops it as deleted (`JobGone`): an erasure of its scope or a privacy purge of
+  every version of its address deleted the job. A renewal names the token too: one that
+  finds another token or no row ends the run as a lost lease (`LeaseLost`). A run whose
+  lease lapsed while it ran therefore saves nothing more and retires no chunk version of a
+  later taker; between those reads, its chunk and document inserts are guarded by the
+  lease (`lease.held`), as under ClickHouse. A job Postgres does not hold is not run,
+  whatever ClickHouse holds of it.
 - **Cancel.** A cancel sets `cancel_requested_at` on the job, which a run and
   `knowledge.ingest_status` read. No request path or worker reads or writes
   `loom.knowledge_ingest_cancels`: only the erasure steps count and delete its rows until

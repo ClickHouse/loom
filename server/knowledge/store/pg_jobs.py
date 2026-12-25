@@ -51,8 +51,8 @@ _SAVE = (
     f" version = $7, row = $8::jsonb WHERE {_KEY} AND lease_token = $9 RETURNING 1"
 )
 # A take claims a job only once its lease has passed: it raises the token and leases the
-# job for $4 seconds. A job another transaction holds (an erasure deleting it, or another
-# take) is skipped, not waited for.
+# job for $4 seconds. A job another transaction holds (an erasure or a purge deleting
+# it, or another take) is skipped, not waited for.
 _TAKE = (
     "UPDATE loom.knowledge_jobs j SET lease_token = j.lease_token + 1,"
     " lease_until = now() + make_interval(secs => $4)"
@@ -307,7 +307,8 @@ async def read(
     org: str, namespace: str, ingestion_id: str, token: int
 ) -> dict[str, Any] | Literal["taken", "gone"]:
     """The job as a run holding `token` reads it: `taken` when another run took it
-    since, `gone` when an erasure or the expiry deleted it."""
+    since, `gone` when an erasure, a privacy purge of every version of its address or the
+    expiry deleted it."""
     got = await pg.fetchrow(
         f"SELECT lease_token, row FROM loom.knowledge_jobs WHERE {_KEY}",
         org,
@@ -353,15 +354,16 @@ async def take(org: str, namespace: str, ingestion_id: str, *, ttl_s: float) -> 
     """The job taken for a run, leased for `ttl_s` seconds: its token, which the run's saves
     carry, and the job as it is now (`JobLease.row`). None while another run's lease on it
     has not passed, when no job of this id is held, or when another transaction holds its
-    row (an erasure deleting it): the pass moves on. The caller found the job held (`get`)."""
+    row (an erasure or a purge deleting it): the pass moves on. The caller found the job
+    held (`get`)."""
     lease = JobLease(org, namespace, ingestion_id, ttl_s=ttl_s)
     return lease if await lease.attempt() else None
 
 
 async def save(row: dict[str, Any], token: int) -> Literal["saved", "taken", "gone"]:
     """A new version of the job under the run's `token`, then its projection: `taken`
-    when another run took the job since, `gone` when an erasure or the expiry deleted
-    it."""
+    when another run took the job since, `gone` when an erasure, a privacy purge of every
+    version of its address or the expiry deleted it."""
     key = (row["org"], row["namespace"], row["ingestion_id"])
     saved = await _write(
         _SAVE,

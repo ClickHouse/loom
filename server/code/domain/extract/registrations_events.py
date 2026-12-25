@@ -24,6 +24,7 @@ from typing import Any
 
 from server.code.domain.extract.edges_treesitter import _fallback_caller
 from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.extract.lang_typescript import _with_decorators
 from server.code.domain.extract.lang_typescript_nodes import _is_function_like, _unwrap
 from server.code.domain.extract.package_keys import py_import_bindings, ts_import_bindings
 from server.code.domain.extract.py_receivers import PyReceiverTyper
@@ -80,7 +81,7 @@ def _sites(methods: frozenset[str]) -> re.Pattern[bytes]:
     return re.compile(rf"[.@]\s*({'|'.join(sorted(methods))})(?=\s*[(<])".encode())
 
 
-_JS_SITES = _sites(_ON | OBSERVER_METHODS | _LIST_ADDS | {"emit", "forEach"})
+_JS_SITES = _sites(_ON | OBSERVER_METHODS | _LIST_ADDS | {"emit", "dispatchEvent", "forEach"})
 _PY_SITES = _sites(
     _ON | OBSERVER_METHODS | _LIST_ADDS | _SIGNAL_SENDS | {"emit", "connect", "receiver"}
 )
@@ -338,11 +339,29 @@ class _File:
         if not arguments:
             return
         first = arguments[0]
-        if method in _ON:
-            key = self._literal(first) if len(arguments) > 1 else ""
-            if key and (handler := self._function(arguments[1])):
+        if method == "dispatchEvent":
+            key = self._dispatch_name(first)
+            yield self._event("dispatch", key, line, self._dispatch_scope(named), receiver)
+        elif method in _ON and len(arguments) > 1:
+            key = self._literal(first)
+            target = not self._python and method == "addEventListener"
+            if not key and not target:
+                return
+            handler = self._function(arguments[1])
+            # A local closure without a symbol has a registration site but no link.
+            if (
+                handler
+                or target
+                and _unwrap(arguments[1]).type
+                in ("identifier", "arrow_function", "function_expression")
+            ):
                 yield self._event(
-                    "on", key, line, handler, receiver, optional=_optional_member(named.parent)
+                    "listen" if target else "on",
+                    key,
+                    line,
+                    handler,
+                    receiver,
+                    optional=_optional_member(named.parent),
                 )
         elif method == "emit":
             if key := self._literal(first):
@@ -368,6 +387,56 @@ class _File:
         elif method == "connect" and (signal := self._signal(receiver)):
             if handler := self._function(first):
                 yield self._event("on", signal, line, handler, receiver)
+
+    def _dispatch_scope(self, node: Any) -> str:
+        """A nested closure or a second function on the line can have a different owner."""
+        owner = self._outer_of(node)
+        if owner is None:
+            return self._path
+        if owner.type not in _FUNCTION_NODES:
+            return ""
+        # Match the span and binding used by the symbol extractor. A named
+        # expression has its own inner name, but its variable names the symbol.
+        declared = owner.parent if owner.parent.type in _HOLDERS else owner
+        named = declared.child_by_field_name(_HOLDERS.get(declared.type, "name"))
+        if named is None:
+            return ""
+        if declared.type == "variable_declarator":
+            siblings = declared.parent.named_children
+            if sum(n.type == "variable_declarator" for n in siblings) == 1:
+                declared = declared.parent
+        if declared.parent.type == "export_statement":
+            declared = declared.parent
+        elif declared.parent.type == "class_body":
+            declared = _with_decorators(declared)
+        symbol = self._symbols.get((self._text(named), _line(declared)), "")
+        return symbol if symbol in self._functions else ""
+
+    def _dispatch_name(self, value: Any) -> str:
+        """Only an inline construction with an unshadowed Event or CustomEvent."""
+        node = _unwrap(value)
+        if node.type != "new_expression" or not node.child_by_field_name("arguments"):
+            return ""
+        constructor = node.child_by_field_name("constructor")
+        if constructor is None or constructor.type != "identifier":
+            return ""
+        name = self._text(constructor)
+        if (
+            name not in ("Event", "CustomEvent")
+            or name in self._top
+            or self._is_imported(name)
+            or self._local(constructor, name) is not None
+            or f"{module_scope(self._path)}::{name}" in self._functions
+        ):
+            return ""
+        # A named expression binds its name only inside the expression.
+        for scope in self._around(constructor):
+            if scope.type in ("class", "function_expression", "function", "generator_function"):
+                local = scope.child_by_field_name("name")
+                if local is not None and self._text(local) == name:
+                    return ""
+        arguments = _arguments(node)
+        return self._literal(arguments[0]) if arguments else ""
 
     def _keyword(self, call: Any, name: str) -> list[Any]:
         """The value of the keyword argument `name`."""
@@ -406,7 +475,7 @@ class _File:
         head = self._source[start : min(emitter.end_byte, start + 8 * _MAX_CONTAINER)]
         written = " ".join(head.decode("utf-8", "ignore").split())[:_MAX_CONTAINER]
         receiver = self._tokens(emitter)
-        if role == "on" and (optional or self._conditional(emitter)):
+        if role in ("on", "listen") and (optional or self._conditional(emitter)):
             receiver = CONDITIONAL_RECEIVER + receiver
         return Registration(role, key, line, symbol, written, receiver)
 
@@ -554,8 +623,12 @@ class _File:
 
     @cached_property
     def _symbols(self) -> dict[tuple[str, int], str]:
-        """A symbol's name and first line -> its qualified name."""
-        return {(s.name, s.start_line): s.qualified_name for s in self._pf.symbols}
+        """A name and first line identify a symbol only when unique in the file."""
+        symbols: dict[tuple[str, int], str] = {}
+        for symbol in self._pf.symbols:
+            key = symbol.name, symbol.start_line
+            symbols[key] = "" if key in symbols else symbol.qualified_name
+        return symbols
 
     def _reference(self, value: Any) -> tuple[Any, str]:
         """The node and the text of the `f`, `this.h` or `Class.h` that `value` is, or that

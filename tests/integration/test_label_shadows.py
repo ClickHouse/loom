@@ -195,14 +195,13 @@ async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Async
     process, on a server that requires a token. This process sends no heartbeat, so the
     fleet is what the test sets, and records no read: each write here declares its label."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    from fastapi import FastAPI
-
     from server.auth import machines, revocation
     from server.auth.context import set_current_auth
     from server.memory.app import run_reads
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
+    from server.transport.request_scope import HTTPApplication
 
     behind: set[int] = set()
 
@@ -231,7 +230,7 @@ async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Async
     namespace_labels.install(bot_of=run_reads.bot_family)
     async with _in_process.stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
         transport = httpx.ASGITransport(app=app)

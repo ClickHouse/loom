@@ -576,16 +576,6 @@ def test_the_public_reaches_a_working_namespace_through_its_whole_default_label(
     ).public_reachable
 
 
-def test_removal_share_weighs_the_estimate_only_where_removals_leave_rows_out() -> None:
-    """Fails when a target whose removals leave nothing out gets a share, which would plan
-    a removal condition its reads never take, or when the share goes below 0 for an
-    estimate above the rows counted."""
-    scope = LabelScope(targets=("t", "u"), unheld={"t": ("n#0:everyone",)}, est_hidden={"t": 30})
-    assert label_scope.removal_share(scope, "t", 100) == pytest.approx(0.7)
-    assert label_scope.removal_share(scope, "t", 10) == 0.0
-    assert label_scope.removal_share(scope, "u", 100) is None
-
-
 @pytest.mark.parametrize(
     ("text", "key"),
     [

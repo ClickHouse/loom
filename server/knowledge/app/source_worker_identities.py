@@ -67,9 +67,13 @@ def _next_due(turn: Turn, detail: dict[str, Any], now: datetime) -> int:
 
 async def _with_mirror(turn: Turn) -> Turn:
     """`turn` with its source's mirror, made now under the turn proved again when its
-    namespace has none: a mirrored source's groups are stored there."""
+    namespace has none, the mirror latch set before a live one is written: a mirrored
+    source's groups are stored there."""
     src = turn.src
-    if src.access != MIRRORED_ACCESS or turn.home:
+    if src.access != MIRRORED_ACCESS:
+        return turn
+    if turn.home:
+        await mirrors.latch_before_write()
         return turn
     mirror = await mirrors.ensure_mirror(src.org, src.namespace, still_current=turn.still_current)
     return turn._replace(src=dataclasses.replace(src, mirror=mirror), home=mirror)
