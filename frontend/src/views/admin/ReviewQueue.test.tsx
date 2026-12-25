@@ -1234,6 +1234,9 @@ describe("ReviewQueue", () => {
           () => expect(listConflicts).toHaveBeenCalledWith({ org: ORG, namespace: "ns-b" }, expect.anything()),
           WAIT,
         );
+        await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+        await user.click(await screen.findByRole("button", { name: "Select this page" }, WAIT));
+        expect(screen.getByRole("button", { name: "Accept selected" })).toBeEnabled();
       } else {
         await user.click(screen.getByRole("button", { name: "Exceptions" }));
         await screen.findByText("No allowed exceptions", {}, WAIT);
@@ -1252,11 +1255,54 @@ describe("ReviewQueue", () => {
       expect(screen.queryByText(/Kept .* and retired /)).toBeNull();
       expect(toast).not.toHaveBeenCalled();
       expect(useStore.getState().reviewDecisions).toBe(generation + 1);
-      if (where === "namespaces")
+      if (where === "namespaces") {
         expect(await screen.findByRole("button", { name: "ns-b/a and ns-b/b" }, WAIT)).toBeVisible();
-      else expect(screen.getByRole("button", { name: "Exceptions", pressed: true })).toBeVisible();
+        expect(screen.getByRole("button", { name: "Accept selected" })).toBeEnabled();
+      } else expect(screen.getByRole("button", { name: "Exceptions", pressed: true })).toBeVisible();
     },
   );
+  it("preserves a draft past the first 500 rows when an earlier panel finishes", async () => {
+    const first = pairOf("first", "second", 2000);
+    const rest = Array.from({ length: 250 }, (_, i) => pairOf("left" + i, "right" + i, 1500 - i * 2)).flat();
+    const last = pairOf("target", "peer", 4);
+    const cursor = "1780000000000000050";
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: first, next_before_version: null })
+      .mockResolvedValueOnce({ rows: [...first, ...rest.slice(0, 48)], next_before_version: 10 })
+      .mockResolvedValueOnce({ rows: [...rest.slice(48), ...last], next_before_version: null })
+      .mockResolvedValueOnce({
+        rows: rest,
+        next_before_version: Number(cursor),
+        next_version_cursor: cursor,
+      })
+      .mockResolvedValue({ rows: last, next_before_version: null });
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [], next_cursor: null });
+    let finish: () => void = () => {};
+    vi.mocked(resolveConflict).mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          finish = () => r({ resolved: true, affected_memory_ids: ["id-first", "id-second"], total: 251 });
+        }),
+    );
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Allow both" }, WAIT));
+    await user.click(screen.getByRole("button", { name: "Exceptions" }));
+    await user.click(screen.getByRole("button", { name: "Open conflicts" }));
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    await user.click(await screen.findByText("target and peer", {}, WAIT));
+    const field = () => screen.getByRole("textbox", { name: "Reason for the decision" });
+    await user.type(field(), "same pair");
+    await act(async () => finish());
+    expect(listConflicts).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ before_version: cursor }),
+    );
+    await screen.findByText("value of target", {}, WAIT);
+    expect(field()).toHaveValue("same pair");
+  });
+
   it("rereads a reopened conflict panel when a submitted decision finishes", async () => {
     const pair = pairOf("first", "second", 8);
     vi.mocked(listConflicts)
@@ -4443,12 +4489,48 @@ describe("ReviewQueue", () => {
     await screen.findByText(/Conflict 1 of 6/, {}, WAIT);
   });
 
+  it("keeps the current count and draft when a past visit answers for a pair off this page", async () => {
+    let reads = 0;
+    vi.mocked(listConflicts).mockImplementation(async (id) => {
+      if (id.namespace === "ns-b") return { rows: [conflict("other")], next_before_version: null };
+      const rows = ++reads === 1 ? pairOf("a", "b", 8).slice(0, 1) : pairOf("d", "e", 12);
+      return { rows, next_before_version: 9 };
+    });
+    vi.mocked(countReview).mockResolvedValue({ total: 5 });
+    onTestFinished(() => {
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
+    });
+    let finish: () => void = () => {};
+    vi.mocked(resolveConflict).mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          finish = () => r({ resolved: true, affected_memory_ids: ["id-a", "id-b"], open_conflicts: 0, total: 0 });
+        }),
+    );
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Allow all" }, WAIT));
+    seed("ns-b", "admin");
+    await screen.findByText("value of other", {}, WAIT);
+    seed("ns-a", "admin");
+    await screen.findByText("value of d", {}, WAIT);
+    const field = () => screen.getByRole("textbox", { name: "Reason for the decision" });
+    await user.type(field(), "only for this pair");
+    expect(screen.getByText(/Conflict 1 of 5/)).toBeVisible();
+    await act(async () => finish());
+    expect(screen.getByText(/Conflict 1 of 5/)).toBeVisible();
+    expect(field()).toHaveValue("only for this pair");
+    expect(reads).toBe(2);
+  });
+
   it("drops a count read still out when a resolve answers with its own count", async () => {
     let lateCount: (r: ReviewCounts) => void = () => {};
     let aCounts = 0;
     vi.mocked(countReview).mockImplementation(async () => {
       aCounts += 1;
-      return aCounts === 1 ? { total: 5 } : new Promise<ReviewCounts>((r) => (lateCount = r));
+      if (aCounts === 2) return new Promise<ReviewCounts>((r) => (lateCount = r));
+      return { total: aCounts === 1 ? 5 : 3 };
     });
     onTestFinished(() => {
       vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
@@ -4468,7 +4550,7 @@ describe("ReviewQueue", () => {
     seed("ns-b", "admin");
     seed("ns-a", "admin");
     await waitFor(() => expect(aCounts).toBeGreaterThanOrEqual(2), WAIT);
-    await act(async () => answer({ resolved: true, affected_memory_ids: [], total: 3 }));
+    await act(async () => answer({ resolved: true, affected_memory_ids: [], total: 4 }));
     await screen.findByText(/of 3 · resolve in order/, {}, WAIT);
     await act(async () => lateCount({ total: 5 }));
     expect(screen.getByText(/of 3 · resolve in order/)).toBeInTheDocument();

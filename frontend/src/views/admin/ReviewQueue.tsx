@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { create } from "zustand";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -1098,6 +1099,36 @@ export function ReviewQueue() {
 // ─── Conflicts panel ───────────────────────────────────────────────────
 
 const CONFLICT_PAGE = 50;
+const CONFLICT_LIMIT = 500;
+
+// Counts refresh across the dashboard. Only the affected namespace should
+// interrupt an open comparison or refresh its list of exceptions.
+const useConflictDecisions = create<Record<string, number>>(() => ({}));
+function conflictDecided(scope: string) {
+  reviewDecided();
+  const decisions = useStore.getState().reviewDecisions;
+  useConflictDecisions.setState({ [scope]: decisions });
+  return decisions;
+}
+
+// A reviewer may have loaded more than one request can return. On refresh,
+// follow the exact version cursors only as far as the previously loaded range.
+async function readConflictRows(id: { org: string; namespace: string }, limit: number, signal: AbortSignal) {
+  const rows = new Map<string, ConflictRow>();
+  let next: string | number | null = null;
+  for (let left = limit; left > 0; left -= CONFLICT_LIMIT) {
+    const page = await listConflicts(id, {
+      limit: Math.min(left, CONFLICT_LIMIT),
+      ...(next !== null && { before_version: next }),
+      signal: queueReadSignal(signal),
+    });
+    for (const row of page.rows) if (!rows.has(row.memory_id)) rows.set(row.memory_id, row);
+    next = page.next_version_cursor ?? page.next_before_version;
+    if (next === null || signal.aborted) break;
+  }
+  return { rows: [...rows.values()], next };
+}
+
 // Why a restater whose `conflict_with` the read scope cut offers no decision.
 const CUT_PEER_REASON =
   "It names a memory outside your read scope, which a decision may change. Decide it with a token that reads the whole namespace.";
@@ -1357,7 +1388,7 @@ function ConflictsPanel() {
     if (preserveSelection && rowsNow.current?.length) {
       resumeAfterRead.current = {
         selection: selectedNow.current,
-        limit: Math.min(500, Math.max(CONFLICT_PAGE, rowsNow.current.length)),
+        limit: Math.max(CONFLICT_PAGE, rowsNow.current.length),
       };
     }
     rowsOnlyReload.current = null;
@@ -1369,17 +1400,17 @@ function ConflictsPanel() {
   }, []);
   // A decision sent before leaving the tab may finish after returning. The
   // original panel can update its rows itself. A new panel needs a fresh list.
-  const decisions = useStore((s) => s.reviewDecisions);
-  const handled = useRef(decisions);
+  const decisions = useConflictDecisions((s) => s[queueKey]);
+  const handled = useRef({ queueKey, decisions });
   const decidedHere = () => {
-    reviewDecided();
-    handled.current = useStore.getState().reviewDecisions;
+    const generation = conflictDecided(queueKey);
+    if (queueNow.current === queueKey) handled.current = { queueKey, decisions: generation };
   };
   useEffect(() => {
-    if (handled.current === decisions) return;
-    handled.current = decisions;
-    reread(true);
-  }, [decisions, reread]);
+    const last = handled.current;
+    handled.current = { queueKey, decisions };
+    if (last.queueKey === queueKey && last.decisions !== decisions) reread(true);
+  }, [queueKey, decisions, reread]);
 
   useAbortableEffect(
     (signal, live) => {
@@ -1399,10 +1430,7 @@ function ConflictsPanel() {
       const goneHere = new Set<string>();
       readsOut.current.add(goneHere);
       const resume = resumeAfterRead.current;
-      listConflicts(
-        { org: identity.org, namespace: identity.namespace },
-        { limit: resume?.limit ?? CONFLICT_PAGE, signal: queueReadSignal(signal) },
-      )
+      readConflictRows({ org: identity.org, namespace: identity.namespace }, resume?.limit ?? CONFLICT_PAGE, signal)
         .then((r) => {
           if (live()) {
             const nextRows = r.rows.filter((c) => undecided(c) && !goneHere.has(decisionKey(c.memory_id)));
@@ -1413,7 +1441,7 @@ function ConflictsPanel() {
               : -1;
             resumeAfterRead.current = null;
             setRows(nextRows);
-            setNext(r.next_version_cursor ?? r.next_before_version);
+            setNext(r.next);
             setIndex(Math.max(0, selected));
             if (selected < 0) setDraft(null);
           }
@@ -1423,6 +1451,8 @@ function ConflictsPanel() {
         })
         .finally(() => readsOut.current.delete(goneHere));
       if (rowsOnlyReload.current === reload) return;
+      // A fresh queue supersedes any pending refresh from a prior decision.
+      countRefresh.current += 1;
       const countHere = { taken: 0, stale: false };
       countsOut.current.add(countHere);
       // Shared with the sidebar's badge, which takes this count instead of asking again.
@@ -1512,6 +1542,8 @@ function ConflictsPanel() {
         if (visit.current !== myVisit || queueNow.current !== myQueue || request !== countRefresh.current) return;
         if (refreshTotal && !countHere.stale) {
           const remaining = Math.max((openConflicts(r) ?? 0) - countHere.taken, 0);
+          // A queue read started before this refresh may still be in flight.
+          for (const out of countsOut.current) if (out !== countHere) out.stale = true;
           setTotal(remaining);
           if (remaining > 0 && rowsNow.current?.length === 0) setLastDecision("counted");
         }
@@ -1546,7 +1578,11 @@ function ConflictsPanel() {
     try {
       const r = await listConflicts(
         { org: identity.org, namespace: identity.namespace },
-        { limit: forSuggestions ? 500 : CONFLICT_PAGE, before_version: next, signal: queueReadSignal(signal) },
+        {
+          limit: forSuggestions ? CONFLICT_LIMIT : CONFLICT_PAGE,
+          before_version: next,
+          signal: queueReadSignal(signal),
+        },
       );
       if (!current()) return;
       peersLoaded.current = forSuggestions;
@@ -1765,7 +1801,7 @@ function ConflictsPanel() {
         items.map(({ key: _key, target: _target, peer: _peer, confidence: _confidence, ...item }) => item),
       );
       if (signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) {
-        if (result.resolved) reviewDecided();
+        if (result.resolved) conflictDecided(myQueue);
         return;
       }
       if (result.resolved) decidedHere();
@@ -1924,7 +1960,7 @@ function ConflictsPanel() {
         decision,
         { ...(pair && { peer_id: pair.memory_id }), ...(reason.trim() && { reason: reason.trim() }) },
       );
-      const sameVisit = visit.current === myVisit && queueNow.current === myQueue;
+      const sameVisit = !signal.aborted && visit.current === myVisit && queueNow.current === myQueue;
       // Nothing was resolved (the row is gone or out of scope): the queue is read again
       // rather than dropping a row on a claim.
       if (!res.resolved) {
@@ -1971,9 +2007,10 @@ function ConflictsPanel() {
       }
       const dropped = removeResolvedRows(gone);
       if (queueNow.current !== myQueue) return;
-      // A newer conflict on screen means the count in this reply predates it.
+      // A previous visit's reply can predate every row on this page.
       const reflagged = rowsNow.current?.some((c) => gone.has(c.memory_id) && byId.has(c.memory_id) && undecided(c));
-      const counted = reflagged ? null : openConflicts(res);
+      const reported = openConflicts(res);
+      const counted = sameVisit && !reflagged ? reported : null;
       setLastDecision(counted === null ? "uncounted" : "counted");
       if (counted !== null) {
         // The resolve's own count, made after its writes, for the namespace on screen.
@@ -1988,8 +2025,10 @@ function ConflictsPanel() {
         setTotal((t) => (t === null ? t : Math.max(t - taken, 0)));
         for (const out of countsOut.current) out.taken += taken;
       }
-      // Another visit keeps its own reason and count request.
-      if (!sameVisit) return;
+      if (!sameVisit) {
+        if (reported !== null && !queueSignal.current?.aborted) refreshCounts(visit.current, myQueue, true);
+        return;
+      }
       // While rows remain, keep the estimate that deducted this decision. A count
       // from another replica may still include the memories we just removed.
       const emptied = rowsNow.current?.every((row) => gone.has(row.memory_id));
@@ -3385,7 +3424,8 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
 function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
   const identity = useIdentity();
   // An Allow decision can finish while its author is already looking here.
-  const decisions = useStore((s) => s.reviewDecisions);
+  const listKey = `${identity.org}/${identity.namespace}`;
+  const decisions = useConflictDecisions((s) => s[listKey]);
   const removeReason = useOpReason("conflicts.allowlist_remove", identity.namespace);
   const [rows, setRows] = useState<AllowlistRow[] | null>(null);
   const [reload, setReload] = useState(0);
@@ -3395,7 +3435,6 @@ function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
   const [error, setError] = useState<unknown>(null);
   // Another namespace starts from the skeleton, during render, so the old pairs (and
   // their Remove buttons) never paint under it.
-  const listKey = `${identity.org}/${identity.namespace}`;
   const [listFor, setListFor] = useState(listKey);
   if (listFor !== listKey) {
     setListFor(listKey);
@@ -3436,7 +3475,7 @@ function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
     try {
       await removeAllowlist({ org: identity.org, namespace: identity.namespace }, a, b);
       toast("Removed", "ok");
-      reviewDecided();
+      conflictDecided(listKey);
     } catch (e) {
       toastError("Failed", e);
     }
