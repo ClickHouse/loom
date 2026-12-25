@@ -1098,8 +1098,10 @@ sends it for `code.callees`:
 An event matches by its literal key and the receiver's full module path and name.
 An import alias keeps that identity. Two buses of the same type named `orders` and
 `returns` have separate handlers even if both emit `"paid"`. A type alone can suggest
-a candidate only when both rows have just that type. A key ending in `()` on an
-`on` row denotes an observer method and cannot match an event.
+a candidate only when both rows have just that type. A literal event such as
+`paid()` keeps its parentheses. An `on` key that exactly matches an observer method
+such as `subscribe()` can also denote a callback passed to that method. The reader
+leaves these ambiguous keys out of event matches in both directions.
 
 When the receiver at the requested function's registration or dispatch site has no
 token, the candidate lookup skips that site. The answer's `note` gives the first such

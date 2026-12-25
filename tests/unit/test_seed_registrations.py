@@ -366,15 +366,33 @@ def pay(bus):
     assert repo.reads == ["of"]
 
 
-async def test_an_observer_method_is_not_a_literal_channel() -> None:
+@pytest.mark.parametrize("up", [True, False])
+async def test_a_literal_event_can_end_in_parentheses(up: bool) -> None:
     source = """import { bus } from "./bus";
 function bill() {}
-bus.subscribe(bill);
-function pay() { bus.emit("subscribe()"); }
+bus.on("paid()", bill);
+function pay() { bus.emit("paid()"); }
 """
     repo = _Repo({"src/pay.ts": source})
-    found = await _of(repo, "pay", up=False, linked=served.LINKED)
-    assert not found.sites
+    found = await _of(repo, "bill" if up else "pay", up=up, linked=served.LINKED)
+    assert [(s["caller"], s["callee_text"], s["reason"]) for s in found.sites] == [
+        ("src.pay::pay", "paid()" if up else "src.pay::bill", "same_event")
+    ]
+    if up:
+        assert _texts(found) == ["handles `'paid()'` on `bus` at `src/pay.ts:3`"]
+
+
+@pytest.mark.parametrize("registration", ["bus.subscribe(bill)", 'bus.on("subscribe()", bill)'])
+async def test_an_observer_key_is_too_ambiguous_to_link(registration: str) -> None:
+    source = f"""import {{ bus }} from "./bus";
+function bill() {{}}
+{registration};
+function pay() {{ bus.emit("subscribe()"); }}
+"""
+    repo = _Repo({"src/pay.ts": source})
+    up = await _of(repo, "bill", linked=served.LINKED)
+    down = await _of(repo, "pay", up=False, linked=served.LINKED)
+    assert up.facts and not up.sites and not down.sites
 
 
 PY_PAY = "from app.bus import bus\n\n\ndef pay():\n    bus.emit('order.created', 1)\n"

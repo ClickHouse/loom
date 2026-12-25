@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.code.api.models_symbol import RegistrationWire
 from server.code.app.spans import code_span
 from server.code.domain.anchor import extension, language
-from server.code.domain.extract.registrations import Registration
+from server.code.domain.extract.registrations import OBSERVER_METHODS, Registration
 from server.code.domain.index.overlay_merge import bare, norm
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
@@ -56,6 +56,7 @@ BOUND_S = 0.25  # not a setting: what the reads may add to an answer that does w
 _NAMED = 21  # not a setting: the rows of one name that are read to count its functions
 
 _REGISTERED = ("table", "on", "list_add")
+_OBSERVER_KEYS = frozenset(f"{method}()" for method in OBSERVER_METHODS)
 
 CALLED_INDIRECTLY = (
     "The function is registered, so it can be called indirectly: see `registrations`."
@@ -157,7 +158,7 @@ def _reason(row: Row) -> str:
         return ""
     if _in_struct(row):
         return SAME_FIELD
-    if row["role"] == "emit" or (row["role"] == "on" and not row["key"].endswith("()")):
+    if row["role"] == "emit" or (row["role"] == "on" and row["key"] not in _OBSERVER_KEYS):
         return SAME_EVENT
     return SAME_LIST
 
@@ -372,7 +373,7 @@ def _where(row: Row, facts: _Facts) -> str:
     if row["role"] == "list_add":
         return f"added to `{key.removeprefix('[]')}`"
     if row["role"] == "on":
-        if key.endswith("()"):
+        if key in _OBSERVER_KEYS:
             return f"handed to `{container}.{key}`"
         if key.startswith("signal:"):
             return f"connected to `{container}`"
