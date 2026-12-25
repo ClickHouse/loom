@@ -143,6 +143,24 @@ def _pairs(edges: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
     }
 
 
+def test_missing_package_mapping_protects_its_definition_and_workspace_caller(
+    tmp_path: Path,
+) -> None:
+    _checkout(tmp_path)
+    manifest = tmp_path / "b" / "package.json"
+    original = manifest.read_text()
+    manifest.unlink()
+    incomplete = _full(tmp_path)
+    assert incomplete["skipped_files"] == ["a/src/index.ts", "b/src/index.ts"]
+    assert incomplete["files"] == []
+    manifest.write_text(original)
+    (tmp_path / "b" / "src" / "index.ts").unlink()
+    # The compiler span alone proves f is callable. Its file has no calls to bind.
+    recovered = _full(tmp_path)
+    assert recovered["skipped_files"] == []
+    assert len(_edges(recovered)) == 2
+
+
 def test_a_full_pass_writes_the_edges_into_both_arrow_consts(tmp_path: Path) -> None:
     _checkout(tmp_path)
     edges = _edges(_full(tmp_path))

@@ -391,6 +391,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # and `disabled_action`. `put_batch`: `knowledge.source.worker.put_batch` is served.
     # `push_contract`: a claim's `name` and `namespace` pick the one source offered, and a
     # push source's turn is full only when its owner asked for a full one.
+    # `api_version_hold`: a commit takes the error `api_version_changed` and its
+    # `observed_api_version`.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -533,7 +535,7 @@ _FailedReasons = dict[Annotated[str, StringConstraints(max_length=32)], Annotate
 
 REPORT_REASON_MAX = 64  # not a setting: the commit op's bound on a report's reason
 REPORT_FIXTURE_MAX = 128  # not a setting: the commit op's bound on a fixture's name
-REPORT_VERSION_MAX = 64  # not a setting: the commit op's bound on a report's API version
+REPORT_VERSION_MAX = 64  # not a setting: the commit op's bound on an upstream API version
 REPORT_CHECKS_MAX = 4  # not a setting: the checks a report carries beside its words
 _REASON = r"^[a-z0-9_:.-]*$"
 
@@ -729,8 +731,9 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "",
         max_length=32,
         description="With `done`: why the turn failed, one of reconnect_required, "
-        "tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, "
-        "timeout, protocol, internal, access_revoked, upstream_disabled; '' when it did not.",
+        "tool_not_allowed, server_off, mapping_changed, api_version_changed, rate_limited, "
+        "upstream_unavailable, timeout, protocol, internal, access_revoked, "
+        "upstream_disabled; '' when it did not.",
     )
     disabled_action: str = Field(
         "",
@@ -739,6 +742,15 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "off, so no turn is offered until a person asks for a sync): what an admin of the "
         "upstream does to turn it back on, as the reader's mapping names it; '' gives the "
         "default.",
+    )
+    observed_api_version: str = Field(
+        "",
+        max_length=REPORT_VERSION_MAX,
+        pattern=r"^[\x21-\x7e]*$",
+        description="With the error `api_version_changed`: the API version the upstream "
+        "reported, at most 64 visible ASCII characters, `unprintable` for one with any "
+        "other character, '' for none. The source shows it while it stays on the profile "
+        "the turn read through and no later turn ends otherwise.",
     )
     observations: list[KnowledgeSourceWorkerObservation] = Field(
         default_factory=list,

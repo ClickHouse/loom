@@ -24,7 +24,7 @@ def _soon(seconds: float = 30) -> float:
     return asyncio.get_running_loop().time() + seconds
 
 
-async def _token() -> str:
+async def _token(deadline: float, refused: str = "", /) -> str:
     return TOKEN
 
 
@@ -132,7 +132,7 @@ async def test_each_wait_of_a_call_ends_by_its_bound_or_the_deadline() -> None:
 
 
 async def test_a_token_that_cannot_be_read_sends_nothing() -> None:
-    async def unreadable() -> str:
+    async def unreadable(deadline: float, refused: str = "", /) -> str:
         raise ReaderError("reconnect_required")
 
     site = Origin(lambda request: json_answer({}))

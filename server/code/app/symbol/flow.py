@@ -19,6 +19,7 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.gitrepo import SOURCE_BYTES_PER_REQUEST
 from server.code.app.read import fill_verified_ranges
 from server.code.app.spans import code_span, set_code_span_attributes
+from server.code.app.symbol.coverage import repair_state
 from server.code.app.symbol.edit_budget import _price, _too_small
 from server.code.app.symbol.edit_calls import CALLEE_MIN_CONFIDENCE
 from server.code.app.symbol.edit_reads import _revision
@@ -624,7 +625,9 @@ async def _snapshot(read: _Read, input: CodeEditContextInput) -> Row:
 async def _stable_read(read: _Read, input: CodeEditContextInput) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
     generation = await repo.state_generation(org, ns)
-    head = await repo.get_state(org, ns, "git_head")
+    head, gap = await repair_state(repo, org, ns, with_head=True)
+    if gap:
+        return dict(status="drift", stop=gap)
     if not generation or not head:
         return dict(status="drift", stop="unpublished")
     flow = await read.find(input)

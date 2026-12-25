@@ -215,6 +215,32 @@ twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these ke
 | `pacing`                                                                                                  | The upstream's own rate: `requests_per_second` and `concurrency`                                                                                                                                             |
 | `conformance`                                                                                             | The capability words the mapping claims and the recording they are judged on ([qualification](source-contract.md#qualification))                                                                             |
 | `fields`                                                                                                  | The field profile each fetched record is read through: `keep` paths and `redact` forms ([field profiles](mcp-source-worker.md#field-profiles))                                                               |
+| `api_version`                                                                                             | The upstream API version the mapping was reviewed against (`value`) and where the upstream reports the one it serves ([the API version](#the-api-version))                                                   |
+
+### The API version
+
+`api_version` names the upstream API version the mapping was reviewed against, in the
+mapping and so in the profile's digest, and where the upstream reports the version it
+serves. `value` is letters, digits and `.`, `_`, `:`, `-`, at most 64, the alphabet a
+qualification report writes a version in, so the report names the mapping's own. One
+place reports it:
+
+- `header`: an answer header, read on every HTTP answer that carries it;
+- `path` with `binding` (`list` or `fetch`): a JSON path, read in the first successful
+  answer of that call in a turn whose body is JSON, where a missing value reads as none;
+  a mapping with no listing reads it in the fetch, and a call whose `result` is `text`
+  reports none, so its mapping is refused;
+- `server_info`: the version a protocol server names in `serverInfo` when its session
+  opens, checked before its tools are listed. A host's channel and a recording report
+  none, so a mapping read through them is held to its tool pins alone.
+
+`request_header`, of an HTTP mapping only, sends `value` in that header with every
+request; it names no credential header. A binder that reads any other version raises
+`api_version_changed`, whose detail is the reported version cut to 64 visible ASCII
+characters, `unprintable` for one with any other character, or empty for none: never
+more of the upstream's text. The turn ends there, and the engine sends the error with
+`observed_api_version` only to a server that lists `api_version_hold`; any other server
+is sent `mapping_changed` ([the upstream's API version](../guides/document-worker-as-a-service.md#the-upstreams-api-version)).
 
 A path is a list of object keys, as in version 1, or a JSON path: `$` followed by at
 most 16 segments, each `.name`, `['name']`, `[n]` or `[*]`. Filters, recursion (`..`),
@@ -781,15 +807,16 @@ level that calls a tool and pages by either.
 
 `ReaderError` carries one code and no upstream text.
 
-| Code                | Raised by the reader when                                                      |
-| ------------------- | ------------------------------------------------------------------------------ |
-| `mapping_changed`   | A mapped tool is missing, not read-only or differs from its pinned digest      |
-| `too_large`         | A result or text is over its bound, or holds the truncation marker             |
-| `denied`            | A result matches `denied`, or an HTTP answer is 403                            |
-| `not_found`         | An HTTP answer is 404 or 410, or a fetch's `tombstone` marks the result        |
-| `upstream_disabled` | An answer matches an `upstream_disabled` error state                           |
-| `protocol`          | Any other error result, a not-found answer to `fetch`, or an unreadable result |
-| `timeout`           | A call did not answer by its deadline                                          |
+| Code                  | Raised by the reader when                                                      |
+| --------------------- | ------------------------------------------------------------------------------ |
+| `mapping_changed`     | A mapped tool is missing, not read-only or differs from its pinned digest      |
+| `too_large`           | A result or text is over its bound, or holds the truncation marker             |
+| `denied`              | A result matches `denied`, or an HTTP answer is 403                            |
+| `not_found`           | An HTTP answer is 404 or 410, or a fetch's `tombstone` marks the result        |
+| `upstream_disabled`   | An answer matches an `upstream_disabled` error state                           |
+| `api_version_changed` | The upstream reports another API version than `api_version.value`              |
+| `protocol`            | Any other error result, a not-found answer to `fetch`, or an unreadable result |
+| `timeout`             | A call did not answer by its deadline                                          |
 
 A code raised by a follow-up call of a fetch is marked `follow_up`: it says nothing of
 the document itself, so the turn counts the document `follow_up_failed` and takes it as
