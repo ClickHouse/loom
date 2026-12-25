@@ -15,11 +15,12 @@ from typing import Any
 
 import pytest
 
+from server.core.ifc import copied_class
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_lifecycle import MemoryStackOutput, _StackEntry
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
-from server.memory.app import context_pack
+from server.memory.app import context_pack, stack
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.context_layout import (
     _DEFAULT_SECTION_TOKENS,
@@ -27,6 +28,7 @@ from server.memory.domain.context_layout import (
     added_chars,
     fence_room,
 )
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.use_guidance import guidance_for_row
 from tests.unit import test_context_pack_dispute as dispute
 from tests.unit import test_context_pack_other_namespaces as others
@@ -283,6 +285,40 @@ def test_another_claim_of_no_class_loom_knows_fences_the_memories_section(
     meta, rendered = _other_claim(monkeypatch, stored)
     assert meta.get("copied") is True
     assert _fenced(rendered, "memories"), rendered
+
+
+def _stack_section(stored: str) -> Seen:
+    """The `memory_stack` section of a pack whose stack serves one pinned row of class
+    `stored`, its entry built and added as the stack does both."""
+    fill = stack._StackFill(budget=900)
+    fill.add(
+        _StackEntry(
+            section="pinned",
+            memory_key="team/pin",
+            value=TEXT,
+            tokens=12,
+            actor="human:mallory@example.com",
+            use_guidance=guidance_for_row({"status": "active", "source_class": stored}),
+            source_class=copied_class(fenced_class(stored)),
+        )
+    )
+    st = context_pack._PackState(
+        ContextPackInput(org="o", namespace="ns", agent="a"), _DEFAULT_SECTION_TOKENS["task"]
+    )
+    context_pack._put_memory_stack(st, stack._render(fill, []))
+    return st.section_meta["memory_stack"], _rendered(st)
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+def test_a_stack_entry_of_a_row_that_names_no_class_fences_the_stack_section(stored: str) -> None:
+    """Fails when a pinned row that stores no class, or a class Loom does not know, prints
+    in a `memory_stack` section the pack does not fence."""
+    meta, rendered = _stack_section(stored)
+    assert meta.get("copied") is True
+    assert _fenced(rendered, "memory_stack"), rendered
+    meta, rendered = _stack_section(OWN)
+    assert "copied" not in meta
+    assert "<<data memory_stack " not in rendered
 
 
 # The sections whose lines share the section's budget, each cut to leave its fence the
