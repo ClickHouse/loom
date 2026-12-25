@@ -773,7 +773,7 @@ def test_an_ask_names_a_due_row_only_its_deep_pass_cited() -> None:
     ans.deep_extra = [_hit(recheck_due=True)]
     out = _synthesized_result(
         run,
-        SimpleNamespace(world_knowledge=False),
+        SimpleNamespace(world_knowledge=False, order_turns_text="", scratchpad=""),
         ans,
         verdict=SimpleNamespace(label="", score=0.0, contradicted=False),
         note="",
