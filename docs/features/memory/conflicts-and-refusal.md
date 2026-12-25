@@ -39,7 +39,15 @@ memories](../../architecture/memory-architecture.md#scoped-memories)): a write k
 one session is compared with that session's rows, one kept for a branch with that
 branch's rows, and a write that applies everywhere with the rows that apply everywhere,
 so an override for one session is never merged into, a duplicate of or retired behind
-the standing rule it sets aside, nor the other way round. Each write is judged:
+the standing rule it sets aside, nor the other way round. A row past its
+`valid_to` or `expires_at`, which no search serves, is compared with no write, pinned or not
+(a pinned one still [guards its key](#pinned-facts) from its own writer), and a write that
+is itself past its end answers `clear`, unless it would replace the text of a row its own
+writer pinned. Neither retires another row nor is retired by one: not by key under
+`newest_wins`, by the value-update pass or by a templated pair inside one batch.
+`memory.bulk_set` of the text its own ended key holds writes nothing, as for any unchanged
+entry, so a replayed extraction or import brings no ended fact back; `memory.set` of that
+text does. Each write is judged:
 
 - A canonical-form match (the same words, with case and punctuation ignored, so "C++" and
   "C#" match) is a **merge**: nothing is written.
@@ -107,9 +115,9 @@ definitions under different keys that hold one name with different text are list
 namespace-wide row is revised only by a write of that row: a write of its key by another
 identity does not retire it, and a negative outcome's quarantine skips it. A
 `memory.bulk_set` entry whose value is byte-identical to a live row of the same agent and
-user, under another key or in another session, folds into that row, unless either is a
-`definition`: a definition is written as its own row and is never the row an entry folds
-into.
+user, under another key or in another session, folds into that row, unless either is past
+its `valid_to` or `expires_at` or is a `definition`: each is written as its own row and is
+never the row an entry folds into.
 
 A `requirement`, `hypothesis` or `experiment` row is judged against no row under another
 key either: no write-time verdict, no supersession by the value-update pass, the
@@ -237,7 +245,7 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `auto_reinforce` (default) | A contradiction is flagged for review; an update the conflict resolver is sure of retires the older row as `superseded` (history kept), and a less sure one is flagged. Two sessions' rows of one key are judged as peers, never those of a `definition`, `requirement`, `hypothesis` or `experiment`. |
 | `manual_review`            | Both stay live and the pair waits for review: the conflict resolver flags or clears, never retires.                                                                                                                                                                                                    |
-| `newest_wins`              | A templated substitution, or an update the conflict resolver is sure of, retires the older row as `superseded` (history kept). A write for a key retires every older live row with that key, whoever wrote it, except a definition's namespace-wide row.                                               |
+| `newest_wins`              | A templated substitution, or an update the conflict resolver is sure of, retires the older row as `superseded` (history kept). A write for a key retires every older live row with that key, whoever wrote it, except a definition's namespace-wide row and a row past its end.                        |
 | `append_only`              | Every write is an event: no merge, duplicate or conflict verdict. A same-key rewrite stays last-writer-wins. The writer owns dedup.                                                                                                                                                                    |
 
 A `memory.bulk_set` reads the namespace's policy and conflict thresholds once per call,
@@ -278,7 +286,10 @@ pinned. A pin is a write-time rule, not a ranking hint:
   the same 409. The row can be the writer's own, the same user's under another agent or
   session, or a shared one. Another user's own pinned row refuses nothing and is never
   named. A pinned row of another agent or session that the caller may not read refuses,
-  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too.
+  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. Another
+  agent's or session's write is stored beside the pinned row once that row is past its
+  `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a `memory.set`
+  by the row's own agent, user and session, which would replace its text, is still refused.
 - A byte-identical restatement passes: of the writer's own pinned row, which keeps its
   pin, and of the pinned text by another writer, whose row stands beside it. An update
   that changes only tags or other fields of a row beside the pin passes as well, unless
@@ -454,9 +465,11 @@ Replacements that are judged so:
   batch's one embed request, and the retired rows' texts take one more after the insert.
 
 None is judged when the write is a dry run, a proposal, a `definition`, `requirement`,
-`hypothesis` or `experiment`, an undecided write, an unchanged value, a write the verdict
-made a merge or a duplicate, a pipeline's revision, or under `append_only`, nor when the
-new row or the replaced one has no vector (`high`, or of type `episodic` or `profile`).
+`hypothesis` or `experiment`, an undecided write, a write past its `valid_to` or
+`expires_at`, an unchanged value, a write the verdict made a merge or a duplicate, a
+pipeline's revision, or under `append_only`, nor when the replaced row is past its
+`valid_to` or `expires_at`, nor when the new row or the replaced one has no vector
+(`high`, or of type `episodic` or `profile`).
 A pinned row and an undecided row are never flagged, nor a row the write's own verdict
 already flagged, nor one whose pair is allowed against the new text
 ([what an exception binds](#what-an-exception-binds)). A row whose pair was allowed

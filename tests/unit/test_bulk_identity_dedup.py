@@ -9,6 +9,7 @@ under a key variant reinforces it and is not written.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -326,6 +327,7 @@ def _version_row(
     memory_id: str = "",
     memory_type: str = "semantic",
     removed: str = "",
+    ends: tuple[str, str] = ("NULL", "NULL"),
 ) -> str:
     quoted = value.replace("'", "\\'")
     tombstoned_at = "now()" if tombstoned else "NULL"
@@ -334,10 +336,10 @@ def _version_row(
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_type, memory_id, value, content_sha256, status, tombstoned_at, version, "
-        "reach_removed) "
+        "reach_removed, expires_at, valid_to) "
         f"VALUES ('test', 'personal', 'cursor', 'u', '{session}', '{key}', '{memory_type}', "
         f"{mid}, '{quoted}', '{sha256_value(value)}', '{status}', {tombstoned_at}, {version}, "
-        f"{reach_removed})"
+        f"{reach_removed}, {ends[0]}, {ends[1]})"
     )
 
 
@@ -390,15 +392,21 @@ async def test_a_key_whose_current_value_holds_the_bytes_is_the_keeper() -> None
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_a_key_deleted_or_retired_since_is_not_a_keeper() -> None:
-    """A key whose newest version is a tombstone or no longer live is not the fact,
-    though its newest version still carries the bytes."""
+async def test_a_key_deleted_retired_or_ended_since_is_not_a_keeper() -> None:
+    """A key whose newest version is a tombstone, no longer live or past its end is not the
+    fact, though its newest version still carries the bytes; one whose end was lifted is."""
+    past = "now() - 60"
     ch = _versions_ch(
         _version_row("user_task_branch", VALUE, 1),
         _version_row("user_task_branch", VALUE, 2, tombstoned=True),
         _version_row("user_task_alt", VALUE, 1),
         _version_row("user_task_alt", VALUE, 2, status="superseded"),
-        _version_row("user_task_note", VALUE, 1, session="s-other"),
+        _version_row("user_task_expired", VALUE, 1),
+        _version_row("user_task_expired", VALUE, 2, ends=(past, "NULL")),
+        _version_row("user_task_ended", VALUE, 1),
+        _version_row("user_task_ended", VALUE, 2, ends=("NULL", past)),
+        _version_row("user_task_note", VALUE, 1, session="s-other", ends=("NULL", past)),
+        _version_row("user_task_note", VALUE, 2, session="s-other", ends=("now() + 60", "NULL")),
     )
     got = await _bulk_set_mod._bulk_identity_dupes(ch, _input())
     assert _keeper_keys(got) == ["user_task_note"]
@@ -442,8 +450,9 @@ async def test_the_same_key_in_two_sessions_picks_one_keeper_every_time() -> Non
 async def test_under_postgres_a_keeper_is_one_the_authority_still_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """ClickHouse may not hold a rewrite or a delete yet: a keeper whose head on the
-    authority holds other bytes, or none, is not one, and its entry is written."""
+    """ClickHouse may not hold a rewrite, a delete or an end yet: a keeper whose head on the
+    authority holds other bytes, or none, or is past its end, is not one, and its entry is
+    written."""
     from server.memory.app import bulk_set
     from server.memory.store import pg_memory
 
@@ -452,10 +461,15 @@ async def test_under_postgres_a_keeper_is_one_the_authority_still_holds(
         {"head_sha": sha, "session_id": "s1", "memory_key": "kept", "memory_id": "m1"},
         {"head_sha": sha, "session_id": "s1", "memory_key": "rewritten", "memory_id": "m2"},
         {"head_sha": sha, "session_id": "s1", "memory_key": "deleted", "memory_id": "m3"},
+        {"head_sha": sha, "session_id": "s1", "memory_key": "ended", "memory_id": "m4"},
     ]
 
     async def _heads(keys: Any) -> dict[Any, Any]:
-        held = {"kept": {"content_sha256": sha}, "rewritten": {"content_sha256": "b" * 64}}
+        held = {
+            "kept": {"content_sha256": sha},
+            "rewritten": {"content_sha256": "b" * 64},
+            "ended": {"content_sha256": sha, "valid_to": datetime(2026, 1, 1)},
+        }
         # the authority's id: a key re-set since keeps its bytes under a new one
         return {
             k: {
@@ -721,8 +735,6 @@ async def test_under_postgres_the_lookup_holds_a_deleted_head_apart_from_the_liv
 ) -> None:
     """One read, deleted heads included: a write over a deleted key goes above it, while
     the skip, pin and id state is built from the live rows alone."""
-    from datetime import datetime
-
     from server.memory.app import bulk_rows, bulk_set
     from server.memory.store import MemoryRow
 
