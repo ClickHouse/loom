@@ -23,8 +23,8 @@ J = TPR − FPR and widens its interval by the calibration variance.
 
 `--labels-from loom` instead exports people's labels on a namespace's assistant answers
 (`assistant.feedback.list`, read with `LOOM_BASE_URL`, `LOOM_API_KEY` and `LOOM_ORG`) as
-`HumanLabel` JSON lines, one per person's label, each labeler under a pseudonym. It makes
-no model call.
+`HumanLabel` JSON lines, one per person's label, each labeler under a pseudonym keyed
+for that export alone. It makes no model call.
 
     python bench/judge_calibration.py --dataset bench/datasets/locomo10.json \\
         --n 100 --judge-model gpt-4.1 --out bench/judge_calibration.json
@@ -38,10 +38,12 @@ import argparse
 import asyncio
 import dataclasses
 import hashlib
+import hmac
 import json
 import os
 import random
 import re
+import secrets
 import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -72,16 +74,18 @@ class HumanLabel:
     answer_id: str
     # correct, partly_correct, wrong or unsure; a withdrawn label is never exported.
     label: str
-    # `labeler_pseudonym(org, stored key)`, never the stored key.
+    # `labeler_pseudonym(export key, stored key)`, never the stored key.
     labeler: str
     # person, automation or judge, as the stored label says.
     labeler_kind: str
 
 
-def labeler_pseudonym(org: str, labeler: str) -> str:
-    """The first 16 hex characters of sha256(org + ':' + labeler): labelers stay distinct
-    within an org, and no stored person key reaches a file an erasure cannot reach."""
-    return hashlib.sha256(f"{org}:{labeler}".encode()).hexdigest()[:16]
+def labeler_pseudonym(key: bytes, labeler: str) -> str:
+    """The first 16 hex characters of the HMAC-SHA256 of the stored labeler key under
+    `key`. One key keeps labelers distinct within an export; drawn at random for that
+    export and kept nowhere, it leaves a file an erasure cannot reach with no way back to
+    the person, not even from their email."""
+    return hmac.new(key, labeler.encode(), hashlib.sha256).hexdigest()[:16]
 
 
 def loom_labels(
@@ -91,7 +95,7 @@ def loom_labels(
     empty for the server's default window), one per labeler and answer, paged from
     `assistant.feedback.list` without notes. Labels of automation and the judge, and
     withdrawn ones, are left out. Each stored labeler key is held only while its page is
-    read."""
+    read, and the pseudonyms' key only for this call."""
     body: dict[str, Any] = {
         "org": org,
         "namespace": namespace,
@@ -101,6 +105,7 @@ def loom_labels(
     }
     if since:
         body["since"] = since
+    key = secrets.token_bytes(32)
     out: list[HumanLabel] = []
     cursor = ""
     with httpx.Client(base_url=base_url) as client:
@@ -112,7 +117,7 @@ def loom_labels(
                 HumanLabel(
                     answer_id=item["run_id"],
                     label=label["label"],
-                    labeler=labeler_pseudonym(org, label["labeler"]),
+                    labeler=labeler_pseudonym(key, label["labeler"]),
                     labeler_kind=label["labeler_kind"],
                 )
                 for item in page["items"]

@@ -646,10 +646,12 @@ LOOM_BASE_URL=http://localhost:7777 LOOM_API_KEY=<admin token> LOOM_ORG=<org> \
 
 Each line is one person's latest label of one answer: `answer_id` (the run id),
 `label`, `labeler` and `labeler_kind`. Withdrawn labels and labels from automation or the
-online judge are left out. `labeler` is a pseudonym, the first 16 hex characters of the
-SHA-256 of the org and the stored labeler key, so the file keeps labelers apart without
-holding a key an erasure could not reach. Without `--since` the export reads the list's
-default 30 days.
+online judge are left out. `labeler` is a pseudonym, the first 16 hex characters of an
+HMAC-SHA256 of the stored labeler key under a random key drawn for the export and kept
+nowhere. The file keeps labelers apart without holding a key an erasure could not reach,
+and nobody can recompute a person's pseudonym from their email; the same person gets a
+different pseudonym in each export. Without `--since` the export reads the list's default
+30 days.
 
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm

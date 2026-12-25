@@ -1,10 +1,12 @@
 """bench/judge_calibration.py --labels-from loom: people's labels on a namespace's assistant
 answers, paged from assistant.feedback.list, written as `HumanLabel` lines under each
-labeler's pseudonym, never the stored key."""
+labeler's pseudonym, keyed for the one export, never the stored key."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -109,21 +111,36 @@ def test_the_export_writes_one_line_per_persons_label_over_every_page(
         "cursor": "",
         "authorization": "Bearer tok-1",
     }
-    ada, bo = jc.labeler_pseudonym(ORG, ADA), jc.labeler_pseudonym(ORG, BO)
-    assert [json.loads(line) for line in out.read_text().splitlines()] == [
+    lines = [json.loads(line) for line in out.read_text().splitlines()]
+    ada, bo = lines[0]["labeler"], lines[1]["labeler"]
+    assert lines == [
         {"answer_id": RUN_1, "label": "wrong", "labeler": ada, "labeler_kind": "person"},
         {"answer_id": RUN_1, "label": "correct", "labeler": bo, "labeler_kind": "person"},
         {"answer_id": RUN_2, "label": "partly_correct", "labeler": ada, "labeler_kind": "person"},
     ]
-    assert ada != bo and len(ada) == 16
+    assert ada != bo and re.fullmatch("[0-9a-f]{16}", ada)
     raw = out.read_bytes()
     for key in (ADA, BO, "sa:triage-bot", "judge:jf1"):
         assert key.encode() not in raw
 
 
-def test_a_pseudonym_keeps_labelers_apart_within_an_org_only() -> None:
-    assert jc.labeler_pseudonym(ORG, ADA) == jc.labeler_pseudonym(ORG, ADA)
-    assert jc.labeler_pseudonym(ORG, ADA) != jc.labeler_pseudonym("globex", ADA)
+def test_each_export_keys_its_pseudonyms_afresh(server: list[dict[str, Any]]) -> None:
+    """Nobody recomputes a pseudonym from the org and an email, and two exports cannot be
+    joined on one."""
+    first, second = (
+        {label.labeler for label in jc.loom_labels("http://loom.invalid", "tok-1", ORG, "support")}
+        for _ in range(2)
+    )
+    assert len(first) == len(second) == 2 and not first & second
+    unkeyed = {hashlib.sha256(f"{ORG}:{who}".encode()).hexdigest()[:16] for who in (ADA, BO)}
+    assert not first & unkeyed
+
+
+def test_one_key_keeps_labelers_apart_and_another_key_renames_them() -> None:
+    key, other = b"k" * 32, b"o" * 32
+    assert jc.labeler_pseudonym(key, ADA) == jc.labeler_pseudonym(key, ADA)
+    assert jc.labeler_pseudonym(key, ADA) != jc.labeler_pseudonym(key, BO)
+    assert jc.labeler_pseudonym(key, ADA) != jc.labeler_pseudonym(other, ADA)
 
 
 def test_labels_read_back_as_written_and_a_line_missing_a_key_is_named(tmp_path: Path) -> None:

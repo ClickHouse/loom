@@ -1620,7 +1620,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/change_requests.py", "list_cards", never),
         # A labelled answer is listed either way; this picks whether its notes and cited
         # items are shown. An unread grant withholds them and is named in `degraded`
-        # (`grant_gate: reach_withheld`).
+        # (`identity: answer_reach_unverified`).
         ("server/assistant/app/feedback.py", "_reach_of", never),
     }
 

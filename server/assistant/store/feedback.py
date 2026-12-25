@@ -94,7 +94,7 @@ LIMIT {limit:UInt32}"""
 
 # Every row of a page's runs: the answer row (its namespaces read and citations) and each
 # label and judge row. The note is selected only for a list that asked for notes, so a
-# list without them never reads one; `has_note` says whether there is one.
+# list without them never returns one; `has_note` says whether there is one.
 _RUN_ROWS_SELECT: Final = """
 SELECT run_id, kind, labeler, labeler_kind, label, ts, version, fingerprint, closed_at,
        namespaces_read, citations, note != '' AS has_note"""

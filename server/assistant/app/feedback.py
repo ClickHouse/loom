@@ -12,16 +12,18 @@ keeps the answer's hash, the namespaces it read and the online judge's fingerpri
 
 The list names no namespace its caller does not read: the namespaces an answer read are a
 count, a cited item shows only in a namespace the caller reads, and a note only to a caller
-who reads every namespace the answer read.
+who reads every namespace the answer read. The run's record of its reads takes each
+namespace the page serves from: the listed one, each shown item's and, for a shown note,
+every namespace its answer read, whose content the note can repeat.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, get_args
 
 from server.assistant.api.models import (
@@ -276,6 +278,8 @@ async def handle_assistant_feedback_list(
         raise ValidationError("since must be before until", reason="window_empty")
     scope = ("assistant.feedback.list", input.org, input.namespace)
     after = decode_bound_cursor(input.cursor, scope) if input.cursor else None
+    # Noting anything turns off the gate's own record of the namespace it addressed.
+    request_work.note_served(input.namespace)
     runs = await feedback_store.page_runs(
         input.org,
         input.namespace,
@@ -315,20 +319,11 @@ async def handle_assistant_feedback_list(
     items: list[AnswerFeedbackItem] = []
     for p in page:
         run_id = str(p["run_id"])
-        item = _item(
-            run_id,
-            p["answered_at"],
-            by_run.get(run_id, []),
-            cited_by_run.get(run_id, []),
-            reach,
-            include_notes=input.include_notes,
-            labels=input.labels,
-            labeler_kind=input.labeler_kind or "",
-        )
+        item = _item(p, by_run.get(run_id, []), cited_by_run.get(run_id, []), reach, input)
         if item is not None:
             items.append(item)
     if None in reach.values():
-        degradations.partial("grant_gate", "reach_withheld", "reach_unverified")
+        degradations.partial("identity", "answer_reach_unverified")
     next_cursor = ""
     if len(runs) > input.limit:
         next_cursor = encode_bound_cursor(scope, page[-1]["answered_at"], str(page[-1]["run_id"]))
@@ -381,8 +376,9 @@ def _cited_items(
 ) -> tuple[list[AnswerCitedItem], int]:
     """The answer's cited items the caller may see, one per item version in citation
     order, and how many others it cited: an item shows only in a namespace the caller
-    reads (`reach` True). A token that reads below the whole namespace, or one bound to
-    an audience, never gets here: the gate refuses it (`gates.read_scope`)."""
+    reads (`reach` True), and is noted as served from it. A token that reads below the
+    whole namespace, or one bound to an audience, never gets here: the gate refuses it
+    (`gates.read_scope`)."""
     shown: list[AnswerCitedItem] = []
     hidden = 0
     for kind, namespace, key, version in dict.fromkeys(
@@ -391,26 +387,24 @@ def _cited_items(
         if reach.get(namespace) is not True:
             hidden += 1
         else:
+            request_work.note_served(namespace)
             shown.append(AnswerCitedItem(kind=kind, namespace=namespace, key=key, version=version))
     return shown, hidden
 
 
 def _item(
-    run_id: str,
-    answered_at: datetime,
+    page_row: Mapping[str, Any],
     rows: Sequence[Mapping[str, Any]],
     citations: Sequence[CitedItem],
     reach: Mapping[str, bool | None],
-    *,
-    include_notes: bool,
-    labels: Collection[str],
-    labeler_kind: str,
+    input: AssistantFeedbackListInput,
 ) -> AnswerFeedbackItem | None:
-    """One run of the page from its rows and its answer's `citations`; None when the label
-    it counts no longer passes the call's `labels` and `labeler_kind` (empty keeps any), or
-    none counts: a label or a retraction landed between the two reads. The answer row
-    gives the namespaces read; with it gone (its asker erased), the newest label gives
-    them and no item is cited."""
+    """One run of the page from its page row, its rows and its answer's `citations`; None
+    when the label it counts no longer passes the call's `labels` and `labeler_kind`
+    (either unset keeps any), or none counts: a label or a retraction landed between the two
+    reads. The answer row gives the namespaces read; with it gone (its asker erased), the
+    newest label gives them and no item is cited. A note shown is noted as served from
+    every namespace the answer read."""
     labelled = sorted(
         ((row, label) for row in rows if (label := _label(row)) is not None),
         key=lambda pair: (pair[1].recorded_at, pair[1].version),
@@ -419,17 +413,22 @@ def _item(
     effective = effective_label([label for _, label in labelled])
     if (
         effective is None
-        or (labels and effective.label not in labels)
-        or labeler_kind not in ("", effective.labeler_kind)
+        or (input.labels and effective.label not in input.labels)
+        or input.labeler_kind not in (None, effective.labeler_kind)
     ):
         return None
     answer = next((r for r in rows if r["kind"] == "answer"), None)
     read = [str(n) for n in (answer or labelled[0][0])["namespaces_read"]]
     cited, hidden = _cited_items(citations, reach)
-    shows = include_notes and note_visible(admin_of_home=True, reach=reach, namespaces_read=read)
+    shows = input.include_notes and note_visible(
+        admin_of_home=True, reach=reach, namespaces_read=read
+    )
+    if shows and any(label.note for _, label in labelled):
+        for namespace in read:
+            request_work.note_served(namespace)
     return AnswerFeedbackItem(
-        run_id=run_id,
-        answered_at=answered_at,
+        run_id=str(page_row["run_id"]),
+        answered_at=page_row["answered_at"],
         effective=EffectiveLabel(label=effective.label, labeler_kind=effective.labeler_kind),
         labels=[
             AnswerLabelItem(
@@ -440,7 +439,7 @@ def _item(
                 fingerprint=label.fingerprint,
                 note=label.note if shows else "",
                 # Only a list that asked for notes says one is withheld.
-                note_withheld=include_notes and not shows and bool(row["has_note"]),
+                note_withheld=input.include_notes and not shows and bool(row["has_note"]),
                 closed=label.closed,
             )
             for row, label in labelled

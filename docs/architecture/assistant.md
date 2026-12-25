@@ -1925,8 +1925,14 @@ Notes come only with `include_notes`, and a note shows only to a caller who read
 namespace the answer read, each checked as a viewer through the request's gate. Any other
 caller gets the label with an empty note and `note_withheld: true`; a label with no note
 is never marked withheld. A check that cannot be verified withholds the note or hides the
-item and adds `grant_gate: reach_withheld (reach_unverified)` to `degraded`. A list
-without `include_notes` reads no note from the store.
+item and adds `identity: answer_reach_unverified` to `degraded`. A list without
+`include_notes` returns no note.
+
+The [run's reads](../features/runs.md#run-reads-and-parent-runs) take every namespace the
+list serves from: the listed namespace, the namespace of each cited item shown and, for an
+answer whose note is shown, every namespace the answer read, since a note can repeat what
+the answer read there. A later write in the run is labelled for those namespaces, so a
+note's text does not reach a reader of the listed namespace alone.
 
 The list cannot keep people's notes to an audience or to a read scope below the
 namespace, so the gate refuses both before the handler runs, as it refuses the

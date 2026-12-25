@@ -20,7 +20,7 @@ from server.assistant.app import feedback
 from server.assistant.domain.feedback import EPOCH, LabelRow, effective_label
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz
-from server.core import ch
+from server.core import ch, request_work
 from server.core.cursors import encode_bound_cursor
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import honours_read_scope
@@ -243,8 +243,35 @@ async def test_a_namespace_the_caller_does_not_read_withholds_the_note(
     noted, plain = sorted(listed.items[0].labels, key=lambda label: label.labeler)
     assert (noted.label, noted.note, noted.note_withheld) == ("wrong", "", True)
     assert (plain.note, plain.note_withheld) == ("", False)
-    marked = "grant_gate: reach_withheld (reach_unverified)" in degradations.current()
+    marked = "identity: answer_reach_unverified" in degradations.current()
     assert marked is degraded
+
+
+@pytest.mark.parametrize(
+    ("include_notes", "unread", "note", "served"),
+    [
+        (True, None, NOTE, {HOME, OTHER, READ}),
+        (True, READ, NOTE, {HOME, OTHER}),
+        (True, OTHER, NOTE, {HOME}),
+        (True, None, "", {HOME, OTHER}),
+        (False, None, NOTE, {HOME, OTHER}),
+    ],
+)
+async def test_the_reply_is_recorded_as_read_from_every_namespace_it_serves_from(
+    world: World, include_notes: bool, unread: str | None, note: str, served: set[str]
+) -> None:
+    """The run's record of its reads takes the listed namespace, each shown cited item's,
+    and every namespace the answer read only where a note is shown, since a note can repeat
+    what the answer read there; a withheld note and a hidden item add nothing."""
+    world.reach = {HOME: True, READ: True, OTHER: True} | ({unread: False} if unread else {})
+    cited = (("document", OTHER, "kb://acme/invoices.md", 2, -1, 1, ""),)
+    world.runs(_page()).rows(
+        {**_answer(citations=cited), "namespaces_read": [HOME, READ, OTHER]},
+        _label("ada@example.com", "wrong", note=note),
+    )
+    with request_work.collect_served() as noted:
+        await world.list(include_notes=include_notes)
+    assert noted.namespaces == served
 
 
 async def test_reach_is_read_once_per_namespace_through_the_requests_gate(

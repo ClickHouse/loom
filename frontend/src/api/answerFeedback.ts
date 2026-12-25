@@ -1,6 +1,7 @@
 // The labels people, automation and the online judge gave a namespace's assistant answers,
 // for its admins. A module of its own, so the boot chunk never carries it.
 import { post } from "../api";
+import type { AnswerLabel } from "./assistantChat";
 
 export type LabelerKind = "person" | "automation" | "judge";
 
@@ -45,7 +46,7 @@ export async function listAnswerFeedback(
   body: {
     org: string;
     namespace: string;
-    labels?: string[];
+    labels?: AnswerLabel[];
     labeler_kind?: LabelerKind;
     run_id?: string;
     include_notes?: boolean;

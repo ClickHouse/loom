@@ -13,11 +13,11 @@ describe("listAnswerFeedback", () => {
     const page = { items: [], next_cursor: "" };
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(page));
     vi.stubGlobal("fetch", fetchMock);
-    const sent = {
+    const sent: Parameters<typeof listAnswerFeedback>[0] = {
       org: "acme",
       namespace: "support",
       labels: ["wrong", "unsure"],
-      labeler_kind: "person" as const,
+      labeler_kind: "person",
       include_notes: true,
       limit: 20,
       cursor: "c-1",
