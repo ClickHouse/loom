@@ -35,7 +35,7 @@ variables. Use it as the reference environment. The signed mirror search and lis
 HTTP modules, the per-item read, census and limit modules and the SDK's per-item recall module
 require the authenticated profile and assert that prerequisite. CI runs them in its
 auth-on isolation steps under both storage authorities; the ordinary profile above
-excludes them rather than weakening their permission assertions. The two
+excludes them rather than weakening their permission assertions. The
 tenant-isolation files run whole against a server with `LOOM_AUTH_REQUIRED=true`, in
 CI's `tenant-isolation` job, once per storage mode.
 
