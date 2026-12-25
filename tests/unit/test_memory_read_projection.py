@@ -33,7 +33,7 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.api.models_trust import (
     DECISION_ROW_EXTRAS,
     DECISION_TRUST_FIELDS,
-    PEOPLE_FIELDS,
+    PEOPLE_SERVED,
 )
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.record_kinds import PRIVATE_TO
@@ -90,7 +90,7 @@ _NOT_ON_A_PLAIN_READ = {
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
-    *PEOPLE_FIELDS,  # only on a decision
+    *PEOPLE_SERVED,  # only on a decision
     *_REVIEW_FIELDS,
     "use_guidance",
     "kind_state",

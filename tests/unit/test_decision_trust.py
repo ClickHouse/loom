@@ -850,7 +850,7 @@ def test_a_decision_read_alone_serves_the_people_fields_its_record_holds():
     from server.memory.domain.decision_people import read_people
 
     def served(out: MemoryGetByIdOutput) -> dict[str, Any]:
-        names = models_trust.PEOPLE_FIELDS
+        names = models_trust.PEOPLE_SERVED
         return models_trust.without_unset_trust({n: getattr(out, n) for n in names}, out)
 
     people = read_people({"owner": "Ana Ruiz", "owner_basis": "asserted"}, writer_agent="claude")

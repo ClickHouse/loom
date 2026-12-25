@@ -36,7 +36,7 @@ from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
 from server.memory.api.models_trust import (
-    PEOPLE_FIELDS,
+    PEOPLE_SERVED,
     CheckFlagOut,
     Confirmation,
     DecisionPeopleOptional,
@@ -109,7 +109,7 @@ TRUST_WIRE: Final = (
 )
 # The people fields `trust_fields` reads from the decisions' active records, only for a read
 # whose `want` names one: a read that serves every trust field (`want` None) reads none.
-PEOPLE_WIRE: Final = frozenset(PEOPLE_FIELDS)
+PEOPLE_WIRE: Final = frozenset(PEOPLE_SERVED)
 # The fields read from a decision's review records: a check flag's `reviewed` is.
 REVIEW_WIRE: Final = frozenset({"confirmation", "reviews", "check_flags"}) | ACTION_WIRE
 # The trust fields a decision's use guidance is decided with (`facts_of`).

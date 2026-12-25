@@ -750,8 +750,9 @@ async def _by_label(
     return kept, hidden
 
 
-# What a write's label reads of a document it cites: the head's namespace and label columns.
-_HEAD_REACH = ("namespace", "label_set_id", "input_namespaces", "reach_removed")
+# What a write's label reads of a document it cites, and a read of the document a request
+# is served reads of its head: the head's namespace, revision and label columns.
+_HEAD_REACH = ("namespace", "revision", "label_set_id", "input_namespaces", "reach_removed")
 
 
 async def head_reach(

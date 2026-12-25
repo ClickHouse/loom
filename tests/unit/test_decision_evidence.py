@@ -4,7 +4,7 @@ people field counts as stated by them. The document reads and the model are stub
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
@@ -124,30 +124,53 @@ def test_a_reference_names_a_turn_or_an_offset(
 
 @dataclass
 class _Docs:
-    """The documents a namespace serves: `served` maps namespace -> uris with a live head."""
+    """The documents a namespace serves: `served` maps namespace -> uris with a live head,
+    each carrying the removals of `removed` and the label set `label_sets` names for its
+    namespace. The request's label scope holds every removal but those of `unheld`, and
+    reads the label sets of `shadows` (shadow -> sets). `turn_reads` keeps the namespaces
+    whose turn maps were read."""
 
     served: dict[str, set[str]]
     fail: bool = False
-    reads: int = 0
+    removed: tuple[str, ...] = ()
+    unheld: tuple[str, ...] = ()
+    shadows: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    label_sets: dict[str, int] = field(default_factory=dict)
+    turn_reads: list[str] = field(default_factory=list)
 
 
 @pytest.fixture
 def docs(monkeypatch: pytest.MonkeyPatch) -> _Docs:
+    """The store answers `_Docs`: the label scope and the heads' label columns are stubbed
+    under `source_claims.served_documents`, which chooses the head served."""
+    from server.core import label_scope
     from server.knowledge.app import discussion_reads
+    from server.knowledge.store import documents as documents_repo
 
     world = _Docs({NS: {URI}, "other": {URI}, "acl-0123456789abcdef01234567": {URI}})
 
     async def readable(org: str, namespace: str, names: list[str]) -> list[str]:
         return [namespace, *(n for n in names if n != "secret")]
 
-    async def item_facts(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
-        world.reads += 1
+    async def scope(org: str, targets: list[str]) -> label_scope.LabelScope:
+        unheld = dict.fromkeys(targets, world.unheld) if world.unheld else {}
+        return label_scope.LabelScope(tuple(targets), unheld=unheld, shadows=world.shadows)
+
+    async def label_columns(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
         if world.fail:
             raise ConnectionError("store")
+        row = {
+            "namespace": namespace,
+            "version": 7,
+            "revision": 3,
+            "label_set_id": world.label_sets.get(namespace, 0),
+            "reach_removed": list(world.removed),
+        }
         live = world.served.get(namespace, set())
-        return {u: type("F", (), {"revision": 3})() for u in uris if u in live}
+        return {u: {**row, "source_uri": u} for u in uris if u in live}
 
     async def turn_maps(org: str, namespace: str, pairs: list[tuple[str, int]]) -> dict:
+        world.turn_reads.append(namespace)
         tm = TurnMap("meeting", "meeting", None, "turn", None, "", "", (), TURNS, (), False)
         return {p: tm for p in pairs}
 
@@ -161,7 +184,8 @@ def docs(monkeypatch: pytest.MonkeyPatch) -> _Docs:
 
     monkeypatch.setattr(decision_evidence, "readable_subset", readable)
     monkeypatch.setattr(decision_evidence, "personal_namespace", personal)
-    monkeypatch.setattr(discussion_reads, "item_facts", item_facts)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(documents_repo, "label_columns_of_heads", label_columns)
     monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
     monkeypatch.setattr(discussion_reads, "turn_texts", turn_texts)
     return world
@@ -196,6 +220,17 @@ def _check(
 
 
 REF = EvidenceRef(source_uri=URI, turn=2)
+
+
+def _served_reads(
+    fields: dict[str, str | date], ref: EvidenceRef
+) -> tuple[decision_evidence.EvidenceVerdicts, list[str], request_work.Served]:
+    async def run() -> tuple[decision_evidence.EvidenceVerdicts, list[str], request_work.Served]:
+        with degradations.scoped(), request_work.collect_served() as noted:
+            verdicts = await decision_evidence.check("o", NS, [ref], fields)
+            return verdicts, degradations.current(), noted
+
+    return asyncio.run(run())
 
 
 def test_a_located_quote_that_names_the_value_states_the_field(docs, monkeypatch) -> None:
@@ -287,6 +322,45 @@ def test_a_reference_to_the_personal_collection_reads_it(docs, monkeypatch) -> N
     assert verdicts.supported == {"owner"} and served == {NS, "personal-ana"}
 
 
+def test_a_head_the_label_scope_does_not_admit_is_never_read(docs, monkeypatch) -> None:
+    """Fails when the namespace's own document is read past the request's label scope: a
+    head carrying a removal the request does not hold, which `knowledge.get` does not
+    serve, has its turns read, sent to the model or noted as a read."""
+    docs.removed = docs.unheld = ("hr#2:r",)
+    llm = _llm(monkeypatch)
+    verdicts, notes, noted = _served_reads({"owner": "Ana Ruiz"}, REF)
+    assert verdicts == decision_evidence.EvidenceVerdicts() and notes == []
+    assert docs.turn_reads == [] and llm.calls == []
+    assert (noted.namespaces, noted.removals, noted.fallback_targets) == (set(), set(), set())
+
+
+def test_a_labelled_head_is_noted_with_its_label_columns(docs, monkeypatch) -> None:
+    """Fails when a document whose turns the model is sent is noted without the removals
+    its row carries, so the run's record falls back to its namespace's."""
+    docs.removed = ("hr#2:r",)
+    _llm(monkeypatch, _reply(owner="Ana Ruiz owns the rollout"))
+    ref = EvidenceRef(namespace="other", source_uri=URI, turn=2)
+    verdicts, _, noted = _served_reads({"owner": "Ana Ruiz"}, ref)
+    assert verdicts.supported == {"owner"} and noted.namespaces == {NS, "other"}
+    # The call's own namespace, noted without a row, keeps its fallback; the row read
+    # adds its removal instead.
+    assert (noted.removals, noted.fallback_targets) == ({"hr#2"}, {NS})
+
+
+def test_a_document_in_the_derived_shadow_the_scope_reads_is_read_there(docs, monkeypatch) -> None:
+    """Fails when a labelled document the caller may read, which the namespace holds in its
+    derived shadow, is never found, or its turns are read under another name."""
+    from server.core import naming
+
+    shadow = naming.shadow_of(NS)
+    docs.served = {NS: set(), shadow: {URI}}
+    docs.shadows, docs.label_sets = {shadow: (5,)}, {shadow: 5}
+    _llm(monkeypatch, _reply(owner="Ana Ruiz owns the rollout"))
+    verdicts, _, noted = _served_reads({"owner": "Ana Ruiz"}, REF)
+    assert verdicts.supported == {"owner"} and docs.turn_reads == [shadow]
+    assert noted.label_sets == {(shadow, 5)} and noted.namespaces == {NS}
+
+
 MIRROR = "acl-0123456789abcdef01234567"
 SOURCE = "s1"
 COPY = f"{URI}#{SOURCE}"
@@ -324,6 +398,7 @@ def mirror(docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             "namespace": MIRROR,
             "source_uri": COPY,
             "revision": 3,
+            "version": 9,
             "ingested_at": datetime(2031, 4, 1),
         }
         return [type("A", (), {"document": doc})()] if world["admits"] else []
@@ -331,17 +406,6 @@ def mirror(docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(source_documents, "admitted_copies", admitted_copies)
     return world
-
-
-def _served_reads(
-    fields: dict[str, str | date], ref: EvidenceRef
-) -> tuple[decision_evidence.EvidenceVerdicts, list[str], request_work.Served]:
-    async def run() -> tuple[decision_evidence.EvidenceVerdicts, list[str], request_work.Served]:
-        with degradations.scoped(), request_work.collect_served() as noted:
-            verdicts = await decision_evidence.check("o", NS, [ref], fields)
-            return verdicts, degradations.current(), noted
-
-    return asyncio.run(run())
 
 
 MIRRORED = EvidenceRef(namespace="other", source_uri=URI, turn=2)

@@ -495,11 +495,11 @@ class QueueRow(DecisionTrustOut):
     # `imported` or `external` for a decision copied from outside Loom, `imported` too for
     # one whose row stores no class Loom knows, whose text MCP fences as data; '' otherwise.
     source_class: str = ""
-    # '' | low | medium | high. A high decision's content_sha256, outcome and scenario
-    # are '', its people fields are left out, its check_flags and more_quotes are empty,
-    # its quote keeps who said it, when and its link with text '' and no turns or spans,
-    # and the reviews naming the hash are refused with reason `sensitive`: its read by id
-    # (memory.get_by_id, audited) serves them.
+    # '' | low | medium | high. A high decision's content_sha256, outcome, scenario and
+    # decision_maker are '', its other people fields are left out, its check_flags and
+    # more_quotes are empty, its quote keeps who said it, when and its link with text ''
+    # and no turns or spans, and the reviews naming the hash are refused with reason
+    # `sensitive`: its read by id (memory.get_by_id, audited) serves them.
     sensitivity: str = ""
     # The hash of the text read, which a review naming the hash sends back; '' for a
     # decision whose sensitivity is high.

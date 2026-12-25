@@ -172,9 +172,15 @@ class ReviewEntry(BaseModel):
 
 # The people fields a decision row serves beside `decision_maker`, each left out of the
 # answer when it holds nothing.
-PEOPLE_WIRE: Final = ("decision_maker_basis", "owner", "owner_basis", "due", "due_basis")
+PEOPLE_OMITTED_WHEN_EMPTY: Final = (
+    "decision_maker_basis",
+    "owner",
+    "owner_basis",
+    "due",
+    "due_basis",
+)
 # Every people field a decision read serves.
-PEOPLE_FIELDS: Final = ("decision_maker", *PEOPLE_WIRE)
+PEOPLE_SERVED: Final = ("decision_maker", *PEOPLE_OMITTED_WHEN_EMPTY)
 
 
 def people_wire(people: People) -> dict[str, Any]:
@@ -201,7 +207,7 @@ class DecisionPeopleOut(BaseModel):
     @model_serializer(mode="wrap")
     def _omit_empty_people(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for name in PEOPLE_WIRE:
+        for name in PEOPLE_OMITTED_WHEN_EMPTY:
             if getattr(self, name) in (None, ""):
                 data.pop(name, None)
         return data
@@ -314,7 +320,7 @@ def without_unset_trust(data: dict[str, Any], row: BaseModel) -> dict[str, Any]:
         if getattr(row, name, None) is None:
             data.pop(name, None)
     if isinstance(row, DecisionPeopleOptional):
-        for name in PEOPLE_FIELDS:
+        for name in PEOPLE_SERVED:
             if getattr(row, name) is None:
                 data.pop(name, None)
     if getattr(row, "origin", None) is None:

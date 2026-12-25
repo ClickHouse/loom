@@ -3,23 +3,25 @@ people fields it sends, so the server stores each as `stated` rather than `asser
 (docs/features/tasks-and-decisions.md, "Who decided, who owns it").
 
 Each reference names a meeting or chat document in a namespace the caller reads (`@me`, the
-caller's personal collection) and a turn or a time in its recording. The turns around it
-are read as the review queue reads them (`discussion_reads`): the live revision's turn map
-and its text. A document the namespace does not hold itself is read in the namespace's
-mirrors, as `knowledge.get` reads it: only a copy the caller's access list admits now
-(`source_documents.admitted_copies`), at the revision admitted. The namespaces whose turns
-are sent to the model, and each mirrored copy, are noted as the request's reads, so the
-run's record holds them (`server.memory.app.run_reads`). One model call per record asks,
-for each field, for the words that state it; a field is stated only when its words are
-found in a reference's turns (`decision_extract.quote_range`), hold at least
+caller's personal collection) and a turn or a time in its recording. The document is the
+one `knowledge.get` serves the caller at its address: the namespace's own head the
+request's label scope admits, under the namespace or its derived shadow
+(`source_claims.served_documents`), else a copy in the namespace's mirrors the caller's
+access list admits now (`source_documents.admitted_copies`). Its turn map and text are
+read at the revision found, as the review queue reads them (`discussion_reads`). Each
+document whose turns are sent to the model is noted as the request's read as
+`knowledge.get` notes it (`read_receipts.note_document`), beside the call's own
+namespace, so the run's record holds them (`server.memory.app.run_reads`). One model call
+per record asks, for each field, for the words that state it; a field is stated only when
+its words are found in a reference's turns (`decision_extract.quote_range`), hold at least
 MIN_SPAN_CHARS and a word beyond the value and the speakers' labels, and name its value. A
 reference in a namespace the caller cannot read, one that names a mirror, a code store or
-a derived shadow itself, a copy the caller's list does not admit, and a document that is
-gone, withheld or holds no turn map support nothing and are never named back. A read that
-fails (a mirror's admission that could not be checked included), or a call that fails, is
-refused by the org's model-call switch, runs past `EVIDENCE_CHECK_TIMEOUT_S` or answers no
-readable reply, supports nothing either, and notes `decision_evidence: unread` in the
-answer's `degraded`.
+a derived shadow itself, a head the label scope does not admit, a copy the caller's list
+does not admit, and a document that is gone, withheld or holds no turn map support nothing
+and are never named back. A read that fails (a mirror's admission that could not be
+checked included), or a call that fails, is refused by the org's model-call switch, runs
+past `EVIDENCE_CHECK_TIMEOUT_S` or answers no readable reply, supports nothing either, and
+notes `decision_evidence: unread` in the answer's `degraded`.
 """
 
 from __future__ import annotations
@@ -30,17 +32,24 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Final
+from typing import Any, Final
 
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import naming, request_work
 from server.core.datetimes import to_naive_utc_second
-from server.knowledge.app import discussion_reads, source_access, source_documents
+from server.knowledge.app import (
+    copy_freshness,
+    discussion_reads,
+    source_access,
+    source_claims,
+    source_documents,
+)
 from server.knowledge.app.readable import readable_subset
 from server.knowledge.domain.discussion import TurnMap
 from server.llm.customer import ModelCallsDisabled
 from server.memory.api.models_decision import EvidenceRef
+from server.memory.app import read_receipts
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.decision_people import names_person, says_more, states_date
 from server.memory.domain.decision_statement import collapse_ws
@@ -69,12 +78,17 @@ class EvidenceVerdicts:
 
 @dataclass(frozen=True, slots=True)
 class _Head:
-    """Where a reference's document is read: its namespace (a mirror, for a mirrored copy),
-    its address there and the revision read."""
+    """Where a reference's document is read: its namespace (the target's derived shadow for
+    a labelled document, a mirror for a mirrored copy), its address there, the revision and
+    row version read, and the row's label columns, None for a mirrored copy, whose read
+    selects none."""
 
     namespace: str
     source_uri: str
     revision: int
+    version: int
+    label_set_id: int | None = None
+    reach_removed: tuple[str, ...] | None = None
 
 
 class _MirrorUnread(Exception):
@@ -114,14 +128,19 @@ async def check(
 
 
 def _note_reads(namespace: str, heads: Sequence[_Head]) -> None:
-    """Note the turns the model is sent as reads of their namespaces, beside the call's own
-    namespace, which the record holds when nothing is noted, and each mirrored copy as a
-    served item, as a read of the copy notes it."""
-    for name in sorted({namespace, *(h.namespace for h in heads)}):
-        request_work.note_served(name)
-    for h in heads:
-        if naming.is_mirror_name(h.namespace):
-            request_work.note_served_item(h.namespace, h.source_uri)
+    """Note the call's own namespace, which the record holds when nothing is noted, and
+    each document whose turns the model is sent as `knowledge.get` notes the document it
+    serves: its revision and label columns, and a mirrored copy as a served item."""
+    request_work.note_served(namespace)
+    for h in dict.fromkeys(heads):
+        read_receipts.note_document(
+            h.namespace,
+            h.source_uri,
+            revision=h.revision,
+            doc_version=h.version,
+            label_set_id=h.label_set_id,
+            reach_removed=h.reach_removed,
+        )
 
 
 def _unread(reason: BaseException | str, *, calls_off: bool = False) -> EvidenceVerdicts:
@@ -171,12 +190,14 @@ async def _windows(
 async def _namespace_windows(
     org: str, namespace: str, refs: list[EvidenceRef]
 ) -> list[tuple[_Head, dx.EvidenceWindow]]:
-    """The windows of `refs`, all in `namespace`: the live heads first, the namespace's own
-    or else an admitted mirrored copy's, then their turn maps and texts at those
-    revisions."""
+    """The windows of `refs`, all in `namespace`: the heads `knowledge.get` serves first,
+    the namespace's own or else an admitted mirrored copy's, then their turn maps and
+    texts at those revisions."""
     uris = sorted({r.source_uri for r in refs})
-    facts = await discussion_reads.item_facts(org, namespace, uris)
-    heads = {uri: _Head(namespace, uri, f.revision) for uri, f in facts.items()}
+    own = await source_claims.served_documents(
+        org, namespace, await copy_freshness.served(org, namespace, uris)
+    )
+    heads = {uri: _served_head(uri, row) for uri, row in own.items()}
     if missing := [uri for uri in uris if uri not in heads]:
         heads |= await _mirrored_heads(org, namespace, missing)
     turns = await _turns(org, list(heads.values()))
@@ -190,6 +211,18 @@ async def _namespace_windows(
         if window.text.strip():
             out.append((head, window))
     return out
+
+
+def _served_head(uri: str, row: Mapping[str, Any]) -> _Head:
+    """The head of `row`, a document `source_claims.served_documents` serves at `uri`."""
+    return _Head(
+        str(row["namespace"]),
+        uri,
+        int(row["revision"]),
+        int(row["version"]),
+        int(row.get("label_set_id") or 0),
+        tuple(str(e) for e in row.get("reach_removed") or ()),
+    )
 
 
 async def _mirrored_heads(org: str, namespace: str, uris: Sequence[str]) -> dict[str, _Head]:
@@ -213,32 +246,35 @@ async def _mirrored_heads(org: str, namespace: str, uris: Sequence[str]) -> dict
     for item in sorted(admitted, key=lambda a: to_naive_utc_second(a.document["ingested_at"])):
         doc = item.document
         copy = str(doc["source_uri"])
-        out[copy.rpartition("#")[0]] = _Head(str(doc["namespace"]), copy, int(doc["revision"]))
+        out[copy.rpartition("#")[0]] = _Head(
+            str(doc["namespace"]), copy, int(doc["revision"]), int(doc["version"])
+        )
     return out
 
 
 async def _turns(org: str, heads: Sequence[_Head]) -> dict[_Head, tuple[TurnMap, str]]:
     """The turn map and text of each head that has both at its revision: per namespace
     read, the maps and texts side by side."""
-    by_ns: defaultdict[str, list[tuple[str, int]]] = defaultdict(list)
+    by_ns: defaultdict[str, list[_Head]] = defaultdict(list)
     for h in heads:
-        by_ns[h.namespace].append((h.source_uri, h.revision))
+        by_ns[h.namespace].append(h)
     names = sorted(by_ns)
+    pairs = {n: [(h.source_uri, h.revision) for h in by_ns[n]] for n in names}
     found = await asyncio.gather(
         *(
             asyncio.gather(
-                discussion_reads.turn_maps(org, n, by_ns[n]),
-                discussion_reads.turn_texts(org, n, by_ns[n]),
+                discussion_reads.turn_maps(org, n, pairs[n]),
+                discussion_reads.turn_texts(org, n, pairs[n]),
             )
             for n in names
         )
     )
     out: dict[_Head, tuple[TurnMap, str]] = {}
     for n, (maps, texts) in zip(names, found, strict=True):
-        for pair in by_ns[n]:
+        for h, pair in zip(by_ns[n], pairs[n], strict=True):
             turn_map, text = maps.get(pair), texts.get(pair)
             if turn_map is not None and text is not None:
-                out[_Head(n, *pair)] = (turn_map, text)
+                out[h] = (turn_map, text)
     return out
 
 

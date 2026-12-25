@@ -10,7 +10,8 @@
 - A decision maker left out, equal to the calling agent, or one the server proved (an
   answer to a question with sign-in off) is `self`; a record stored before the people
   marks whose maker is its agent reads `self`.
-- `decision.outcome` keeps every people key of the record it revises.
+- `decision.outcome` and a `decision.review` correction keep every people key of the
+  record they revise.
 
 Handlers, the evidence check and the operations over HTTP and MCP run in this process,
 with the evidence model scripted; skips without LOOM_CH_HOST.
@@ -217,3 +218,35 @@ async def test_an_outcome_keeps_every_people_key(org: str) -> None:
     assert after["realized_outcome"] == "Shipped on time"
     assert {k: after.get(k) for k in PEOPLE_KEYS} == {k: before.get(k) for k in PEOPLE_KEYS}
     assert before["owner_basis"] == "asserted" and before["decision_maker_basis"] == "asserted"
+
+
+async def test_a_correction_keeps_every_people_key(org: str) -> None:
+    """Fails when a person's `decision.review` correction, which writes the record again
+    from the current one with the fields they changed, drops or changes a people key."""
+    from server.core.hashing import served_content_sha256
+    from server.memory.api.models_decision import CorrectFields, DecisionReviewInput
+    from server.memory.app.decision_review import handle_decision_review
+    from server.memory.store import memory_rows_by_identity_keys
+    from tests.integration._lineage import as_person
+
+    out, before = await _record(
+        org, owner="Ana Ruiz", due=date(2031, 4, 2), decision_maker="Ben Ode"
+    )
+    ident = (org, NS, AGENT, "-", "-", out.memory_key)
+    row = (await memory_rows_by_identity_keys([ident], sequential=True))[ident]
+    corrected = "Ship the export behind a flag on Friday"
+    with as_person(org, [NS], "ana@example.com"):
+        review = await handle_decision_review(
+            DecisionReviewInput(
+                org=org,
+                namespace=NS,
+                memory_id=str(row.memory_id),
+                action="correct",
+                if_match_sha256=served_content_sha256(row.value),
+                fields=CorrectFields(outcome=corrected),
+            )
+        )
+    assert review.changed and review.confirmation.state == "corrected"
+    after = await people.stored(org, out.memory_key)
+    assert after["outcome"] == corrected
+    assert {k: after.get(k) for k in PEOPLE_KEYS} == {k: before.get(k) for k in PEOPLE_KEYS}

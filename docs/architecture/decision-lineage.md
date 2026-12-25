@@ -1061,17 +1061,20 @@ fields from its active record, one read per namespace of the page
 
 The evidence check (`server/memory/app/decision_evidence.py`) runs before the call reads
 the decision or writes anything, once the decision's fields pass the blacklist. It reads
-each reference's live revision as the review queue does (`discussion_reads`), and a
-document the namespace holds only in a mirror as `knowledge.get` reads it: the copy the
-caller's access list admits now (`source_documents.admitted_copies`), at the revision
-admitted. Of each document it reads the turn and its neighbours or the turns within 30
-seconds of an offset, at most 6,000 characters of them, the named turn or those said
-across the offset kept first, and makes one model call (stage `decision_evidence`)
-bounded at 10 seconds that quotes the words stating each field. The namespaces whose turns
-the model is sent, and each mirrored copy, are noted as the request's reads, so the run's
-record holds them beside the call's own namespace. A quote counts only when it is found in
-the window, holds at least 12 characters and a word beyond the value and the turns'
-speaker labels, and names the field's value.
+each reference's document as `knowledge.get` serves it: the namespace's own head the
+request's label scope admits, under the namespace or its derived shadow
+(`source_claims.served_documents`), else the copy in one of its mirrors the caller's
+access list admits now (`source_documents.admitted_copies`). It reads the turn map and the
+text at the revision found, as the review queue does (`discussion_reads`). Of each
+document it reads the turn and its neighbours or the turns within 30 seconds of an offset,
+at most 6,000 characters of them, the named turn or those said across the offset kept
+first, and makes one model call (stage `decision_evidence`) bounded at 10 seconds that
+quotes the words stating each field. Each document whose turns the model is sent is noted
+as the request's read, with its revision and label columns and a mirrored copy as a
+served item (`read_receipts.note_document`), so the run's record holds them beside the
+call's own namespace. A quote counts only when it is found in the window, holds at least
+12 characters and a word beyond the value and the turns' speaker labels, and names the
+field's value.
 
 The row writer of every decision write (`_write_decision`, behind `decision.record`,
 `decision.outcome` and a `decision.review` correction) drops every tag under the two
@@ -1082,7 +1085,12 @@ so they replace the stored row's. Once every live server runs the revision migra
 plus one, read from the record history (`records.held_decision_record_history`) just
 before the record write, inside the write's own consistency scope. A build before it
 writes a record with no revision, or with the revision of the record it replaces, so no
-key holds a stamp beside such a build.
+key holds a stamp beside such a build. Nothing serializes two writes at one key, since
+`decision.record` takes no lease per key: two that read the same ordinal both stamp it
+plus one, so two records share a revision and the key's revision rises by one for both.
+Its readers stay right: the second write still moves the newest record version, which the
+key's state fingerprint holds, and a document's decision mark is decided by the claims and
+outcome digests (`decision_marks.classify`), not by the revision.
 
 Two reads serve every consumer, each as a decision statement (`ch.decision_reads`):
 
