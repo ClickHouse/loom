@@ -15,8 +15,7 @@ import { isPublicationPending } from "../lib/errors";
 import { isCollectionName } from "../lib/namespace";
 import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
-import { openProposals } from "./openProposals";
-import { confirmMemoryWrite, proposalRefusal, proposalSent } from "./confirmMemoryWrite";
+import { confirmMemoryWrite, openProposals, proposalRefusal, proposalSent } from "./confirmMemoryWrite";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert } from "../components/ui";
 
@@ -78,7 +77,7 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row, dest
         setBusy(false);
         return;
       }
-      toastCommitted(e, proposalSent(target), { action: openProposals(target, memoryKey) });
+      toastCommitted(e, proposalSent(target), { action: openProposals(source.org, target, memoryKey) });
     }
     onClose();
   };

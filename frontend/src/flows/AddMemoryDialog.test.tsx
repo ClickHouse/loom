@@ -128,7 +128,8 @@ describe("AddMemoryDialog", () => {
     expect(vi.mocked(setMemory).mock.calls[0][3]).not.toHaveProperty("proposed");
   });
 
-  it("links a writer to the proposal that is waiting for an admin", async () => {
+  it("opens a proposal only while the writer is in the same organization", async () => {
+    useStore.setState({ identity });
     vi.mocked(setMemory).mockResolvedValue({ version: 1, pinned: false, namespace: "team", status: "proposed" });
     const { onAdded, onOpenChange } = await mount();
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
@@ -139,6 +140,10 @@ describe("AddMemoryDialog", () => {
     expect(options?.action?.label).toBe("Open proposals");
     const navigate = vi.spyOn(useStore.getState(), "navigate").mockImplementation(() => {});
     try {
+      useStore.setState({ identity: { ...identity, org: "other" } });
+      options?.action?.run();
+      expect(navigate).not.toHaveBeenCalled();
+      useStore.setState({ identity });
       options?.action?.run();
       expect(navigate).toHaveBeenCalledWith("admin:review_queue", { query: { tab: "proposals", key: "coffee_pref" } });
     } finally {

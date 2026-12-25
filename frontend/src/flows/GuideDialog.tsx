@@ -117,10 +117,11 @@ export function GuideDialog({
       setError(null);
       try {
         // A row that cannot be read leaves the edit offered: the server refuses the save.
-        const read = reviewReadSignal(signal);
         const [g, row] = await Promise.all([
-          getNamespaceGuide(org, namespace, { knownAsOf: at ?? undefined, signal: read }),
-          canEdit && !at ? getNamespace({ org, namespace }, { signal: read }).catch(() => null) : null,
+          getNamespaceGuide(org, namespace, { knownAsOf: at ?? undefined, signal }),
+          canEdit && !at
+            ? getNamespace({ org, namespace }, { signal: reviewReadSignal(signal) }).catch(() => null)
+            : null,
         ]);
         if (!live()) return;
         if (at) {

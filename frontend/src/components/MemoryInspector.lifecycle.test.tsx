@@ -798,6 +798,61 @@ describe("MemoryInspector lifecycle actions", () => {
     await waitFor(() => expect(lc.lockMemory).toHaveBeenCalledWith(row, "coffee_pref", "no_delete", "legal hold"));
   });
 
+  it.each([
+    ["Edit", "memory"],
+    ["Rename", "memory"],
+    ["Edit", "proposals"],
+  ])("keeps the %s draft and offers the %s link again after a click", async (action, destination) => {
+    await open("writer");
+    const proposals = destination === "proposals";
+    confirmMemoryWrite(
+      identity.org,
+      identity.namespace,
+      "drink",
+      proposals ? { status: "proposed" } : { memory_id: "retained", conflict_verdict: "merge" },
+      "propose",
+    );
+    const link = vi.mocked(toast).mock.calls.at(-1)?.[2]?.action;
+    expect(link).toBeDefined();
+    if (action === "Edit") {
+      await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    } else {
+      await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Rename" }));
+    }
+    const form = () =>
+      action === "Edit" ? screen.getByRole("button", { name: "Save new version" }) : screen.getByTestId("rename-form");
+    expect(form()).toBeVisible();
+    const navigate = vi.spyOn(useStore.getState(), "navigate").mockImplementation(() => {});
+    const inspect = vi.spyOn(useStore.getState(), "inspect").mockImplementation(() => {});
+    vi.mocked(api.getMemoryById)
+      .mockClear()
+      .mockResolvedValue({
+        ...LIVE,
+        namespace: identity.namespace,
+        memory_key: "drink",
+        memory_id: "retained",
+      } as api.MemoryById);
+    try {
+      await act(async () => link?.run());
+      expect(navigate).not.toHaveBeenCalled();
+      expect(api.getMemoryById).not.toHaveBeenCalled();
+      expect(inspect).not.toHaveBeenCalled();
+      expect(form()).toBeVisible();
+      const retry = vi.mocked(toast).mock.calls.at(-1);
+      expect(retry?.[0]).toMatch(/finish.*editing/i);
+      expect(retry?.[2]?.action?.label).toBe(link?.label);
+      await userEvent.keyboard("{Escape}");
+      if (action === "Edit") expect(screen.queryByRole("button", { name: "Save new version" })).toBeNull();
+      else expect(screen.queryByTestId("rename-form")).toBeNull();
+      await act(async () => retry?.[2]?.action?.run());
+      expect(proposals ? navigate : inspect).toHaveBeenCalledOnce();
+    } finally {
+      navigate.mockRestore();
+      inspect.mockRestore();
+      vi.mocked(api.getMemoryById).mockReset();
+    }
+  });
+
   it.each(["Edit", "Rename"])("keeps a new %s draft over a delayed receipt", async (action) => {
     await open("writer");
     const inspect = vi.spyOn(useStore.getState(), "inspect");

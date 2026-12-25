@@ -3,60 +3,87 @@ import { toast, toastError, type ToastAction } from "../components/Toast";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
-import { openProposals } from "./openProposals";
 
 let latestOpen = 0;
+let openDrafts = 0;
+let draftVersion = 0;
 
-/** A draft in the current drawer takes precedence over an earlier receipt. */
-export function cancelReceiptOpen() {
-  latestOpen += 1;
+/** Keep earlier notifications usable once the last memory editor closes. */
+export function holdReceiptNavigation() {
+  openDrafts++;
+  draftVersion++;
+  return () => {
+    openDrafts--;
+  };
+}
+
+function receiptAction(org: string, label: string, open: (current: () => boolean) => void): ToastAction {
+  const action: ToastAction = {
+    label,
+    run: () => {
+      const request = ++latestOpen;
+      const version = draftVersion;
+      const current = () => {
+        if (request !== latestOpen || useStore.getState().identity?.org !== org) return false;
+        if (!openDrafts && draftVersion === version) return true;
+        // Running an action dismisses its notification, so keep a way back.
+        toast("Finish editing the current memory, then try again.", "info", { action });
+        return false;
+      };
+      if (current()) return open(current);
+    },
+  };
+  return action;
+}
+
+export function openProposals(org: string, namespace: string, key: string): ToastAction {
+  return receiptAction(org, "Open proposals", () => {
+    const s = useStore.getState();
+    if (s.identity && s.identity.namespace !== namespace) s.setIdentity({ ...s.identity, namespace });
+    s.navigate("admin:review_queue", { query: { tab: "proposals", key } });
+  });
 }
 
 /** A restatement can name a key that the server never wrote. Look up the actual
  *  writer by ID, then keep that ID on the drawer in case its key is reused. */
 function openSavedMemory(org: string, namespace: string, memoryId: string, label: string): ToastAction {
-  return {
-    label,
-    run: async () => {
-      if (useStore.getState().identity?.org !== org) return;
-      const request = ++latestOpen;
-      // A slower lookup must never replace a newer selection or close its editor.
-      let moved = false;
-      const stop = useStore.subscribe((next, prev) => {
-        if (
-          next.identity !== prev.identity ||
-          next.navSeq !== prev.navSeq ||
-          next.view !== prev.view ||
-          next.inspectedMemoryKey !== prev.inspectedMemoryKey ||
-          next.inspectedAgent !== prev.inspectedAgent ||
-          next.inspectedOwner !== prev.inspectedOwner ||
-          next.inspectedScope !== prev.inspectedScope
-        )
-          moved = true;
-      });
-      const here = () => !moved && request === latestOpen;
-      try {
-        const row = await getMemoryById(org, memoryId, { omit_high_value: true });
-        if (!here()) return;
-        if (!row.found || !row.memory_key || row.memory_id !== memoryId || row.namespace !== namespace) {
-          toast("This memory is no longer available.", "info");
-          return;
-        }
-        useStore.getState().inspect(row.memory_key, {
-          namespace,
-          memoryId,
-          agent: row.agent,
-          userId: row.user_id,
-          sessionId: row.session_id,
-          exact: true,
-        });
-      } catch (e) {
-        if (here()) toastError("Couldn't open the memory", e, { read: true });
-      } finally {
-        stop();
+  return receiptAction(org, label, async (current) => {
+    // A slower lookup must never replace a newer selection or close its editor.
+    let moved = false;
+    const stop = useStore.subscribe((next, prev) => {
+      if (
+        next.identity !== prev.identity ||
+        next.navSeq !== prev.navSeq ||
+        next.view !== prev.view ||
+        next.inspectedMemoryKey !== prev.inspectedMemoryKey ||
+        next.inspectedAgent !== prev.inspectedAgent ||
+        next.inspectedOwner !== prev.inspectedOwner ||
+        next.inspectedScope !== prev.inspectedScope
+      )
+        moved = true;
+    });
+    const here = () => !moved && current();
+    try {
+      const row = await getMemoryById(org, memoryId, { omit_high_value: true });
+      if (!here()) return;
+      if (!row.found || !row.memory_key || row.memory_id !== memoryId || row.namespace !== namespace) {
+        toast("This memory is no longer available.", "info");
+        return;
       }
-    },
-  };
+      useStore.getState().inspect(row.memory_key, {
+        namespace,
+        memoryId,
+        agent: row.agent,
+        userId: row.user_id,
+        sessionId: row.session_id,
+        exact: true,
+      });
+    } catch (e) {
+      if (here()) toastError("Couldn't open the memory", e, { read: true });
+    } finally {
+      stop();
+    }
+  });
 }
 
 /** Proposals require an unused key. Explain a refusal without exposing request fields. */
@@ -92,7 +119,7 @@ export function confirmMemoryWrite(
     const caution = result.conflict_verdict === "conflict" ? " It may disagree with another memory." : "";
     toast(proposalSent(namespace) + caution, "ok", {
       durationMs: 10000,
-      action: openProposals(namespace, key),
+      action: openProposals(org, namespace, key),
     });
   } else if (result.status === "duplicate") {
     notify(

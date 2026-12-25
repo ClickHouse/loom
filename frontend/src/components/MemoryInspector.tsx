@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
@@ -110,7 +110,7 @@ import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
 import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
-import { cancelReceiptOpen } from "../flows/confirmMemoryWrite";
+import { holdReceiptNavigation } from "../flows/confirmMemoryWrite";
 import { ProposeToNamespaceDialog } from "../flows/ProposeToNamespaceDialog";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
@@ -1018,6 +1018,7 @@ export function MemoryInspector({
   // A read_only lock that lands while an edit or a rename is open closes it, and says so:
   // both would answer 423.
   const formOpen = editing || renaming;
+  useLayoutEffect(() => (formOpen ? holdReceiptNavigation() : undefined), [formOpen]);
   useEffect(() => {
     if (!valueLocked || !formOpen) return;
     toast(`Locked read only: the open ${editing ? "edit" : "rename"} was closed`, "info");
@@ -1471,7 +1472,6 @@ export function MemoryInspector({
 
   const onStartEdit = () => {
     if (!detail || setReason) return;
-    cancelReceiptOpen();
     formSession.current += 1;
     setEditFrom(null);
     setDraft(formatValue(detail.value));
@@ -1870,7 +1870,6 @@ export function MemoryInspector({
             icon: "arrow-right",
             reason: moveReason,
             onSelect: handOff(() => {
-              cancelReceiptOpen();
               formSession.current += 1;
               setRenameSession(formSession.current);
               setRenaming(true);

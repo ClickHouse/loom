@@ -18,8 +18,7 @@ import { toastErrorLine, toastWithId } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { withCode } from "../components/ui/withCode";
 import { Alert, fieldError } from "../components/ui";
-import { confirmMemoryWrite, proposalRefusal, proposalSent } from "./confirmMemoryWrite";
-import { openProposals } from "./openProposals";
+import { confirmMemoryWrite, openProposals, proposalRefusal, proposalSent } from "./confirmMemoryWrite";
 
 interface Props {
   open: boolean;
@@ -187,7 +186,9 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
         return;
       }
       if (proposed)
-        toastCommitted(e, proposalSent(identity.namespace), { action: openProposals(identity.namespace, key) });
+        toastCommitted(e, proposalSent(identity.namespace), {
+          action: openProposals(identity.org, identity.namespace, key),
+        });
       else if (!isPrivate || own) toastCommitted(e);
       else {
         // This error does not say where the note is, and a server a release behind saves it to
