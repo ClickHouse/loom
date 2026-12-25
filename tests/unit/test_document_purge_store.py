@@ -1321,15 +1321,20 @@ async def test_residue_of_a_purged_address_counts_a_chunk_at_any_version(world: 
 
 def test_the_postgres_purge_deletes_every_job_its_residue_counts() -> None:
     """The purge's job statement and the residue's job branch select by the same terms:
-    the scope, a whole purge and a job created before the removal, whatever its state."""
+    the scope, a whole purge and a job created before the removal, whatever its state.
+    The job statement runs before the dataset catalog statement, the order a dataset
+    catalog write takes the two tables in (`pg_datasets.upsert`)."""
     from server.knowledge.store import pg_documents
 
-    (delete,) = [s for s in pg_documents._PURGE_STEPS if "loom.knowledge_jobs" in s]
+    steps = pg_documents._PURGE_STEPS
+    (delete,) = [s for s in steps if "loom.knowledge_jobs" in s]
+    (catalog,) = [s for s in steps if "loom.knowledge_datasets" in s]
     (count,) = [s for s in pg_documents._RESIDUE.split("UNION ALL") if "knowledge_jobs j" in s]
     for statement in (delete, count):
         for term in ("j.org = $1", "j.namespace = $2", "f.whole", "j.created_at < f.removed_at"):
             assert term in statement, (term, statement)
         assert "j.state" not in statement, statement
+    assert steps.index(delete) < steps.index(catalog)
 
 
 async def test_residue_of_an_address_written_again_is_clean(world: _World) -> None:

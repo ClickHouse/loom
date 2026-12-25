@@ -260,7 +260,9 @@ async def test_a_whole_purge_leaves_no_job_of_its_address_naming_an_original(own
     """A purge of every version of `gone.md` deletes the open job of the address created
     before the removal, so the three originals that job names are no longer owed. A job of
     the address created since the removal, an open job of another address and a job of
-    the address in another namespace stay, each with what it names."""
+    the address in another namespace stay, each with what it names. Before the purge the
+    residue read counts the job the purge deletes. `headless.md` has no head: the purge
+    deletes its job created before the removal and keeps the one created since."""
     from server.knowledge.store import pg_documents, pg_jobs
 
     def naming(**shas: str) -> str:
@@ -276,24 +278,40 @@ async def test_a_whole_purge_leaves_no_job_of_its_address_naming_an_original(own
     await _job(
         own_pg, "gone.md", "other-namespace", "pending", before, naming(sha256="b" * 64), "other"
     )
+    await _job(own_pg, "headless.md", "headless-open", "pending", before)
+    await _job(own_pg, "headless.md", "headless-since", "pending", after)
     owed = await pg_documents.owed_originals("o", "ns")
     assert owed == {c * 64 for c in "bcdef"}
+    # The residue read counts the job created before the removal, once, beside the
+    # deleted head.
+    assert ("gone.md", "pg:loom.knowledge_jobs", 1) in await pg_documents.purge_residue(
+        "o", "ns", ["gone.md"], [4], [True], [removed]
+    )
 
+    whole = pg_documents.WHOLE
     since = await pg_documents.delete_pg_knowledge_by_uris(
         "o",
         "ns",
-        ["gone.md"],
+        ["gone.md", "headless.md"],
         doc_ids=["d-gone.md-3"],
-        floors=[4],
-        floor_versions=[104],
-        whole=[True],
-        removed_at=[removed.replace(tzinfo=None)],
+        floors=[4, whole],
+        floor_versions=[104, whole],
+        whole=[True, True],
+        removed_at=[removed.replace(tzinfo=None)] * 2,
     )
     assert since == set()
     assert await pg_documents.owed_originals("o", "ns") == {"e" * 64, "f" * 64}
     assert await pg_documents.owed_originals("o", "other") == {"b" * 64}
     assert await pg_jobs.read("o", "ns", "open", 1) == "gone"
     assert await pg_documents.purge_residue("o", "ns", ["gone.md"], [4], [True], [removed]) == []
+    of_headless = await own_pg.fetch(
+        "SELECT ingestion_id FROM loom.knowledge_jobs WHERE source_uri = 'headless.md'"
+    )
+    assert {r["ingestion_id"] for r in of_headless} == {"headless-since"}
+    assert (
+        await pg_documents.purge_residue("o", "ns", ["headless.md"], [whole], [True], [removed])
+        == []
+    )
     # Asked with a later removal time, the residue counts the job created since, in this
     # namespace alone.
     later = removed + timedelta(minutes=10)
