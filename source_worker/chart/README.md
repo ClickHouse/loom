@@ -144,7 +144,7 @@ with no Linux capabilities and a read-only root filesystem, and writes no file.
 The worker rereads the token file before each request, so a same-name token
 update follows kubelet projection latency. It reads the settings and the
 profiles when it starts: use versioned ConfigMap names and update the
-references to roll a change. The Pod's termination grace period is 150 seconds,
+references to roll a change. The Pod's termination grace period is 210 seconds,
 above the worker's wait for one answer from Loom, so a stop ends after the
 request to Loom in flight, and a wait for a rate limit ends at once. A turn that
 is reading its upstream goes on until its next request to Loom; one that
