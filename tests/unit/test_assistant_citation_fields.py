@@ -21,7 +21,7 @@ from server.assistant.domain.citation_fields import (
 )
 from server.knowledge.app import hit_documents
 from server.observability import degradations
-from tests.unit._assistant_script import Turn, run_answer
+from tests.unit._assistant_script import Turn, citations_of, run_answer
 
 HOME = "acme-handbook"
 MODIFIED, CREATED, SYNCED = (
@@ -140,7 +140,7 @@ def _checked(
     `receipts`, then completed; and the degradations the completion noted."""
 
     async def run() -> tuple[list[AssistantCitation], list[str]]:
-        cited = evidence.verify(text, receipts)
+        cited = citations_of(text, receipts)
         await citation_rows.fill("acme", members, cited)
         return cited, degradations.current()
 

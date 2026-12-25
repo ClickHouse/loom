@@ -317,8 +317,8 @@ class AssistantClient:
         out and counted); `audience` (`user:<id>`, `group:<name>`, `service_account:<id>`
         or `public`) narrows what it reads to what that reader may read too; `live=False`
         runs no live operation. A citation or name that fails its check gets the answer
-        one correction turn, which yields an `AssistantTextRetry`: the text yielded so far
-        is void, and the answer's text holds only the pieces after it.
+        one correction turn, whose retry yields an `AssistantTextRetry`: the text yielded
+        so far is void, and the answer's text holds only the pieces after the last one.
         `citation_retry=False` turns it off. `require_quotes=True`
         refuses an answer whose doc, memory or live citation carries no verified quote.
         A refusal before the answer starts raises its typed error; a failure once it
@@ -435,7 +435,7 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
     if event.get("object") == "loom.step":
         return ""  # the steps so far, while the answer streams: the answer carries them
     if event.get("object") == "loom.text_retry":
-        # The corrected text follows: no earlier piece is part of the answer.
+        # The answer's text starts again: no earlier piece is part of it.
         reading.text.clear()
         return ""
     reading.run_id = reading.run_id or str(event.get("id") or "")

@@ -135,16 +135,18 @@ reasons. A complete count does not make a shorter top list exhaustive.
 ### Quotes
 
 A doc, memory or live citation may end with a quote, after any revision:
-`[doc:guides/refunds.md § Policy | "Refunds take five business days"]`. The quote is words
-copied from a result the answer read, with no double quote, square bracket or line break,
-so a marker stays on one line. It verifies only when, folded (NFKC-normalized, Markdown and
-HTML markup removed, each run of whitespace one space, casefolded), it is 20 to 600
-characters long and part of the folded text of an item that verifies the citation: the
-text fields and memory value of the hit, row or read that names its source and section,
-or the rows of the one live call it names. The first such item holding the quote gives
-the citation its fields, and a quote held only by a hit of another source or section
-verifies nothing. A quote over 2,000 characters is no quote: its marker is then no
-citation, or one of a source the answer did not read. `quote` on the citation is the quote as written. Each check ends with one reason:
+`[doc:guides/refunds.md § Policy | "Refunds take five business days"]`. A marker stays on
+one line: its parts are apart by spaces or tabs, and the quote, words copied from a
+result the answer read, holds no double quote, square bracket or line break. The quote
+verifies only when, folded (NFKC-normalized, Markdown and HTML markup removed, each run
+of whitespace one space, casefolded), it is 20 to 600 characters long and part of the
+folded text of an item that verifies the citation: the text fields and memory value of
+the hit, row or read that names its source and section, or the rows of the one live call
+it names. The first such item holding the quote gives the citation its fields, and a
+quote held only by a hit of another source or section verifies nothing. A quote over
+2,000 characters is no quote: its marker is then no citation, or one of a source the
+answer did not read. `quote` on the citation is the quote as written. Each check ends
+with one reason:
 
 | Reason                                                                | When                                                           |
 | --------------------------------------------------------------------- | -------------------------------------------------------------- |
@@ -158,12 +160,12 @@ citation, or one of a source the answer did not read. `quote` on the citation is
 false by default) makes a doc, memory or live citation without a quote fail its check,
 and adds one sentence saying so after the caller context, so the instructions before it
 stay the same for every answer. An answer whose final text, after any correction turn,
-still holds an unverified doc, memory or live citation is then refused: `ASSISTANT_UPSTREAM_FAILED`,
-`unverified_citation`. Help, code and sql citations take no quote and keep their own
-rules under either value. `loom.assistant.quote_checks` counts each check of a quote by
-result, and each citation `require_quotes` failed for carrying none
-([telemetry](../features/observability/telemetry.md)). Quotes leave only in the answer:
-no ledger row, log line or table holds them.
+still holds an unverified doc, memory or live citation is then refused:
+`ASSISTANT_UPSTREAM_FAILED`, `unverified_citation`. Help, code and sql citations take no
+quote and keep their own rules under either value. `loom.assistant.quote_checks` counts
+each check of a quote by result, and each citation `require_quotes` failed for carrying
+none ([telemetry](../features/observability/telemetry.md)). Quotes leave only in the
+answer: no ledger row, log line or table holds them.
 
 ### The correction turn
 
@@ -177,22 +179,29 @@ deadline for a turn as long as the one that wrote the text. The stream sends
 `loom.text_retry`, which voids the text streamed so far, and the model gets its text back
 with one message listing each failed citation, cut to 300 characters, and each unknown
 name with its fixed reason, at most 20 lines. The message holds the answer's own failed
-citations and names, each with a fixed reason, and nothing else from a read. It invites
-the model to read again when two model turns and a tool call are left, and otherwise asks
-for the answer from what it has read. The turn counts against the step, tool, token and
-cost budgets as any turn does. A correction turn can end without new text: when it asks
-to read with no turn left to write in, asks for more tool calls than are left, or reads
-until the next request has no room. The answer then ends with its first text, sent again
-after `loom.text_retry`, and that text's citations stay marked. Otherwise the corrected
-text streams, and the answer's text (the whole response, `assistant.ask`'s `answer`, the
-SDKs' answers and Ask AI's) holds only that text. There is one correction turn at most,
-and its check is final. Its log line carries the run id, the failure names and how many
-names were unknown, never a citation's text.
+citations and names, each with a fixed reason, and nothing else from a read. When two
+model turns and a tool call are left, it invites the model to read what it has not read
+yet and says a repeated read is refused; otherwise it asks for the answer from what the
+model has read. The turn counts against the step, tool, token and cost budgets as any
+turn does.
+
+A correction turn that cannot finish ends the answer with its first text where the
+answer would otherwise be refused. That covers a turn that writes text beside its tool
+requests, asks to read with no turn left to write in, asks for more tool calls than are
+left or repeats a read the answer already ran, each judged before any of its reads runs,
+and a turn whose reads leave the next request no room. The stream then sends
+`loom.text_retry` again, which voids whatever the correction turn streamed, and the
+first text, whose citations stay marked. Otherwise the corrected text streams, and the
+answer's text (the whole response, `assistant.ask`'s `answer`, the SDKs' answers and Ask
+AI's) holds only that text. There is one correction turn at most, and its check is
+final. Its log line carries the run id, the failure names and how many names were
+unknown, never a citation's text.
 
 A streamed answer with a correction turn sends its text, `loom.text_retry`, the corrected
-text (or the first text again), `loom.text_done`, `loom.citations` and `[DONE]`. A client
-clears the text it has shown or buffered on `loom.text_retry`. A client that buffers and
-posts after `loom.citations` then posts one text.
+text (or `loom.text_retry` again and the first text), `loom.text_done`, `loom.citations`
+and `[DONE]`. A client clears the text it has shown or buffered on each
+`loom.text_retry`. A client that buffers and posts after `loom.citations` then posts one
+text.
 
 ### Citation fields
 

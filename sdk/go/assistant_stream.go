@@ -322,7 +322,7 @@ func (s *AssistantStream) fold(data []byte) (terminal bool, err error) {
 	}
 	switch {
 	case retry:
-		// The corrected text follows: no earlier piece is part of the answer.
+		// The answer's text starts again: no earlier piece is part of it.
 		s.text.Reset()
 		s.event.TextRetry = true
 	case object == "loom.citations":

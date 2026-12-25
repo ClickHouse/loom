@@ -507,7 +507,7 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
   // The steps so far, while the answer streams: the answer carries them once it ends.
   if (event.object === "loom.step") return "";
   if (event.object === "loom.text_retry") {
-    // The corrected text follows: no earlier piece is part of the answer.
+    // The answer's text starts again: no earlier piece is part of it.
     answer.text = "";
     return "";
   }

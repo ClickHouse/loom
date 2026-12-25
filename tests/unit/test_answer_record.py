@@ -273,7 +273,7 @@ async def test_the_last_event_says_whether_the_run_takes_a_label(
         return []
 
     monkeypatch.setattr(runtime.citation_rows, "fill", filled)
-    monkeypatch.setattr(evidence.names, "unknown_names", known)
+    monkeypatch.setattr(evidence.citation_names, "unknown_names", known)
     fleet[0] = ready
     answer = _answer()
     # The final text's checks, as the answer's last model turn took them.

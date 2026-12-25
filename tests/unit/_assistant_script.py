@@ -1,7 +1,9 @@
 """One assistant answer played offline: a model whose turns are listed (`ScriptedModel`),
 and `run_answer`, which streams an answer through the runtime as the chat route does and
 returns the events its client reads. A turn can replay a provider stream with citations
-through the route's own parser, against the search results the answer's request sent."""
+through the route's own parser, against the search results the answer's request sent.
+`citations_of` checks a text's citations as the answer's check does, and `passing_check`
+is the check of a test that runs `agent.run` itself."""
 
 from __future__ import annotations
 
@@ -18,7 +20,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from server.assistant.app import runtime, tools
+from server.assistant.api.models import AssistantCitation
+from server.assistant.app import evidence, runtime, tools
 from server.assistant.domain.answer_set import AnswerSet
 from server.core.errors import LoomServerError
 from server.llm import agent as model
@@ -32,9 +35,9 @@ ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Response"]
 
 @dataclass
 class Turn:
-    """One model turn: answer text, or tool calls as `(tool, arguments)`, or `frames`, a
-    provider stream with citations, after `stall` seconds; `raise_` is raised before
-    anything streams."""
+    """One model turn: answer text, or tool calls as `(tool, arguments)` after any text, or
+    `frames`, a provider stream with citations, after `stall` seconds; `raise_` is raised
+    before anything streams."""
 
     text: str = ""
     calls: Sequence[tuple[str, Mapping[str, Any]]] = ()
@@ -88,9 +91,32 @@ class ScriptedModel:
                 model.ToolCall(f"call-{len(self.requests)}-{i}", name, json.dumps(dict(args)))
                 for i, (name, args) in enumerate(step.calls)
             ]
+            if step.text:
+                turn.text = step.text
+                yield step.text
             return
         turn.text, turn.stop = step.text, "stop"
         yield step.text
+
+
+def citations_of(
+    text: str,
+    receipts: Sequence[tools.Receipt],
+    spans: Sequence[model.CitationSpan] = (),
+    *,
+    require_quotes: bool = False,
+) -> list[AssistantCitation]:
+    """`text`'s citations as the answer's check marks them against `receipts` and the
+    provider citation `spans`."""
+    pairs = evidence._verified(
+        text, list(receipts), spans, require_quotes=require_quotes, run_id="test"
+    )
+    return [cited for cited, _ in pairs]
+
+
+async def passing_check(_text: str) -> evidence.Checked:
+    """A check every text passes."""
+    return evidence.Checked(citations=[], failures=[], unknown_names=[])
 
 
 def _no_results(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:

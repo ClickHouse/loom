@@ -696,7 +696,7 @@ impl Reading {
             }
             Some("chat.completion.chunk") => self.delta(value),
             Some("loom.text_retry") => {
-                // The corrected text follows: no earlier piece is part of the answer.
+                // The answer's text starts again: no earlier piece is part of it.
                 self.answer.text.clear();
                 Ok(Some(AssistantEvent::TextRetry))
             }

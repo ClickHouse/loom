@@ -299,24 +299,23 @@ server, and when the server could not read the run (a run that made no call has 
 either)), with `stepsCut` when the run held more than 200 ledger rows, so `steps` lists
 its first ones. The live `loom.step` events and `loom.text_done` are skipped. A
 `{ type: "textRetry" }` event says the text yielded so far is void: a citation or name
-failed its check and the answer writes its text again in its one correction turn, and
-the answer's `text` holds only the corrected one ([the correction
-turn](../architecture/assistant.md#the-correction-turn)); `citationRetry: false` turns
-the turn off. `requireQuotes: true` refuses an answer whose doc, memory or live citation
-carries no verified quote; an answer from a server that did not apply it, one with such
-a citation without a quote, throws `NotAppliedError`. `namespaces`
-names more namespaces to read and `audience` the reader the answer is written for, sent
-in the body's `loom` object ([answer sets](../architecture/answer-sets.md)); the answer's
-`namespacesRead`, `namespacesUnreadCount` and `audience` say what it read (empty from an
-older server), and a server that did not apply either throws `NotAppliedError` once the
-answer ends, in place of the answer. A refusal
-throws its typed error before any text; an `error` event after the answer began throws the
-same way. An answer that began is never resent, nor one refused with a 429; a 401 with a
-token provider, which comes before the answer starts, is sent once more with a fresh
-token. `readTimeoutMs` (300,000) bounds the request and then each read, as an answer is
-silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
-`signal` closes the answer on the server too. `loom.assistant.ask` is the op: one whole
-answer.
+failed its check and the answer writes its text again in its one correction turn
+([the correction turn](../architecture/assistant.md#the-correction-turn)), and the
+answer's `text` holds only the text after the last one. `citationRetry: false` turns the
+turn off. `requireQuotes: true` refuses an answer whose doc, memory or live citation
+carries no verified quote; an answer from a server that did not apply it, one with such a
+citation without a quote, throws `NotAppliedError`. `namespaces` names more namespaces to
+read and `audience` the reader the answer is written for, sent in the body's `loom`
+object ([answer sets](../architecture/answer-sets.md)); the answer's `namespacesRead`,
+`namespacesUnreadCount` and `audience` say what it read (empty from an older server), and
+a server that did not apply either throws `NotAppliedError` once the answer ends, in
+place of the answer. A refusal throws its typed error before any text; an `error` event
+after the answer began throws the same way. An answer that began is never resent, nor one
+refused with a 429; a 401 with a token provider, which comes before the answer starts, is
+sent once more with a fresh token. `readTimeoutMs` (300,000) bounds the request and then
+each read, as an answer is silent while a tool call runs: past it the stream throws
+`TimeoutError`. An abort through `signal` closes the answer on the server too.
+`loom.assistant.ask` is the op: one whole answer.
 
 ### Probe before you rely
 

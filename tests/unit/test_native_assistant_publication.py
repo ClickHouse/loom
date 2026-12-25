@@ -16,6 +16,7 @@ from server.assistant.app import routes, runtime, tools
 from server.core import request_tail
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._assistant_script import citations_of
 
 
 @pytest.fixture
@@ -153,7 +154,6 @@ def test_whole_answer_renews_tool_proof_after_accounting_and_headers(publication
 
 @pytest.mark.parametrize("whole_page", [False, True])
 def test_help_receipts_preserve_the_verified_section_anchor(whole_page):
-    from server.assistant.app import evidence
     from server.assistant.app.tools import Receipt
 
     section = {"section": "Sharing > Collections", "anchor": "collections"}
@@ -167,7 +167,7 @@ def test_help_receipts_preserve_the_verified_section_anchor(whole_page):
     if whole_page:
         result.update(section="", anchor="", sections=[section])
     receipt = Receipt("help.get", {}, result, "model_tool", 1)
-    (citation,) = evidence.verify("[help:features/sharing.md § Sharing > Collections]", [receipt])
+    (citation,) = citations_of("[help:features/sharing.md § Sharing > Collections]", [receipt])
     assert citation.verified and citation.ref == "features/sharing.md"
     assert citation.anchor == "collections"
 

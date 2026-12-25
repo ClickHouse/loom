@@ -19,6 +19,7 @@ from server.llm.agent import Turn
 from server.llm.customer import Customer
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._assistant_script import passing_check
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "local"])
@@ -937,6 +938,7 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
                 "viewer",
                 [{"role": "user", "content": "our deployment policy"}],
                 state,
+                check=passing_check,
             )
         ]
 

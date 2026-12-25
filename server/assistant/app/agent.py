@@ -47,22 +47,23 @@ class State:
     spans: list[models.CitationSpan] = field(default_factory=list)
     # The last check of the answer's text; None until its final text is checked.
     checked: Checked | None = None
-    # Correction turns run: 0 or 1.
-    corrections: int = 0
-    # Quote checks over every check of the answer, by result.
-    quote_checks: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class _Voided:
-    """An answer's first final text while its correction turn runs, with its check, its
-    provider citation spans and how long its turn took: what the answer ends with when the
-    correction cannot finish."""
+    """An answer's first final text while its correction turn runs, with its check and how
+    long its turn took: what the answer ends with when the correction cannot finish."""
 
     text: str
     checked: Checked
-    spans: list[models.CitationSpan]
     took: float
+
+
+def _system(definition: service.Definition, asker: str, require_quotes: bool) -> str:
+    """The answer's system message: the instructions, then the caller context and the
+    `require_quotes` rule, so the instructions stay the same for every answer."""
+    rule = "\n" + QUOTES_REQUIRED if require_quotes else ""
+    return definition.instructions + "\nCaller context: " + asker + rule
 
 
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
@@ -99,13 +100,13 @@ def _end(state: State, definition: service.Definition, text: str = "") -> Iterat
 def _restored(
     state: State, voided: _Voided, definition: service.Definition
 ) -> Iterator[dict[str, Any]]:
-    """The end of an answer whose correction turn cannot finish: its first text again, with
-    that text's check and spans. Only turns that ask for tools ran since `loom.text_retry`,
-    and such a turn writes no answer text."""
+    """The end of an answer whose correction turn cannot finish: `loom.text_retry` again,
+    which voids whatever the correction turn streamed, then the first text, which keeps its
+    check."""
     state.checked = voided.checked
-    state.spans[:] = voided.spans
     log.info("assistant correction turn ended on the first text: run=%s", state.run_id)
-    return _end(state, definition, voided.text)
+    yield _event("loom.text_retry", state)
+    yield from _end(state, definition, voided.text)
 
 
 # What a route with search results sends in place of a tool message's `content`, which
@@ -361,6 +362,82 @@ def _records_held(receipt: Receipt) -> set[endpoint_posture.RecordKind | Literal
     return {record_kind(str(key)) or "unknown" for key in keys} or {"unknown"}
 
 
+async def _host_context(
+    tools: Tools,
+    plan: context.Plan,
+    messages: list[dict[str, Any]],
+    state: State,
+    *,
+    sends_search_results: bool,
+) -> AsyncGenerator[dict[str, Any]]:
+    """Each call of the host's `plan`, added to `messages` as a model's call would be.
+    Host-owned retrieval happens before the first model request. No model must choose to
+    load context, and no secondary model is invoked to make the plan."""
+    # Imported here: the registry imports this module through the assistant's ops.
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    for index, (op, args) in enumerate(plan):
+        if state.spent >= settings.assistant_answer_ceiling_usd:
+            raise AssistantUpstreamError(
+                "the answer exhausted its tool cost budget", reason="cost_ceiling"
+            )
+        name = OPERATIONS_BY_NAME[op].mcp_tool_name
+        receipt = await _call(tools, name, args, origin="host_context", state=state)
+        call = models.ToolCall(f"host-context-{index}", name, json.dumps(args))
+        _append(messages, [call], [receipt], sends_search_results=sends_search_results)
+        yield _event(
+            "loom.context",
+            state,
+            operation=op,
+            origin=receipt.origin,
+            duration_ms=receipt.duration_ms,
+        )
+
+
+def _retry(state: State, tools: Tools, text: str, checked: Checked) -> list[dict[str, Any]]:
+    """The messages a correction turn adds for a final `text` whose check failed: the text
+    back, and one message naming each failure, which invites a read when a tool call, a
+    turn to read and one to write are left."""
+    reads = (
+        state.turns + 2 <= settings.assistant_max_steps
+        and tools.calls_used < settings.assistant_max_tool_calls
+    )
+    message = corrections.message(checked.failures, checked.unknown_names, reads=reads)
+    return [{"role": "assistant", "content": text}, {"role": "user", "content": message}]
+
+
+def _void(state: State, checked: Checked) -> dict[str, Any]:
+    """The `loom.text_retry` event that voids the answer's text for its correction turn.
+    The voided text's provider spans cite nothing the answer keeps, and the log line holds
+    the failure names and a count of unknown names, no citation or name text."""
+    state.spans.clear()
+    log.info(
+        "assistant correction turn: run=%s failures=%s unknown_names=%d",
+        state.run_id,
+        ",".join(sorted({failure for _, failure in checked.failures})),
+        len(checked.unknown_names),
+    )
+    return _event("loom.text_retry", state)
+
+
+def _repeats(tools: Tools, calls: list[models.ToolCall]) -> bool:
+    """Whether one of a turn's tool calls repeats a completed request or an earlier call of
+    the turn, which `Tools.call` refuses, judged before any of them runs."""
+    keys = set(tools.seen)
+    for call in calls:
+        try:
+            raw = json.loads(call.arguments)
+        except ValueError:
+            continue
+        key = tools.signature(call.name, raw) if isinstance(raw, dict) else None
+        if key is None:
+            continue
+        if key in keys:
+            return True
+        keys.add(key)
+    return False
+
+
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
     if call.name not in offered:
         raise AssistantUpstreamError(
@@ -392,7 +469,7 @@ async def run(
     members: tuple[str, ...] = (),
     offers_live: bool = False,
     ends_at: float | None = None,
-    check: Callable[[str], Awaitable[Checked]] | None = None,
+    check: Callable[[str], Awaitable[Checked]],
     citation_retry: bool = True,
     require_quotes: bool = False,
 ) -> AsyncGenerator[dict[str, Any]]:
@@ -408,13 +485,11 @@ async def run(
     fails and `citation_retry` is on, the answer gets one correction turn if it has room
     for one (`_room`): `loom.text_retry` voids the text so far and the model writes the
     answer again from a message naming each failure. It may read first when a turn and a
-    tool call are left for that. A correction turn that asks to read with no turn left to
-    write in, or for more tool calls than are left, or whose reads leave no room for the
-    next request, ends the answer with its first text. `require_quotes` tells the model
-    every doc, memory and live citation must carry a quote."""
-    # Imported here: the registry imports this module through the assistant's ops.
-    from server.operations.registry import OPERATIONS_BY_NAME
-
+    tool call are left for that. A correction turn that writes text beside its tool
+    requests, asks to read with no turn left to write in, asks for more tool calls than are
+    left or repeats a read already run, or whose reads leave no room for the next request,
+    ends the answer with its first text. `require_quotes` tells the model every doc, memory
+    and live citation must carry a quote."""
     set_query_tag("assistant.native")
     tools = Tools(org, namespace, token, state.run_id, members, ends_at=ends_at)
     state.receipts = tools.receipts
@@ -427,33 +502,19 @@ async def run(
     # so a live change of provider or model applies from the next answer.
     definition = service.current_definition()
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
-    system = definition.instructions + "\nCaller context: " + asker
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system + ("\n" + QUOTES_REQUIRED if require_quotes else "")},
+        {"role": "system", "content": _system(definition, asker, require_quotes)},
         *history,
     ]
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])
     descriptors = tools.descriptors(context.relevant({op for op, _ in plan}, live=offers_live))
     offered = {t["function"]["name"] for t in descriptors}
     call_ids = {f"host-context-{index}" for index in range(len(plan))}
-    # Host-owned retrieval happens before the first model request. No model must
-    # choose to load context, and no secondary model is invoked to make the plan.
-    for index, (op, args) in enumerate(plan):
-        if state.spent >= settings.assistant_answer_ceiling_usd:
-            raise AssistantUpstreamError(
-                "the answer exhausted its tool cost budget", reason="cost_ceiling"
-            )
-        name = OPERATIONS_BY_NAME[op].mcp_tool_name
-        receipt = await _call(tools, name, args, origin="host_context", state=state)
-        call = models.ToolCall(f"host-context-{index}", name, json.dumps(args))
-        _append(messages, [call], [receipt], sends_search_results=sends_search_results)
-        yield _event(
-            "loom.context",
-            state,
-            operation=op,
-            origin=receipt.origin,
-            duration_ms=receipt.duration_ms,
-        )
+    async with contextlib.aclosing(
+        _host_context(tools, plan, messages, state, sends_search_results=sends_search_results)
+    ) as host:
+        async for frame in host:
+            yield frame
     loop = asyncio.get_running_loop()
     voided: _Voided | None = None
     for _ in range(settings.assistant_max_steps):
@@ -465,57 +526,38 @@ async def run(
             async for frame in output:
                 yield frame
         if not turn.calls:
-            if check is not None:
-                state.checked = checked = await check(turn.text)
-                for result, n in checked.quote_results.items():
-                    state.quote_checks[result] = state.quote_checks.get(result, 0) + n
-                if not checked.ok and citation_retry and voided is None:
-                    # Reading again takes a tool call, a turn to read and one to write.
-                    reads = (
-                        state.turns + 2 <= settings.assistant_max_steps
-                        and tools.calls_used < settings.assistant_max_tool_calls
-                    )
-                    retry = [
-                        {"role": "assistant", "content": turn.text},
-                        {
-                            "role": "user",
-                            "content": corrections.message(
-                                checked.failures, checked.unknown_names, reads=reads
-                            ),
-                        },
-                    ]
-                    took = loop.time() - started
-                    if _room(
-                        state, messages + retry, descriptors, definition, took=took, ends_at=ends_at
-                    ):
-                        voided = _Voided(turn.text, checked, list(state.spans), took)
-                        state.corrections = 1
-                        # The spans of the voided text cite nothing the answer keeps.
-                        state.spans.clear()
-                        yield _event("loom.text_retry", state)
-                        messages += retry
-                        # Failure names and a count: no citation or name text.
-                        log.info(
-                            "assistant correction turn: run=%s failures=%s unknown_names=%d",
-                            state.run_id,
-                            ",".join(sorted({failure for _, failure in checked.failures})),
-                            len(checked.unknown_names),
-                        )
-                        continue
+            state.checked = checked = await check(turn.text)
+            took = loop.time() - started
+            retry = (
+                []
+                if checked.ok or not citation_retry or voided is not None
+                else _retry(state, tools, turn.text, checked)
+            )
+            if retry and _room(
+                state, messages + retry, descriptors, definition, took=took, ends_at=ends_at
+            ):
+                voided = _Voided(turn.text, checked, took)
+                yield _void(state, checked)
+                messages += retry
+                continue
             for frame in _end(state, definition):
+                yield frame
+            return
+        # A correction turn that cannot finish ends on the first text where the answer
+        # would otherwise be refused, judged before any of its reads runs.
+        if voided is not None and (
+            turn.text.strip()
+            or state.turns >= settings.assistant_max_steps
+            or tools.calls_used + len(turn.calls) > settings.assistant_max_tool_calls
+            or _repeats(tools, turn.calls)
+        ):
+            for frame in _restored(state, voided, definition):
                 yield frame
             return
         if turn.text.strip():
             raise AssistantUpstreamError(
                 "the model mixed answer text with tool requests", reason="model_failed"
             )
-        if voided is not None and (
-            state.turns >= settings.assistant_max_steps
-            or tools.calls_used + len(turn.calls) > settings.assistant_max_tool_calls
-        ):
-            for frame in _restored(state, voided, definition):
-                yield frame
-            return
         if state.turns >= settings.assistant_max_steps:
             raise AssistantUpstreamError(
                 "the answer exhausted its model step budget", reason="step_budget"

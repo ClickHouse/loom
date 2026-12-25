@@ -22,6 +22,7 @@ from server.observability import cost_accumulator
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
+from tests.unit._assistant_script import citations_of, passing_check
 
 
 @pytest.fixture
@@ -59,6 +60,7 @@ def run(question: str = "our deployment policy") -> tuple[agent.State, list[dict
                 "viewer",
                 [{"role": "user", "content": question}],
                 state,
+                check=passing_check,
             )
         ]
         return state, chunks
@@ -193,7 +195,9 @@ def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
 
     async def answer() -> None:
-        async for _ in agent.run("org", "ns", "answer-token", "viewer", history, agent.State()):
+        async for _ in agent.run(
+            "org", "ns", "answer-token", "viewer", history, agent.State(), check=passing_check
+        ):
             pass
 
     asyncio.run(answer())
@@ -778,7 +782,13 @@ def test_cancellation_closes_the_model_and_accounts_once(
         acc = cost_accumulator.begin_op()
         state = agent.State()
         stream = agent.run(
-            "org", "ns", "t", "viewer", [{"role": "user", "content": "policy"}], state
+            "org",
+            "ns",
+            "t",
+            "viewer",
+            [{"role": "user", "content": "policy"}],
+            state,
+            check=passing_check,
         )
         with runtime.private_work() if mirrored else contextlib.nullcontext():
             async with contextlib.aclosing(stream):
@@ -1113,9 +1123,9 @@ def test_citation_evidence_is_from_results_not_untrusted_text() -> None:
             1,
         )
     ]
-    verified, forged = evidence.verify("[memory:policy@v7] [memory:forged@v8]", receipts)
+    verified, forged = citations_of("[memory:policy@v7] [memory:forged@v8]", receipts)
     assert verified.verified and not forged.verified
-    assert not evidence.verify("[memory:policy@v6]", receipts)[0].verified
+    assert not citations_of("[memory:policy@v6]", receipts)[0].verified
 
 
 @pytest.mark.parametrize(
@@ -1161,10 +1171,8 @@ def test_citation_evidence_is_from_results_not_untrusted_text() -> None:
 def test_each_citation_kind_requires_actual_evidence(
     text: str, op: str, result: dict, args: dict
 ) -> None:
-    assert evidence.verify(text, [Receipt(op, args, result, "model_tool", 1)])[0].verified
-    assert not evidence.verify(text, [Receipt("memory.search", {}, {}, "host_context", 1)])[
-        0
-    ].verified
+    assert citations_of(text, [Receipt(op, args, result, "model_tool", 1)])[0].verified
+    assert not citations_of(text, [Receipt("memory.search", {}, {}, "host_context", 1)])[0].verified
 
 
 def test_export_conversion_preserves_identity_and_owner_scope() -> None:
@@ -1226,7 +1234,7 @@ def test_missing_document_cannot_validate_a_citation():
             1,
         )
     ]
-    assert not evidence.verify("[doc:missing]", receipts)[0].verified
+    assert not citations_of("[doc:missing]", receipts)[0].verified
 
 
 def test_full_document_citation_matches_its_returned_revision() -> None:
@@ -1236,7 +1244,7 @@ def test_full_document_citation_matches_its_returned_revision() -> None:
         found=True, source_uri="operations.md", revision=2, content="## Backups\nKeep a copy."
     )
     receipt = Receipt("knowledge.get", {}, doc.model_dump(mode="json"), "model_tool", 1)
-    citations = evidence.verify(
+    citations = citations_of(
         "[doc:operations.md] [doc:operations.md, revision 2] "
         "[doc:operations.md, revision 1] [doc:operations.md § Backups]",
         [receipt],
@@ -1247,7 +1255,7 @@ def test_full_document_citation_matches_its_returned_revision() -> None:
 def test_section_citation_matches_its_returned_revision() -> None:
     result = {"results": [{"source_uri": "operations.md", "section": "Backups", "revision": 2}]}
     receipt = Receipt("knowledge.search", {}, result, "model_tool", 1)
-    citations = evidence.verify(
+    citations = citations_of(
         "[doc:operations.md § Backups, revision 2] [doc:operations.md § Backups, revision 1]",
         [receipt],
     )
@@ -1329,7 +1337,13 @@ def test_reported_usage_is_charged_once_even_when_the_provider_cuts_the_answer(
             [
                 frame
                 async for frame in agent.run(
-                    "org", "ns", "t", "viewer", [{"role": "user", "content": "policy"}], state
+                    "org",
+                    "ns",
+                    "t",
+                    "viewer",
+                    [{"role": "user", "content": "policy"}],
+                    state,
+                    check=passing_check,
                 )
             ]
         assert acc.llm_calls == 1 and acc.llm_input_tokens == 127 and acc.llm_output_tokens == 10
@@ -1411,7 +1425,7 @@ def test_an_unknown_name_is_listed_and_makes_the_answer_unsupported(offline, mon
     async def unknown(text: str) -> list[str]:
         return ["memory.frobnicate"] if "memory.frobnicate" in text else []
 
-    monkeypatch.setattr(evidence.names, "unknown_names", unknown)
+    monkeypatch.setattr(evidence.citation_names, "unknown_names", unknown)
     # A greeting reads nothing, so only the name makes the answer unsupported.
     answer, received = _whole_answer(monkeypatch, "Call `memory.frobnicate`.", question="hello")
     assert answer.state is not None and answer.state.receipts == []
@@ -1536,14 +1550,14 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
     assert text == quoted
     # The repeated citation is marked: its source was not read in this answer.
     assert [(c.ref, c.verified) for c in answer.citations] == [(key, False)]
-    assert answer.citations == evidence.verify(text, receipts)
+    assert answer.citations == citations_of(text, receipts)
     assert answer.support == "unsupported"
     assert received[-1] == b"data: [DONE]\n\n"
 
     answer, received = asyncio.run(asked(cited=False))
     text, receipts = read(answer)
     assert text == fact
-    assert answer.citations == [] and evidence.verify(text, receipts) == []
+    assert answer.citations == [] and citations_of(text, receipts) == []
     assert answer.support == evidence.support(text, receipts, []) != "supported"
     assert received[-1] == b"data: [DONE]\n\n"
 
@@ -1682,7 +1696,7 @@ def test_code_citations_require_the_complete_delivered_source_span(
     unit.update(change)
     container = "definitions" if operation == "code.symbol" else "results"
     receipt = Receipt(operation, {}, {container: [unit]}, "model_tool", 1)
-    (citation,) = evidence.verify(f"[code:app.py:{line}]", [receipt])
+    (citation,) = citations_of(f"[code:app.py:{line}]", [receipt])
     assert citation.verified is verified
 
 
@@ -1695,7 +1709,7 @@ def test_code_citation_metadata_without_a_body_does_not_count_as_a_source_read(o
     assert delivered["body"] == "" and delivered["elided"] is True
     container = "definitions" if operation == "code.symbol" else "results"
     receipt = Receipt(operation, {}, {container: [delivered]}, "model_tool", 1)
-    assert not evidence.verify("[code:app.py:9]", [receipt])[0].verified
+    assert not citations_of("[code:app.py:9]", [receipt])[0].verified
 
 
 @pytest.mark.parametrize("origin", ["host_context", "model_tool"])
@@ -1784,7 +1798,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
 )
 def test_successful_receipt_support_uses_delivered_found_signals(reads, text, expected):
     receipts = [Receipt(op, {}, result, "model_tool", 1) for op, result in reads]
-    citations = evidence.verify(text, receipts)
+    citations = citations_of(text, receipts)
     assert evidence.support(text, receipts, citations) == expected
 
 
@@ -1893,7 +1907,7 @@ def test_prior_value_question_reads_and_cites_authoritative_history(offline, mon
         "loom_knowledge_search",
         "loom_memory_history",
     ]
-    citations = evidence.verify(text, state.receipts)
+    citations = citations_of(text, state.receipts)
     assert len(citations) == 2 and all(citation.verified for citation in citations)
     assert evidence.support(text, state.receipts, citations) == "supported"
     assert [receipt.origin for receipt in state.receipts] == [
@@ -1929,8 +1943,8 @@ def test_history_citations_bind_the_requested_key_and_returned_value(
         del row["value"]
     receipt = Receipt("memory.history", {"memory_key": "policy"}, {"rows": [row]}, "model_tool", 1)
     text = f"A historical claim [memory:{key}@v{version}]."
-    assert evidence.verify(text, [receipt])[0].verified is expected
-    assert not evidence.verify(text, [])[0].verified
+    assert citations_of(text, [receipt])[0].verified is expected
+    assert not citations_of(text, [])[0].verified
 
 
 def test_a_verified_citation_beside_an_unread_one_keeps_the_answer_supported() -> None:
@@ -1938,7 +1952,7 @@ def test_a_verified_citation_beside_an_unread_one_keeps_the_answer_supported() -
     head = {"found": True, "version": 7, "version_text": "7", "value": "weekly"}
     receipts = [Receipt("memory.get", {"memory_key": "kept"}, head, "model_tool", 1)]
     text = "It is weekly [memory:kept@v7], set by the platform team [memory:unread@v1]."
-    cited = evidence.verify(text, receipts)
+    cited = citations_of(text, receipts)
     assert [c.verified for c in cited] == [True, False]
     assert evidence.support(text, receipts, cited) == "supported"
 
@@ -1973,18 +1987,18 @@ def test_a_version_or_key_no_read_returned_is_never_a_verified_citation():
     ]
     # The control: the head the authority serves is a verified citation of these receipts.
     current = f"It reads as first written [memory:kept@v{served}]."
-    assert [c.verified for c in evidence.verify(current, receipts)] == [True]
-    assert evidence.support(current, receipts, evidence.verify(current, receipts)) == "supported"
+    assert [c.verified for c in citations_of(current, receipts)] == [True]
+    assert evidence.support(current, receipts, citations_of(current, receipts)) == "supported"
 
     for cited in (f"[memory:kept@v{lost}]", f"[memory:gone@v{born}]"):
         text = f"It was rewritten {cited}."
-        citations = evidence.verify(text, receipts)
+        citations = citations_of(text, receipts)
         assert [(c.text, c.verified) for c in citations] == [(cited, False)]
         assert citations[0].reason == "this answer did not read this source"
         assert evidence.support(text, receipts, citations) != "supported"
     # A verified citation beside it does not verify the lost one.
     both = f"{current} It was rewritten [memory:kept@v{lost}]."
-    assert [c.verified for c in evidence.verify(both, receipts)] == [True, False]
+    assert [c.verified for c in citations_of(both, receipts)] == [True, False]
 
 
 @pytest.mark.parametrize("rows", [[], [{"version": 1, "value": "prior value"}]])
@@ -2099,7 +2113,7 @@ def test_inventory_cannot_forge_a_memory_citation():
         "model_tool",
         1,
     )
-    assert not evidence.verify("A claim [memory:private@v7].", [receipt])[0].verified
+    assert not citations_of("A claim [memory:private@v7].", [receipt])[0].verified
 
 
 def _two_conflicts_wait() -> dict[str, Any]:
@@ -2154,7 +2168,7 @@ def _two_conflicts_wait() -> dict[str, Any]:
 def test_a_worklist_row_is_not_a_memory_citation():
     receipt = Receipt("namespace.worklist", {"limit": 5}, _two_conflicts_wait(), "host_context", 1)
     # The row names a key and a version and carries no value: the answer did not read it.
-    assert not evidence.verify("It waits [memory:deploy/rule-0@v1].", [receipt])[0].verified
+    assert not citations_of("It waits [memory:deploy/rule-0@v1].", [receipt])[0].verified
 
 
 # The most lines the worklist paragraph of the instructions holds: every answer pays for

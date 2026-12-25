@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from server.assistant.api.models import AssistantCitation
-from server.assistant.app import citations as names
+from server.assistant.app import citations as citation_names
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import live_cites, quotes
 from server.assistant.domain import support as rule
@@ -207,10 +207,10 @@ def match(
         return Match(None, help=source) if source else Match("not_read")
     text_of: Callable[[Mapping[str, Any]], str]
     if citation.kind == "live":
-        call = _live_call(citation, receipts)
-        if isinstance(call, str):
-            return Match(call)
-        held, text_of = [call], quotes.call_text
+        hit = _live_call(citation, receipts)
+        if isinstance(hit, str):
+            return Match(hit)
+        held, text_of = [hit], quotes.call_text
     else:
         found = [(r, node, ok) for r in receipts for node, ok in _candidates(citation, r)]
         if not found:
@@ -376,9 +376,15 @@ def _verified(
     run_id: str,
 ) -> list[tuple[AssistantCitation, Failure | None]]:
     """Each citation in `text` as checked (`match`), with the failure that left it
-    unverified, None for one that verified. A citation whose provider span failed is
-    unverified whatever it matched, and a span that names no result of its request adds
-    an unverified `[doc:]` citation."""
+    unverified, None for one that verified. A verified citation carries the display fields
+    of the item it matched; an unverified or help citation carries none, and an unverified
+    one says why.
+
+    Each provider citation span in `spans` is checked as well. A span that fails marks the
+    citation of its result's marker unverified whatever it matched, and one that names no
+    result of its request adds an unverified `[doc:]` citation. A span that holds gives
+    its citation the read text of the blocks it cites as its snippet, never the provider's
+    quote, which only has to fold to a part of them."""
     failed, quoted = _span_checks(spans, run_id)
     folded: dict[int, str] = {}
     out: list[tuple[AssistantCitation, Failure | None]] = []
@@ -421,27 +427,6 @@ def _verified(
     return out
 
 
-def verify(
-    text: str,
-    receipts: list[Receipt],
-    spans: Sequence[CitationSpan] = (),
-    *,
-    run_id: str = "",
-    require_quotes: bool = False,
-) -> list[AssistantCitation]:
-    """Each citation in `text`, verified when one of `receipts` holds what it names (and
-    its quote, when it carries one), with the display fields of the item it matched; an
-    unverified or help citation carries none, and an unverified one says why.
-
-    Each provider citation span in `spans` is checked as well. A span that fails marks the
-    citation of its result's marker unverified, and one that names no result of its
-    request adds an unverified `[doc:]` citation. A span that holds gives its citation
-    the read text of the blocks it cites as its snippet, never the provider's quote,
-    which only has to fold to a part of them."""
-    pairs = _verified(text, receipts, spans, require_quotes=require_quotes, run_id=run_id)
-    return [cited for cited, _ in pairs]
-
-
 # What a quote check found, by the failure it ended in.
 _QUOTE_RESULTS: Final[Mapping[Failure, str]] = {
     "quote_not_found": "not_found",
@@ -453,14 +438,12 @@ _QUOTE_RESULTS: Final[Mapping[Failure, str]] = {
 @dataclass(frozen=True)
 class Checked:
     """One check of an answer's text: its citations as checked, the text and failure of
-    each one that failed, in text order, the names it writes that this build neither
-    serves nor documents, and its quote checks by result (`found`, `not_found`, `length`,
-    `required`)."""
+    each one that failed, in text order, and the names it writes that this build neither
+    serves nor documents."""
 
     citations: list[AssistantCitation]
     failures: list[tuple[str, Failure]]
     unknown_names: list[str]
-    quote_results: dict[str, int]
 
     @property
     def ok(self) -> bool:
@@ -475,20 +458,20 @@ async def check(
     require_quotes: bool,
     run_id: str = "",
 ) -> Checked:
-    """`text`'s citations checked against `receipts` and `spans` (`verify`) and its
+    """`text`'s citations checked against `receipts` and `spans` (`_verified`) and its
     unknown names, with each quote check counted in `loom.assistant.quote_checks`."""
     pairs = _verified(text, receipts, spans, require_quotes=require_quotes, run_id=run_id)
-    results: dict[str, int] = {}
     for cited, failure in pairs:
-        result = _QUOTE_RESULTS.get(failure) if failure else "found" if cited.quote else None
+        if failure is None:
+            result = "found" if cited.quote else None
+        else:
+            result = _QUOTE_RESULTS.get(failure)
         if result is not None:
-            results[result] = results.get(result, 0) + 1
             metrics.record_quote_check(result)
     return Checked(
         citations=[cited for cited, _ in pairs],
         failures=[(cited.text, failure) for cited, failure in pairs if failure is not None],
-        unknown_names=await names.unknown_names(text),
-        quote_results=results,
+        unknown_names=await citation_names.unknown_names(text),
     )
 
 

@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from starlette.responses import JSONResponse, Response
 
-from server.assistant.app import agent, evidence
+from server.assistant.app import agent
 from server.assistant.app.search_results import (
     BLOCK_MAX_CHARS,
     BLOCK_MIN_CHARS,
@@ -243,7 +243,7 @@ def _receipts() -> list[Receipt]:
 def test_a_span_that_holds_gives_its_citation_its_blocks_read_text_as_its_snippet() -> None:
     refunds = documents("knowledge.search", {"results": HITS})[0][0]
     second = refunds.blocks[1]
-    (cited,) = evidence.verify(REFUNDS, _receipts(), [_span(refunds, second, 1, 2)])
+    (cited,) = script.citations_of(REFUNDS, _receipts(), [_span(refunds, second, 1, 2)])
     assert cited.verified and cited.snippet == " ".join(second.split())[:SNIPPET_CHARS]
     assert not HITS[0]["content"].startswith(cited.snippet)
 
@@ -253,7 +253,7 @@ def test_a_snippet_never_shows_words_the_provider_added_to_its_quote() -> None:
     first = refunds.blocks[0]
     tagged = first.replace("unopened item", "unopened item <even when opened>", 1)
     assert tagged != first
-    (cited,) = evidence.verify(REFUNDS, _receipts(), [_span(refunds, tagged)])
+    (cited,) = script.citations_of(REFUNDS, _receipts(), [_span(refunds, tagged)])
     assert cited.verified and cited.snippet == " ".join(first.split())[:SNIPPET_CHARS]
     assert "even when opened" not in cited.snippet
 
@@ -267,13 +267,13 @@ def test_a_span_with_another_address_or_a_block_range_outside_its_result_fails(
 ) -> None:
     refunds = documents("knowledge.search", {"results": HITS})[0][0]
     span = CitationSpan(refunds, source, refunds.blocks[0], start, end)
-    (cited,) = evidence.verify(REFUNDS, _receipts(), [span])
+    (cited,) = script.citations_of(REFUNDS, _receipts(), [span])
     assert (cited.verified, cited.reason) == (False, NOT_QUOTED)
 
 
 def test_a_span_check_is_in_addition_to_the_marker_check() -> None:
     ghost = SearchResult("kb://gone.md", "Gone", ("Unread text.",), "[doc:kb://gone.md]")
-    (cited,) = evidence.verify(ghost.marker, _receipts(), [_span(ghost, "Unread text.")])
+    (cited,) = script.citations_of(ghost.marker, _receipts(), [_span(ghost, "Unread text.")])
     assert (cited.verified, cited.reason) == (False, "this answer did not read this source")
 
 

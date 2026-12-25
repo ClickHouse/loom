@@ -245,8 +245,9 @@ export function Sources({
   );
 }
 
-// The `| "<quote>"` a doc, memory or live marker may end with.
-const QUOTE_SUFFIX = /\s*\|\s*"[^"\]\n]*"\s*$/;
+// The `| "<quote>"` a doc, memory or live marker may end with: apart by spaces or tabs, and
+// holding no double quote or square bracket, as the server parses it.
+const QUOTE_SUFFIX = /[ \t]*\|[ \t]*"[^"[\]\n]*"[ \t]*$/;
 
 const KINDS: Record<string, string> = {
   memory: "Memory",

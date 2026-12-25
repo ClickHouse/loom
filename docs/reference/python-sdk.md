@@ -373,33 +373,32 @@ the answer, then one `AssistantAnswer` (`text`, `run_id`, `model`, token usage, 
 `link`, `date` and `snippet` ([citation fields](../architecture/assistant.md#citation-fields);
 empty from an older server), and the `quote` a doc, memory or live citation ends with
 ([quotes](../architecture/assistant.md#quotes)); `.verified` holds the verified ones), and
-its `support`
-([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
-or `none`; a value the SDK does not know, or none from an older server, reads as
-`unchecked`), and `steps`: what it read, one `AssistantStep` (`op`, `text`, `ok`) per tool
-call ([steps](../architecture/assistant.md#steps); empty from an older server, and when
-the server could not read the run (a run that made no call has none either)), with
-`steps_cut` when the run held more than 200 ledger rows, so `steps` lists its first ones.
-The live `loom.step` events and `loom.text_done` are skipped. A citation or name that
-fails its check gets the answer one correction turn, whose `loom.text_retry` event yields
-an `AssistantTextRetry`: the text yielded so far is void, and the `AssistantAnswer`'s
-`text` holds only the pieces after it
-([the correction turn](../architecture/assistant.md#the-correction-turn));
-`citation_retry=False` turns it off. `require_quotes=True` refuses an answer whose doc,
-memory or live citation carries no verified quote, and an answer from a server that did
-not apply it, one with such a citation without a quote, raises `NotAppliedError`.
-`namespaces=[...]` names
-more namespaces to read and `audience=` the reader the answer is written for, sent in the
-body's `loom` object ([answer sets](../architecture/answer-sets.md)); the answer's
-`namespaces_read`, `namespaces_unread_count` and `audience` say what it read (empty from
-an older server). A server that did not apply `namespaces` or `audience` raises
-`NotAppliedError` once the answer ends, in place of the `AssistantAnswer`. `ask` returns
-the `AssistantAnswer` whole. The generated `client.assistant_ask` op method returns the
-server's output as it is. A refusal raises its typed error before any text, and an `error`
-event after the answer began raises the same way. An answer that began is never resent,
-nor one refused with a 429; a stored login's 401, which comes before the answer starts, is
-sent once more with a fresh token. `read_timeout_s` (300 s) bounds each read, as an answer
-is silent while a tool call runs. `SyncAgent` iterates `stream` blocking.
+its `support` ([support](../architecture/assistant.md#support): `supported`,
+`unsupported`, `unchecked` or `none`; a value the SDK does not know, or none from an
+older server, reads as `unchecked`), and `steps`: what it read, one `AssistantStep`
+(`op`, `text`, `ok`) per tool call ([steps](../architecture/assistant.md#steps); empty
+from an older server, and when the server could not read the run (a run that made no call
+has none either)), with `steps_cut` when the run held more than 200 ledger rows, so
+`steps` lists its first ones. The live `loom.step` events and `loom.text_done` are
+skipped. A citation or name that fails its check gets the answer one correction turn
+([the correction turn](../architecture/assistant.md#the-correction-turn)), and each
+`loom.text_retry` event yields an `AssistantTextRetry`: the text yielded so far is void,
+and the `AssistantAnswer`'s `text` holds only the pieces after the last one.
+`citation_retry=False` turns the turn off. `require_quotes=True` refuses an answer whose
+doc, memory or live citation carries no verified quote, and an answer from a server that
+did not apply it, one with such a citation without a quote, raises `NotAppliedError`.
+`namespaces=[...]` names more namespaces to read and `audience=` the reader the answer is
+written for ([answer sets](../architecture/answer-sets.md)), both sent in the body's
+`loom` object; the answer's `namespaces_read`, `namespaces_unread_count` and `audience`
+say what it read (empty from an older server). A server that did not apply `namespaces`
+or `audience` raises `NotAppliedError` once the answer ends, in place of the
+`AssistantAnswer`. `ask` returns the `AssistantAnswer` whole. The generated
+`client.assistant_ask` op method returns the server's output as it is. A refusal raises
+its typed error before any text, and an `error` event after the answer began raises the
+same way. An answer that began is never resent, nor one refused with a 429; a stored
+login's 401, which comes before the answer starts, is sent once more with a fresh token.
+`read_timeout_s` (300 s) bounds each read, as an answer is silent while a tool call runs.
+`SyncAgent` iterates `stream` blocking.
 
 ## Sessions and tools
 

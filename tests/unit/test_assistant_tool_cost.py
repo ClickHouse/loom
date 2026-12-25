@@ -14,6 +14,7 @@ from server.clients import _http
 from server.core.errors import AssistantUpstreamError
 from server.observability import cost_accumulator
 from server.settings import settings
+from tests.unit._assistant_script import passing_check
 
 
 @pytest.fixture
@@ -323,6 +324,7 @@ def test_host_plan_refuses_paid_context_before_first_model_turn(
                     "viewer",
                     [{"role": "user", "content": "our deployment policy"}],
                     state,
+                    check=passing_check,
                 )
             ]
         assert state.turns == 0 and state.receipts == [] and state.spent == 0

@@ -37,7 +37,8 @@ MAX_LINES: Final = 20
 CITED_CHARS: Final = 300
 _LEAD: Final = "Some citations or names in your answer could not be checked."
 _READ_AGAIN: Final = (
-    "Write the whole answer again: fix or remove each item below. You may read again first."
+    "Write the whole answer again: fix or remove each item below. You may first read what "
+    "you have not read yet; a repeated read is refused."
 )
 # For a correction turn with no turn or tool call left to read in.
 _NO_READ: Final = (
@@ -49,10 +50,10 @@ _NO_READ: Final = (
 def message(
     failures: Sequence[tuple[str, Failure]], unknown_names: Sequence[str], *, reads: bool = True
 ) -> str:
-    """The correction turn's message: the lead, which invites the model to read again
-    when it `reads`, then one line per failed citation (its text, cut to CITED_CHARS, and
-    its reason) and per unknown name, at most MAX_LINES, then how many more were left
-    out."""
+    """The correction turn's message: the lead, which invites the model to read what it
+    has not read yet when it `reads`, then one line per failed citation (its text, cut to
+    CITED_CHARS, and its reason) and per unknown name, at most MAX_LINES, then how many
+    more were left out."""
     items = [f"- {text[:CITED_CHARS]}: {REASON_TEXT[failure]}" for text, failure in failures]
     items += [f"- `{name}`: {UNKNOWN_NAME_TEXT}" for name in unknown_names]
     lines = [f"{_LEAD} {_READ_AGAIN if reads else _NO_READ}", *items[:MAX_LINES]]

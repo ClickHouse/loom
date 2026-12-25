@@ -734,7 +734,7 @@ async def _stream(
             async with contextlib.aclosing(source):
                 async for frame in source:
                     if frame.get("object") == "loom.text_retry":
-                        # The corrected text follows, and the output bound counts it alone.
+                        # The text starts again, and the output bound counts it alone.
                         answer.text.clear()
                         yield ("data: " + json.dumps(frame) + "\n\n").encode()
                         continue

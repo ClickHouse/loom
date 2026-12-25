@@ -16,6 +16,7 @@ from server.assistant.domain import live_cites
 from server.assistant.domain.citations import parse
 from server.assistant.domain.corrections import REASON_TEXT
 from server.observability import metrics
+from tests.unit._assistant_script import citations_of
 
 REFUND = "Refunds take five business days once the parcel is back."
 
@@ -63,7 +64,7 @@ def test_a_section_no_result_returned_and_an_unread_source_each_say_so():
         "section_not_returned"
     )
     assert _match("[doc:guides/other.md § Policy]", [POLICY]).failure == "not_read"
-    cited, unread = evidence.verify(
+    cited, unread = citations_of(
         "[doc:guides/refunds.md § Exchanges] [doc:guides/other.md]", [POLICY]
     )
     assert (cited.verified, cited.reason) == (False, REASON_TEXT["section_not_returned"])
@@ -114,7 +115,7 @@ def test_a_live_quote_matches_the_rows_of_the_call_it_names():
     receipt = _receipt("live.query", live_cites.annotate({"calls": [call]}))
     found = _match('[live:0123456789ab | "T-1 waiting on the courier pickup"]', [receipt])
     assert found.failure is None and found.receipt is receipt
-    (cited,) = evidence.verify('[live:0123456789ab | "T-1 waiting on the courier"]', [receipt])
+    (cited,) = citations_of('[live:0123456789ab | "T-1 waiting on the courier"]', [receipt])
     assert (cited.verified, cited.operation, cited.quote) == (
         True,
         "support/tickets/status",
@@ -135,7 +136,7 @@ def test_the_matched_item_is_the_one_holding_the_quote_not_the_first_hit():
     second = _search(_hit("Policy", REFUND, title="Refunds, part 2", chunk_idx=4))
     found = _match(f'[doc:guides/refunds.md § Policy | "{REFUND}"]', [first, second])
     assert (found.receipt, found.node) == (second, second.result["results"][0])
-    (cited,) = evidence.verify(f'[doc:guides/refunds.md § Policy | "{REFUND}"]', [first, second])
+    (cited,) = citations_of(f'[doc:guides/refunds.md § Policy | "{REFUND}"]', [first, second])
     assert (cited.verified, cited.title, cited.quote) == (True, "Refunds, part 2", REFUND)
     # Without a quote the first hit verifies it.
     assert _match("[doc:guides/refunds.md § Policy]", [first, second]).receipt is first
@@ -170,7 +171,7 @@ def test_a_check_lists_failures_and_counts_each_quote_by_result(monkeypatch):
     async def no_unknown(_text: str) -> list[str]:
         return []
 
-    monkeypatch.setattr(evidence.names, "unknown_names", no_unknown)
+    monkeypatch.setattr(evidence.citation_names, "unknown_names", no_unknown)
     text = (
         f'[doc:guides/refunds.md § Policy | "{REFUND}"] '
         '[doc:guides/refunds.md § Policy | "too short"] '
@@ -183,6 +184,5 @@ def test_a_check_lists_failures_and_counts_each_quote_by_result(monkeypatch):
         ("[doc:guides/other.md]", "not_read"),
         ("[doc:guides/refunds.md § Policy]", "quote_required"),
     ]
-    assert checked.quote_results == {"found": 1, "length": 1, "required": 1}
     assert sorted(counted) == ["found", "length", "required"]
     assert not checked.ok

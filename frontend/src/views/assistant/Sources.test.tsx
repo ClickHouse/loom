@@ -132,6 +132,13 @@ describe("Sources of quoted citations", () => {
     expect(memory).toMatchObject({ name: "billing/day", versioned: "billing/day, version 2" });
   });
 
+  it("keeps in the name a suffix the server takes for no quote", () => {
+    // A quote holds no square bracket: the server reads the whole marker as the address.
+    const text = '[doc:billing.md | "Invoices [draft go out monthly"]';
+    const cited = sourceName({ kind: "doc", text, verified: false, reason: "", ref: "" });
+    expect(cited.name).toBe('billing.md | "Invoices [draft go out monthly"');
+  });
+
   it("shows a verified quote under its row, and never an unverified one", () => {
     render(<Sources citations={[quoted(true)]} support="supported" answer={1} />);
     expect(screen.getByTestId("assistant-source-quote")).toHaveTextContent(`“${QUOTE}”`);

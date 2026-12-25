@@ -7,7 +7,7 @@ import json
 import math
 import time
 from dataclasses import KW_ONLY, dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -28,6 +28,9 @@ from server.operations.toolsets import (
     capped_list_properties,
 )
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.operations.base import Operation
 
 _app: Any = None
 
@@ -264,24 +267,27 @@ class Tools:
         except (RegistryUnread, ValidationError):
             return self.org, UNNAMED
 
-    async def call(self, name: str, raw: dict[str, Any], *, origin: str) -> Receipt:
+    def _operation(self, name: str, raw: dict[str, Any]) -> Operation:
+        """The op a call of tool `name` runs, refused when the answer does not offer it or
+        `raw` names an input outside its bounded schema."""
         op = self.operations.get(name)
         if op is None:
             raise AssistantUpstreamError("this answer cannot call that tool", reason="model_failed")
-        hidden = self._hidden(op.name)
-        if set(raw) - _INPUTS - hidden:
+        if set(raw) - _INPUTS - self._hidden(op.name):
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="model_failed"
             )
-        if self.calls_used >= settings.assistant_max_tool_calls:
-            raise AssistantUpstreamError(
-                "the answer exceeded its tool budget", reason="tool_budget"
-            )
+        return op
+
+    def _namespace(self, op: Operation, raw: dict[str, Any]) -> str:
+        """The namespace a call of `op` reads, refused outside the answer's org or the
+        namespaces the op may name."""
         if "org" in raw and raw["org"] != self.org:
             raise AssistantUpstreamError(
                 "a tool cannot change this answer's scope", reason="model_failed"
             )
-        namespace = raw.get("namespace", self.namespace)
+        # One of `allowed` once checked, so a string.
+        namespace: str = raw.get("namespace", self.namespace)
         if namespace not in (allowed := self.allowed(op.name)):
             # Names only what the tool may read, never the namespace the model sent.
             raise AssistantUpstreamError(
@@ -289,48 +295,32 @@ class Tools:
                 + ", ".join(allowed),
                 reason="namespace_not_in_set",
             )
+        return namespace
+
+    def signature(self, name: str, raw: dict[str, Any]) -> str | None:
+        """The key `call` refuses a repeat of this request by, worked out without running
+        it; None for a request whose tool, inputs or scope `call` refuses."""
+        try:
+            op = self._operation(name, raw)
+            args = self._sent(op, raw, self._namespace(op, raw), None)
+        except AssistantUpstreamError:
+            return None
+        return _signature(op.name, args)
+
+    async def call(self, name: str, raw: dict[str, Any], *, origin: str) -> Receipt:
+        op = self._operation(name, raw)
+        if self.calls_used >= settings.assistant_max_tool_calls:
+            raise AssistantUpstreamError(
+                "the answer exceeded its tool budget", reason="tool_budget"
+            )
+        namespace = self._namespace(op, raw)
         live = op.name == LIVE_OP
         # Read once: the refusal and the deadline sent judge the same time left.
         left_ms = self._time_left_ms() if live else None
         if live and (refusal := self._live_refusal(raw, left_ms)):
             return self._refused(op.name, raw, origin, *refusal)
-        args = {k: v for k, v in raw.items() if k not in ASSISTANT_DROPPED_ARGS}
-        # Code reads use MCP's configured plane target and existing caller grants.
-        # A memory namespace would point them at a different, empty index.
-        if op.name.startswith("code."):
-            args.pop("namespace", None)
-            # Code estimates four characters per token. Leave half the result for metadata.
-            args["token_budget"] = settings.assistant_max_tool_result_chars // 8
-        # A list the call left out is sent as an empty one, so the receipt records it.
-        if cap_assistant_lists(op.name, args) is not None:
-            raise AssistantUpstreamError(
-                "a tool requested an input outside its bounded schema", reason="model_failed"
-            )
-        # A long answer comes back cut to the result bound, with the call that reads on.
-        # The bound replaces any `reply_chars` the call names, a `cut.next`'s included,
-        # so the model never raises it.
-        args.pop("reply_chars", None)
-        if op.read_only and "reply_chars" in op.input_model.model_fields:
-            args["reply_chars"] = settings.assistant_max_tool_result_chars
-        args.update(self.forced(op.name))
-        if live:
-            args[_LIVE_DEADLINE] = _live_deadline_ms(left_ms)
-        args.update(
-            {
-                k: v
-                for k, v in (("org", self.org), ("namespace", namespace))
-                if k in op.input_model.model_fields
-                and (k != "namespace" or not op.name.startswith("code."))
-            }
-        )
-        dedup = args
-        if op.name.endswith(".search") and isinstance(args.get("query"), str):
-            dedup = {"query": " ".join(args["query"].casefold().split())}
-        elif live:
-            # The wait shrinks as the answer runs: the same request is a repeat whatever
-            # it may wait.
-            dedup = {k: v for k, v in args.items() if k != _LIVE_DEADLINE}
-        signature = json.dumps([op.name, dedup], sort_keys=True, separators=(",", ":"))
+        args = self._sent(op, raw, namespace, left_ms)
+        signature = _signature(op.name, args)
         if signature in self.seen:
             raise AssistantUpstreamError(
                 "the answer repeated a completed tool request", reason="model_failed"
@@ -384,6 +374,42 @@ class Tools:
         )
         self.receipts.append(receipt)
         return receipt
+
+    def _sent(
+        self, op: Operation, raw: dict[str, Any], namespace: str, left_ms: int | None
+    ) -> dict[str, Any]:
+        """The arguments a call of `op` sends for `raw` to `namespace`: the host's bounds
+        and forced inputs set, a live request's wait cut to `left_ms`, the time left."""
+        args = {k: v for k, v in raw.items() if k not in ASSISTANT_DROPPED_ARGS}
+        # Code reads use MCP's configured plane target and existing caller grants.
+        # A memory namespace would point them at a different, empty index.
+        if op.name.startswith("code."):
+            args.pop("namespace", None)
+            # Code estimates four characters per token. Leave half the result for metadata.
+            args["token_budget"] = settings.assistant_max_tool_result_chars // 8
+        # A list the call left out is sent as an empty one, so the receipt records it.
+        if cap_assistant_lists(op.name, args) is not None:
+            raise AssistantUpstreamError(
+                "a tool requested an input outside its bounded schema", reason="model_failed"
+            )
+        # A long answer comes back cut to the result bound, with the call that reads on.
+        # The bound replaces any `reply_chars` the call names, a `cut.next`'s included,
+        # so the model never raises it.
+        args.pop("reply_chars", None)
+        if op.read_only and "reply_chars" in op.input_model.model_fields:
+            args["reply_chars"] = settings.assistant_max_tool_result_chars
+        args.update(self.forced(op.name))
+        if op.name == LIVE_OP:
+            args[_LIVE_DEADLINE] = _live_deadline_ms(left_ms)
+        args.update(
+            {
+                k: v
+                for k, v in (("org", self.org), ("namespace", namespace))
+                if k in op.input_model.model_fields
+                and (k != "namespace" or not op.name.startswith("code."))
+            }
+        )
+        return args
 
     async def _request(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         async with new_client(
@@ -439,6 +465,19 @@ class Tools:
             raise AssistantUpstreamError(
                 "an assistant tool returned a malformed result", reason="tool_failed"
             ) from e
+
+
+def _signature(op: str, args: dict[str, Any]) -> str:
+    """What makes two requests of `op` one: a search's folded query alone, else the
+    arguments sent, a live request's but its wait."""
+    dedup = args
+    if op.endswith(".search") and isinstance(args.get("query"), str):
+        dedup = {"query": " ".join(args["query"].casefold().split())}
+    elif op == LIVE_OP:
+        # The wait shrinks as the answer runs: the same request is a repeat whatever it
+        # may wait.
+        dedup = {k: v for k, v in args.items() if k != _LIVE_DEADLINE}
+    return json.dumps([op, dedup], sort_keys=True, separators=(",", ":"))
 
 
 def _counted(args: dict[str, Any]) -> int:

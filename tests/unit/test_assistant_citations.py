@@ -8,10 +8,10 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from server.assistant.app import evidence
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import live_cites
 from server.assistant.domain.citations import parse
+from tests.unit._assistant_script import citations_of
 
 SQL = "SELECT agent, count() FROM memory GROUP BY agent"
 ANSWER = f"""handbook-bot wrote 7 [memory:policy/deploy/freeze@v12], see
@@ -51,13 +51,13 @@ def _grep_receipt(*uris: str) -> Receipt:
 
 def test_a_doc_citation_is_verified_by_a_grep_line_of_its_document() -> None:
     receipts = [_grep_receipt("handbook/deploy-runbook.md", "contracts/hosting.txt")]
-    cited = evidence.verify("[doc:handbook/deploy-runbook.md] [doc:handbook/other.md]", receipts)
+    cited = citations_of("[doc:handbook/deploy-runbook.md] [doc:handbook/other.md]", receipts)
     assert [c.verified for c in cited] == [True, False]
 
 
 def test_a_grep_line_does_not_verify_a_citation_that_names_a_section_or_a_revision() -> None:
     receipts = [_grep_receipt("handbook/deploy-runbook.md")]
-    cited = evidence.verify(
+    cited = citations_of(
         "[doc:handbook/deploy-runbook.md § Deploy runbook] "
         "[doc:handbook/deploy-runbook.md, revision 3]",
         receipts,
@@ -94,9 +94,7 @@ def _live_call(status: str, digest: str | None, **extra: Any) -> dict[str, Any]:
 
 def test_a_live_citation_verifies_against_the_one_call_it_names_and_carries_its_facts() -> None:
     digest = "0123456789ab" + "c" * 52
-    (cited,) = evidence.verify(
-        "[live:0123456789ab]", [_live_receipt(_live_call("partial", digest))]
-    )
+    (cited,) = citations_of("[live:0123456789ab]", [_live_receipt(_live_call("partial", digest))])
     assert cited.model_dump(include=set(_LIVE_FIELDS)) == {
         "kind": "live",
         "verified": True,
@@ -111,7 +109,7 @@ def test_a_live_citation_verifies_against_the_one_call_it_names_and_carries_its_
         # A partial call answered some rows, not every one.
         "complete": False,
     }
-    (whole,) = evidence.verify("[live:0123456789ab]", [_live_receipt(_live_call("ok", digest))])
+    (whole,) = citations_of("[live:0123456789ab]", [_live_receipt(_live_call("ok", digest))])
     assert whole.complete is True
 
 
@@ -141,10 +139,10 @@ def test_a_live_citation_no_one_call_answered_is_not_verified_and_says_why() -> 
         ([limited], "this answer ran no such live operation"),
         ([], "this answer ran no such live operation"),
     ]:
-        (cited,) = evidence.verify("[live:0123456789ab]", receipts)
+        (cited,) = citations_of("[live:0123456789ab]", receipts)
         assert (cited.verified, cited.reason, cited.operation) == (False, reason, "")
     # The full digest tells the two calls apart.
-    (full,) = evidence.verify(f"[live:{second}]", [shared])
+    (full,) = citations_of(f"[live:{second}]", [shared])
     assert full.verified
 
 
@@ -188,6 +186,25 @@ def test_a_quote_holding_a_bracket_a_double_quote_or_a_newline_or_past_its_bound
     assert (memory.key, memory.version, memory.quote) == ("a@b.org", "1712345678901234567", QUOTE)
 
 
+def test_a_marker_never_spans_lines() -> None:
+    for text in (
+        f'[doc:a.md\n| "{QUOTE}"]',
+        f'[doc:a.md |\n"{QUOTE}"]',
+        f'[doc:a.md | "{QUOTE}"\n]',
+        "[doc:a.md\n§ Notes]",
+        "[doc:a.md § Notes\n, revision 2]",
+        f'[memory:a@b.org@v1\n| "{QUOTE}"]',
+        "[memory:a@b.org@v1\n]",
+        f'[live:0123456789ab | "{QUOTE}"\n]',
+        "[help:guides/a.md\n§ Notes]",
+        "[help:guides/a.md § Notes\n]",
+    ):
+        assert parse(text) == [], text
+    # Spaces and tabs part a marker's pieces.
+    (tabbed,) = parse(f'[doc:a.md\t§\tNotes\t|\t"{QUOTE}"\t]')
+    assert (tabbed.source_uri, tabbed.section, tabbed.quote) == ("a.md", ("Notes",), QUOTE)
+
+
 def test_two_quoted_citations_on_one_line_stay_apart() -> None:
     first, second = parse(f'[doc:a.md | "{QUOTE}"] and [doc:b.md § Notes | "{QUOTE[:30]}"]')
     assert (first.source_uri, first.quote) == ("a.md", QUOTE)
@@ -209,6 +226,13 @@ def test_a_long_unterminated_marker_is_rejected_quickly() -> None:
         "[help:a § " * 2_000,
         "[code:" * 3_400,
         "[code:a:1" * 2_200,
+        # Runs of blanks, which part a marker's pieces.
+        "[doc:a" + " " * 100_000,
+        "[doc:a § b" + " " * 100_000,
+        "[doc:a, revision 2 |" + " " * 100_000,
+        "[memory:a@v1 |" + " " * 100_000,
+        "[help:a § b" + "\t" * 100_000,
+        "[live:0123456789ab" + " " * 100_000,
     ):
         started = time.perf_counter()
         assert parse(text) == []

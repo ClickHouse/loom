@@ -26,6 +26,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.clients import _http
 from server.llm import customer
 from server.settings import settings
+from tests.unit._assistant_script import passing_check
 
 ORG = "acme"
 MIRROR = "acl-" + "0123456789abcdef01234567"
@@ -214,7 +215,16 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
     async def answer(question: str, *, reads_mirrors: bool = False) -> None:
         asked = [{"role": "user", "content": question}]
         state = agent.State()
-        frames = agent.run(ORG, "open", "t", "viewer", asked, state, reads_mirrors=reads_mirrors)
+        frames = agent.run(
+            ORG,
+            "open",
+            "t",
+            "viewer",
+            asked,
+            state,
+            reads_mirrors=reads_mirrors,
+            check=passing_check,
+        )
         with customer.for_org(ORG, namespace="open"):
             async for _ in frames:
                 pass

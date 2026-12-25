@@ -2352,11 +2352,12 @@ it rests on showing its verified quote in quotation marks under its row
 confirmed" with why, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
 such as a greeting or an abstention. When a citation or name fails its check, the answer
-writes its text once more ([the correction
-turn](../architecture/assistant.md#the-correction-turn)): the text streamed so far is
-cleared, the steps stay, and the text that follows replaces it: the corrected text, or the
-first one again when the correction turn cannot finish. While it answers, its working line names the latest call
-it made ("Read the audit"), or "Answering…" before the first; a call that failed or was refused
+writes its text once more
+([the correction turn](../architecture/assistant.md#the-correction-turn)): the text
+streamed so far is cleared, the steps stay, and the text that follows replaces it: the
+corrected text, or the first one again when the correction turn cannot finish. While it
+answers, its working line names the latest call it made ("Read the audit"), or
+"Answering…" before the first; a call that failed or was refused
 reads "Couldn't read …", muted. Under the finished answer the disclosure **What it read (n)**
 lists every call (see [steps](../architecture/assistant.md#steps)). **Stop** ends an answer;
 closing the panel or leaving the page does not. Once the text is complete Stop goes, and the
