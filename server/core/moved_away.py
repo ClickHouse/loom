@@ -44,7 +44,8 @@ def orgs_held(from_shape: str) -> bool:
     took: its fence suspended them in this deployment's directory, as under the ClickHouse
     authority, and this process refuses the orgs that directory suspends
     (`org_registry.gates_locally`: no router, auth on). Both, so that a process set to
-    another authority than the absorb's, or with auth off, never says they are held."""
+    another authority than the absorb's, or with auth off, never says they are held. A
+    command judges by the settings it runs with, which a release's output says."""
     return from_shape != POSTGRES_SHAPE and org_registry.gates_locally()
 
 

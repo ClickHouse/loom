@@ -11,8 +11,8 @@ grants and sign-in links, and under the Postgres authority Postgres and the orig
 run it as often as wanted. The last run, `--apply` with every
 process of the source stopped, copies what changed since, lands those, and fences the
 source, which then refuses to start, under the ClickHouse authority with the orgs it gave
-suspended in its directory; a source that keeps other orgs serves them and refuses the
-absorbed ones. One deployment serves each org: where the source holds those orgs back
+suspended in its directory; a source that keeps other orgs serves them and, with auth on,
+refuses the absorbed ones. One deployment serves each org: where the source holds those orgs back
 (with auth on), `loom deployment move --release-source` undoes the fence to reuse the
 source, whose absorbed orgs are then deleted there, or once this deployment no longer
 serves them, which are then reactivated there; under the Postgres authority or with auth
@@ -2186,7 +2186,8 @@ class _Fence:
     def write(self, landed: dict[str, Any], orgs: list[str]) -> None:
         """The whole source when no org of it is left (it then refuses to start), else each
         absorbed org, which the source's own org directory suspends; it suspends them in the
-        whole source's case too, before its record, so that a release serves none of them.
+        whole source's case too, before its record, so that a release serves none of them
+        with auth on.
         An org left counts unless it is suspended there and held here, given by an earlier
         absorb: one suspended for another reason keeps its rows where they are served from,
         and an active one in its directory with no namespace yet counts too; under the
@@ -2264,10 +2265,11 @@ class _Fence:
             _suspend(src, database, orgs, states)
             _record_move(src, database, {**row, "state": "copied"}, say)
             say(
-                f"✓ absorbed. The source still serves {', '.join(left)}. With auth on it "
-                f"refuses {', '.join(orgs)}, suspended in its org directory: delete them there "
-                "with org.delete once this deployment serves them. With auth off nothing there "
-                "holds them back: keep its servers stopped until its last org is absorbed"
+                f"✓ absorbed. The source still holds {', '.join(left)}. With auth on it serves "
+                f"them and refuses {', '.join(orgs)}, suspended in its org directory: delete "
+                "them there with org.delete once this deployment serves them. With auth off "
+                f"nothing there holds {', '.join(orgs)} back: keep its servers stopped until its "
+                "last org is absorbed"
             )
         say("  Each person signs in here again, and agents and bots take new tokens from here.")
 

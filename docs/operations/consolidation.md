@@ -190,7 +190,8 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   that the source moved, and the source refuses to start. When its other orgs are deleted
   there instead, run one of its absorbs again once their deletion finishes to record it; a
   source released since, or one serving an absorbed org reactivated there, is left
-  serving.
+  serving. With auth off nothing on the source holds the absorbed org back, so keep its
+  servers stopped until its last org is absorbed.
 - **Under the Postgres authority.** Name the team's Postgres too, and absorb every org it
   holds: with no org directory, a source of this shape cannot refuse the orgs it gave
   away, nor let one go. So the team takes on no org (no token is minted for a new one)

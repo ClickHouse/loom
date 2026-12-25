@@ -18,7 +18,7 @@ import pytest
 from server.cli import absorb_objects, instance_absorb, move_ch
 from server.cli import consolidate_ch as cc
 from server.cli import consolidate_pg as cp
-from server.core import absorbs_here
+from server.core import absorbs_here, moved_away, org_registry
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.sealed_columns import STORED
 from server.identity.store.deployment_moves import MOVE_COLUMNS
@@ -979,6 +979,31 @@ def test_a_release_counts_from_when_the_source_was_recorded_copied_on_the_table(
         "('m1', 'source', 'released', '2030-01-01 00:05:00')",
         "('m1', 'source', 'moved', '2030-01-01 00:06:00')",
     )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_boot_s_refusal_reads_what_it_names_from_the_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`moved_away.moved_refusal` on the table's own definition: a move's fence and an
+    absorb's, under each authority, each give their refusal. Fails when the read stops
+    selecting a column the refusal reads, which every fenced boot would then raise on."""
+    monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
+
+    def refusal(move_id: str, shape: str) -> str:
+        insert = (
+            "INSERT INTO loom.deployment_moves "
+            "(move_id, role, target, from_shape, state, updated_at) VALUES "
+            f"('{move_id}', 'source', 'ClickHouse https://new/loom', '{shape}', 'moved', "
+            "'2030-01-01 00:00:00')"
+        )
+        return str(asyncio.run(moved_away.moved_refusal(LocalCH(ddl("deployment_moves"), insert))))
+
+    moved = refusal("m1", "clickhouse")
+    assert moved.startswith("this deployment moved to ClickHouse https://new/loom at 2030-01-01")
+    absorbed = refusal("absorb:d1:*", "clickhouse")
+    assert "those orgs suspended in this deployment's directory" in absorbed
+    assert "Nothing here holds those orgs back" in refusal("absorb:d1:*", moved_away.POSTGRES_SHAPE)
 
 
 def test_under_the_postgres_authority_the_source_s_clickhouse_directory_keeps_nothing_serving() -> (

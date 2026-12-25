@@ -1642,6 +1642,7 @@ def test_a_release_keeps_where_the_move_went_and_when(
     out = capsys.readouterr().out
     assert "but not the orgs absorbed into the deployment on ClickHouse https://default@new" in out
     assert "suspended here: delete them with org.delete to reuse these stores" in out
+    assert "servers run with auth off serve those orgs too" in out
     assert "it moved to" not in out
     _stores(monkeypatch, source, _MoveStore(fence), _MoveStore())
     monkeypatch.setattr(org_registry, "gates_locally", lambda: False)
@@ -2551,9 +2552,9 @@ def test_a_boot_refuses_stores_moved_away_from_and_names_where_they_went(
     pg_absorb = _Moves({**row, "from_shape": dm.POSTGRES})
     for gates, fenced in ((False, absorbed), (True, pg_absorb)):
         monkeypatch.setattr(org_registry, "gates_locally", lambda gates=gates: gates)
-        pg = str(asyncio.run(moved_away.moved_refusal(fenced)))
-        assert f"(the Postgres authority, or auth off), so run {moved_away.RELEASE} only" in pg
-        assert "org.delete" not in pg and "suspended" not in pg
+        unheld = str(asyncio.run(moved_away.moved_refusal(fenced)))
+        assert f"(the Postgres authority, or auth off), so run {moved_away.RELEASE} only" in unheld
+        assert "org.delete" not in unheld and "suspended" not in unheld
     # The shape the boot's read compares, which `server.core` cannot import.
     assert moved_away.POSTGRES_SHAPE == dm.POSTGRES
     # The release that lets the copy serve again: a Lite directory's runs under Lite.

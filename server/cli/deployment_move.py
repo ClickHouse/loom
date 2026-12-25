@@ -634,7 +634,9 @@ def _release_source() -> int:
                 "✓ released: this copy serves again, but not the orgs absorbed into the "
                 f"deployment on {m['target']}, suspended here: delete them with org.delete to "
                 "reuse these stores, or, once that deployment no longer serves them "
-                "(org.update, then org.delete there), reactivate each with org.update"
+                "(org.update, then org.delete there), reactivate each with org.update. That "
+                "holds with auth on, as these settings have it: servers run with auth off "
+                "serve those orgs too"
             )
     return 0
 
