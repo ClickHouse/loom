@@ -1108,7 +1108,7 @@ interface ConflictDecision {
   resolved?: Map<string, bigint>;
   unseen?: Map<string, Map<string, bigint>>;
 }
-const useConflictDecisions = create<Record<string, ConflictDecision>>(() => ({}));
+export const useConflictDecisions = create<Record<string, ConflictDecision>>(() => ({}));
 function conflictDecided(scope: string, resolved?: ConflictDecision["resolved"], unseen?: ConflictDecision["unseen"]) {
   reviewDecided();
   const sequence = (useConflictDecisions.getState()[scope]?.sequence ?? 0) + 1;
@@ -1587,7 +1587,7 @@ function ConflictsPanel() {
   // settled to the reopened queue. A peer we never saw requires a fresh list.
   const byId = new Map(rows?.map((r) => [r.memory_id, r]));
   const decisions = useConflictDecisions((s) => s[queueKey]);
-  const handled = useRef({ queueKey, decisions });
+  const handled = useRef<{ queueKey: string; decisions?: ConflictDecision } | null>(null);
   const announceDecision = (gone: Set<string>, handledHere: boolean, affected?: Record<string, string>) => {
     const versions = new Map<string, bigint>();
     const unseen = new Map<string, Map<string, bigint>>();
@@ -1792,7 +1792,13 @@ function ConflictsPanel() {
   useLayoutEffect(() => {
     const last = handled.current;
     handled.current = { queueKey, decisions };
-    if (last.queueKey !== queueKey || last.decisions === decisions) return;
+    if (last?.queueKey !== queueKey) {
+      // A decision can finish in Exceptions. Apply it before the first read
+      // on return, without starting a second request.
+      rememberDecision(decisions);
+      return;
+    }
+    if (last.decisions === decisions) return;
     // A full reload clears the resolver history and any unrelated checks.
     // Apply a single known change in place while reviewing suggestions.
     const versions = decisions?.resolved;
@@ -3892,7 +3898,7 @@ function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
         kind="empty"
         icon="line-in-circle"
         title="No allowed exceptions"
-        description="An admin creates an exception by choosing Allow both on a conflict or on two definitions that disagree. Unresolved conflicts have no exception yet."
+        description="An admin can choose Allow both for conflicting memories or definitions. Only pairs with two different, nonempty keys appear here. If the memories share a key, the decision settles the conflict without saving an exception."
         action={{ label: "Open Definitions", onClick: onDefinitions }}
       />
     );

@@ -20,7 +20,7 @@ import { must } from "../../test/must";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
 import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { queueRow } from "../../test/reviewQueue";
-import { decidedLine, OTHER_KINDS, ReviewQueue } from "./ReviewQueue";
+import { decidedLine, OTHER_KINDS, ReviewQueue, useConflictDecisions } from "./ReviewQueue";
 import { useFactResolves } from "./CuratorDraftReview";
 import { ApiError } from "../../lib/errors";
 import { SENSITIVE_READ_BY_KEY } from "../../lib/format";
@@ -338,6 +338,7 @@ const tabNames = () => screen.getAllByRole("tab").map((t) => t.textContent);
 describe("ReviewQueue", () => {
   beforeEach(() => {
     useStore.setState({ reviewWork: {} });
+    useConflictDecisions.setState({}, true);
     resetReviewWork();
     window.history.replaceState(null, "", QUEUE);
     vi.mocked(listConflicts).mockReset();
@@ -4821,17 +4822,24 @@ describe("ReviewQueue", () => {
     },
   );
 
-  it.each([false, true])(
-    "checks the version of an earlier reference after returning from Exceptions (newer %s)",
-    async (newer) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    "checks the version of an earlier reference after returning from Exceptions (newer %s, finished away %s)",
+    async (newer, finishedAway) => {
       const [a, b] = pairOf("a", "b", 4);
       const [c] = pairOf("c", "b", 3);
       b.conflict_with.push(c.memory_id);
       const first = { rows: [a, c], next_before_version: 4 };
-      vi.mocked(listConflicts)
-        .mockResolvedValueOnce(first)
-        .mockResolvedValueOnce(first)
-        .mockResolvedValue({ rows: [newer ? { ...c, version: 12 } : c, b], next_before_version: null });
+      vi.mocked(listConflicts).mockResolvedValueOnce(first);
+      if (!finishedAway) vi.mocked(listConflicts).mockResolvedValueOnce(first);
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [newer ? { ...c, version: 12 } : c, b],
+        next_before_version: null,
+      });
       let finish: () => void = () => {};
       vi.mocked(resolveConflict).mockImplementationOnce(
         () =>
@@ -4845,12 +4853,17 @@ describe("ReviewQueue", () => {
       render(<ReviewQueue />);
       await user.click(await screen.findByRole("button", { name: "Allow all" }, WAIT));
       await user.click(screen.getByRole("button", { name: "Exceptions" }));
+      if (finishedAway) await act(async () => finish());
       await user.click(screen.getByRole("button", { name: "Open conflicts" }));
-      await screen.findByText("value of a", {}, WAIT);
-      await act(async () => finish());
-      const table = within(screen.getByRole("table", { name: "Conflicts" }));
+      if (!finishedAway) {
+        await screen.findByText("value of a", {}, WAIT);
+        await act(async () => finish());
+      }
+      const table = within(await screen.findByRole("table", { name: "Conflicts" }, WAIT));
       expect(table.getByRole("button", { name: newer ? "c and b" : "c" })).toBeVisible();
       expect(table.getAllByRole("row")).toHaveLength(2);
+      expect(vi.mocked(listConflicts).mock.calls.at(-1)?.[1]).toMatchObject({ fresh: true });
+      expect(listConflicts).toHaveBeenCalledTimes(finishedAway ? 2 : 3);
       expect(resolveConflict).toHaveBeenCalledTimes(1);
     },
   );
@@ -7361,11 +7374,11 @@ describe("ReviewQueue", () => {
     await openExceptions();
     await userEvent.click(await screen.findByRole("button", { name: /Remove exception/ }, WAIT));
     expect(await screen.findByText("No allowed exceptions", {}, WAIT)).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "An admin creates an exception by choosing Allow both on a conflict or on two definitions that disagree. Unresolved conflicts have no exception yet.",
-      ),
-    ).toBeInTheDocument();
+    const explanation = screen.getByText(/Allow both for conflicting memories or definitions/);
+    expect(explanation).toHaveTextContent("Only pairs with two different, nonempty keys appear here.");
+    expect(explanation).toHaveTextContent(
+      "If the memories share a key, the decision settles the conflict without saving an exception.",
+    );
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining({
         title: "Remove this exception?",
