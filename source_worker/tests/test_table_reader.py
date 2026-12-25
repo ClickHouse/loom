@@ -23,7 +23,7 @@ from loom_source_worker.loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.table import TableSource, kept_tags
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
-from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
+from loom_source_worker.sync import PUT_BATCH, SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_types import Page, ReaderError, SourceReader
 from table_fakes import (
     BINDING,
@@ -346,11 +346,13 @@ async def test_what_a_put_cannot_send_costs_a_count_and_never_the_turn(password:
     assert kit["detail"].startswith("title (title) is Enum8('\\x1b\\ud800' = 1); admitted:")
 
 
+@pytest.mark.parametrize("batched", [False, True], ids=["put", "put_batch"])
 async def test_a_turn_sends_each_rows_links_and_facets_and_counts_what_it_left_out(
-    password: Path,
+    password: Path, batched: bool
 ) -> None:
-    """Fails when a put leaves out a row's links or facets, carries them for a row that
-    has none, or when the entries the worker or the server left out are not counted."""
+    """Fails when an upload, by put or in a batch, leaves out a row's links or facets,
+    carries them for a row that has none, or when the entries the worker or the server
+    left out are not counted."""
     link = {"relation": "cites", "target": "https://acme.example.com/a", "attributes": {}}
     rows = _rows(3)
     rows[0].links, rows[0].facets = json.dumps([link, 7]), {"team": ["core", 3]}
@@ -361,10 +363,24 @@ async def test_a_turn_sends_each_rows_links_and_facets_and_counts_what_it_left_o
             answer = await super().put(arguments)
             return {**answer, "links_invalid": 1} if arguments.get("links") else answer
 
+        async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+            answer = await super().put_batch(arguments, key=key)
+            results = [
+                {**result, "links_invalid": 1} if entry.get("links") else result
+                for entry, result in zip(arguments["entries"], answer["results"], strict=True)
+            ]
+            return {"results": results}
+
     table, loom = Table(rows), _Refusing()
+    loom.features = [PUT_BATCH] if batched else None
     report = await _turn(loom, table, profile(password, "links", "facets"), http=True)
     assert report.error == ""
-    sent = {put["document_id"]: put for put in loom.sent("put")}
+    uploads = [
+        *loom.sent("put"),
+        *(entry for call in loom.sent("put_batch") for entry in call["entries"]),
+    ]
+    assert len(loom.sent("put_batch" if batched else "put")) >= 1
+    sent = {one["document_id"]: one for one in uploads}
     assert (sent["row-1"]["links"], sent["row-1"]["facets"]) == ([link], {"team": ["core"]})
     assert not {"links", "facets"} & ({*sent["row-2"]} | {*sent["row-3"]})
     # 1 the worker could not read on each of two rows, and 1 the server refused.
