@@ -408,8 +408,8 @@ NOT_STORING: dict[str, str] = {
     "ui.vitals": "counts dashboard timings; stores no row of a labelled table",
     "usage.month": _READS,
     "webhook.register": (
-        "stores a URL, a secret variable name and the events it sends, with the tag a "
-        "write must carry, in loom.memory_webhooks, no labelled table"
+        "stores a webhook's URL, secret variable name, event types and tag filter in "
+        "loom.memory_webhooks, no labelled table"
     ),
 }
 

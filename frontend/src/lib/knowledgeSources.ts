@@ -1483,6 +1483,10 @@ export interface KnowledgeSourceList {
    *  sources; whether the namespace is restricted is `namespace.get`'s. Absent from an
    *  older server. */
   slack_private_channels?: boolean;
+  /** Whether a slack source of private channels may keep them for each channel's members
+   *  here: the deployment also runs sign-in and mirrored sources. Absent from an older
+   *  server. */
+  slack_private_channel_members?: boolean;
   /** Whether a tracker source may keep its private teams for each team's members here,
    *  for a caller who may add sources: the deployment runs sign-in and mirrored sources.
    *  Absent from an older server. */
@@ -3431,6 +3435,11 @@ export const SLACK_PRIVATE_WORDS = {
   membersHint: "Each copy is readable by the channel's current members only; people who leave lose it.",
   namespace: (title: string) => `Everyone with access to ${title}`,
   namespaceHint: "Includes people who are not members of the channel.",
+  /** Under the choice where the list does not offer member access: sign-in is on, so the
+   *  deployment has mirrored sources off. */
+  membersOff: "Members of each channel needs mirrored sources, which this deployment has off.",
+  /** The same, on a deployment that runs without sign-in. */
+  membersSignInOff: "Members of each channel needs sign-in, which this deployment has off.",
   attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
   restrict:
     "Private channels need a restricted namespace. A person with a direct admin grant here restricts it with this command, which cannot be undone:",
@@ -6655,6 +6664,7 @@ export const ASSIGN_WORDS = {
   everyone: "Everyone in this namespace",
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
+  mirroredOff: "Needs mirrored sources, which this deployment has off",
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

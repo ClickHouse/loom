@@ -1828,3 +1828,177 @@ test("overlap requires a complete inline Codex read in this session after the la
   await post({}, "PreCompact");
   await ask(false);
 });
+
+test("compact edit and test uses one local-read plan and never includes bodies", async (t) => {
+  const response = {
+    edit_budget: { indexed_commit: "a".repeat(40), source_mode: "local_read", read_lines: [77, 83] },
+    definitions: [
+      {
+        path: "src/cart.py",
+        start_line: 1,
+        end_line: 500,
+        granularity: "card",
+        elided: true,
+        examples: [{ path: "tests/cart.py", line: 12, context: { text: "private source" } }],
+      },
+    ],
+  };
+  const { ask, seen } = await contractFixture(t, { "code.edit_context": response }, compactEnv);
+  const prompt = "Fix src/cart.py:80 and find the nearest test.";
+  const out = context(await ask(prompt));
+  assert.deepEqual(
+    seen.map((s) => s.op),
+    ["code.edit_context"],
+  );
+  const body = seen[0].body;
+  assert.equal(body.name, "src/cart.py:80");
+  assert.equal(body.source_mode, "local_read");
+  assert.equal(body.token_budget, 600);
+  assert.equal(body.include_related_source, false);
+  assert.equal(body.include_lessons, false);
+  assert.ok(!("query" in body));
+  assert.match(out, /src\/cart\.py:77-83 .*tests\/cart\.py:12/);
+  assert.ok(out.includes("aaaaaaaaaaaa") && !out.includes("private source") && Buffer.byteLength(out) <= 480);
+  const unit = response.definitions[0];
+  unit.examples[0].path = "tests/" + "a".repeat(400) + ".py";
+  assert.match(context(await ask(prompt)), /src\/cart\.py:77-83 .*test location omitted/);
+  unit.examples = [];
+  assert.match(context(await ask(prompt)), /no test location returned/);
+  for (const patch of [{ read_lines: [20, 25] }, { source_unverified: true }, { source_mode: "inline" }]) {
+    const plan = response.edit_budget;
+    response.edit_budget = { ...plan, ...patch };
+    assert.equal(context(await ask(prompt)), "");
+    response.edit_budget = plan;
+  }
+  response.ambiguous = true;
+  assert.equal(context(await ask(prompt)), "");
+  assert.equal(seen.length, 7);
+});
+
+const reuseEnv = { LOOM_PROMPT_REUSE: "on", LOOM_PROMPT_RECEIPTS: "on", LOOM_PROMPT_FOCUS: "off" };
+const localDecisions = (env) => {
+  const file = fs.readdirSync(env.TMPDIR).find((p) => p.startsWith("loom-prompt-decisions-"));
+  const text = fs.readFileSync(path.join(env.TMPDIR, file), "utf8");
+  assert.doesNotMatch(text, /a\.cpp|contract|return 1|test-token|example-call/);
+  return text
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+};
+
+test("reuse counts only automatic pointers for unchanged lines on a completed branch", async (t) => {
+  const { dir, env, base, index, post, seen } = await focused(t, reuseEnv);
+  const file = path.join(dir, "a.cpp");
+  const lines = ["int f() {", "  return 1; }"];
+  fs.writeFileSync(file, lines.join("\n") + "\n");
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "two lines"], { cwd: dir });
+  index();
+  const rows = [];
+  for (const n of [1, 2]) {
+    const id = "example-call" + n;
+    await post({
+      ...readCall,
+      tool_use_id: id,
+      tool_response: { file: { startLine: n, numLines: 1, content: lines[n - 1] } },
+    });
+    rows.push({
+      type: "user",
+      uuid: id,
+      parentUuid: rows.at(-1)?.uuid,
+      message: { content: [{ type: "tool_result", tool_use_id: id, content: n + "→" + lines[n - 1] }] },
+    });
+    rows.push({ type: "assistant", uuid: "reply" + n, parentUuid: id, message: { stop_reason: "end_turn" } });
+  }
+  const write = (suffix = "") =>
+    fs.writeFileSync(
+      base.transcript_path,
+      rows.map((row) => JSON.stringify({ ...row, sessionId: base.session_id })).join("\n") + "\n" + suffix,
+    );
+  const ask = async (prompt = "Fix a.cpp:1.", extra = {}) => {
+    const n = seen.length;
+    const result = await run({ ...base, prompt, hook_event_name: "UserPromptSubmit", ...extra }, env);
+    assert.equal(result.err, "");
+    return seen.length - n;
+  };
+  write();
+  assert.equal(await ask(), 0);
+  assert.equal(await ask("Fix a.cpp:2."), 0);
+  for (const prompt of ["Re-read a.cpp:1", "Please double-check a.cpp:1", "Fix a.cpp:1 after checking again"]) {
+    assert.equal(await ask(prompt), 1);
+    assert.equal(seen.at(-1).op, "code.symbol");
+  }
+  assert.deepEqual(
+    localDecisions(env).map(({ action, recheck }) => [action === "visible", recheck]),
+    [
+      [true, false],
+      [true, false],
+      [false, true],
+      [false, true],
+      [false, true],
+    ],
+  );
+  assert.equal(await ask("Fix a.cpp:1.", { session_id: "another" }), 1);
+  assert.equal(await ask("Fix a.cpp:1"), 0);
+  assert.equal(await ask("Read a.c:1"), 1);
+  assert.equal(seen.at(-1).op, "code.symbol");
+  write('{"type":"compact_boundary"');
+  assert.equal(await ask(), 1);
+  rows[2].subtype = "permission_revoked";
+  write();
+  assert.equal(await ask(), 1);
+  delete rows[2].subtype;
+  rows.push({ type: "system", subtype: "context_reset" });
+  write();
+  assert.equal(await ask(), 1);
+  rows.pop();
+  write();
+  fs.appendFileSync(file, "\n");
+  assert.equal(await ask(), 1);
+});
+
+test("reuse on a shell read needs a successful complete turn and respects compaction", async (t) => {
+  const { post, env, base, seen } = await focused(t, { ...reuseEnv, LOOM_CLIENT: "codex" });
+  const text = "int f() { return 1; }\n";
+  await post({
+    tool_name: "exec_command",
+    tool_use_id: "cmd",
+    tool_input: { cmd: "cat a.cpp" },
+    tool_response: text,
+  });
+  const ask = async (rows) => {
+    fs.writeFileSync(base.transcript_path, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const count = seen.length;
+    const res = await run({ ...base, prompt: "Edit a.cpp:1", hook_event_name: "UserPromptSubmit" }, env);
+    assert.equal(res.err, "");
+    return seen.length - count;
+  };
+  const start = { type: "event_msg", payload: { type: "task_started" } };
+  const end = { type: "event_msg", payload: { type: "task_complete" } };
+  const meta = { type: "session_meta", payload: { id: base.session_id } };
+  const output = {
+    type: "response_item",
+    payload: {
+      type: "function_call_output",
+      call_id: "cmd",
+      output: "Process exited with code 0\nOutput:\n" + text,
+    },
+  };
+  assert.equal(await ask([meta, start, output, end, start, end]), 0);
+  assert.equal(await ask([meta, output, end]), 1);
+  const wrong = { ...end, payload: { ...end.payload, turn_id: "another" } };
+  assert.equal(await ask([meta, start, output, wrong]), 1);
+  assert.equal(await ask([meta, start, output]), 1);
+  assert.equal(await ask([meta, start, output, end, { type: "compacted" }]), 1);
+  assert.equal(await ask([meta, start, { ...output, payload: { ...output.payload, truncated: true } }, end]), 1);
+  assert.equal(localDecisions(env).filter((d) => d.action === "visible").length, 1);
+  await post({
+    tool_name: "exec_command",
+    tool_use_id: "later",
+    tool_input: { cmd: "cat a.cpp" },
+    tool_response: text,
+  });
+  const cut = { ...output, payload: { ...output.payload, call_id: "later", truncated: true } };
+  assert.equal(await ask([meta, start, output, end, start, cut, end]), 1);
+  await post({}, "PreCompact");
+  assert.equal(await ask([meta, start, output, end]), 1);
+});

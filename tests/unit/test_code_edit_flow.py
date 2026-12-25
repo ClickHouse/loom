@@ -335,7 +335,7 @@ async def test_stale_compiler_definition_keeps_the_live_parser_symbol(graph, com
     assert result["status"] == "found", result
     assert [sym["id"] for sym in result["symbols"]] == ["start", "middle", "sink"]
     assert all("stale" not in sym["signature"] for sym in result["symbols"])
-    assert graph.file_reads == []
+    assert graph.file_reads == ["src/middle.py", "src/sink.py", "src/start.py"]
 
 
 async def test_stale_compiler_rows_do_not_suppress_current_parser_evidence(graph):
@@ -594,7 +594,7 @@ async def test_single_tier_incoming_call_can_continue_on_the_other_tier(graph, e
     result = await run()
     assert result["status"] == "found", result
     assert [h["tier"] for h in result["hops"]] == [e["tier"] for e in graph.edges]
-    assert graph.file_reads == ["src/middle.py"]
+    assert graph.file_reads == ["src/middle.py", "src/middle.py", "src/sink.py", "src/start.py"]
 
 
 async def test_compiler_overloads_cannot_borrow_the_same_parser_span(graph):
@@ -830,3 +830,97 @@ async def test_local_flow_read_keeps_sequential_consistency_scoped_to_walk(graph
     assert (await run())["status"] == "found"
     assert observed and all(observed)
     assert sequential_reads_active() == before
+
+
+@pytest.mark.parametrize(
+    "change", ["tombstone", "competitor", "definition", "site", "stale", "other"]
+)
+async def test_same_head_update_after_walk_rechecks_selected_path(graph, monkeypatch, change):
+    graph.node("start", "    middle()")
+    graph.node("middle", "    sink()")
+    graph.link("start", "middle")
+    graph.link("middle", "sink", tier="scip")
+    find = flow._Read.find
+
+    async def interleave(self, query):
+        candidate = await find(self, query)
+        assert candidate["status"] == "found"
+        if change == "tombstone":
+            graph.edges.pop()
+        elif change == "competitor":
+            graph.link("middle", "other", tier="scip")
+            graph.edges[-1]["to_qualified_name"] = "other::sink"
+        elif change == "definition":
+            graph.rows[0]["end_line"] += 1
+        elif change == "site":
+            graph.edges[-1]["site_ranges"] = [(60, 68)]
+        elif change == "stale":
+            graph.stale.add("src/middle.py")
+        else:
+            graph.link("unrelated", "sink")
+        return candidate
+
+    monkeypatch.setattr(flow._Read, "find", interleave)
+    result = await run(source_mode="local_read")
+    if change == "other":
+        assert result["status"] == "found"
+    else:
+        assert result == {"status": "drift", "stop": "index_changed"}
+
+
+async def test_path_check_shares_walk_budget(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    monkeypatch.setattr(flow, "MAX_EDGES", 2)
+    assert await run() == {"status": "limit", "stop": "edge_limit"}
+    monkeypatch.setattr(flow, "MAX_EDGES", 3)
+    assert (await run())["status"] == "found"
+
+
+async def test_flow_batches_endpoint_metadata_and_rechecks_both_ends(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    load = graph.symbols_by_ids
+    batches = []
+
+    async def load_batch(org, ns, ids, **kwargs):
+        batches.append(sorted(ids))
+        return await load(org, ns, ids, **kwargs)
+
+    monkeypatch.setattr(graph, "symbols_by_ids", load_batch)
+    assert (await run())["status"] == "found"
+    assert batches == [["sink", "start"]]
+    assert graph.file_reads == ["src/sink.py", "src/start.py"]
+
+
+@pytest.mark.parametrize("name", ["start", "src/start.py::start"])
+async def test_new_compiler_id_can_change_a_previously_verified_site(graph, monkeypatch, name):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    find = flow._Read.find
+
+    async def interleave(self, query):
+        candidate = await find(self, query)
+        assert candidate["status"] == "found"
+        graph.rows.append(
+            dict(graph.rows[-1], tier="scip", symbol_id="c_start", qualified_name=name, end_line=10)
+        )
+        graph.link("start", "other", tier="scip")
+        graph.edges[-1].update(
+            from_symbol_id="c_start", from_qualified_name=name, to_qualified_name="other::sink"
+        )
+        return candidate
+
+    monkeypatch.setattr(flow._Read, "find", interleave)
+    assert await run() == {"status": "drift", "stop": "index_changed"}
+
+
+async def test_definition_check_cannot_certify_a_truncated_file(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+
+    async def cut(*args, limit, **kwargs):
+        return [graph.rows[0]] * limit
+
+    monkeypatch.setattr(graph, "functions_for_paths", cut)
+    assert await run() == {"status": "limit", "stop": "node_limit"}

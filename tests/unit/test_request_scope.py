@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Iterator
-from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -37,10 +36,15 @@ def _caller() -> AuthInfo:
     )
 
 
+async def _no_shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
+    """No shadow holds a label set: the scope reads the removals alone."""
+    return {}
+
+
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Every target's default label holds `q`, `r` was erased into incarnation 5, and no
-    removed namespace is granted to everyone."""
+    """Every target's default label holds `q`, `r` was erased into incarnation 5, no
+    removed namespace is granted to everyone, and no shadow holds a label set."""
     set_current_auth(_caller())
     grant_cache.clear()
 
@@ -48,6 +52,7 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         return Primitives(incarnations={"r": 5}, default_label={"t": ("q",)})
 
     monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", _no_shadow_sets)
     yield
     set_current_auth(None)
     grant_cache.clear()
@@ -79,24 +84,22 @@ async def test_an_entry_of_an_erased_incarnation_is_unheld_by_a_caller_who_holds
     namespace the caller reads now."""
     _removals(monkeypatch, ERASED, STANDING)
     _reach(monkeypatch, {"r": True})
-    monkeypatch.setattr(namespace_labels, "shadow_sets", _no_shadow_sets)
     scope = await namespace_labels.request_scope(ORG, ("t",))
     assert scope == LabelScope(targets=("t",), unheld={"t": (ERASED.entry,)})
 
 
-async def test_a_target_weighs_the_rows_its_unheld_entries_hold(
+async def test_a_cleared_entry_is_unheld_and_a_held_or_standing_one_is_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the scope's estimate of the rows its removals hide in `t` counts an entry
-    the caller holds, one whose rule still holds, or a cleared one: a plan would weigh
-    rows the read serves."""
-    held = Removal("t", "h", 0, "default_label", est_rows=50)
-    cleared = Removal("t", "c", 0, "default_label", est_rows=9, cleared=True)
-    lapsed, standing = replace(LAPSED, est_rows=30), replace(STANDING, est_rows=70)
-    _removals(monkeypatch, lapsed, held, cleared, standing)
+    """Fails when the scope leaves out the rows of an entry the caller holds or whose rule
+    still holds, or holds a cleared entry, one a count found on no row, that the caller
+    does not hold: a row carrying it is still left out."""
+    held = Removal("t", "h", 0, "default_label")
+    cleared = Removal("t", "c", 0, "default_label", cleared=True)
+    _removals(monkeypatch, LAPSED, held, cleared, STANDING)
     _reach(monkeypatch, {"h": True})
     scope = await namespace_labels.request_scope(ORG, ("t",))
-    assert (scope.unheld, scope.est_hidden) == ({"t": (cleared.entry, lapsed.entry)}, {"t": 30})
+    assert scope.unheld == {"t": (cleared.entry, LAPSED.entry)}
 
 
 async def test_a_lapsed_entry_is_held_only_where_the_gate_says_yes(
@@ -149,15 +152,9 @@ async def test_a_failed_summary_read_hides_every_row_that_carries_an_entry(
         raise ConnectionError("the read failed")
 
     monkeypatch.setattr(namespace_labels, "_load_removals", down)
-    monkeypatch.setattr(namespace_labels, "shadow_sets", _no_shadow_sets)
     scope = await namespace_labels.request_scope(ORG, ("t",))
     assert scope == LabelScope(targets=("t",), summary_unread=True)
     assert "empty(reach_removed)" in label_scope.namespaces_sql(scope, {})
-
-
-async def _no_shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
-    """No shadow holds a label set: the scope reads the removals alone."""
-    return {}
 
 
 async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later(
@@ -183,7 +180,6 @@ async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later
         namespace_labels._unread_at[ORG] -= settings.acl_watermark_poll_seconds
 
     monkeypatch.setattr(namespace_labels, "_load_removals", load)
-    monkeypatch.setattr(namespace_labels, "shadow_sets", _no_shadow_sets)
     caplog.set_level(logging.INFO, logger=namespace_labels.__name__)
     for _ in range(3):
         assert (await ask()).summary_unread

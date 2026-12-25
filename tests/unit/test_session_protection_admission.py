@@ -340,6 +340,27 @@ async def test_admission_reads_the_latch_once_a_window(monkeypatch, kept_clock, 
     assert world.counts["head"] == 2 and not world.leases
 
 
+async def test_the_process_that_sets_the_latch_refuses_at_once(
+    monkeypatch, kept_clock, mirror_latch_world
+):
+    """Fails when the process whose turn set the latch, to make a mirror, admits an
+    undeclared session-content call from the absence it kept before the write: it would
+    serve that client for up to 5 s beside the mirror it makes."""
+    from server.settings import settings
+
+    world = mirror_latch_world
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    op = OPERATIONS_BY_NAME["conversation.create"]
+    with request_declaration({"headers": []}):
+        await gates.session_content(op, None, {})
+        await mirror_latch.ensure()
+        heads = world.counts["head"]
+        with pytest.raises(SessionProtectionRequiredError):
+            await gates.session_content(op, None, {})
+    # Answered from the set the write confirmed, inside the absence's window.
+    assert world.counts["head"] == heads and kept_clock.monotonic() == 1000
+
+
 async def test_a_refused_proof_is_never_kept(kept_clock, mirror_latch_world):
     """Fails when a proof that refused answers a later request, or when a request with a
     kept state skips the refusal of a caller that may run no proof."""
@@ -896,6 +917,54 @@ async def test_first_on_startup_and_existing_beat_reassert_durable_state(
     await boot.refresh_instance_state(world)
     assert world.enabled and world.counts["set"] == 2
     read_holder.assert_awaited_once_with(world)
+
+
+@pytest.mark.parametrize("live", [True, False])
+async def test_a_boot_with_the_switch_off_sets_the_latch_while_a_mirror_is_live(
+    monkeypatch, mirror_latch_world, live
+):
+    """A mirror made by a build that set no latch at its creation is protected from the
+    next boot on; the beat reads no mirror."""
+    from server import boot
+    from server.knowledge.store import mirrors
+    from server.settings import settings
+
+    world = mirror_latch_world
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    registered = AsyncMock(return_value=live)
+    monkeypatch.setattr(mirrors, "any_registered", registered)
+    await boot.require_session_protection(world)
+    registered.assert_awaited_once_with(ch=world)
+    assert world.enabled is live and world.counts["set"] == int(live)
+    monkeypatch.setattr("server.workers.leader.read_holder", AsyncMock())
+    monkeypatch.setattr("server.insights.app.sql_surface_pg.refresh", AsyncMock())
+    await boot.refresh_instance_state(world)
+    registered.assert_awaited_once()
+    assert world.counts["set"] == int(live)
+
+
+async def test_a_boot_under_postgres_reads_the_mirror_registry_and_no_document(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when a boot with the switch off scans the documents' namespaces for a
+    mirror's name: under the Postgres authority it reads the registry's row alone, and
+    the documents a restore left are the reconcile's to find."""
+    from server import boot
+    from server.core import pg
+    from server.knowledge.store import pg_knowledge_mirrors
+    from server.settings import settings
+
+    world = mirror_latch_world
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    registry = AsyncMock(return_value=False)
+    monkeypatch.setattr(pg_knowledge_mirrors, "any_live", registry)
+    documents = AsyncMock(side_effect=AssertionError("a boot read the documents"))
+    monkeypatch.setattr(world, "query_one", documents)
+    await boot.require_session_protection(world)
+    registry.assert_awaited_once_with()
+    documents.assert_not_awaited()
+    assert not world.enabled and not world.pg_calls
 
 
 async def test_first_on_startup_failure_cannot_advance_to_the_instance_read(

@@ -45,6 +45,7 @@ from server.knowledge.app import (
     ingest_lane,
     item_links_write,
     legal_holds,
+    mirrors,
     screening,
     source_push_turns,
     writes,
@@ -1293,6 +1294,46 @@ def test_a_mirrored_batch_whose_embedding_call_was_not_sent_fails_with_that_erro
     first = answer.results[0]
     assert (first.error_code, first.retry_after_s) == ("MODEL_ENDPOINT_INSECURE", 0)
     assert lane.embedder.calls == 1 and lane.docs == {} and lane.audits == []
+
+
+def test_a_batch_into_a_live_mirror_sets_the_latch_once_before_it_writes(
+    world: ops._World,
+    lane: ops._Library,
+    mirror: mirrored._Mirrors,
+    mirror_latch_world: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a batch into a mirror the namespace already has writes an entry while
+    the deployment's mirror latch cannot be set, answers the entry that needed it other
+    than `failed` with a 503's code and wait or a later one other than `not_attempted`,
+    or checks the latch more than once per call."""
+    checks: list[str] = []
+    real = mirrors.latch_before_write
+
+    async def counted() -> None:
+        checks.append("latch")
+        await real()
+
+    monkeypatch.setattr(mirrors, "latch_before_write", counted)
+    mirror.live = mirrored.MIRROR
+    mirrored._mirrored(world)
+    claim = ops._claim().claim
+    entries = (
+        _entry("page-1"),
+        _entry("page-2", access=mirrored._list()),
+        _entry("page-3", access=mirrored._list()),
+    )
+    mirror_latch_world.fault = "wrong_engine"
+    refused = _batch(claim, *entries)
+    assert _statuses(refused) == ["access_missing", "failed", "not_attempted"]
+    failed = refused.results[1]
+    assert (failed.error_code, failed.retry_after_s) == ("BACKEND_UNAVAILABLE", 5)
+    assert lane.docs == {} and not mirror_latch_world.enabled and checks == ["latch"]
+    mirror_latch_world.fault = ""
+    checks.clear()
+    answer = _batch(claim, *entries)
+    assert _statuses(answer) == ["access_missing", "stored", "stored"]
+    assert mirror_latch_world.enabled and checks == ["latch"] and mirror.made == 0
 
 
 async def test_a_screen_of_other_text_than_the_entrys_is_refused(reads: list[list[str]]) -> None:

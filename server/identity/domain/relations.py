@@ -42,8 +42,11 @@ log = logging.getLogger(__name__)
 # live replica runs it.
 RELATION_REGISTRY_MIGRATION: Final = 283
 
+# not a setting: the stored registry's bound, in characters, on a relation's name, inverse
+# or alias and an attribute's name
+NAME_CHARS: Final = 64
 # A relation's name, inverse or alias, and an attribute's name.
-NAME_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
+NAME_RE: Final = re.compile(rf"[a-z][a-z0-9_]{{0,{NAME_CHARS - 1}}}")
 # An endpoint type: item, item:<kind>, entity or entity:<kind>.
 ENDPOINT_RE: Final = re.compile(r"(item|entity)(:[a-z][a-z0-9_]{0,63})?")
 # not a setting: the wire contract of from_types and to_types, each
@@ -68,7 +71,8 @@ UNKNOWN_NAMES_LISTED: Final = 16
 
 # What NAME_RE takes, in the words of a refusal.
 NAME_RULE: Final = (
-    "lower-case letters, digits and underscores, starting with a letter, at most 64 characters"
+    "lower-case letters, digits and underscores, starting with a letter,"
+    f" at most {NAME_CHARS} characters"
 )
 _INT_RE = re.compile(r"[+-]?[0-9]{1,30}")
 

@@ -276,6 +276,14 @@ async def test_a_turn_reports_its_contract_and_ends_on_the_check_that_fails(
         ),
         ({"described": {"item_id": "String"}}, "mapping_changed", "columns", "title (title) is"),
         ({"described": {}}, "mapping_changed", "columns", "none of the 5 mapped columns is"),
+        # A table that shows only unmapped columns is readable: the first mapped column
+        # it lacks is named, not a table the user cannot see.
+        (
+            {"described": {"notes": "String"}},
+            "mapping_changed",
+            "columns",
+            "id (item_id) is missing or not granted to the user",
+        ),
         ({"now_ms": START_MS - 600_000}, "protocol", "clock", "the newest updated_at"),
     ):
         table, loom = Table(_rows(2)), _Held()
@@ -1289,7 +1297,7 @@ async def test_a_kept_column_the_table_lacks_ends_the_turn_before_any_read(
     assert (report.error, report.counts["listed"], loom.sent("put")) == ("mapping_changed", 0, [])
     kit = loom.sent("commit")[-1]["table_contract"]["kit"]
     assert (kit["passed"], kit["check"]) == (False, "columns")
-    assert kit["detail"] == "kept column notes is missing"
+    assert kit["detail"] == "kept column notes is missing or not granted to the user"
     assert table.kinds() == ["readonly"]
 
     table, loom = Table(rows), _Held()
