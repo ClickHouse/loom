@@ -173,13 +173,28 @@ def _any(member: str) -> str:
     return f"*.{member.rpartition('.')[2]}"
 
 
+def _event_receiver(row: Row) -> str:
+    """A named bus has its own identity even when another bus shares its type.
+    A path may contain spaces. Only a leading type can precede a module token.
+    """
+    receiver = str(row["receiver"])
+    if receiver.startswith("type:"):
+        _, _, module = receiver.partition(" ")
+        if module.startswith("module:"):
+            return module
+    return receiver
+
+
 def _event(row: Row, facts: _Facts) -> _Door:
     """The two sides of an event, `common` when one has too many rows of any emitter."""
     calls, handlers = facts.at(row, "emit"), facts.at(row, "on")
     many = max(len(calls), len(handlers)) > COMMON
-    common = many or facts.cut(row, "emit") or facts.cut(row, "on")
-    calls, handlers = _same_object(calls, row), _same_object(handlers, row)
-    return _Door(row, SAME_EVENT, row["key"], calls, handlers, common)
+    if many or facts.cut(row, "emit") or facts.cut(row, "on"):
+        return _Door(row, SAME_EVENT, row["key"], (), (), common=True)
+    receiver = _event_receiver(row)
+    calls = [r for r in calls if _event_receiver(r) == receiver]
+    handlers = [r for r in handlers if _reason(r) == SAME_EVENT and _event_receiver(r) == receiver]
+    return _Door(row, SAME_EVENT, row["key"], calls, handlers)
 
 
 async def _calls_of(rows: list[Row], facts: _Facts) -> list[_Door]:
@@ -189,7 +204,7 @@ async def _calls_of(rows: list[Row], facts: _Facts) -> list[_Door]:
     for r in rows:
         if _in_struct(r):
             further |= {m, _any(m)} if (m := facts.member(r)) else set()
-        elif r["role"] == "on":
+        elif r["role"] == "on" and _reason(r) == SAME_LIST:
             further |= {a["container"] for a in _same_object(facts.at(r, "list_add"), r)}
     await facts.load(further)
     return [door for r in rows for door in _doors_to(r, facts)]
@@ -220,10 +235,33 @@ def _doors_to(row: Row, facts: _Facts) -> Iterator[_Door]:
         yield _Door(row, reason, key, calls, entries)
 
 
-async def _handlers(rows: list[Row], facts: _Facts) -> list[_Door]:
-    """The functions registered at the events that `rows` send."""
-    await facts.load(r["key"] for r in rows)
-    return [_event(r, facts) for r in rows]
+async def _linked_sites(
+    rows: list[Row], facts: _Facts, *, up: bool
+) -> tuple[list[dict[str, Any]], str]:
+    """Skip the key lookup when the seed has no receiver to match. Report one
+    such location, even if many events in the same function have no receiver.
+    """
+    known = []
+    unresolved = []
+    for row in rows:
+        if _reason(row) == SAME_EVENT and not _event_receiver(row):
+            unresolved.append((str(row["path"]), int(row["line"])))
+        else:
+            known.append(row)
+    if up:
+        doors = await _calls_of(known, facts)
+    else:
+        await facts.load(r["key"] for r in known)
+        doors = [_event(r, facts) for r in known]
+    sites, common = _links(doors, up=up)
+    notes = [f"common {r.removeprefix('same_')}, not linked" for r in sorted(common)]
+    if unresolved:
+        path, line = min(unresolved)
+        note = f"unresolved event receiver at `{path}:{line}`"
+        if more := len(unresolved) - 1:
+            note += f" and {more} more site{'s' if more > 1 else ''}"
+        notes.append(note)
+    return sites, "; ".join(notes)
 
 
 def _links(doors: list[_Door], *, up: bool) -> tuple[list[dict[str, Any]], set[str]]:
@@ -443,7 +481,7 @@ async def seed_registrations(
                 listed = [r for r, _ in (*certain, *unsure)]
                 await facts.load(r["key"] for r in listed if "#" in r["key"] and _in_struct(r))
                 links = [r for r in own if (family(r["path"]), _reason(r)) in linked]
-                doors = await (_calls_of if up else _handlers)(links, facts)
+                sites, note = await _linked_sites(links, facts, up=up)
     except Exception as e:  # noqa: BLE001 — a side read never fails the answer
         degradations.partial("code_index", "registrations_unread", e)
         return SeedRegistrations()
@@ -466,13 +504,12 @@ async def seed_registrations(
         *(_wire(r, facts, namesakes=n) for r, n in sorted(unsure, key=place)),
     ]
     texts = {w.text: w for w in wires}
-    sites, common = _links(doors, up=up)
     return SeedRegistrations(
         facts=tuple(texts.values())[:FACTS_MAX],
         sure=up and bool(own),
         more=max(0, len(texts) - FACTS_MAX),
         sites=tuple(sites),
-        note="; ".join(f"common {r.removeprefix('same_')}, not linked" for r in sorted(common)),
+        note=note,
     )
 
 

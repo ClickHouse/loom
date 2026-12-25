@@ -1012,7 +1012,10 @@ call sites that may call the function: those the resolver declined, and in JavaS
 TypeScript and Python those that send an event or a signal the function handles
 (`reason: "same_event"`). `code.callees` lists there the calls of the function that the
 resolver declined, and the functions that handle an event or a signal it sends.
-`include_ambiguous: false` leaves the block out. Read `epistemic` and `causes` on the answer
+For a named emitter, the [event match](../../architecture/code-index-architecture.md#registrations-in-an-answer)
+requires the same module and name. If Loom cannot identify an emitter at the requested
+function, `note` gives the first unresolved site and the count of other such sites.
+`include_ambiguous: false` leaves the block and that note out. Read `epistemic` and `causes` on the answer
 ([overview.md](overview.md#reading-an-answer)).
 
 `code.symbol` and `code.callers` list in `registrations` where a function is put in a table,
