@@ -620,8 +620,6 @@ def mask_entity(
     no `columns`, whose live source declares the catalogue no more, cannot tell which
     column filled each, so all of them read masked, counted under the first hidden class.
     Its own address, key and live call name the address the caller sent, so they stay."""
-    if not hidden:
-        return
     unknown = columns is None and catalogue_of(entity.origin) is not None
     first = min(hidden.values())
 
