@@ -5,10 +5,10 @@ fields of its answer that hold a clock reading, `UNSTABLE` the counters that mov
 no write to the namespace, and `answered` reads a report until it answers 200, waiting
 out the two refusals an authority that is behind or away answers, the grant map's
 refusal of grants it could not read from it, a session-content report's refusal of a
-session-protection proof that could not read the latch there, the refusal of a reply
-whose run could not be recorded there, and the 403 of a role check that could not read
-the caller's grants there. `sets_ledgered` waits for the event ledger to hold the writes
-the audit's summary counts.
+session-protection proof that could not read the latch there, a content report's refusal
+of a reply whose run could not be recorded there, and the 403 of a role check whose read
+there (the namespace's classification, or a grant) failed. `sets_ledgered` waits for the
+event ledger to hold the writes the audit's summary counts.
 """
 
 from __future__ import annotations
@@ -83,10 +83,10 @@ def refusal(op: str, r: httpx.Response) -> str:
     detail = detail if isinstance(detail, dict) else {}
     code = detail.get("code")
     if r.status_code == 403:
-        # The caller's role is checked on grants read from the authority. A check whose
-        # read failed refuses as the server's own failure, a dependency's and sent again
-        # (`fail_closed.marks_unverified`); a caller without the role is refused as
-        # `auth`, which no resend changes.
+        # The caller's role is checked on what the authority holds: the namespace's
+        # classification, or a grant. A check whose read failed refuses as the server's
+        # own failure, a dependency's and sent again (`fail_closed.marks_unverified`); a
+        # caller without the role is refused as `auth`, which no resend changes.
         sent_again = (
             code == "AUTH_INSUFFICIENT"
             and detail.get("category") == "dependency"
@@ -99,13 +99,15 @@ def refusal(op: str, r: httpx.Response) -> str:
         # unread one with its own retryable code (`grant_cache._load`). A session-content op
         # first proves session protection, whose latch is a row of the authority: a proof
         # that could not read it refuses before the op runs (`session_admission.require`).
-        # A reply under a run records the namespaces it serves from in the authority: one
-        # whose record could not be read or stored there is refused (`run_reads`).
+        # A content op's reply under a run records the namespaces it serves from in the
+        # authority: one whose record could not be read or stored there is refused
+        # (`run_reads.recording`).
+        report = OPERATIONS_BY_NAME[op]
         sent_again = (
             code in RETRYABLE
             or operation == "grant_map"
-            or (operation == "session_protection" and OPERATIONS_BY_NAME[op].session_content)
-            or backend.get("reason") == "run_label_unavailable"
+            or (operation == "session_protection" and report.session_content)
+            or (backend.get("reason") == "run_label_unavailable" and report.returns_content)
         )
     assert sent_again, (op, r.status_code, r.text[:500])
     return str(code)

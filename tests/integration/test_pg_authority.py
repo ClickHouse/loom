@@ -7864,8 +7864,8 @@ def _spy_pages(
     real = steps_pg._erase_page
     pages: list[tuple[int, list[float], bool]] = []
 
-    async def spy(*args: Any, **named: Any) -> tuple[int, list[float], bool]:
-        result = await real(*args, **named)
+    async def spy(*args: Any, **kw: Any) -> tuple[int, list[float], bool]:
+        result = await real(*args, **kw)
         pages.append(result)
         if after is not None:
             await after(len(pages))
@@ -10279,14 +10279,14 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
 ) -> None:
     """While the authority's sessions are ended every 100 ms, each of the six reports
     answers 200 or a 503 that names the authority, the grant map's refusal of grants it
-    could not read there, the refusal of a reply whose run could not be recorded there,
-    the 403 of a role check that could not read the caller's grants there, or, for
-    `namespace.validate`, which carries session content, the refusal of a
-    session-protection proof that could not read the latch there (never a 500, never
-    another code). A 200 either equals the answer from before the cut or
-    names something it could not read that the answer before the cut read, and an audit
-    or a validation that names one does not report complete coverage. Once the cut ends,
-    every report answers as before."""
+    could not read there, a content report's refusal of a reply whose run could not be
+    recorded there, the 403 of a role check whose read there (the namespace's
+    classification, or a grant) failed, or, for `namespace.validate`, which carries
+    session content, the refusal of a session-protection proof that could not read the
+    latch there (never a 500, never another code). A 200 either equals the answer from
+    before the cut or names something it could not read that the answer before the cut
+    read, and an audit or a validation that names one does not report complete coverage.
+    Once the cut ends, every report answers as before."""
     from server.core import pg
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
