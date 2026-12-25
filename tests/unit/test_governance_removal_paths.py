@@ -57,7 +57,7 @@ DELETE_SITES: dict[str, str] = {
     "server.code.store.index.paths_staging:delete_paths_parts": "store.settled",
     "server.code.store.index.pg_paths_jobs:drop_unrecorded": "store.settled",
     "server.code.store.index.pr_history:delete_pr_history": "code.pr_history_source",
-    "server.code.store.run_links:delete_derived": "code.pr_history_source",
+    "server.code.store.run_links:take_back": "code.pr_history_source",
     "server.core.idempotency:_pg_release": "store.settled",
     "server.core.idempotency:check_owned": "store.settled",
     "server.core.idempotency:sweep_expired": "pg.retention_sweep",

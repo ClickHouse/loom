@@ -20,7 +20,6 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from itertools import batched
 from typing import Any, NamedTuple
 
 from server.auth.authz import row_reach
@@ -34,8 +33,14 @@ from server.code.app.repo_scope import (
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.index.blame_range import landed_pr_of
 from server.code.domain.index.remote import entry_tag
-from server.code.domain.index.repos import RegistryUnread, require_registry_read
+from server.code.domain.index.repos import (
+    RegistryUnread,
+    repo_for_namespace,
+    require_registry_read,
+)
 from server.code.domain.run_links import (
+    COMMITTED_BEFORE,
+    PENDING_DAYS,
     SOURCE_CLASS,
     TRAILER_MARKER_VERSION,
     BranchPr,
@@ -53,13 +58,11 @@ from server.code.domain.run_links import (
 from server.code.store import run_links as store
 from server.code.store.run_links import RunLinkRow
 from server.core.ch import get_client, own_write_reads, query_tag
-from server.core.ch_params import chunks
 from server.core.datetimes import (
     iso_utc_ms,
     naive_utc_now_ms,
     parse_iso_dt,
     to_naive_utc,
-    to_naive_utc_second,
 )
 from server.core.errors import caller_text
 from server.core.ifc import UNTRUSTED_CLASSES
@@ -80,6 +83,10 @@ logger = logging.getLogger("loom.workers.code_pr_history")
 LINKS_TAG = "worker.code_pr_history.run_links"
 # The resolver's place in a repository's pending links, in its trunk entry's state.
 CURSOR_KEY = "run_links_cursor"
+# When the repository's links were last set back (`take_back`), in each entry's state: for
+# `PENDING_DAYS` from then the resolver reads its pending commits of any age.
+SET_BACK_KEY = "run_links_set_back"
+_ANY_AGE_DAYS = 36_500
 # The trunk's first-parent commits the resolver reads, newest first.
 FIRST_PARENT_DEPTH = 5000
 # How long one mirror read of the resolver may take.
@@ -162,7 +169,7 @@ async def record(run: RunRef, commits: Sequence[CommitRef], pr_number: int | Non
         if pr_number not in explicit_branches:
             # An explicit marker replaces the run's trailer marker on the PR, in its
             # partition. The merge facts are the PR history's to tell: a trailer read a
-            # moment ago may be of a history replaced since (`unlink`).
+            # moment ago may be of a history replaced since (`take_back`).
             prior = trailer_rows.get(pr_number)
             rows.append(
                 _link(
@@ -567,7 +574,11 @@ async def linked_runs_in(
     read, for a narrowed token, whose scope run goals and decisions are not filtered by,
     and for a namespace with no repository. A failed read, an unread repository registry
     included, is noted `<op>: runs_unread` and answers empty: the answer serves without
-    its runs."""
+    its runs, as it does while the namespace holds another repository's PR history, whose
+    numbers name other pull requests."""
+    from server.code.app import pr_history_source  # it imports this module
+    from server.code.store.index import CodeRepo
+
     if not prs or request_narrowed():
         return LinkedViews({}, 0, ())
     with code_span(f"{op.removeprefix('code.')}.runs", seeds=len(prs)) as sp:
@@ -575,6 +586,10 @@ async def linked_runs_in(
             # `namespace_repo_tag` answers '' while the registry is unread, as for no repository
             require_registry_read()
             repo_id = namespace_repo_tag(org, ns).removeprefix("repo:")
+            cfg = repo_for_namespace(org, ns)
+            if cfg and pr_history_source.may_be_replaced(cfg):
+                if not await pr_history_source.settled(cfg, CodeRepo()):
+                    raise pr_history_source.SourceMoved(f"{cfg.label}: not its remote's history")
             views = await linked_runs(org, repo_id, prs=prs, **view)
         except Exception as e:  # noqa: BLE001 — the code answer serves without its runs
             degradations.partial(op, "runs_unread", e)
@@ -663,7 +678,7 @@ async def record_trailers(cfg: Any, prs: Sequence[Any]) -> TrailerMarks:
     marker carries no person, client or presence (the worker has no token and reads no
     live state), the fixed version `TRAILER_MARKER_VERSION` and the PR's merge time as
     `recorded_at`, so it is the same row on every ingest and an explicit marker replaces
-    it."""
+    it. Its `repo_name` is the repository the PR was read from (`_of_the_remote`)."""
     named = [(pr, ids) for pr in prs if (ids := trailer_run_ids(pr.body))]
     repo_id = repo_id_of_entry(cfg)
     if not named or not repo_id:
@@ -689,7 +704,7 @@ async def record_trailers(cfg: Any, prs: Sequence[Any]) -> TrailerMarks:
                     client="",
                     presence="off",
                     repo_id=repo_id,
-                    repo_name=str(cfg.repo or ""),
+                    repo_name=str(cfg.remote_repo or ""),
                     branch=str(pr.head_ref or ""),
                 )
                 merged_at = to_naive_utc(pr.merged_at)
@@ -715,63 +730,28 @@ async def record_trailers(cfg: Any, prs: Sequence[Any]) -> TrailerMarks:
     return TrailerMarks(len(rows), ambiguous)
 
 
-async def unlink(cfg: Any, repo: Any, entries: Sequence[Any]) -> None:
-    """Take back what PR histories told of the runs of `cfg`'s repository, before the entry's
-    own, another repository's, is deleted (`pr_history_source.settle`). A link does not say
-    which history gave it, so one stays only while the history of one of `entries`, which is
-    the repository's own, holds its PR: by number and merge time, or by number and head for
-    a commit linked to an open one. Of the others a trailer marker is deleted, a commit the
-    resolver linked waits for it again, and a link the run made itself stays, without merge
-    facts. A direct push names no PR and stays."""
-    repo_id = repo_id_of_entry(cfg)
-    if not repo_id:
-        return
-    ch = get_client()
-    with query_tag(LINKS_TAG):
-        told = await store.told_links(ch, cfg.org, repo_id)
-        merges: set[tuple[int, datetime]] = set()
-        heads: set[tuple[int, str]] = set()
+async def take_back(cfg: Any, repo: Any, entries: Sequence[Any]) -> None:
+    """Take back what an older build told the runs of `cfg`'s repository from the pull
+    requests of the repository the entry is named after (`store.take_back`), before that
+    history is deleted (`pr_history_source.settle`). Its trailer markers carry the entry's
+    name (`record_trailers`); a commit it linked does not say which history linked it, so
+    each of the repository's waits for the resolver again, whatever its age (`SET_BACK_KEY`,
+    of `entries`, the repository's). A direct push names no PR and stays."""
+    if repo_id := repo_id_of_entry(cfg):
         for e in entries:
-            for numbers in chunks(sorted({int(r["pr_number"]) for r in told})):
-                merges.update(await repo.pr_authors(e.org, e.namespace, numbers))
-            for shas in batched(sorted({r["sha"] for r in told if r["source"] == "sha"}), 500):
-                found = await repo.prs_by_head_sha(e.org, e.namespace, shas)
-                heads.update((n, sha) for sha, numbers in found.items() for n in numbers)
-
-        def confirmed(r: RunLinkRow) -> bool:
-            number, at = int(r["pr_number"]), r["merged_at"]
-            return (number, r["sha"]) in heads or bool(
-                at and (number, to_naive_utc_second(at)) in merges
-            )
-
-        taken = [r for r in told if not confirmed(r)]
-        await store.insert_links(ch, [row for r in taken if (row := _untold(r)) is not None])
-        await store.delete_derived(ch, cfg.org, repo_id, taken)
+            await repo.set_state(e.org, e.namespace, SET_BACK_KEY, iso_utc_ms(naive_utc_now_ms()))
+        with query_tag(LINKS_TAG):
+            await store.take_back(get_client(), cfg.org, repo_id, cfg.repo)
 
 
-def _untold(row: RunLinkRow) -> RunLinkRow | None:
-    """The link version that stands in place of `row` once nothing confirms its PR; None for a
-    trailer marker."""
-    told: RunLinkRow = {
-        **row,
-        "merged": False,
-        "merge_sha": "",
-        "merged_at": None,
-        "version": time.time_ns(),
-    }
-    if row["source"] == "explicit":
-        return told
-    if not row["sha"]:
-        return None
-    klass = SOURCE_CLASS["explicit"]
-    return {
-        **told,
-        "pr_number": 0,
-        "state": "pending",
-        "source": "",
-        "source_class": klass,
-        "resolved_at": None,
-    }
+def _of_the_remote(cfg: Any, marker: Mapping[str, Any]) -> bool:
+    """Whether a marker may count for `cfg`'s repository: a trailer's names the repository it
+    was read from, and an older build's may name another one until `take_back`."""
+    return (
+        marker["source"] != "trailer"
+        or cfg.pr_source != "github"
+        or str(marker["repo_name"]).lower() == cfg.remote_repo.lower()
+    )
 
 
 async def mirror_trailers(git_dir: str, tip: str, since: datetime) -> dict[str, set[int]]:
@@ -874,7 +854,10 @@ async def _resolve(cfg: Any, repo: Any) -> Resolved:
         return Resolved()
     ch = get_client()
     raw = await repo.get_state(org, ns, CURSOR_KEY)
-    rows = await store.pending(ch, org, repo_id, _cursor(raw))
+    set_back = parse_iso_dt(await repo.get_state(org, ns, SET_BACK_KEY))
+    again = set_back is not None and naive_utc_now_ms() - to_naive_utc(set_back) < COMMITTED_BEFORE
+    days = _ANY_AGE_DAYS if again else PENDING_DAYS
+    rows = await store.pending(ch, org, repo_id, _cursor(raw), days=days)
     pending = [_pending(r) for r in rows]
     if not pending:
         if raw:
@@ -984,7 +967,7 @@ async def _evidence(
             t_mirror = tg.create_task(_mirror(git_dir, cfg.git_branch, since))
     except ExceptionGroup as eg:
         raise eg.exceptions[0] from None
-    marks = t_marks.result()
+    marks = [m for m in t_marks.result() if _of_the_remote(cfg, m)]
     by_branch: dict[str, list[BranchPr]] = {}
     for b in t_branch.result():
         by_branch.setdefault(str(b["branch_key"]), []).append(

@@ -402,9 +402,9 @@ async def _store_prs(
     """Store fetched PRs and what their descriptions say, while their full bodies are in
     hand (the ledger keeps an excerpt), counted in `out`."""
     rows = await pr_rows(repo, cfg.org, cfg.namespace, prs, repository=cfg.issue_repo)
-    await keep.blank("code_pr_history", rows)
-    readable = await keep.readable(prs)
     async with pr_history_source.held(cfg, repo):
+        await keep.blank("code_pr_history", rows)
+        readable = await keep.readable(prs)
         pass_context.check_stop()  # after the reads: a lost lease writes nothing
         marks = await run_links.record_trailers(cfg, prs)
         queued = await pr_decision_queue.enqueue_reads(cfg, readable)
@@ -797,8 +797,8 @@ async def _sync_reviews(
     # One insert for the batch's PRs (the table is ReplacingMergeTree, so a
     # retried pass rewrites the same rows).
     if rows:
-        await keep.blank("code_pr_reviews", rows)
         async with pr_history_source.held(cfg, repo):
+            await keep.blank("code_pr_reviews", rows)
             pass_context.check_stop()
             await repo.insert_rows("code_pr_reviews", rows)
         await keep.audit()
@@ -857,9 +857,9 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
         )
         for it in items
     ]
-    await keep.blank("code_gh_items", rows)
     nxt = items_cursor(items)
     async with pr_history_source.held(cfg, repo):
+        await keep.blank("code_gh_items", rows)
         pass_context.check_stop()
         await repo.insert_rows("code_gh_items", rows)
         if nxt is not None:
@@ -1030,6 +1030,18 @@ async def _fill_pr_heads(cfg: Any, repo: Any, result: CodePrHistoryResult) -> No
         )
     if filled:
         async with pr_history_source.held(cfg, repo):
+            # The rest of each row as it is now: an erasure may have taken its title.
+            now = {
+                int(r["number"]): r
+                for r in await repo.open_prs_for_head_fill(
+                    org, ns, limit=settings.code_gh_items_head_fill_batch
+                )
+            }
+            filled = [
+                _row_from_item(org, ns, now[r["number"]], **_head_cols(r))
+                for r in filled
+                if r["number"] in now
+            ]
             pass_context.check_stop()
             await repo.insert_rows("code_gh_items", filled)
         result.heads_filled += len(filled)

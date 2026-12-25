@@ -186,12 +186,13 @@ async def markers_for_runs(
     """The PR markers (`sha = ''`) of the `(namespace, run_id)` pairs in the repository,
     with the merge time a trailer marker carries and when the run first linked the PR:
     a trailer marker an explicit one replaced reads as the explicit one, with the
-    trailer's `recorded_at`. The pairs are bound a slice at a time, and each row depends
+    trailer's `recorded_at`; `repo_name` is the repository a trailer was read from
+    (`run_links.record_trailers`). The pairs are bound a slice at a time, and each row depends
     on one pair."""
     return await query_all_sliced(
         ch,
         f"""
-        SELECT pr_number, namespace, run_id, branch, source, merged_at, recorded_at
+        SELECT pr_number, namespace, run_id, branch, source, merged_at, recorded_at, repo_name
         FROM loom.code_run_links FINAL
         PREWHERE org = {{org:String}} AND repo_id = {{repo_id:String}}
         WHERE (namespace, run_id) IN {{pairs:Array(Tuple(String, String))}}
@@ -225,9 +226,14 @@ async def markers_for_prs(
 
 
 async def pending(
-    ch: Any, org: str, repo_id: str, after: tuple[datetime, str, str, str] | None
+    ch: Any,
+    org: str,
+    repo_id: str,
+    after: tuple[datetime, str, str, str] | None,
+    *,
+    days: int = PENDING_DAYS,
 ) -> list[dict[str, Any]]:
-    """The repository's pending links recorded in the last `PENDING_DAYS`, oldest first, after
+    """The repository's pending links recorded in the last `days`, oldest first, after
     the cursor `after` (`recorded_at`, namespace, run, sha), at most `PENDING_BATCH`.
     `recorded_at` is the same on every version of a key, so a key lives in one partition:
     FINAL merges each partition alone, which lets the `recorded_at` filter prune the read
@@ -250,7 +256,7 @@ async def pending(
         params={
             "org": org,
             "repo_id": repo_id,
-            "days": PENDING_DAYS,
+            "days": days,
             "after_at": at,
             "after_ns": ns,
             "after_run": run_id,
@@ -261,40 +267,45 @@ async def pending(
     return cast("list[dict[str, Any]]", rows)
 
 
-async def told_links(ch: Any, org: str, repo_id: str) -> list[RunLinkRow]:
-    """Every link of the repository to a PR that a PR history gave, or gave merge facts,
-    whole, to be written again."""
-    rows = await ch.query_all(
+async def take_back(ch: Any, org: str, repo_id: str, name: str) -> None:
+    """Take back what a build that read the pull requests of the repository `name` told of the
+    runs of `repo_id`: each commit the resolver linked waits again, a link the run made itself
+    loses its merge facts, and the trailer markers written for an entry of that name go. Rows
+    are read and written in the store, each a version above the one it replaces, so no
+    process's clock counts, and cut short at any point it is done again whole: a link is
+    deleted only after its commit waits."""
+    params = {"org": org, "repo_id": repo_id, "name": name.lower()}
+    scope = "org = {org:String} AND repo_id = {repo_id:String}"
+    resolved = "sha != '' AND source NOT IN ('explicit', '')"
+    table = "loom.code_run_links"
+    await ch.execute(
         f"""
-        SELECT {", ".join(RUN_LINK_COLUMNS)}
-        FROM loom.code_run_links FINAL
-        PREWHERE org = {{org:String}} AND repo_id = {{repo_id:String}} AND pr_number > 0
-        WHERE state = 'linked' AND (source != 'explicit' OR merged)
+        INSERT INTO {table} SELECT * REPLACE ('pending' AS state, version + 1 AS version)
+        FROM (SELECT * FROM {table} FINAL PREWHERE {scope} AND pr_number = 0
+              WHERE state = 'moved' AND (namespace, run_id, sha) IN (
+                  SELECT namespace, run_id, sha FROM {table} FINAL
+                  PREWHERE {scope} AND pr_number > 0 WHERE state = 'linked' AND {resolved}))
         """,
-        params={"org": org, "repo_id": repo_id},
+        params=params,
     )
-    return cast("list[RunLinkRow]", rows)
-
-
-async def delete_derived(ch: Any, org: str, repo_id: str, rows: Sequence[RunLinkRow]) -> None:
-    """Delete those of `rows` the PR history gave a run (a trailer marker, a commit the
-    resolver linked): every version of their keys the run did not write itself. Deleted,
-    since any version of a marker's key keeps a new one from being written
-    (`markers_for_prs`)."""
-    keys = [
-        (int(r["pr_number"]), r["namespace"], r["run_id"], r["sha"])
-        for r in rows
-        if r["source"] != "explicit"
-    ]
-    for i in range(0, len(keys), MARKERS_LIMIT):
-        await ch.execute(
-            "DELETE FROM loom.code_run_links WHERE org = {org:String}"
-            " AND repo_id = {repo_id:String} AND source NOT IN ('explicit', '')"
-            " AND (pr_number, namespace, run_id, sha)"
-            " IN {keys:Array(Tuple(UInt32, String, String, String))}"
-            " SETTINGS lightweight_deletes_sync = 2",
-            params={"org": org, "repo_id": repo_id, "keys": keys[i : i + MARKERS_LIMIT]},
-        )
+    await ch.execute(
+        f"""
+        INSERT INTO {table}
+        SELECT * REPLACE (false AS merged, '' AS merge_sha, NULL AS merged_at,
+                          version + 1 AS version)
+        FROM (SELECT * FROM {table} FINAL PREWHERE {scope} AND pr_number > 0
+              WHERE state = 'linked' AND source = 'explicit' AND merged)
+        """,
+        params=params,
+    )
+    # Deleted, since any version of a marker's key keeps a new one from being written
+    # (`markers_for_prs`).
+    await ch.execute(
+        f"DELETE FROM {table} WHERE {scope} AND pr_number > 0 AND ({resolved}"
+        " OR sha = '' AND source = 'trailer' AND lower(repo_name) = {name:String})"
+        " SETTINGS lightweight_deletes_sync = 2",
+        params=params,
+    )
 
 
 async def insert_links(ch: Any, rows: Sequence[RunLinkRow]) -> None:

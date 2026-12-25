@@ -55,7 +55,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(step.machines, "fleet_at", ready)
     monkeypatch.setattr(step, "get_client", lambda: None)
     monkeypatch.setattr(speaker_decisions, "name_authors", AsyncMock(return_value=True))
-    monkeypatch.setattr(step.run_links, "unlink", AsyncMock())
+    monkeypatch.setattr(step.run_links, "take_back", AsyncMock())
     monkeypatch.setattr(step.repo_registry, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setattr(step, "repo_for_namespace", lambda _org, _ns: _entry())
     return ready
@@ -167,12 +167,31 @@ async def test_nothing_is_deleted_while_a_decision_waits_for_its_author(
     ch, cfg = _CH(), _entry()
     assert "not read" in await step.settle(cfg, CodeRepo(ch))
     assert ch.writes == []
-    # The rows are org/app's, and after a rollback fork/app's too.
-    assert named.await_args.args[:3] == (
-        cfg.org,
-        cfg.namespace,
-        {"github.com/org/app", "github.com/fork/app"},
-    )
+    assert named.await_args.args[:3] == (cfg.org, cfg.namespace, "github.com/org/app")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("live", "recorded", "left"),
+    [
+        ([], "fork/app", ""),
+        ([step.PR_HISTORY_SOURCE_MIGRATION], "fork/app", "stop every"),
+        ([step.PR_HISTORY_SOURCE_MIGRATION - 1], "fork/app", ""),
+        ([], "", None),
+    ],
+)
+async def test_a_history_is_handed_back_once_no_process_of_this_build_lives(
+    monkeypatch: pytest.MonkeyPatch, live: list[int], recorded: str, left: str | None
+) -> None:
+    """`left`: why it stays, '' when it goes, None when there is nothing to hand back."""
+    held_leases(monkeypatch)
+    monkeypatch.setattr(step, "get_client", lambda: None)
+    beats = AsyncMock(return_value=[{"schema_version": v} for v in live])
+    monkeypatch.setattr(step.instances, "read_live", beats)
+    ch = _CH(**({"pr_history_source": recorded} if recorded else {}))
+    ready, line = await step.hand_back(_entry(), CodeRepo(ch))
+    assert ready is (left != "stop every") and (left or "") in line
+    assert ch.writes == ([*DELETED, ("pr_history_source", "org/app")] if left == "" else [])
 
 
 @pytest.mark.asyncio

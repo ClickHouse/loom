@@ -13,7 +13,8 @@ where a person erasure finds it (`speaker_decisions.read_back`).
 
 A decision this build mines for such an entry names the PR's author on its edge as it is
 written (`may_be_replaced`): the step runs again after a rollback, and collects no PR merged
-before the window.
+before the window. Before a rollback the operator has the entry's history deleted
+(`hand_back`), since the older build takes every stored row for one of the entry's name.
 
 Until the step has run, this build mines no decision for the entry (`settled`): the rows
 queued are the other repository's PRs, and a PR read from the remote would share its number
@@ -46,7 +47,7 @@ from server.code.app import run_links
 from server.code.app.index import repo_registry
 from server.code.app.index.entry_lock import EntryLockHeld, entry_lease_ttl_s, pass_lease
 from server.code.domain.index.repos import configured_repos, repo_for_namespace
-from server.core import governance_journal, leases
+from server.core import governance_journal, instances, leases
 from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.errors import BackendUnavailableError
 from server.workers import pass_context
@@ -57,7 +58,7 @@ logger = logging.getLogger("loom.workers.code_pr_history")
 # nothing is deleted or read while one is live.
 PR_HISTORY_SOURCE_MIGRATION: Final = 425
 # The `code_index_state` key that names the repository an entry's history was read from,
-# written only by the step: an entry without it was read from the repository of its name.
+# written with each replacement: an entry without it was read from the repository of its name.
 STATE_KEY: Final = "pr_history_source"
 _CURSORS: Final = ("pr_cursor", "gh_items_cursor", "pr_backfill_date")
 # How long the step and a writer wait for the entry's lease. A writer holds it for a few
@@ -130,8 +131,7 @@ async def settle(cfg: Any, repo: Any) -> str:
     """'' once the entry's stored PR history is its remote's, so it may be read; else why it
     may not be read yet. An entry that is not read from GitHub was always read from its
     remote or its mirror. `cfg` may be older than the registry, which is read again here: a
-    caller with a remote the entry has left does not switch it back. The record is written
-    last: a step cut short is done again."""
+    caller with a remote the entry has left does not switch it back."""
     if await settled(cfg, repo):
         return ""
     if not await machines.fleet_at(get_client(), PR_HISTORY_SOURCE_MIGRATION):
@@ -139,45 +139,81 @@ async def settle(cfg: Any, repo: Any) -> str:
             f"{cfg.label}: PR history not read: it is collected again from {cfg.remote_repo} "
             "once every live Loom server runs this version"
         )
-    org, ns = cfg.org, cfg.namespace
     try:
-        async with (
-            # Every entry of the remote: what their histories confirm stays (`unlink`).
-            lease(org, ns, *(c.namespace for c in _of_one_remote(cfg))),
-            leases.cluster_lease(mining_lease(org, ns), ttl_s=entry_lease_ttl_s(), wait_s=_WAIT_S),
-        ):
-            # A replica that lags would show neither another process's record nor every row,
-            # and the rows counted decide what is deleted.
-            with (
-                own_write_reads(),
-                decision_reads(),
-                governance_journal.not_journalled("code.pr_history_source"),
-            ):
-                if not await repo_registry.read_registry():
-                    return f"{cfg.label}: PR history not read: the registry could not be read"
-                now = repo_for_namespace(org, ns)
-                if now is None or not _same(now.remote_repo, cfg.remote_repo):
-                    return f"{cfg.label}: PR history not read: its remote has changed"
-                if await _is_the_remotes(cfg, repo):
-                    return ""
-                if not await _authors_kept(cfg, repo):
-                    return f"{cfg.label}: PR history not read: its decisions are being rewritten"
-                its_own = [c for c in _of_one_remote(cfg) if await settled(c, repo)]
-                await run_links.unlink(cfg, repo, its_own)
-                deleted = await repo.delete_pr_history(org, ns)
-                await repo.delete_state_keys(org, ns, list(_CURSORS))
-            pass_context.check_stop()
-            await repo.set_state(org, ns, STATE_KEY, cfg.remote_repo)
+        async with _replacing(cfg):
+            if not await repo_registry.read_registry():
+                return f"{cfg.label}: PR history not read: the registry could not be read"
+            now = repo_for_namespace(cfg.org, cfg.namespace)
+            if now is None or not _same(now.remote_repo, cfg.remote_repo):
+                return f"{cfg.label}: PR history not read: its remote has changed"
+            if await _is_the_remotes(cfg, repo):
+                return ""
+            if not await _authors_kept(cfg, repo):
+                return f"{cfg.label}: PR history not read: its decisions are being rewritten"
+            if _same(await source(cfg, repo), cfg.repo):
+                await run_links.take_back(cfg, repo, _of_one_remote(cfg))
+            await _replace(cfg, repo, cfg.remote_repo)
     except (SourceMoved, leases.LeaseBusy):
         return f"{cfg.label}: PR history not read: another process holds it"
+    return ""
+
+
+async def hand_back(cfg: Any, repo: Any) -> tuple[bool, str]:
+    """The step the other way, before a rollback to a build that reads by the name
+    (`loom code pr-history-hand-back`): whether the entry now holds nothing read from a
+    repository of another name, and what was deleted or why it was not. That build takes every
+    stored row for one of the entry's name: its person erasure would purge the decision of
+    another author's PR of the same number, and its read-back worker cite the wrong
+    repository. The decisions stay, each with the author this build wrote on its edge
+    (`may_be_replaced`). Refused while a process of this build is live, whose next pass
+    would undo it."""
+    if _same(read_from := await source(cfg, repo), cfg.repo):
+        return True, f"{cfg.label}: nothing to delete"
+    live = await instances.read_live(get_client(), all_deployments=True)
+    if any(instances.every_row_at([r], PR_HISTORY_SOURCE_MIGRATION) for r in live):
+        return False, f"{cfg.label}: PR history kept: stop every Loom process of this version first"
+    try:
+        async with _replacing(cfg):
+            deleted = await _replace(cfg, repo, cfg.repo)
+    except (SourceMoved, leases.LeaseBusy):
+        return False, f"{cfg.label}: PR history kept: another process holds it"
+    return True, f"{cfg.label}: {deleted} rows of {read_from}'s PR history deleted"
+
+
+@contextlib.asynccontextmanager
+async def _replacing(cfg: Any) -> AsyncIterator[None]:
+    """What a block that replaces the entry's history holds: the leases of every entry of its
+    remote, whose resolvers write the same runs' links, and the read-back worker's."""
+    org, ns = cfg.org, cfg.namespace
+    async with (
+        lease(org, ns, *(c.namespace for c in _of_one_remote(cfg))),
+        leases.cluster_lease(mining_lease(org, ns), ttl_s=entry_lease_ttl_s(), wait_s=_WAIT_S),
+    ):
+        # A replica that lags would show neither another process's record nor every row,
+        # and the rows counted decide what is deleted.
+        with (
+            own_write_reads(),
+            decision_reads(),
+            governance_journal.not_journalled("code.pr_history_source"),
+        ):
+            yield
+
+
+async def _replace(cfg: Any, repo: Any, read_from: str) -> int:
+    """Delete the stored history, record that the next one is `read_from`'s, and answer the
+    rows deleted. The record is written last: a step cut short is done again."""
+    deleted: int = await repo.delete_pr_history(cfg.org, cfg.namespace)
+    await repo.delete_state_keys(cfg.org, cfg.namespace, list(_CURSORS))
+    pass_context.check_stop()
+    await repo.set_state(cfg.org, cfg.namespace, STATE_KEY, read_from)
     logger.info(
         "code_pr_history: %s is read from %s from now on; %d rows read from another "
         "repository deleted",
         cfg.label,
-        cfg.remote_repo,
+        read_from,
         deleted,
     )
-    return ""
+    return deleted
 
 
 def _of_one_remote(cfg: Any) -> list[Any]:
@@ -197,9 +233,9 @@ async def settled(cfg: Any, repo: Any) -> bool:
 
 
 def may_be_replaced(cfg: Any) -> bool:
-    """Whether the step may delete rows read from the entry's own remote: after a rollback,
-    for an entry named apart from its GitHub remote. A decision mined for one keeps its
-    PR's author on its edge from the start."""
+    """Whether rows read from the entry's own remote may be deleted: at a rollback
+    (`hand_back`), for an entry named apart from its GitHub remote. A decision mined for one
+    keeps its PR's author on its edge from the start."""
     return bool(cfg.pr_source == "github" and cfg.repo.lower() != cfg.remote_repo.lower())
 
 
@@ -216,7 +252,10 @@ def cited(read_from: str) -> str:
 
 async def _authors_kept(cfg: Any, repo: Any) -> bool:
     """Write the author of each PR a stored decision was read back from on the decision's
-    edge; False when another writer moved an edge meanwhile, so the step is done again."""
+    edge; False when another writer moved an edge meanwhile, so the step is done again. The
+    rows are all `source`'s, since each change of it deletes the rows before (`_replace`):
+    that, not the PR's number and merge time, says whose they are, and an edge citing any
+    other repository is left as it is."""
     from server.memory.app import speaker_decisions  # memory/app imports code/app
 
     async def authors(numbers: list[int]) -> dict[speaker_decisions.Change, str]:
@@ -225,9 +264,9 @@ async def _authors_kept(cfg: Any, repo: Any) -> bool:
         )
         return found
 
-    # The remote's too: after a rollback the rows are of both.
-    repositories = {await cited_repository(cfg, repo), cited(cfg.remote_repo)}
-    return await speaker_decisions.name_authors(cfg.org, cfg.namespace, repositories, authors)
+    return await speaker_decisions.name_authors(
+        cfg.org, cfg.namespace, await cited_repository(cfg, repo), authors
+    )
 
 
 async def source(cfg: Any, repo: Any) -> str:
@@ -244,10 +283,15 @@ def _same(one: str, other: str) -> bool:
     return one.lower() == other.lower()
 
 
+def is_the_remotes(cfg: Any, read_from: str) -> bool:
+    """Whether a history read from `read_from` (`source`) is of the entry's remote."""
+    return cfg.pr_source != "github" or _same(read_from, cfg.remote_repo)
+
+
 def ledger_remote(cfg: Any, read_from: str) -> str:
     """The remote a link to a change of the history read from `read_from` is built from
     (`pr_web_url`): the entry's own, or the one of the repository whose numbers it holds."""
-    if cfg.pr_source != "github" or _same(read_from, cfg.remote_repo):
+    if is_the_remotes(cfg, read_from):
         return str(cfg.git_remote)
     return f"https://github.com/{read_from}.git"
 

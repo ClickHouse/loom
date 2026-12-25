@@ -208,7 +208,7 @@ async def _listed(
     out.truncated = len(rows) > limit
     rows = rows[:limit]
     remote = pr_history_source.ledger_remote(target.cfg, read_from)
-    await _fill(out, repo, org, target, kind, scope, rows, remote)
+    await _fill(out, repo, org, target, kind, scope, rows, read_from, remote)
     if files_cut:
         out.causes.append("symbol_files_cut")
     return key, paths, rows
@@ -318,11 +318,14 @@ async def _fill(
     kind: cu.ScopeKind,
     scope: str,
     rows: Sequence[Mapping[str, Any]],
+    read_from: str,
     remote: str,
 ) -> None:
     """`out`'s groups, causes and `pr_history_from`, from the optional reads made at once:
     the stored briefs, the linked runs and the decisions of the listed pull requests'
-    files, and when the PR history begins. Each part that fails is left out and named."""
+    files, and when the PR history begins. Each part that fails is left out and named, and
+    so are the runs when the rows, read from `read_from`, are not of the repository the
+    caller's runs are linked in."""
     deadline = _deadline()
     prs = [int(r["pr_number"]) for r in rows]
     top_paths, paths_cut = _top_paths(rows)
@@ -332,13 +335,14 @@ async def _fill(
         out.coverage.pr_history_from = start.date().isoformat() if start else ""
         return
     trunk = target.repository.code_namespace
+    ours = pr_history_source.is_the_remotes(target.cfg, read_from)
     heads, views, decisions, start = await asyncio.gather(
         _optional("briefs_unread", repo.review_brief_heads(org, target.namespace, prs), deadline),
         _optional(
             "runs_unread",
             run_links.linked_runs(
                 org,
-                target.repository.repo_id,
+                target.repository.repo_id if ours else "",
                 prs=prs,
                 with_checks=True,
                 decisions_per_run=_DECISIONS_PER_RUN,
@@ -360,7 +364,7 @@ async def _fill(
     linked = _Linked.of(decisions.served if decisions is not None else [])
     causes = [
         *(["briefs_unread"] if heads is None else []),
-        *(["runs_unread"] if views is None else []),
+        *(["runs_unread"] if views is None or not ours else []),
         *(_RUN_CAUSES.get(c, c) for c in runs.causes),
         *(["decisions_unread"] if decisions is None else []),
         *(["decision_paths_cut"] if paths_cut else []),

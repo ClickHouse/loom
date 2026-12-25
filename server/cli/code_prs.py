@@ -188,6 +188,23 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
     return 0
 
 
+async def _hand_back_prs(_args: argparse.Namespace) -> int:
+    """Before a rollback: each entry that holds its remote's history under another name
+    gives it up (`pr_history_source.hand_back`)."""
+    from server.cli._ch import connect_declared
+    from server.code.app import pr_history_source
+    from server.code.domain.index.repos import configured_repos
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+
+    entries = [c for c in configured_repos() if pr_history_source.may_be_replaced(c)]
+    await connect_declared(get_client(), orgs=sorted({c.org for c in entries}))
+    done = [await pr_history_source.hand_back(c, CodeRepo()) for c in entries]
+    for ready, line in done:
+        print(line, file=None if ready else sys.stderr)
+    return 0 if all(ready for ready, _ in done) else 1
+
+
 @_of_one_source
 async def _backfill_reviews(args: argparse.Namespace) -> int:
     from server.clients.github import GitHubError, RateLimited, pr_review_comments
@@ -244,8 +261,8 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
         # The marker row for an empty fetch is what makes this command
         # resumable: without it every comment-less PR came back "pending".
         fetched_rows = review_rows(org, ns, n, comments)
-        await keep.blank("code_pr_reviews", fetched_rows)
         async with pr_history_source.held(cfg, repo):
+            await keep.blank("code_pr_reviews", fetched_rows)
             await repo.insert_rows("code_pr_reviews", fetched_rows)
         await keep.audit()
         written += len(comments)
@@ -324,9 +341,10 @@ async def _backfill_items(args: argparse.Namespace) -> int:
         for it in items
     ]
     keep = KeepOut(cfg, _cli_actor())
-    await keep.blank("code_gh_items", rows)  # a kept-out author's items are stored without a title
     newest = items_cursor(items) or since
     async with pr_history_source.held(cfg, repo):
+        # a kept-out author's items are stored without a title
+        await keep.blank("code_gh_items", rows)
         for i in range(0, len(rows), 1000):
             await repo.insert_rows("code_gh_items", rows[i : i + 1000])
         await repo.set_state(org, ns, "gh_items_cursor", newest.isoformat())
@@ -373,28 +391,29 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
         return 0
     # Re-emit the stored row with assignees set (ReplacingMergeTree: every
     # column travels, a fresh version wins); rows already carrying the same
-    # assignees are left alone so the command is idempotent.
-    rows = await repo._ch.query_all(
-        """
-        SELECT * FROM loom.code_pr_history FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND pr_number IN {nums:Array(UInt32)} AND tombstoned_at IS NULL
-        """,
-        {"org": org, "ns": ns, "nums": list(with_assignees)},
-    )
-    out = []
-    for r in rows:
-        want = with_assignees[int(r["pr_number"])]
-        if [str(a) for a in (r.get("assignees") or [])] == want:
-            continue
-        clean = {}
-        for k, v in r.items():
-            if k not in CODE_PR_COLS or k == "version":
-                continue
-            clean[k] = v.decode("utf-8", "ignore").rstrip("\x00") if isinstance(v, bytes) else v
-        clean["assignees"] = want
-        out.append(build_row("code_pr_history", **clean))
+    # assignees are left alone so the command is idempotent. Read under the
+    # lease: an erasure takes the text of a stored row under it.
     async with pr_history_source.held(cfg, repo):
+        rows = await repo._ch.query_all(
+            """
+            SELECT * FROM loom.code_pr_history FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND pr_number IN {nums:Array(UInt32)} AND tombstoned_at IS NULL
+            """,
+            {"org": org, "ns": ns, "nums": list(with_assignees)},
+        )
+        out = []
+        for r in rows:
+            want = with_assignees[int(r["pr_number"])]
+            if [str(a) for a in (r.get("assignees") or [])] == want:
+                continue
+            clean = {}
+            for k, v in r.items():
+                if k not in CODE_PR_COLS or k == "version":
+                    continue
+                clean[k] = v.decode("utf-8", "ignore").rstrip("\x00") if isinstance(v, bytes) else v
+            clean["assignees"] = want
+            out.append(build_row("code_pr_history", **clean))
         for i in range(0, len(out), 500):
             await repo.insert_rows("code_pr_history", out[i : i + 500])
     print(

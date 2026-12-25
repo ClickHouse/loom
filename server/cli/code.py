@@ -38,6 +38,7 @@ from server.cli.code_prs import (
     _backfill_items,
     _backfill_prs,
     _backfill_reviews,
+    _hand_back_prs,
 )
 from server.cli.code_run import _identity, _run
 from server.cli.code_scip import (
@@ -405,6 +406,14 @@ def _add_github_backfill_parsers(csub: argparse._SubParsersAction[argparse.Argum
     _add_common(p_rev)
     p_rev.add_argument("--prs", type=int, default=300, help="how many PRs to fetch this run")
     p_rev.set_defaults(func=_cmd_backfill_reviews)
+
+    p_back = csub.add_parser(
+        "pr-history-hand-back",
+        help="Before a rollback to a build that reads an entry's GitHub history by the entry's "
+        "name: delete the history read from the remote of each entry named otherwise. Memories "
+        "and decisions stay. Run it once every Loom process is stopped.",
+    )
+    p_back.set_defaults(func=_cmd_hand_back_prs)
 
     p_asg = csub.add_parser(
         "backfill-assignees",
@@ -800,6 +809,10 @@ def _cmd_stats(args: argparse.Namespace) -> int:
 
 def _cmd_backfill_reviews(args: argparse.Namespace) -> int:
     return _run("backfill-reviews", _backfill_reviews(args))
+
+
+def _cmd_hand_back_prs(args: argparse.Namespace) -> int:
+    return _run("pr-history-hand-back", _hand_back_prs(args))
 
 
 def _cmd_backfill_items(args: argparse.Namespace) -> int:
