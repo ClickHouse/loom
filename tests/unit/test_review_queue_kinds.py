@@ -276,6 +276,21 @@ def test_each_kind_holds_only_the_keys_of_its_window() -> None:
     assert "(agent, user_id, session_id, memory_key)" in xm
 
 
+def test_an_owner_who_left_is_listed_by_the_status_its_count_reads() -> None:
+    """Fails when the `owner_inactive` arm, the predicate the worklist count shares, keeps
+    a decision status the decision rows of `xm` leave out: a conflicted decision whose
+    owner left would be counted and never listed."""
+    f = store.QueueFilters(origins=("meeting",), since=None, kinds=("owner_inactive",))
+    params: dict[str, Any] = {}
+    sql = store.queue_keys_sql(
+        f, after=False, label=LabelScope(targets=(NS,)), params=params, owner_tags=["t"]
+    )
+    owner = sql[sql.index("x AS (") : sql.index("xe AS (")]
+    xm = sql[sql.index("xm AS (") : sql.index("xk AS (")]
+    assert "status = 'active'" in owner and "status = 'active'" in xm
+    assert "conflicted" not in owner
+
+
 def test_the_other_kinds_are_read_once_into_an_array() -> None:
     """Fails when `x`, which three CTEs name, is a WITH subquery ClickHouse would run at
     each of them, rather than a scalar it computes once."""

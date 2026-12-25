@@ -14,11 +14,13 @@ import pytest
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.api.models_decision import DecisionReviewInput
+from server.memory.api.models_trust import RevisionField
 from server.memory.domain.lineage import LineageEdge
 from server.memory.domain.review_copy import PARTICIPANT_COPY, REFUSAL_COPY
 from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
     AS_ADMIN,
+    CORRECTABLE_FIELDS,
     MINED_ORIGINS,
     NO_PARTICIPANT_EMAILS,
     NOT_PARTICIPANT,
@@ -420,8 +422,14 @@ def test_a_writer_accepts_or_declines_a_pending_revision_and_a_stale_one_only_de
     )
     refused = dict.fromkeys(("correct", "reject", "accept", "decline"), WRITER_REQUIRED)
     assert offered(participant=True, proposed=True) == (["confirm"], refused)
-    # A decision marked wrong takes neither.
+    # A decision marked wrong takes neither, and below writer the refusal still says so.
     assert offered(can_write=True, proposed=True, status="rejected") == ([], {})
+    decide = dict.fromkeys(("accept", "decline"), WRITER_REQUIRED)
+    assert offered(participant=True, proposed=True, stale=True, status="rejected") == ([], decide)
+    assert offered(caller=P, can_write=True, proposed=True, status="rejected") == (
+        [],
+        dict.fromkeys(("withdraw", "accept", "decline"), PERSON_REQUIRED),
+    )
     # No revision: neither is shown.
     assert "accept" not in str(offered(can_write=True))
 
@@ -732,3 +740,9 @@ def test_a_revision_names_the_fields_it_changes_as_display_text() -> None:
         ("due", "", "2027-01-15"),
     ]
     assert revision_changes(current, current, writer_agent="w") == []
+
+
+def test_a_revision_names_the_fields_a_correction_changes() -> None:
+    """Fails when the wire's field names and the fields a revision is compared over drift
+    apart as a correctable field is added."""
+    assert get_args(RevisionField) == CORRECTABLE_FIELDS

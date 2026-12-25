@@ -987,7 +987,7 @@ question: 2 waiting, settled by writer (question.answer)
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)
   The correction stopped before it ended, or ended with a change plan that waits for review. A signed-in admin of the namespace who did not prepare the plan accepts it; the correction's opener or an admin rejects it, or cancels a correction that stopped.
   read one with `loom corrections show REF --namespace support` (REF: a row's first cell, listed with `--kind correction`)
-nothing waiting in the other kind (-v prints it)
+nothing waiting in the other 2 kinds (-v prints each)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed
@@ -1158,7 +1158,16 @@ decision as it is; it names the revision and no hash. A revision proposed before
 decision changed again can only be declined.
 
 ```console
-$ loom review accept 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --revision p1 --from d.json --apply
+$ loom review show 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --save p.json
+Decided Ship on Friday.
+From an issue · confirmed by ben@acme.com
+Waits for: proposed revision, people lead
+Owner: Ben (From a tracker field · not confirmed)
+Proposed revision p1 from Release thread, said 2026-11-04:
+  outcome: Ship on Friday -> Ship on Monday
+content_sha256 2b7e1f0a9c8d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f
+Saved p.json. Confirm with: loom review confirm 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --from p.json --apply
+$ loom review accept 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --revision p1 --from p.json --apply
 Accepted: the decision now reads as proposed. Confirmed by ana@acme.com. content_sha256 9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d
 $ loom review decline 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --revision p2 --apply
 Declined: the decision stays as it is.

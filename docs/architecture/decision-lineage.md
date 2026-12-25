@@ -337,10 +337,12 @@ never kept. Each one's person keys in an org come from the one place a person re
 (`decision_filters.person_keys`), 16 people at a time, and are kept for an hour, so a
 refresh resolves only the people who left since. An owner is matched by the keys its
 `decision:owner:<key>` tags hold, never by a name. A decision is open while its row
-is served (not deleted, superseded, rejected or expired) and carries no
+is active (not deleted, superseded, rejected, conflicted or expired) and carries no
 `decision:outcome-known` tag, whatever its date and whether a person confirmed it:
 `decision_owners.open_owned_sql()`, the one predicate of an open decision an owner
-holds.
+holds. Every review kind reads active decisions alone, so the review queue's
+`owner_inactive` rows are the decisions counted here; a conflicted one counts once
+settling its conflict leaves it active.
 
 - **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
   one entry per person and namespace: the count in `open_count`, the oldest decision's

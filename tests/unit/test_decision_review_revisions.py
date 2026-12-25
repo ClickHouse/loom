@@ -6,7 +6,8 @@ its repeat finishes a restamp it left, where a new confirm would be offered; a w
 accepts a pending proposed revision (its version written as the current one, then a
 `correct` record, then the proposal `accepted`) or declines it (the proposal `declined`,
 no record), a revision proposed over another version only declines, and a caller below
-writer is refused both in every state. No proposal stores who decided it."""
+writer is refused both in every state, a decision marked wrong included. No proposal stores
+who decided it."""
 
 from __future__ import annotations
 
@@ -405,6 +406,22 @@ async def test_a_reader_neither_accepts_nor_declines(people: _People, state: str
     than refused."""
     people.propose(state=state)
     people.m.op.writers.clear()
+    for action in ("accept", "decline"):
+        with pytest.raises(AuthInsufficientError) as e:
+            await _decide(ANA, action)
+        assert e.value.to_detail()["reason"] == "writer_required"
+    assert people.states == [] and people.rewrites == []
+
+
+@pytest.mark.parametrize("state", ["pending", "accepted", "declined"])
+async def test_a_reader_is_refused_both_on_a_decision_marked_wrong(
+    people: _People, state: str
+) -> None:
+    """Fails when a caller below writer is answered by the decision's state, marked wrong
+    or a decided revision's repeat, rather than refused writer_required."""
+    people.propose(state=state)
+    await _mark(BEN)
+    assert people.m.op.head.status == "rejected"
     for action in ("accept", "decline"):
         with pytest.raises(AuthInsufficientError) as e:
             await _decide(ANA, action)

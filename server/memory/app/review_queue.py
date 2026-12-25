@@ -412,7 +412,7 @@ async def _waiting_rows(
         row.origin, row.page_time, row.edge, row.proposal = k.origin, k.item_time, edge, proposal
         kept.append(row)
     proposals = [r.proposal for r in kept if r.proposal is not None]
-    revisions = await _revision_docs(org, proposals, edges, ns)
+    revisions = await revision_docs(org, proposals, edges, {ns})
     return await _served(input, caller, aliases, kept, docs, parts, grants, revisions)
 
 
@@ -434,23 +434,6 @@ def _row_kinds(
         proposed=proposal is not None,
         owner_inactive=owner_left,
     )
-
-
-async def _revision_docs(
-    org: str,
-    proposals: Sequence[Proposal],
-    edges: Mapping[MemoryKey, Sequence[LineageEdge]],
-    namespace: str,
-) -> dict[tuple[str, str], RevisionDoc]:
-    """The documents of the page's proposed revisions; none, named in `degraded`, when the
-    read fails."""
-    if not proposals:
-        return {}
-    try:
-        return await revision_docs(org, proposals, edges, {namespace})
-    except Exception as e:  # noqa: BLE001 — a row without its revision's source is still a row
-        degradations.partial("decision_trust", "item_facts_unread", e)
-        return {}
 
 
 def _purge_pending(edges: Sequence[LineageEdge]) -> bool:

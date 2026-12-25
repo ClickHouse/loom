@@ -98,7 +98,8 @@ MAX_REASON_CHARS = 500
 TEXT_FIELDS = ("outcome", "reasoning", "alternatives")
 # The fields a correction may change, the values `ReviewRecord.fields` holds for `correct`:
 # its text, and the people fields (`PEOPLE_FIELDS`), which a confirm's record names when it
-# turned them `reviewed`.
+# turned them `reviewed`. A proposed revision's changes name them in this order
+# (`models_trust.RevisionField`).
 CORRECTABLE_FIELDS = (*TEXT_FIELDS, *PEOPLE_FIELDS)
 # The one `fields` value that is not a field name: on a `withdraw`, a namespace admin
 # undid another person's reject, or a rejection no record explains.
@@ -526,10 +527,6 @@ def row_kinds(
     return tuple(k for k in REVIEW_KINDS if held[k])
 
 
-# The fields a proposed revision's changes name, in the order they are listed.
-REVISION_FIELDS = (*TEXT_FIELDS, "decision_maker", "owner", "due")
-
-
 def _field_text(record: Mapping[str, Any], people: People, name: str) -> str:
     """A record field as one line of display text: a list joined with '; ', a person by
     their name, a due date in ISO form."""
@@ -550,12 +547,12 @@ def revision_changes(
     current: Mapping[str, Any], proposed: Mapping[str, Any], *, writer_agent: str
 ) -> list[tuple[str, str, str]]:
     """The fields a proposed revision changes against the current record, each as
-    `(field, current text, proposed text)` in REVISION_FIELDS order; both records are
+    `(field, current text, proposed text)` in CORRECTABLE_FIELDS order; both records are
     written by `writer_agent`, whose own name as decision maker reads as theirs."""
     now = decision_people.read_people(current, writer_agent=writer_agent)
     then = decision_people.read_people(proposed, writer_agent=writer_agent)
     out = []
-    for name in REVISION_FIELDS:
+    for name in CORRECTABLE_FIELDS:
         before, after = _field_text(current, now, name), _field_text(proposed, then, name)
         if before != after:
             out.append((name, before, after))
@@ -675,7 +672,8 @@ def allowed_actions(
     admin. Only a person withdraws, their own confirmation or mark; a namespace admin also
     reopens a decision another person marked wrong, or one no record says who rejected.
     While the decision holds a pending revision (`proposed`), a writer accepts or declines
-    it; one whose base is no longer the current version (`stale`) is only declined."""
+    it; one whose base is no longer the current version (`stale`) is only declined. Below
+    writer, both are refused whatever the decision's state."""
     if row.memory_type != "decision":
         return [], {}
     if not caller:
@@ -690,7 +688,11 @@ def allowed_actions(
             refused["withdraw"] = PERSON_REQUIRED
         elif (standing is not None and standing.actor == caller) or is_admin:
             actions.append("withdraw")  # reopen: their own mark, or as a namespace admin
-        return actions, refused  # nothing else on a rejected decision
+        # Nothing else on a rejected decision, no revision either: below writer, refused.
+        for action in PROPOSAL_ACTIONS if proposed else ():
+            if why := _proposal_refusal(action, person=person, can_write=can_write, stale=False):
+                refused[action] = why
+        return actions, refused
     mine = own_standing(records, caller)
     discussion = person and origin in MINED_ORIGINS
     if mine is not None and mine.sha256_after == row.current_sha256:
@@ -715,15 +717,22 @@ def allowed_actions(
     elif mine is not None:
         actions.append("withdraw")
     for action in PROPOSAL_ACTIONS if proposed else ():
-        if not person:
-            refused[action] = PERSON_REQUIRED
-        elif not can_write:
-            refused[action] = WRITER_REQUIRED
-        elif action == "accept" and stale:
-            refused[action] = PROPOSED_REVISION_STALE
+        if why := _proposal_refusal(action, person=person, can_write=can_write, stale=stale):
+            refused[action] = why
         else:
             actions.append(action)
     return actions, refused
+
+
+def _proposal_refusal(action: str, *, person: bool, can_write: bool, stale: bool) -> str:
+    """Why `action` on a pending proposed revision is refused, '' when it is not: a person
+    who writes the namespace accepts or declines it, and accepts one only while its base
+    is the current version (not `stale`)."""
+    if not person:
+        return PERSON_REQUIRED
+    if not can_write:
+        return WRITER_REQUIRED
+    return PROPOSED_REVISION_STALE if action == "accept" and stale else ""
 
 
 __all__ = [
@@ -759,7 +768,6 @@ __all__ = [
     "REVIEW_ACTIONS",
     "REVIEW_HISTORY_FULL",
     "REVIEW_KINDS",
-    "REVISION_FIELDS",
     "REVISION_ID",
     "SENSITIVE",
     "TEXT_FIELDS",

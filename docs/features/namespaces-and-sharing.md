@@ -1346,8 +1346,8 @@ reads no review record, the kind is in `not_listed` with `cause: unavailable` an
 The `decision_owner_inactive` kind lists the open decisions whose owner's account the
 identity provider deactivated or removed over SCIM: one entry per person and namespace,
 whatever the decisions' dates and whether a person confirmed them. A decision is open
-while it is served (not superseded, rejected, deleted or expired) and has no recorded
-outcome. An owner is matched by the person keys of its owner tags, never by a name. Each
+while it is active (not superseded, rejected, conflicted, deleted or expired) and has no
+recorded outcome. An owner is matched by the person keys of its owner tags, never by a name. Each
 entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
@@ -1363,7 +1363,7 @@ whose `correct` sets the new owner; `decision.review_queue` with `kind: owner_in
 and `loom review list --kind owner_inactive`, list the decisions themselves. A decision
 stops counting once its own row names another owner, as when a correction or the writer
 that recorded it records it again with its new owner as the same agent, user and session,
-or once it is superseded, rejected, deleted or has a known outcome; a decision of the same
+or once it is superseded, rejected, conflicted, deleted or has a known outcome; a decision of the same
 key another writer records is a row of its own and leaves it counted. When the directory
 cannot be read the kind is in `not_listed` with `cause: unavailable`. After each
 `decision_cascade` pass, the gauge `loom.decision.owners_inactive` counts the open

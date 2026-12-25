@@ -349,8 +349,8 @@ First steps:
 
 Open decisions have had an owner whose account was deactivated or removed for longer than
 `memory_decision_owner_inactive_alert_days` (14 by default), for an hour (gauge
-`loom.decision.owners_inactive`). An open decision is served, not superseded, rejected or
-deleted, and has no recorded outcome, whatever its date. The `decision_cascade` pass counts
+`loom.decision.owners_inactive`). An open decision is active, not superseded, rejected,
+conflicted or deleted, and has no recorded outcome, whatever its date. The `decision_cascade` pass counts
 them over the orgs in its ring, those holding a mined decision: an org whose decisions are
 all recorded through `decision.record` raises no alert, and its worklist still lists them.
 The server compares each owner's departure with the live setting, so the rule reads no

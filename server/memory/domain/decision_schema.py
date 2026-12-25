@@ -71,7 +71,7 @@ def is_decision(memory_type: str, tags: Collection[str]) -> bool:
 
 
 def outcome_open(tags: Collection[str], expires_at: datetime | None, now: datetime) -> bool:
-    """Whether a served decision row is still open: no outcome is known (no
+    """Whether an active decision row is still open: no outcome is known (no
     OUTCOME_KNOWN_TAG) and it has not expired by `now`, a time of the same kind as
     `expires_at`. `store.decision_owners.open_owned_sql` states the same of a stored row."""
     return OUTCOME_KNOWN_TAG not in tags and (expires_at is None or expires_at > now)
