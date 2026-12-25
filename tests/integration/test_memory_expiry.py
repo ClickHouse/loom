@@ -84,7 +84,7 @@ def test_detached_observation_expires_only_on_request(admin: httpx.Client, ns: s
     assert _post(admin, "memory.get", kept).json()["confidence"] == original["confidence"]
 
 
-def test_observation_preserves_configured_retention(admin: httpx.Client, ns: str) -> None:
+def _observe_with_retention(admin: httpx.Client, ns: str) -> tuple[dict, dict]:
     r = _post(
         admin,
         "namespace.register",
@@ -98,12 +98,23 @@ def test_observation_preserves_configured_retention(admin: httpx.Client, ns: str
     saved = r.json()
     row = _post(admin, "memory.get", _ident(ns, memory_key=saved["memory_key"])).json()
     assert row["found"]
-    if admin.get("/v1/health").json()["storage_authority"] == "postgres":
-        assert saved["capture_expiry"] == "demote"
-        assert row["expires_at"] and row["on_expire"] == "demote"
-    else:
-        assert saved["capture_expiry"] == "table_retention"
-        assert row["expires_at"] is None and not row["on_expire"]
+    return saved, row
+
+
+def test_observation_preserves_configured_retention(admin: httpx.Client, ns: str) -> None:
+    if admin.get("/v1/health").json()["storage_authority"] != "clickhouse":
+        pytest.skip("requires ClickHouse memory tables")
+    saved, row = _observe_with_retention(admin, ns)
+    assert saved["capture_expiry"] == "table_retention"
+    assert row["expires_at"] is None and not row["on_expire"]
+
+
+def test_postgres_observation_uses_the_demotion_timer(admin: httpx.Client, ns: str) -> None:
+    if admin.get("/v1/health").json()["storage_authority"] != "postgres":
+        pytest.skip("requires the Postgres memory authority")
+    saved, row = _observe_with_retention(admin, ns)
+    assert saved["capture_expiry"] == "demote"
+    assert row["expires_at"] and row["on_expire"] == "demote"
 
 
 @pytest.mark.slow

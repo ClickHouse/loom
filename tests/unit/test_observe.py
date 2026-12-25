@@ -129,6 +129,8 @@ async def test_capture_expiry_uses_the_server_interval_at_receipt(install_ch, mo
         (False, 30, 0, "table_retention"),
         (False, 0, 30, "table_retention"),
         (False, 0, 1, "table_retention"),
+        (False, 0, 0, "demote"),
+        (False, 0, None, "demote"),
         (True, 30, 30, "demote"),
     ],
 )
@@ -139,13 +141,14 @@ async def test_capture_keeps_the_table_deletion_schedule(
 
     ch = install_ch(StubCH())
 
-    async def days(org, namespace, **kw):
+    async def namespace_row(org, namespace, **kw):
+        assert not postgres and not deployment_days
         assert (org, namespace, kw["ch"]) == ("org", "team", ch)
-        return local_days
+        return {"retention_days": local_days} if local_days is not None else None
 
     monkeypatch.setattr(observe_handlers, "pg", SimpleNamespace(enabled=lambda: postgres))
     monkeypatch.setattr(settings, "retention_memory_days", deployment_days)
-    monkeypatch.setattr(observe_handlers.registration, "namespace_retention_days", days)
+    monkeypatch.setattr(observe_handlers.registration, "namespace_row", namespace_row)
     answer = await handle_observe_record(
         ObserveRecordInput(
             org="org",

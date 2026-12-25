@@ -345,12 +345,12 @@ async def _set_capture_expiry(
     from server.settings import settings
 
     # A table TTL treats expires_at as a deletion date even with on_expire=demote.
-    # An org default also covers a namespace without a directory row.
-    if not pg.enabled() and (
-        settings.retention_memory_days > 0
-        or await registration.namespace_retention_days(input.org, input.namespace, ch=ch) > 0
-    ):
-        return "table_retention"
+    if not pg.enabled():
+        if settings.retention_memory_days > 0:
+            return "table_retention"
+        namespace = await registration.namespace_row(input.org, input.namespace, ch=ch)
+        if namespace and int(namespace.get("retention_days") or 0) > 0:
+            return "table_retention"
     row.update(
         expires_at=now + timedelta(days=settings.memory_run_complete_expire_days),
         on_expire="demote",

@@ -475,6 +475,10 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
     ]
 
 
+_HOOK_WRITERS = frozenset({"writer", "admin", "org_admin", "platform_admin"})
+_UNCONFIRMED = "unconfirmed"
+
+
 def _hook_role(row: dict[str, Any], claims: dict[str, Any], roles_read: bool) -> str | None:
     """Match namespace.list_mine. A scoped or delegated token may hold less than its owner."""
     if row.get("status") != "active":
@@ -482,7 +486,7 @@ def _hook_role(row: dict[str, Any], claims: dict[str, Any], roles_read: bool) ->
     role = row.get("token_role")
     if row.get("role") == "jwt" or claims.get("creator") or claims.get("ns_roles"):
         if not roles_read:
-            return None
+            return _UNCONFIRMED
     elif role is None:
         role = row.get("role")
     return role if isinstance(role, str) else None
@@ -534,7 +538,7 @@ def auth_check(
     rows = [
         {**r, "role": _hook_role(r, claims, roles_read)} for r in raw or [] if isinstance(r, dict)
     ]
-    roles = sorted({str(r["role"] or "unconfirmed") for r in rows})
+    roles = sorted({str(r["role"]) for r in rows if r["role"]})
     org = _claim_name(claims.get("org") or "dev")
     return (
         name,
@@ -558,6 +562,12 @@ def reads_check(
     name = "client:reads"
     if not token or not auth_ok:
         return (name, WARN, "skipped: check auth first")
+    if any(row.get("role") == _UNCONFIRMED for row in rows):
+        return (
+            name,
+            WARN,
+            "the server could not confirm every token role. Retry to check what the token reads.",
+        )
     memory = sorted(str(r.get("namespace")) for r in rows if r.get("kind") not in {"code"})
     code_rows = [r for r in rows if r.get("kind") == "code"]
     parts = [f"{len(memory)} namespace(s): {', '.join(memory) or '-'}"]
@@ -609,7 +619,7 @@ def namespace_check(namespace: str, rows: list[dict[str, Any]], token: str, auth
         return (name, WARN, f"skipped: hooks would write to {shown}; check auth first")
     mine = {str(r.get("namespace")): r.get("role") for r in rows}
     role = mine.get(namespace)
-    if role in {"writer", "admin", "org_admin", "platform_admin"}:
+    if role in _HOOK_WRITERS:
         return (name, PASS, f"hooks write to {shown} as {role}")
     if role == "viewer":
         return (
@@ -619,20 +629,23 @@ def namespace_check(namespace: str, rows: list[dict[str, Any]], token: str, auth
             "observe.record needs writer. "
             "Fix: mint a writer token, or set LOOM_NAMESPACE to one you can write.",
         )
-    if namespace in mine:
+    if role == _UNCONFIRMED:
         return (
             name,
             FAIL,
-            f"could not confirm writer access to {shown}. "
-            "Check the token's namespace roles and active membership.",
+            f"could not confirm writer access to {shown}. Retry the check before recording.",
         )
-    return (
-        name,
-        FAIL,
-        f"hooks write to {shown} but the token has no grant there "
-        f"(it has {sorted(mine) or 'none'}). Fix: set LOOM_NAMESPACE / `namespace` in "
-        "~/.loom/config.json to one of those, or join it in the dashboard.",
+    writers = sorted(
+        str(r["namespace"])
+        for r in rows
+        if r.get("role") in _HOOK_WRITERS and r.get("namespace") and r.get("kind") != "code"
     )
+    fix = (
+        f"Set LOOM_NAMESPACE or `namespace` in ~/.loom/config.json to one of {writers}."
+        if writers
+        else "Join with writer access or use a token with writer access."
+    )
+    return (name, FAIL, f"hooks write to {shown} but the token has no active grant there. {fix}")
 
 
 def recording_check(

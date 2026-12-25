@@ -65,8 +65,8 @@ class ObserveRecordInput(PerItemInput, AudienceInput):
     expire_after_capture: bool = Field(
         default=False,
         description=(
-            "Request demotion after the run expiry interval from receipt, even without a run. "
-            "A configured memory deletion window takes precedence."
+            "Request demotion after the run expiry interval from receipt unless a memory "
+            "deletion window applies, even without a run."
         ),
     )
 
@@ -82,8 +82,8 @@ class ObserveRecordOutput(AudienceEcho):
     capture_expiry: CaptureExpiry = Field(
         default="not_requested",
         description=(
-            "For expire_after_capture, demote sets a timer to lower confidence. "
-            "With table_retention the existing deletion schedule applies without a separate timer."
+            "For expire_after_capture, demote sets a timer to lower confidence and "
+            "table_retention keeps the existing deletion schedule without a separate timer."
         ),
     )
     # file_edit / command_run / error / web_fetch / file_read / tool_use.

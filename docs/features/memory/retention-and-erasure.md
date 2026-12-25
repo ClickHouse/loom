@@ -35,7 +35,7 @@ With `LOOM_PLUGIN_RUN_RETAIN=expire`, the coding plugins request
   After `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7 by default), the expiry sweep
   lowers confidence and clears the timer.
 - `table_retention` leaves the timer unset. With a ClickHouse memory deletion window
-  at the namespace, organisation or deployment level, a timer would change the
+  at the namespace or deployment level, a timer would change the
   deletion date. The existing schedule still applies. Under the Postgres authority
   there is no memory table TTL.
 - `not_requested` leaves ordinary retention in place.

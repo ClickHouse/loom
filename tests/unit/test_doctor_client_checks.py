@@ -479,15 +479,29 @@ def test_hooks_need_this_tokens_write_role(
         assert f"as {effective}" in _detail(checks, "client:namespace")
     elif effective == "viewer":
         assert "needs writer" in _detail(checks, "client:namespace")
-    else:
+    elif not read:
         assert "could not confirm" in _detail(checks, "client:namespace")
+        assert _grades(checks)["client:reads"] == "WARN"
+        assert "could not confirm" in _detail(checks, "client:reads")
+        assert "reads 0" not in _detail(checks, "client:reads")
+    else:
+        assert "no active grant" in _detail(checks, "client:namespace")
+        assert _grades(checks)["client:reads"] == "PASS"
         assert "coding" not in _detail(checks, "client:reads")
 
 
-def test_no_grant_on_the_write_namespace_names_the_ones_you_have(tmp_path: Path) -> None:
-    get_json, post_json, _ = _http(
-        mine=(200, {"rows": [{"namespace": "docs", "role": "admin", "status": "active"}]})
-    )
+@pytest.mark.parametrize("read", [False, True])
+def test_no_grant_on_the_write_namespace_suggests_only_writable_memory(
+    tmp_path: Path, read: bool
+) -> None:
+    rows = [
+        {"namespace": "docs", "role": "admin", "status": "active"},
+        {"namespace": "manual", "role": "viewer", "status": "active"},
+        {"namespace": "waiting", "role": "writer", "status": "pending"},
+        {"namespace": "limited", "role": "jwt", "token_role": None, "status": "active"},
+        {"namespace": "repo", "role": "admin", "status": "active", "kind": "code"},
+    ]
+    get_json, post_json, _ = _http(mine=(200, {"rows": rows, "token_roles_read": read}))
     env = {"LOOM_API_KEY": TOKEN, "LOOM_NAMESPACE": "team-x"}
     checks = dc.client_checks(
         _args(),
@@ -500,6 +514,8 @@ def test_no_grant_on_the_write_namespace_names_the_ones_you_have(tmp_path: Path)
     )
     d = _detail(checks, "client:namespace")
     assert _grades(checks)["client:namespace"] == "FAIL" and "'team-x'" in d and "docs" in d
+    assert all(n not in d for n in ("manual", "waiting", "limited", "repo"))
+    assert _grades(checks)["client:reads"] == ("PASS" if read else "WARN")
 
 
 def test_token_lines_expired_soon_and_missing() -> None:
