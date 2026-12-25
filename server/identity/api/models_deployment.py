@@ -1,5 +1,5 @@
 """Wire models of `deployment.status`: a platform admin's view of the deployment's shape,
-stores, memory authority and moves (docs/operations/deployment-moves.md)."""
+stores, memory authority, moves and absorbs (docs/operations/deployment-moves.md)."""
 
 from __future__ import annotations
 
@@ -53,8 +53,9 @@ class DeploymentMove(BaseModel):
     started_at: datetime
     updated_at: datetime
     actor: str = Field(
-        description="Who ran it: `process:cli:<user>` for a move, `process:cli:instance` for "
-        "an absorb from the CLI, the platform admin's subject through `instance.absorb`."
+        description="Who wrote its state: `process:cli:<user>` for a move or release, "
+        "`process:cli:instance` for a CLI absorb, the platform admin's subject for "
+        "`instance.absorb`."
     )
 
 

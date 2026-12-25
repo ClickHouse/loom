@@ -64327,7 +64327,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "The latest moves listed, 1 to 200 (default 20)",
+           "help": "The latest moves and absorbs listed, 1 to 200 (default 20)",
            "metavar": "N"
           }
          ]
@@ -64522,7 +64522,7 @@
         },
         {
          "dest": "status",
-         "help": "The deployment's shape, stores, memory authority and moves, and the moves open to it with their commands.",
+         "help": "The deployment's shape, stores, memory authority, moves and absorbs, and the moves open to it with their commands.",
          "metavar": "status"
         },
         {

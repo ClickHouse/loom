@@ -479,9 +479,11 @@ instead of replacing:
   `moved`). A later run of the same absorb reads that row and copies nothing: a copy then
   would bring the source's fence along. A run of every org the source holds that finds a
   landed `*` absorb refuses the orgs it did not bring, which the source took on since (a
-  released source serves again), naming them; each comes by its own run with `--org`, or,
-  under the Postgres authority, where an absorb takes the whole source, by `loom instance
-merge`.
+  released source serves again: it is released once this deployment no longer serves the
+  absorbed orgs, or to take on others, with the absorbed ones suspended and deleted there,
+  so that one deployment serves each org), naming them; each comes by its own run with
+  `--org`, or, under the Postgres authority, where an absorb takes the whole source, by
+  `loom instance merge`.
 - **Abandoning an absorb.** `loom instance absorb --abandon <id>`
   (`instance_absorb.abandon`; `instance.absorb` with `abandon`, a transfer that holds no
   credential; **Abandon** on the dashboard's deployment page) undoes an absorb begun here

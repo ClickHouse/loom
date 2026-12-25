@@ -1066,7 +1066,7 @@ python scripts/codegen/docs_reference.py
 | `loom participant retire` | Verify exact physical death on this trusted host and retire its participant after all queries settle (the id is participant_id in /v1/health). | `--participant` |
 | `loom deployment` | The configuration every replica checks itself against, and moving the deployment onto other stores. |  |
 | `loom deployment publish` | Publish this env's configuration as the deployment's, replacing its root secret or LOOM_EMBEDDING_MODEL/DIM on purpose. | `--yes`, `--check` |
-| `loom deployment status` | The deployment's shape, stores, memory authority and moves, and the moves open to it with their commands. | `--json`, `--moves` |
+| `loom deployment status` | The deployment's shape, stores, memory authority, moves and absorbs, and the moves open to it with their commands. | `--json`, `--moves` |
 | `loom deployment move` | Move this deployment onto another ClickHouse, add Postgres, or both, every row with it: Loom Lite to a ClickHouse server, a server to ClickHouse Cloud, ClickHouse to ClickHouse and Postgres. | `--to-clickhouse`, `--to-postgres`, `--parallel`, `--verify`, `--allow-live`, `--release-source`, `--abandon`, `--apply` |
 | `loom settings` | Every setting's value in force, and overrides of the live ones. |  |
 | `loom settings list` | Each setting: value, where it came from, whether live. | `--prefix`, `--changed`, `--json` |

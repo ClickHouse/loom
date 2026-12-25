@@ -2510,6 +2510,7 @@ def test_a_boot_refuses_stores_moved_away_from_and_names_where_they_went(
         f"this deployment's orgs were absorbed into the deployment on {target}"
     )
     assert "Point this process" not in refused and moved_away.RELEASE in refused
+    assert "no longer serves those orgs (org.delete there)" in refused
     # The release that lets the copy serve again: a Lite directory's runs under Lite.
     lite = moved_away.lite_release(settings.chdb_path)
     for storage, release in (("clickhouse", moved_away.RELEASE), ("chdb", lite)):

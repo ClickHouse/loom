@@ -45,6 +45,7 @@ from typing import Any
 from server.cli import move_ch, move_pg
 from server.cli.move_ch import Endpoint, MoveRefused, ServerAddress
 from server.core import ch_errors, moved_away
+from server.core.absorbs_here import ABSORB_PREFIX
 from server.core.lite_command import lite_flags, lite_move, named
 from server.identity.domain.deployment_shapes import (
     CLICKHOUSE,
@@ -306,7 +307,6 @@ def _begun(source: Side) -> list[dict[str, Any]]:
     if these stores serve after all, a move from them names that move, and `--abandon`
     forgets it. No move or absorb copies the table, so a row is not matched by how its
     source was spelled when it was written: a user or host name changed since finds it."""
-    from server.core.absorbs_here import ABSORB_PREFIX
 
     client = move_ch.connect(source.clickhouse)
     return [
@@ -585,7 +585,6 @@ def _cmd_move(args: argparse.Namespace) -> int:
 
 
 def _release_source() -> int:
-    from server.core.absorbs_here import ABSORB_PREFIX
     from server.identity.store.deployment_moves import MOVE_COLUMNS
 
     source = source_side()
@@ -1036,7 +1035,6 @@ def _check_unclaimed(tgt: Any, target: Side) -> None:
     """Refuse a target ClickHouse that holds a move's row `copying` which this run does not
     resume: what an abandoned move copied, or another deployment's move under way. Its
     tables hold a copy that may have served, and a run would copy over it."""
-    from server.core.absorbs_here import ABSORB_PREFIX
 
     for m in _moves(tgt, target.clickhouse.database):
         moving = m["role"] == "target" and m["state"] == "copying"

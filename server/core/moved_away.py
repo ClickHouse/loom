@@ -40,8 +40,11 @@ def refusal(move_id: str, target: str, moved_at: Any, release: str) -> str:
         return (
             f"this deployment's orgs were absorbed into the deployment on {target} at "
             f"{iso_utc_ms(moved_at)}, which serves them: these stores hold their copy of that "
-            "time. Retire this deployment, whose people sign in there; once that deployment no "
-            f"longer serves them (org.delete there), {release} lets this copy serve again"
+            f"time. Retire this deployment, whose people sign in there. {release} lets this "
+            "copy serve again, so that one deployment serves each org: run it once that "
+            "deployment no longer serves those orgs (org.delete there), or to reuse these stores "
+            "for other orgs, then suspend and delete those orgs here (org.update, org.delete) "
+            "before anyone uses them"
         )
     return (
         f"this deployment moved to {target} at {iso_utc_ms(moved_at)}: these stores hold its "

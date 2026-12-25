@@ -10,7 +10,9 @@ behind. `--apply --live` copies while the source still serves, holding back acco
 grants and sign-in links, and under the Postgres authority Postgres and the originals' rows;
 run it as often as wanted. The last run, `--apply` with every
 process of the source stopped, copies what changed since, lands those, and fences the
-source, which then refuses to start (`loom deployment move --release-source` undoes it);
+source, which then refuses to start (`loom deployment move --release-source` undoes it,
+so that one deployment serves each org: once this deployment no longer serves the orgs, or
+to reuse the source for other orgs, whose absorbed ones are then deleted there);
 a source that keeps other orgs serves them and refuses the absorbed ones.
 `--abandon <id> --apply` undoes an absorb begun here that has not landed: it deletes what
 its passes copied here, then its record and its claim (`abandon`).

@@ -1,8 +1,8 @@
 /**
- * The deployment's stores and moves (`deployment.status`, a platform admin's): its shape,
- * each store with no credentials, the memory authority, the moves and absorbs its stores
- * took part in, the absorbs begun here, and the moves open to it. A move runs from the CLI
- * with the deployment stopped.
+ * The deployment's stores, moves and absorbs (`deployment.status`, a platform admin's): its
+ * shape, each store with no credentials, the memory authority, the moves and absorbs its
+ * stores took part in, the absorbs begun here, and the moves open to it. A move runs from
+ * the CLI with the deployment stopped.
  */
 import { post } from "../api";
 import type { RequestOpts } from "../api";

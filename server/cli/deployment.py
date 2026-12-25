@@ -15,6 +15,7 @@ import sys
 from typing import Any
 
 from server.cli._ch import OrgFree, reads, run_connected, writes
+from server.core.absorbs_here import ABSORB_PREFIX
 
 
 def _cmd_publish(args: argparse.Namespace) -> int:
@@ -84,10 +85,14 @@ def _print_status(status: Any) -> None:
             tls = "" if store.kind == "chdb" else (", TLS required" if store.secure else "")
             address = store.address or "(a DSN that is not a URL)"
             print(f"  {store.kind}: {address} {store.version}{tls}")
-    print("moves:" if status.moves else "moves: none")
+    print("moves and absorbs:" if status.moves else "moves and absorbs: none")
     for m in status.moves:
-        role = "moved from here" if m.role == "source" else "moved here"
-        print(f"  {m.started_at:%Y-%m-%d %H:%M} {m.from_shape} → {m.to_shape}, {role}, {m.state}")
+        if m.move_id.startswith(ABSORB_PREFIX):
+            kind = "orgs absorbed elsewhere" if m.role == "source" else "orgs absorbed here"
+        else:
+            role = "moved from here" if m.role == "source" else "moved here"
+            kind = f"{m.from_shape} → {m.to_shape}, {role}"
+        print(f"  {m.started_at:%Y-%m-%d %H:%M} {kind}, {m.state}")
         print(f"    {m.source} → {m.target}")
     if status.absorbs:
         print("absorbs begun here, not landed (each finishes with its last pass):")
@@ -127,8 +132,8 @@ def register_deployment_cli(sub: Any) -> None:
     pub.set_defaults(func=_cmd_publish)
     st = dsub.add_parser(
         "status",
-        help="The deployment's shape, stores, memory authority and moves, and the moves "
-        "open to it with their commands.",
+        help="The deployment's shape, stores, memory authority, moves and absorbs, and the "
+        "moves open to it with their commands.",
     )
     st.add_argument("--json", action="store_true", help="Print the deployment.status answer")
     st.add_argument(
@@ -137,7 +142,7 @@ def register_deployment_cli(sub: Any) -> None:
         choices=range(1, 201),
         default=20,
         metavar="N",
-        help="The latest moves listed, 1 to 200 (default 20)",
+        help="The latest moves and absorbs listed, 1 to 200 (default 20)",
     )
     st.set_defaults(func=_cmd_status)
     from server.cli.deployment_move import add_move_parser

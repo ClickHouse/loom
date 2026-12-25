@@ -1,5 +1,5 @@
-"""The `deployment.*` operations: a platform admin's view of the deployment's stores and
-moves. Wire models are in models_deployment.py."""
+"""The `deployment.*` operations: a platform admin's view of the deployment's stores, moves
+and absorbs. Wire models are in models_deployment.py."""
 
 from __future__ import annotations
 

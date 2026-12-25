@@ -149,7 +149,8 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   source holds no org, a run without `--org` goes on with an absorb of every org begun
   here: it deletes what was copied, or, once that absorb landed, records that the source
   moved. Once an absorb of every org landed, an org the
-  team creates after (with the source released) comes with `--org`, and a run without
+  team creates after (with the source released for reuse and the absorbed orgs deleted
+  there) comes with `--org`, and a run without
   `--org` names it; once the source holds none of the orgs that absorb brought, a run
   brings the orgs it holds, with `--org` or without. Under the Postgres authority an
   absorb takes the whole source, so such an org comes with `loom instance merge` instead.
@@ -168,16 +169,20 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   left, the source records that it moved and refuses to start
   (`this deployment's orgs were absorbed into the deployment on <target> at <time>`); a
   build without `loom deployment move` does not read that record, so keep its servers
-  stopped rather than start an older image on its stores. Once this deployment no longer
-  serves those orgs (`org.delete` here), `loom deployment move --release-source` on it
-  undoes that. The orgs' copied request
+  stopped rather than start an older image on its stores.
+  `loom deployment move --release-source` on it undoes that, so that one deployment serves
+  each org: run it once this deployment no longer serves those orgs (`org.delete` here), or
+  to reuse the source for other orgs, then suspend and delete the absorbed orgs there
+  (`org.update`, then `org.delete`) before anyone uses them. The orgs' copied request
   rows read `ingested_at` 1970-01-01 here, in `sql_v1_agent_events` too: this deployment
   takes them at the epoch so that its own roll-ups do not count them a second time.
 - **One org at a time.** With `--org`, the source keeps serving its other orgs after the
   cutover. Its own org directory then holds each absorbed org suspended, so with auth on
   its processes answer 403 `ORG_SUSPENDED` for it and its workers take none of its items;
   nothing of it is deleted there. Once this deployment serves the org, delete the source's
-  copy with `org.delete`, or reactivate it there with `org.update` to serve it again. The
+  copy with `org.delete`; to serve it there again instead, delete it here first
+  (`org.delete`), then reactivate it there with `org.update`, so that one deployment serves
+  it. The
   absorb that takes the source's last active org records that the source moved, and the
   source refuses to start. When its other orgs are deleted there instead, run one of its
   absorbs again once their deletion finishes to record it; a source released since, or
