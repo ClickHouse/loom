@@ -154,6 +154,16 @@ class AssistantSettings(BaseModel):
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
         default=32_000, ge=1_000, le=200_000
     )
+    # Share of finished, recorded answers the online answer judge grades, 0 to 1; 0 (off)
+    # starts no new judgment once the settings refresh adopts it.
+    answer_judge_sample_rate: Annotated[float, LIVE] = Field(default=0.0, ge=0, le=1)
+    # The online answer judge's calibration: the trust-snapshot JSON that
+    # bench/judge_calibration.py --mode snapshot writes for the judge fingerprint in force.
+    # Empty, unparsable, another fingerprint's or failing judges nothing, and Health says why.
+    answer_judge_calibration: Annotated[str, LIVE] = Field(default="", max_length=16_384)
+    # Share of a namespace's daily model cost cap the online answer judge may spend there,
+    # 0 to 1; a spend that cannot be read judges nothing.
+    answer_judge_cap_share: Annotated[float, LIVE] = Field(default=0.05, ge=0, le=1)
     # Characters one answer-feedback note may hold; a longer note is refused (422), never
     # cut, and 0 refuses every note.
     answer_feedback_note_chars: Annotated[int, LIVE] = Field(default=2000, ge=0, le=8000)

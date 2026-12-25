@@ -17,29 +17,72 @@ The files are read once per process: they are constants of the build. The model 
 budgets are read at each call, so a settings change takes effect at the next refresh.
 The Markdown is digested as bytes, which is what the model reads; the JSON as canonical
 JSON, so a formatter never changes the fingerprint.
+
+The judge runs in the web process, off by default: a sample of finished, recorded answers
+(`answer_judge_sample_rate`) waits on a bounded in-memory queue after delivery, and one
+worker grades each through `grade`, the one grading path, which
+`bench/judge_calibration.py --mode online-judge` also calls, so a calibration measures
+the judge that runs. It grades nothing without capture consent `all` on every namespace
+the answer read, a passing calibration for the fingerprint in force
+(`answer_judge_calibration`), a model of another family than the assistant's whose key is
+set, called alone, spend left under its share of the home namespace's daily cap, and the
+answer's row still stored. Its one write is a `judge` row of `loom.answer_feedback`
+(docs/architecture/assistant.md, "Online answer judge").
 """
 
 from __future__ import annotations
 
+import asyncio
 import functools
+import hashlib
 import itertools
 import json
+import logging
 import re
 import string
-from collections.abc import Mapping
-from dataclasses import dataclass
+import time
+from collections import Counter
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal, get_args
 
+from server.assistant.app import evidence, service
+from server.assistant.app.tools import Receipt
+from server.assistant.store import feedback as feedback_store
+from server.core import instances
+from server.core.ch import set_query_tag
+from server.core.llm_provider import provider_for_model
+from server.llm import customer
+from server.llm.client import get_llm_client_without_fallback, provider_key_missing
+from server.memory.app.provenance import writer_actor
+from server.memory.domain.provenance import pipeline_actor
+from server.observability import (
+    budget,
+    capture_consent,
+    cost_accumulator,
+    judge_trust,
+    metrics,
+    retrieval_judge,
+    token_estimate,
+)
+from server.observability.events import get_emitter
+from server.observability.genai import llm_stage, set_identity
 from server.observability.judge_trust import (
     JudgeConfig,
+    TrustSnapshot,
     file_digest,
     fingerprint,
     json_digest,
     text_digest,
 )
+from server.observability.worker_queue import LoopBoundQueue
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
+from server.workers.cost_event import emit_worker_cost_event_for
+
+log = logging.getLogger(__name__)
 
 PROMPT_PATH = Path(__file__).with_name("answer_judge_prompt.md")
 RUBRIC_PATH = Path(__file__).with_name("answer_judge_rubric.md")
@@ -221,3 +264,446 @@ def fingerprint_in_force() -> str:
     """The fingerprint of the judge in force, '' when none is configured."""
     config = judge_config()
     return "" if config is None else fingerprint(config)
+
+
+# ----- The one grading path ---------------------------------------------------------
+
+# (system, user) -> the reply's text: one call, with the caller's client and budget.
+Complete = Callable[[str, str], Awaitable[str]]
+
+
+def user_prompt(question: str, answer: str, evidence: Sequence[str]) -> str:
+    """The blind user message, from user_template() alone: the question cut to
+    `question_chars`, the answer, and the first `excerpts` excerpts, each cut to
+    `excerpt_chars`, formatted by `excerpt` and joined by `separator`. It never names the
+    asker, the answering model or what the answer's checks found. Only the template is
+    formatted, so braces in the texts are inert."""
+    t = user_template()
+    shown = [
+        t["excerpt"].format(n=n, text=text[: t["excerpt_chars"]])
+        for n, text in enumerate(evidence[: t["excerpts"]], 1)
+    ]
+    template: str = t["template"]
+    return template.format(
+        question=question[: t["question_chars"]], answer=answer, evidence=t["separator"].join(shown)
+    )
+
+
+def evidence_for(answer: str, receipts: Sequence[Receipt]) -> tuple[str, ...]:
+    """A live answer's evidence: the excerpt of each item a citation of `answer` names
+    (`evidence.cited_nodes`, in citation order), then of every other item the receipts
+    hold, in receipt order (`evidence.result_nodes`). An item without text, such as a
+    result's container, takes no slot, so a search's earlier hits never push a cited
+    excerpt out. At most `excerpts`, each cut to `excerpt_chars` (user_template())."""
+    t = user_template()
+    seen: set[int] = set()  # the receipts' own dicts, so identity dedupes
+    out: list[str] = []
+    nodes = itertools.chain(
+        evidence.cited_nodes(answer, receipts),
+        (node for r in receipts for node in evidence.result_nodes(r.result)),
+    )
+    for node in nodes:
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if text := retrieval_judge.excerpt_text(node):
+            out.append(text[: t["excerpt_chars"]])
+            if len(out) == t["excerpts"]:
+                break
+    return tuple(out)
+
+
+async def grade(
+    complete: Complete,
+    question: str,
+    answer: str,
+    evidence: Sequence[str],
+    *,
+    max_input_tokens: int,
+) -> dict[str, str] | None:
+    """The verdict on each criterion, one blind call each in CRITERIA order with that
+    criterion's system text; None, with no call, when any call's input is estimated
+    above `max_input_tokens`."""
+    files = judge_files()
+    user = user_prompt(question, answer, evidence)
+    largest = max(
+        token_estimate.estimate_text(files.system_for(c) + user, "prose") for c in CRITERIA
+    )
+    if largest > max_input_tokens:
+        return None
+    return {c: _verdict(await complete(files.system_for(c), user)) for c in CRITERIA}
+
+
+def _verdict(text: str) -> str:
+    """The reply's verdict under the scoring table's reply rule: the reply object's value
+    at `key` when it is one of VERDICTS, else `otherwise`, never a guess. The reason is
+    neither stored nor logged."""
+    reply = scoring_table()["reply"]
+    try:
+        value = json.loads(text).get(reply["key"])
+    except (ValueError, AttributeError):
+        return str(reply["otherwise"])
+    return value if value in VERDICTS else str(reply["otherwise"])
+
+
+# ----- Readiness --------------------------------------------------------------------
+
+# Why the judge grades nothing, `readiness()`'s second value; Health names each in words.
+Unready = Literal[
+    "no_model",
+    "no_key",
+    "same_family",
+    "no_calibration",
+    "calibration_mismatch",
+    "calibration_failing",
+]
+UNREADY: Final[tuple[str, ...]] = get_args(Unready)
+# What a routed model name carries before its bare name: `bedrock:` or `vertex:`, then
+# dot-ended prefixes such as a region and a vendor (`us.anthropic.`).
+_ROUTE = re.compile(r"^(?:bedrock:|vertex:)?(?:[a-z-]+\.)*")
+
+
+def _family(model: str, provider: str) -> str:
+    """The model's family: the provider its bare name names, else `provider`. A heuristic
+    over names: two families routed under one provider differ only by their bare names."""
+    return provider_for_model(_ROUTE.sub("", (model or "").lower()), provider)
+
+
+@functools.lru_cache(maxsize=4)
+def _snapshot(text: str) -> TrustSnapshot | None:
+    """The calibration snapshot `text` holds; None for one that does not parse. Keyed by
+    its text, so a changed setting is a new entry."""
+    try:
+        return judge_trust.parse_snapshot(text)
+    except ValueError:
+        return None
+
+
+def _ready_config() -> JudgeConfig | Unready:
+    """The configuration in force when the judge may grade, else why not. Read from
+    memory: the settings, the assistant's definition and the cached snapshot."""
+    config = judge_config()
+    if config is None:
+        return "no_model"
+    model = config.models[0]
+    provider = settings.provider_of(model)
+    # Without the key the client is the fake stand-in, whose verdicts would carry the
+    # judge's fingerprint.
+    if provider_key_missing(provider):
+        return "no_key"
+    answering = service.current_definition()
+    if _family(model, provider) == _family(answering.model, answering.provider):
+        return "same_family"
+    text = settings.answer_judge_calibration.strip()
+    snapshot = _snapshot(text) if text else None
+    if snapshot is None:
+        return "no_calibration"
+    if snapshot.fingerprint != fingerprint(config):
+        return "calibration_mismatch"
+    if not judge_trust.passes(snapshot)[0]:
+        return "calibration_failing"
+    return config
+
+
+def readiness() -> tuple[bool, str]:
+    """(True, "") when the judge may grade, else (False, an UNREADY reason)."""
+    got = _ready_config()
+    return (True, "") if isinstance(got, JudgeConfig) else (False, got)
+
+
+# ----- Sampling and the queue -------------------------------------------------------
+
+OPERATION: Final = "worker.answer_judge"
+JUDGE_ACTOR: Final = "process:answer-judge"  # in PIPELINE_ACTORS
+_MAX_QUEUE: Final = 200  # not a setting: bounds the answers held in memory
+# Why an answer was left ungraded: the closed `reason` of loom.answer_judge.judgments.
+SkipReason = Literal[
+    "rate",
+    "unready",
+    "no_consent",
+    "gated",
+    "cap",
+    "gone",
+    "too_large",
+    "held",
+    "queue_full",
+    "error",
+]
+
+_judged = 0
+_skips: Counter[str] = Counter()
+_dropped_shutdown = 0
+
+
+@dataclass(frozen=True, slots=True)
+class QueuedAnswer:
+    """A finished, recorded answer waiting to be graded, held in process memory only: its
+    texts never reach a log, a span or a stored row."""
+
+    org: str
+    namespace: str  # the home namespace
+    namespaces_read: tuple[str, ...]  # home first, as on the answer row
+    run_id: str
+    answered_at: datetime  # the answer row's, so the judge row shares its partition
+    answer_sha256: str
+    user_id: str  # the asker's, as on the answer row; agent and session are '-'
+    question: str = field(repr=False)
+    answer: str = field(repr=False)
+    evidence: tuple[str, ...] = field(repr=False)
+
+
+def _rate() -> float:
+    return min(max(float(settings.answer_judge_sample_rate), 0.0), 1.0)
+
+
+def _sampled(run_id: str) -> bool:
+    """Deterministic on the run id: the first 8 bytes of its SHA-256, as a share of
+    2**64, below the sample rate."""
+    rate = _rate()
+    if rate <= 0.0:
+        return False
+    if rate >= 1.0:
+        return True
+    return int.from_bytes(hashlib.sha256(run_id.encode()).digest()[:8], "big") < int(
+        rate * (1 << 64)
+    )
+
+
+def _skipped(reason: SkipReason) -> None:
+    _skips[reason] += 1
+    metrics.record_answer_judgment(outcome="skipped", reason=reason)
+
+
+def wants(run_id: str) -> bool:
+    """Whether the answer hook builds a QueuedAnswer for this run: sampled and ready, both
+    read from memory, so an answer the judge will not grade costs no text join and no
+    receipt walk. Counts the skip, but an unsampled run at rate 0: an off judge emits no
+    series. Synchronous; never raises."""
+    try:
+        if not _sampled(run_id):
+            if _rate() > 0.0:
+                _skipped("rate")
+            return False
+        if not readiness()[0]:
+            _skipped("unready")
+            return False
+        return True
+    except Exception as e:  # noqa: BLE001 — judging must not fail an answer
+        _skipped("error")
+        log.warning("answer judge: offer failed: %s", type(e).__name__)
+        return False
+
+
+def offer(answer: QueuedAnswer) -> None:
+    """Queue a finished, recorded answer for grading. Checks `wants` again, so a live
+    settings change since the hook's call is counted once, here. Synchronous, never blocks
+    and never raises."""
+    try:
+        if not wants(answer.run_id):
+            return
+        q = _q.ensure()
+        if q is not None:
+            q.put_nowait(answer)
+    except asyncio.QueueFull:
+        _skipped("queue_full")
+        dropped = _skips["queue_full"]
+        if dropped in (1, 10, 100) or dropped % 500 == 0:
+            log.warning("answer judge queue full; dropped %d answers", dropped)
+    except Exception as e:  # noqa: BLE001 — judging must not fail an answer
+        _skipped("error")
+        log.warning("answer judge: offer failed: %s", type(e).__name__)
+
+
+# ----- The worker -------------------------------------------------------------------
+
+
+async def _answer_ts(item: QueuedAnswer) -> datetime | None:
+    """The stored answer row's `ts` while that row still holds this answer; None once an
+    erasure or the retention bound removed it, or for a row of another text."""
+    row = await feedback_store.answer_by_run(
+        item.org, item.run_id, retention=int(settings.answer_feedback_retention_days)
+    )
+    if row is None or row["answer_sha256"] != item.answer_sha256:
+        return None
+    ts: datetime = row["ts"]
+    return ts
+
+
+async def _admit(item: QueuedAnswer) -> JudgeConfig | SkipReason:
+    """The configuration to grade `item` with, else why it is not graded now. In this
+    order, and no text of `item` is used before consent passes: the rate,
+    read again; consent `all` on every namespace it read, an unreadable one reading
+    `off`; readiness; every live replica holding the answer table's migration, whose
+    erasure deletes the judge row; spend left under the judge's share of the home
+    namespace's cap, read after this process's own spend is flushed, a failed read
+    reading as over; the answer row still stored."""
+    if _rate() <= 0.0:
+        return "rate"
+    try:
+        level = await capture_consent.resolve_most_restrictive(
+            item.org, list(item.namespaces_read) or [item.namespace]
+        )
+    except Exception:  # noqa: BLE001 — consent that cannot be read judges nothing
+        level = "off"
+    if level != "all":
+        return "no_consent"
+    config = _ready_config()
+    if not isinstance(config, JudgeConfig):
+        return "unready"
+    if not instances.every_live_replica_at(feedback_store.ANSWER_FEEDBACK_MIGRATION):
+        return "gated"
+    await get_emitter().flush_now()
+    if await budget.namespace_over_cap(
+        item.org,
+        item.namespace,
+        operation=OPERATION,
+        share=float(settings.answer_judge_cap_share),
+        fail_open=False,
+    ):
+        return "cap"
+    if await _answer_ts(item) is None:
+        return "gone"
+    return config
+
+
+async def _judge_one(item: QueuedAnswer) -> None:
+    """Grade one queued answer and write its judge row, or count why not. The calls,
+    their budgets and the row's fingerprint all come from one configuration, read once
+    the checks pass. The answer row is read again after the calls: an answer erased while
+    they ran is skipped, and the judge row copies the stored row's `ts`, so the erasure
+    census counts it exactly when it counts the answer row."""
+    global _judged
+    set_query_tag(OPERATION)
+    config = await _admit(item)
+    if not isinstance(config, JudgeConfig):
+        _skipped(config)
+        return
+    budgets = dict(config.budgets)
+    set_identity(org=item.org, namespace=item.namespace, operation=OPERATION, capture_level="all")
+    # The calibrated model alone: a fallback model's verdict would carry this fingerprint.
+    client = get_llm_client_without_fallback(config.models[0])
+
+    async def complete(system: str, user: str) -> str:
+        out = await client.complete(
+            system,
+            user,
+            max_tokens=budgets["max_output_tokens"],
+            response_format={"type": "json_object"},
+        )
+        return getattr(out, "text", "") or ""
+
+    started = time.monotonic()
+    cost_accumulator.begin_op()
+    try:
+        # The call is for the org and its asker, not for the worker's principal.
+        with (
+            llm_stage("answer_judge"),
+            customer.for_org(item.org, namespace=item.namespace, user_id=item.user_id),
+            pipeline_actor(JUDGE_ACTOR),
+        ):
+            verdicts = await grade(
+                complete,
+                item.question,
+                item.answer,
+                item.evidence,
+                max_input_tokens=budgets["max_input_tokens"],
+            )
+    except customer.HOLDS:
+        _skipped("held")
+        return
+    finally:
+        emit_worker_cost_event_for(
+            org=item.org,
+            namespace=item.namespace,
+            operation=OPERATION,
+            started=started,
+            user_id=item.user_id,
+        )
+    if verdicts is None:
+        _skipped("too_large")
+        return
+    ts = await _answer_ts(item)
+    if ts is None:
+        _skipped("gone")
+        return
+    label = scoring_label(verdicts)
+    with pipeline_actor(JUDGE_ACTOR):
+        row = _judge_row(item, label, verdicts, ts=ts, judge=fingerprint(config))
+        await feedback_store.insert_rows([row])
+    _judged += 1
+    metrics.record_answer_judgment(outcome="judged", reason="")
+    metrics.record_answer_feedback(label=label, labeler_kind="judge")
+
+
+def _judge_row(
+    item: QueuedAnswer, label: str, verdicts: Mapping[str, str], *, ts: datetime, judge: str
+) -> dict[str, Any]:
+    """The judge row: the label and each criterion's verdict under fingerprint `judge`,
+    written as the answer row is (its `answered_at`, `ts`, asker and namespaces read), so
+    it replaces this judge's earlier row of the run and is erased with the answer. Only
+    the server judged it, so it is `derived`. No draft and no credit follows from it."""
+    return {
+        "answered_at": item.answered_at,
+        "ts": ts,
+        "org": item.org,
+        "namespace": item.namespace,
+        "run_id": item.run_id,
+        "kind": "judge",
+        "labeler": "judge:" + judge,
+        "labeler_kind": "judge",
+        "label": label,
+        "criteria": dict(verdicts),
+        "answer_sha256": item.answer_sha256,
+        "fingerprint": judge,
+        "namespaces_read": list(item.namespaces_read),
+        "agent": "-",
+        "user_id": item.user_id,
+        "session_id": "-",
+        "actor": writer_actor(),
+        "source_class": "derived",
+        "retention_days": settings.answer_feedback_retention_days,
+    }
+
+
+async def _judge_counted(item: QueuedAnswer) -> None:
+    try:
+        await _judge_one(item)
+    except Exception as e:  # noqa: BLE001 — one answer's judgment must not stop the queue
+        # A provider error after the client's own retries lands here: no other model is
+        # asked and no row is written.
+        _skipped("error")
+        log.warning("answer judge: %s judgment failed (%s)", item.run_id, type(e).__name__)
+
+
+_q = LoopBoundQueue(name="answer-judge", maxsize=_MAX_QUEUE, handle=_judge_counted)
+
+
+async def stop() -> None:
+    """Shutdown: stop the worker without grading what is queued. Each judgment is three
+    paid calls, which shutdown does not wait for, so the backlog is counted in
+    `dropped_shutdown`."""
+    global _dropped_shutdown
+    q = _q.queue
+    await _q.stop_worker()
+    if q is not None and q.qsize():
+        _dropped_shutdown += q.qsize()
+        log.warning("answer judge: %d queued answers dropped at shutdown", q.qsize())
+    _q.reset()
+
+
+def status() -> dict[str, Any]:
+    """The `/v1/health` block: whether the judge is on and ready, the fingerprint in force
+    (a calibration must name it), and this process's queue and counts."""
+    ready, reason = readiness()
+    return {
+        "enabled": _rate() > 0.0,
+        "ready": ready,
+        "reason": reason,
+        "fingerprint": fingerprint_in_force(),
+        "sample_rate": _rate(),
+        "queued": _q.qsize(),
+        "judged": _judged,
+        "skipped": dict(_skips),
+        "dropped_shutdown": _dropped_shutdown,
+        "worker_running": _q.running(),
+    }

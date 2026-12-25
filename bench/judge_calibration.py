@@ -38,6 +38,16 @@ reaches the snapshot or the output. Judgments of the claim verifier's cascade al
 half keeps, records its risk level, and measures its coverage and, when it has a
 grounding checker, the checker's agreement with the verifier and with people.
 
+`--mode online-judge` grades an operator-kept labelled set with the server's online answer
+judge (`server/assistant/app/answer_judge.py`) through the same `answer_judge.grade` the
+server's worker calls, with the judge model's own client and no fallback, and writes its
+`JudgedAnswer` lines, which `--mode snapshot` turns into that judge's trust snapshot. Each
+`--answers` line is one answer: `answer_id`, `cohort`, `question`, `answer` and `evidence`,
+the excerpts of the items it cited first, in the shape and within the bounds the server
+builds for a live answer. It prints the judge's fingerprint first, spends nothing without
+`--paid`, and with it needs `--max-spend-usd`; no question, answer or evidence text reaches
+its output.
+
 `--mode thresholds` chooses the claim verifier's abstention thresholds from a run of it
 with `--record-confidence` over people's labels, at the risk level `--alpha` (or the
 scoring file's) with the scoring file's `delta`, by fixed-sequence testing, on the
@@ -56,6 +66,9 @@ held-out answers with it (`claim_verifier.py run --held-out`), then measure the 
     python bench/judge_calibration.py --mode thresholds --judgments confidences.jsonl \\
         --labels bench/out/answer_labels.jsonl --spec spec.json --scoring scoring.json \\
         --scoring-out bench/out/scoring.json --alpha 0.1
+    python bench/judge_calibration.py --mode online-judge --answers answers.jsonl \\
+        --judge-model <model> --repeats 2 --paid --max-spend-usd 20 \\
+        --out bench/out/judgments.jsonl
 """
 
 from __future__ import annotations
@@ -90,8 +103,12 @@ from bench._gate import (
     rows_fingerprint,
 )
 from bench._http import post_json
+from bench.agent_loop import SpendLedger
 from bench.locomo_qa import _DEFAULT_JUDGE_MODEL, gold_answer, judge_label
+from server.assistant.app import answer_judge
 from server.core.naming import DECLARED_ID
+from server.llm.client import get_llm_client_without_fallback, provider_key_missing
+from server.observability import cost_accumulator
 from server.observability.judge_trust import (
     TIERS,
     TrustSnapshot,
@@ -100,6 +117,8 @@ from server.observability.judge_trust import (
     snapshot_json,
     tier_coverage,
 )
+from server.settings import settings
+from server.settings.catalog import LLM_MAX_TOKENS, AssistantSettings
 from server.tracker.domain.test_signal import wilson_lower
 
 if TYPE_CHECKING:
@@ -121,6 +140,15 @@ JUDGE_LABELS = frozenset({"CORRECT", "WRONG", "UNDECIDED", "ERROR"})
 DEFAULT_GRID = (1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5)
 # Fewer answers kept than this at a threshold fail its test: a bound on a few is not one.
 DEFAULT_MIN_KEPT = 30
+# The keys of one --answers line of --mode online-judge.
+ANSWER_KEYS = ("answer_id", "cohort", "question", "answer", "evidence")
+# The online judge's label -> its repeat's label, as people's labels vote (PERSON_VOTES).
+ONLINE_REPEAT_LABELS = {
+    "correct": "CORRECT",
+    "partly_correct": "WRONG",
+    "wrong": "WRONG",
+    "unknown": "UNDECIDED",
+}
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -546,6 +574,229 @@ def _snapshot_labels(args: argparse.Namespace) -> list[HumanLabel]:
     return loom_labels(
         base_url, os.environ.get("LOOM_API_KEY", ""), org, args.namespace, args.since
     )
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class AnswerCase:
+    """One --answers line: an answer people labelled, with what the online judge reads
+    beside it. The file is the operator's, kept outside Loom and never committed."""
+
+    answer_id: str  # the answer's run id when Loom answered it
+    cohort: str
+    question: str = dataclasses.field(repr=False)
+    answer: str = dataclasses.field(repr=False)
+    evidence: tuple[str, ...] = dataclasses.field(repr=False)
+
+
+def read_answers(path: Path) -> list[AnswerCase]:
+    """The cases of an --answers file, one JSON object a line. Raises ValueError naming
+    the line of one that is not an object of exactly the five keys, whose `answer_id` is
+    not a declared id or repeats an earlier line's, whose cohort is empty, or whose
+    evidence is not a list of non-empty strings within the online judge's bounds (at most
+    `excerpts` items of at most `excerpt_chars` characters)."""
+    bounds = answer_judge.user_template()
+    seen: set[str] = set()
+    out: list[AnswerCase] = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            case = _answer_case(json.loads(line), bounds)
+        except ValueError as e:
+            raise ValueError(f"{path.name}:{n}: {e}") from e
+        if case.answer_id in seen:
+            raise ValueError(f"{path.name}:{n}: answer_id {case.answer_id} is repeated")
+        seen.add(case.answer_id)
+        out.append(case)
+    return out
+
+
+def _answer_case(row: Any, bounds: Mapping[str, Any]) -> AnswerCase:
+    if not isinstance(row, dict) or sorted(row) != sorted(ANSWER_KEYS):
+        raise ValueError(f"not an object of the keys {', '.join(ANSWER_KEYS)}")
+    answer_id, cohort, question, answer, evidence = (row[k] for k in ANSWER_KEYS)
+    if not isinstance(answer_id, str) or not DECLARED_ID.fullmatch(answer_id):
+        raise ValueError(f"answer_id {answer_id!r} is not a declared id of at most 128 characters")
+    if not isinstance(cohort, str) or not cohort.strip():
+        raise ValueError("cohort is empty")
+    if not isinstance(question, str) or not isinstance(answer, str):
+        raise ValueError("question and answer are not strings")
+    if not isinstance(evidence, list) or not all(isinstance(e, str) and e for e in evidence):
+        raise ValueError("evidence is not a list of non-empty strings")
+    if len(evidence) > bounds["excerpts"]:
+        raise ValueError(f"evidence has {len(evidence)} items; at most {bounds['excerpts']}")
+    if (longest := max(map(len, evidence), default=0)) > bounds["excerpt_chars"]:
+        raise ValueError(
+            f"an evidence item has {longest} characters; at most {bounds['excerpt_chars']}"
+        )
+    return AnswerCase(answer_id, cohort, question, answer, tuple(evidence))
+
+
+def case_budget_usd(
+    model: str, *, max_input_tokens: int, max_output_tokens: int, repeats: int
+) -> float:
+    """The most one case can cost: every call of every repeat at both budgets."""
+    per_call = cost_accumulator.turn_cost_usd(
+        model, input_tokens=max_input_tokens, output_tokens=max_output_tokens
+    )
+    return repeats * len(answer_judge.CRITERIA) * per_call
+
+
+async def judge_answers(
+    cases: Sequence[AnswerCase],
+    *,
+    model: str,
+    max_input_tokens: int,
+    max_output_tokens: int,
+    repeats: int,
+    concurrency: int,
+    ledger: SpendLedger,
+) -> tuple[list[JudgedAnswer], int, int]:
+    """(each judged case's row, the cases too large, the cases the spend cap cut). Every
+    repeat grades through `answer_judge.grade`, the server worker's own path, with the
+    model's client alone, sending `max_output_tokens` and asking for a JSON object, so the
+    rows' fingerprint is the server judge's at these budgets. A case reserves the most it
+    can cost before its first call; one the ledger refuses is left unjudged. A case over
+    `max_input_tokens` costs no call, and a repeat whose call failed is ERROR."""
+    judge = fingerprint(answer_judge.config_for(model, max_input_tokens, max_output_tokens))
+    budget = case_budget_usd(
+        model,
+        max_input_tokens=max_input_tokens,
+        max_output_tokens=max_output_tokens,
+        repeats=repeats,
+    )
+    client = get_llm_client_without_fallback(model)
+    slots = asyncio.Semaphore(max(1, concurrency))
+
+    async def complete(system: str, user: str) -> str:
+        out = await client.complete(
+            system, user, max_tokens=max_output_tokens, response_format={"type": "json_object"}
+        )
+        return getattr(out, "text", "") or ""
+
+    async def one(case: AnswerCase) -> JudgedAnswer | str:
+        # Reserved before the first await, so the cap cuts the latest cases.
+        if not ledger.reserve(case.answer_id, budget):
+            return "cut"
+        async with slots:
+            spend = cost_accumulator.begin_op()
+            labels: list[str] = []
+            for _ in range(repeats):
+                try:
+                    verdicts = await answer_judge.grade(
+                        complete,
+                        case.question,
+                        case.answer,
+                        case.evidence,
+                        max_input_tokens=max_input_tokens,
+                    )
+                except Exception:  # noqa: BLE001 — a failed call is that repeat's ERROR
+                    labels.append("ERROR")
+                    continue
+                if verdicts is None:  # over the input budget: no call, on any repeat
+                    break
+                labels.append(ONLINE_REPEAT_LABELS[answer_judge.scoring_label(verdicts)])
+        ledger.settle(case.answer_id, spend.cost_usd)
+        if len(labels) < repeats:
+            return "too_large"
+        return JudgedAnswer(
+            case.answer_id,
+            case.answer_id,
+            case.cohort,
+            judge,
+            tuple(labels),
+            round(spend.cost_usd, 6),
+            round(budget, 6),
+        )
+
+    results = await asyncio.gather(*(one(c) for c in cases))
+    rows = [r for r in results if isinstance(r, JudgedAnswer)]
+    return rows, results.count("too_large"), results.count("cut")
+
+
+def _judged_line(j: JudgedAnswer) -> str:
+    return json.dumps(
+        {
+            "answer_id": j.answer_id,
+            "item_id": j.item_id,
+            "cohort": j.cohort,
+            "judge": j.judge,
+            "repeat_labels": list(j.repeat_labels),
+            "usd": j.usd,
+            "budget_usd": j.budget_usd,
+        },
+        sort_keys=True,
+    )
+
+
+async def online_judge_command(args: argparse.Namespace) -> int:
+    """`--mode online-judge`: print the judge's fingerprint, then spend nothing without
+    `--paid`. With it, every refusal is printed before any model call and exits 2; then
+    each case is judged and its row written to `--out`."""
+    try:
+        cases = read_answers(Path(args.answers))
+    except (OSError, ValueError) as e:
+        print(f"no judgments: {e}", file=sys.stderr)
+        return 2
+    model = args.judge_model
+    judge = fingerprint(
+        answer_judge.config_for(model, args.max_input_tokens, args.max_output_tokens)
+    )
+    print(f"judge {judge}")
+    # The snapshot reports what judging cost.
+    if not cost_accumulator.is_priced(model):
+        print(
+            f"model {model} has no price in the price table; the spend cap cannot hold",
+            file=sys.stderr,
+        )
+        return 2
+    budget = case_budget_usd(
+        model,
+        max_input_tokens=args.max_input_tokens,
+        max_output_tokens=args.max_output_tokens,
+        repeats=args.repeats,
+    )
+    high = budget * len(cases)
+    calls = len(cases) * len(answer_judge.CRITERIA) * args.repeats
+    if not args.paid:
+        print(
+            f"online-judge: dry; {len(cases)} answers x {len(answer_judge.CRITERIA)} criteria x "
+            f"{args.repeats} repeats = {calls} calls, at most ${high:,.2f}; add --paid "
+            "--max-spend-usd USD to spend"
+        )
+        return 0
+    refusals = []
+    if args.max_spend_usd is None:
+        refusals.append("--paid needs --max-spend-usd")
+    elif high > args.max_spend_usd:
+        refusals.append(
+            f"the high estimate ${high:,.2f} is above --max-spend-usd ${args.max_spend_usd:,.2f}"
+        )
+    provider = settings.provider_of(model)
+    # Without its key the client would be the fake stand-in.
+    if provider_key_missing(provider):
+        refusals.append(f"model {model} runs on {provider} and its API key is not set")
+    if refusals:
+        print("\n".join(refusals), file=sys.stderr)
+        return 2
+    ledger = SpendLedger(args.max_spend_usd)
+    rows, too_large, cut = await judge_answers(
+        cases,
+        model=model,
+        max_input_tokens=args.max_input_tokens,
+        max_output_tokens=args.max_output_tokens,
+        repeats=args.repeats,
+        concurrency=args.concurrency,
+        ledger=ledger,
+    )
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("".join(_judged_line(j) + "\n" for j in rows), encoding="utf-8")
+    print(
+        f"online-judge: {len(rows)} answers judged, {too_large} over --max-input-tokens, "
+        f"{cut} cut by the spend cap; ${ledger.spent:,.4f} of ${ledger.cap:,.2f} -> {out}"
+    )
+    return 0
 
 
 def binom_cdf(k: int, n: int, p: float) -> float:
@@ -1090,11 +1341,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p.add_argument(
         "--mode",
-        choices=["probes", "snapshot", "thresholds"],
+        choices=["probes", "snapshot", "thresholds", "online-judge"],
         default="probes",
         help="probes: the judge's TPR and FPR on answers of known truth; snapshot: the "
         "judge's trust snapshot from people's labels; thresholds: the claim verifier's "
-        "abstention thresholds at a recorded risk level",
+        "abstention thresholds at a recorded risk level; online-judge: the server's online "
+        "answer judge's judgments of a labelled set",
     )
     p.add_argument(
         "--harness",
@@ -1179,7 +1431,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p.add_argument("--n", type=int, default=100, help="known-correct probes (and as many wrong)")
     p.add_argument("--seed", type=int, default=7)
-    p.add_argument("--judge-model", default="", help="default: the harness's own judge model")
+    p.add_argument(
+        "--judge-model",
+        default="",
+        help="default: the harness's own judge model; online-judge: the server's "
+        "answer_judge_model, required",
+    )
+    p.add_argument(
+        "--answers", default="", help="online-judge: the labelled set's answers as JSON lines"
+    )
+    p.add_argument(
+        "--max-input-tokens",
+        type=int,
+        default=AssistantSettings.model_fields["answer_judge_max_input_tokens"].default,
+        help="online-judge: the server's answer_judge_max_input_tokens (default: the catalogue's)",
+    )
+    p.add_argument(
+        "--max-output-tokens",
+        type=int,
+        default=LLM_MAX_TOKENS["answer_judge"],
+        help="online-judge: the server's answer_judge output budget (default: the catalogue's)",
+    )
+    p.add_argument(
+        "--repeats", type=int, default=2, help="online-judge: judge runs per answer (default 2)"
+    )
+    p.add_argument(
+        "--paid", action="store_true", help="online-judge: make the model calls; dry without it"
+    )
+    p.add_argument(
+        "--max-spend-usd",
+        type=float,
+        default=None,
+        help="online-judge: the run's spend cap, which --paid needs",
+    )
     p.add_argument("--concurrency", type=int, default=8)
     p.add_argument(
         "--out", default="", help="default bench/judge_calibration.json; required by snapshot"
@@ -1194,6 +1478,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.alpha is not None and not 0 < args.alpha < 0.5:
             p.error("--alpha is a risk level between 0 and 0.5")
         return thresholds_command(args)
+    if args.mode == "online-judge":
+        if not args.answers or not args.judge_model:
+            p.error("--mode online-judge needs --answers and --judge-model")
+        if args.paid and not args.out:
+            p.error("--mode online-judge --paid needs --out")
+        if args.repeats < 1 or args.max_input_tokens < 1 or args.max_output_tokens < 1:
+            p.error("--repeats, --max-input-tokens and --max-output-tokens are at least 1")
+        return asyncio.run(online_judge_command(args))
     if args.mode == "snapshot":
         if not args.judgments or not args.out:
             p.error("--mode snapshot needs --judgments and --out")

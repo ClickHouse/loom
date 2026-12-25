@@ -330,6 +330,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:session_contrast",
         # The rewrite of the stored meeting maps a namespace's attribution opt-out names.
         "process:attribution-opt-out",
+        # The online answer judge's rows (`answer_judge.JUDGE_ACTOR`).
+        "process:answer-judge",
         EXTRACTION_WORKER_ACTOR,
         "process:boot-copy",
         "process:budget_warning",

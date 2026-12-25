@@ -84,6 +84,19 @@
           "type": "integer",
           "description": "Days an answer's record and its labels are kept: stamped on each row when written, and reads also drop rows older than the current value."
         },
+        "answer_judge_calibration": {
+          "default": "",
+          "maxLength": 16384,
+          "type": "string",
+          "description": "The online answer judge's calibration: the trust-snapshot JSON that bench/judge_calibration.py --mode snapshot writes for the judge fingerprint in force. Empty, unparsable, another fingerprint's or failing judges nothing, and Health says why."
+        },
+        "answer_judge_cap_share": {
+          "default": 0.05,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of a namespace's daily model cost cap the online answer judge may spend there, 0 to 1; a spend that cannot be read judges nothing."
+        },
         "answer_judge_max_input_tokens": {
           "default": 32000,
           "maximum": 200000,
@@ -95,6 +108,13 @@
           "default": "",
           "type": "string",
           "description": "The online answer judge's model, which its fingerprint names; \"\" = no judge. Pick a family other than the answering model's: a same-family judge measures agreement."
+        },
+        "answer_judge_sample_rate": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of finished, recorded answers the online answer judge grades, 0 to 1; 0 (off) starts no new judgment once the settings refresh adopts it."
         },
         "anthropic_base_url": {
           "default": "https://api.anthropic.com",

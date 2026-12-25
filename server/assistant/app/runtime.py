@@ -42,6 +42,7 @@ from server.assistant.api.models import (
 from server.assistant.api.models_chat import MirroredEvent
 from server.assistant.app import (
     agent,
+    answer_judge,
     answer_record,
     citation_rows,
     citations,
@@ -106,7 +107,10 @@ from server.operations.base import Role
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from server.assistant.app.feedback import Labeler
+    from server.assistant.domain.feedback import FinishedAnswer
 
 log = logging.getLogger(__name__)
 
@@ -204,6 +208,8 @@ class Answer:
     answer_set: AnswerSet
     mirrored: bool = False
     run_id: str = ""
+    # The question, the last user message: held for the online judge, never stored.
+    question: str = field(default="", repr=False)
     text: list[str] = field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -860,6 +866,7 @@ async def _stream(
         ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s),
     )
     answer.state, answer.run_id = state, state.run_id
+    answer.question = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
     set_ledger_run(state.run_id)
     # The slot is taken: the wait ends and the answer starts.
     answer.queue_ms = request_work.ms_since(ticket.received)
@@ -1109,10 +1116,11 @@ def _note_trail(text: str, answer: Answer) -> None:
 
 async def _record(ticket: Ticket, answer: Answer) -> bool:
     """Write the record of an answer that streamed whole, so its run takes a label;
-    whether it was written. A mirrored answer is private to its session and never
-    recorded. A record lost to an unfolded asker, a live replica below the table's
-    migration, an erasure that may have passed the answer, the time bound or a failed
-    write is logged and counted, and never fails the answer."""
+    whether it was written. A recorded answer is offered to the online judge
+    (`_offer_to_judge`). A mirrored answer is private to its session and never recorded. A
+    record lost to an unfolded asker, a live replica below the table's migration, an
+    erasure that may have passed the answer, the time bound or a failed write is logged and
+    counted, and never fails the answer."""
     if answer.mirrored:
         return False
     if ticket.asker_labeler is None:
@@ -1124,18 +1132,18 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
         with query_tag("assistant.answer_record"):
             async with asyncio.timeout(ANSWER_RECORD_TIMEOUT_S):
                 event = answer_record.finished_answer(ticket, answer)
+                answered_at = naive_utc_now_ms()
                 recorded = await answer_record.record_answer(
-                    event,
-                    asker=ticket.asker_labeler,
-                    answered_at=naive_utc_now_ms(),
-                    asked_s=asked_s,
+                    event, asker=ticket.asker_labeler, answered_at=answered_at, asked_s=asked_s
                 )
     except Exception as e:  # noqa: BLE001 — a lost answer record must not fail the answer
         log.warning("answer record not written: %s", type(e).__name__)
         recorded = False
     if not recorded:
         metrics.record_answer_record_failure()
-    return recorded
+        return False
+    _offer_to_judge(ticket, answer, event, answered_at)
+    return True
 
 
 def _not_checked(state: agent.State) -> list[AssistantNotChecked]:
@@ -1165,6 +1173,32 @@ def _not_checked(state: agent.State) -> list[AssistantNotChecked]:
         if len(listed) == NOT_CHECKED_MAX:
             break
     return listed
+
+
+def _offer_to_judge(
+    ticket: Ticket, answer: Answer, event: FinishedAnswer, answered_at: datetime
+) -> None:
+    """Queue a recorded answer for the online judge when it samples the run. The text is
+    joined and the receipts walked only then: at the default rate 0 the answer does no
+    judge work. Never raises."""
+    if ticket.asker_labeler is None or not answer_judge.wants(answer.run_id):
+        return
+    text = "".join(answer.text)
+    receipts = answer.state.receipts if answer.state else []
+    answer_judge.offer(
+        answer_judge.QueuedAnswer(
+            org=ticket.org,
+            namespace=ticket.namespace,
+            namespaces_read=event.namespaces_read,
+            run_id=answer.run_id,
+            answered_at=answered_at,
+            answer_sha256=event.answer_sha256,
+            user_id=ticket.asker_labeler.user_id,
+            question=answer.question,
+            answer=text,
+            evidence=answer_judge.evidence_for(text, receipts),
+        )
+    )
 
 
 def error_event(e: LoomServerError) -> bytes:
