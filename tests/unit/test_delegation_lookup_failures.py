@@ -208,13 +208,13 @@ async def test_the_consent_row_is_never_read_per_request(
 
     monkeypatch.setattr(consent, "_one", read)
     assert (await authenticate_token(delegation_token())).delegation_id == CONSENT
-    # A revoked consent ends the token through the revocation list, by its parent; so
-    # does the bot's revocation, by its parent subject.
-    for revoked in (CONSENT, "sa:helpdesk"):
+    # A revoked consent ends the token through the revocation list, the person to approve
+    # again; the bot's revocation ends it by its parent subject.
+    for revoked, reason in ((CONSENT, "delegation_required"), ("sa:helpdesk", "revoked")):
         monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({revoked}))
         with pytest.raises(TokenError) as e:
             await authenticate_token(delegation_token())
-        assert e.value.reason == "revoked"
+        assert e.value.reason == reason
 
 
 async def test_a_group_consent_token_holds_while_the_person_is_in_its_group(

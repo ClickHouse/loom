@@ -118,8 +118,28 @@ nothing before Approve. The code is a signed artifact for an audience of its own
 `<LOOM_JWT_AUDIENCE>#delegation-public-code`, that names the client, the redirect URI and the
 PKCE challenge. The client redeems it with the verifier alone, once
 (`consent.redeem_public_code`), for a token that reads as the person under the consent and
-carries no refresh token. A build that knows only dynamically registered clients answers
-`invalid_client` to such a `client_id`, and finds no such code in its store.
+the first refresh token of a session of its own. A build that knows only dynamically
+registered clients answers `invalid_client` to such a `client_id`, and finds no such code
+in its store.
+
+The refresh token rotates in that session as a sign-in session's does
+(`oauth._refresh_delegation`): a spent one presented again ends the session, and a logout
+at `/oauth/revoke` ends it too. Every access token of the session names the session among
+its `parents`, never as its `sid`, which reads as the person's own sign-in session, so
+ending the session revokes them. The refresh grant, stored under its own record type
+`public_delegation_refresh`, names the consent it was issued under, and each refresh mints
+only while that very consent is live, read strongly, and the URL is still registered in the
+person's org to an active public client (`consent.refresh_public`): a newer consent of the
+same person continues no older device's session, and a lapsed one answers
+`delegation_required`, so the client shows the person the approval page again. The bot and
+the person are checked for revocation since the grant's issue on each refresh. A revoked
+consent also ends its live access tokens at once: `jwt` refuses a token whose
+`delegation_id` is revoked with `delegation_required`. A public client reads for the person
+who signed in to it and no other: `reach.resolve` refuses a content read under
+`user:<another person>` with 403 `audience_not_permitted`, reading the bot's row
+(`bot_flags.for_subject`) rather than the token, since a token minted from a delegation
+token keeps its bot but names its own kind; a row that cannot be read answers 503. A
+public client has no `client_credentials` grant.
 
 **Mirrored reader identity.** `server/auth/reader_identity.py` selects the person a
 credential may read document permission lists as. A primary sign-in token with `sid`

@@ -241,7 +241,7 @@ def test_a_person_approves_what_they_were_shown_and_the_client_reads_as_them(
     r = _redeem(client, code)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert "refresh_token" not in body
+    assert body["refresh_token"]  # a session of its own: test_oauth_public_client_refresh.py
     claims = pyjwt.decode(body["access_token"], options={"verify_signature": False})
     assert (claims["sub"], claims["act"]) == ("ada", {"sub": "sa:notes"})
     assert claims["ns_roles"] == {"support": "writer", "faq": "viewer"}

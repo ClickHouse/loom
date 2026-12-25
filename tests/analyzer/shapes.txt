@@ -1439,7 +1439,6 @@
 37ea44374b17	SELECT sum(upstream_cost_usd) AS spent, countDistinct(namespace) AS ns_count FROM (SELECT ts, org, namespace, agent, user_id, session_id, run_id, operation, request_id, trace_id, memory_key, impersona
 380c647ef516	SELECT namespace, toString(argMax(memory_id, version)) AS id, argMax(tuple(tombstoned_at), version).? AS deleted_at, toString(argMax(status, version)) AS head_status, argMax(redacted_at IS NOT NULL, v
 381c54e5361e	DELETE FROM loom.link_target_checks WHERE (org = {org:String} AND relation = ? AND to_key IN {address_keys:Array(UInt64)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS
-3823447c0c1b	SELECT record_type, id, client_id, redirect_uris, client_name, subject, org, namespaces, roles, created_at, expires_at, family, generation, upstream_refresh, verified_email, connection_id, connection_
 382ab57c4cce	SELECT count() AS n FROM loom.learnings_supporters WHERE org = {org:String} AND user_id = {uid:String}
 382e09f5245e	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 382e1a02a633	SELECT count() AS n FROM loom.entity_pairs WHERE org = {org:String} AND hasAny(person_keys, {contact_keys:Array(String)}) AND NOT ((namespace, left_address) IN {ends:Array(Tuple(String, String))}) AND
@@ -5491,6 +5490,7 @@ d10c08009abe	SELECT b.*, parts.received AS received_parts FROM loom.code_scip_ba
 d123eeafa539	SELECT groupUniqArray(cid) AS cids FROM loom.chunk_ivf WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND cid != ? AND (user_id = {uid:String} AND cityHash64
 d139200aead4	SELECT org, namespace, source_uri FROM loom.document_parses WHERE tombstoned_at < now64(?) - INTERVAL {days:UInt32} DAY AND org = {slice_org:String} ORDER BY org, namespace, source_uri LIMIT {lim:UInt
 d15826c37b53	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
+d15d336b0d13	SELECT record_type, id, client_id, redirect_uris, client_name, subject, org, namespaces, roles, created_at, expires_at, family, generation, upstream_refresh, verified_email, connection_id, connection_
 d16693bc5c10	SELECT candidate_id, memory_key, proposed_value, source_resource_id, evidence FROM loom.learnings_queue FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_kind = {kind:String} AND s
 d17a830e78e5	SELECT DISTINCT source_uri FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {full:Array(String)} AND revision >= transform(source_uri, {full:Array(String)}, {
 d182ddf0b942	SELECT _partition_id AS p, count() AS n FROM loom.conversations WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND role IN (?, ?) AND tombstoned_at IS NULL AND (namespace IN {reach_everyone

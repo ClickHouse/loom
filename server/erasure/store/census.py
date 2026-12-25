@@ -1639,7 +1639,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.oauth_state": (
         "auth plane: OAuth client registrations, refresh grants with optional verified "
-        "sign-in email metadata, and owed revocations; no memory content."
+        "sign-in email metadata, the rotating refresh grants of public clients (the "
+        "person's subject and a consent id), and owed revocations; no memory content."
     ),
     "loom.service_accounts": "auth plane: service-account definitions.",
     "loom.user_state": "per-subject UI state (default namespace).",

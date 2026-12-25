@@ -472,13 +472,14 @@ def test_only_a_request_that_reads_within_the_person_is_not_narrowed_by_them(
 
 
 def test_the_ledger_records_an_audience_once_every_process_reads_it(
-    members: dict[str, Any],
+    members: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A user erasure of an earlier build matches a person audience under the one
     spelling it is given, so a reach records its audience only once the fleet runs the
     audience gate."""
     from server.observability import ledger
 
+    monkeypatch.setattr(bot_flags, "for_subject", AsyncMock(return_value=bot_flags.NO_FLAGS))
     for fleet in (False, True):
         members["fleet"] = fleet
         resolved = _resolve("user:bob", subject="ann", service_account=False, act="sa:helper")

@@ -899,6 +899,10 @@ export interface AdminBotRow {
   flags?: BotFlags;
   label?: string;
   audience_groups?: string[];
+  /** A client on a person's device that holds no key, named by `client_id_url`. */
+  public_client?: boolean;
+  /** The public client's metadata document URL: shown as text, never requested. */
+  client_id_url?: string;
   reads_as?: BotMapping[];
   /** False when more sources map its labels than the answer lists. */
   reads_as_complete?: boolean;

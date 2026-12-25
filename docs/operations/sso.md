@@ -925,10 +925,34 @@ nothing when the bot was disabled or the URL moved to another bot since the page
 records nothing. The client redeems the code at `/oauth/token` with its `client_id` and PKCE
 verifier alone. The token reads as the person under the consent and names its kind
 `public_client` in the `ck` claim, so its writes follow the person rules
-([writer rules](../architecture/labels.md#writer-rules)). It comes with no refresh token, so
-the client authorizes again for the next one. `LOOM_AUTH_DELEGATION_ENABLED` governs public clients as it governs
-every bot that reads as a person. `loom bot list` labels such a bot "public client: reads as
-the people who approve it" and names its URL.
+([writer rules](../architecture/labels.md#writer-rules)). It comes with a refresh token.
+
+The client refreshes at `/oauth/token` with `grant_type=refresh_token`, its `client_id` and
+the refresh token: no key, and no page for the person. Each refresh answers a new access
+token and a new refresh token, and the old one is spent. A refresh token lasts 30 days from
+its issue and refreshes for its own client alone. It holds only while the consent the person
+approved on the device is live: a consent that expired or was revoked answers
+`invalid_grant` with `reason` `delegation_required`, and the client signs in again, which
+shows the person the approval page. A consent revoked and approved again starts no old
+session again, and neither does a URL the person's org no longer registers to that bot. A
+bot or a person revoked, or an account no longer active, answers `invalid_grant`. A spent
+refresh token presented again ends the session: its refresh tokens and every access token
+it minted are refused, as for a sign-in session (see below). Logging out at
+`/oauth/revoke` with the refresh token ends the session the same way. An access token
+whose consent was revoked is refused `delegation_required` at once.
+
+The token reads for the person who signed in and for no other person. A content read under
+`user:<another person>` is refused 403 `AUTH_INSUFFICIENT` with `reason`
+`audience_not_permitted`. `user:<that person>`, a group, `everyone`, `public` and no audience
+read as for any bot that reads as a person. `/v1/whoami` says `client_kind: public` on such
+a token, and `confidential` on the token of a bot that holds a key. A public client has no
+`client_credentials` grant: a token request with its URL answers 401 `invalid_client`.
+
+`LOOM_AUTH_DELEGATION_ENABLED` governs public clients as it governs every bot that reads as a
+person: while it is off, the client's refresh is refused `unauthorized_client` and its refresh
+token is kept. `loom bot list` labels such a bot "public client: reads as the people who
+approve it" and names its URL. Users → Bots in the dashboard marks it "Public client" and
+shows its URL as text, never fetched.
 
 ## Sessions and logout
 

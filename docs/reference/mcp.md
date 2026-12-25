@@ -326,8 +326,9 @@ behaves as `open`. A missing or invalid bearer on a gated method is HTTP `401` w
 `WWW-Authenticate: Bearer realm="loom"` (plus `error="invalid_token"` and an
 `error_description` that starts with the reason when a token was sent). The JSON-RPC error
 frame's `data` carries `code: AUTH_INVALID` and `reason`: `missing`, `malformed`,
-`expired`, `revoked`, `invalid`, or `authorized_party` for a token that misses a required
-claim condition of its end-user issuer. A token that cannot be checked yet, because the revocation
+`expired`, `revoked`, `invalid`, `delegation_required` for a bot's token whose consent the
+person revoked (the person approves the bot again), or `authorized_party` for a token that
+misses a required claim condition of its end-user issuer. A token that cannot be checked yet, because the revocation
 list has not loaded, is HTTP `503` with `Retry-After` instead, so the client
 keeps the token and retries; so is a bot's token whose flags this server does not enforce,
 with `reason: bot_flags_pending` and `Retry-After: 30`.
@@ -360,8 +361,12 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   its `client_id`, once an org admin registers that URL as a bot with
   `loom bot create --public-client` ([public clients](../operations/sso.md#public-clients)).
   A URL that no org registers is answered `invalid_client` and never fetched.
-  After sign-in, the person approves what the bot reads as them, and the token
-  issued for the code carries no refresh token.
+  After sign-in, the person approves what the bot reads as them. The code answers
+  an access token and a rotating refresh token, which the client refreshes with its
+  `client_id` alone while that consent is live; once it lapses or is revoked, a
+  refresh answers `invalid_grant` with `reason` `delegation_required`, and the
+  client signs in again. A tool call that names `user:<another person>` as its
+  audience is refused `audience_not_permitted`.
 - `/oauth/authorize` and `/oauth/token` issue an access token plus a rotating
   refresh token. A refresh succeeds only when the request names the
   `client_id` the token was issued to.

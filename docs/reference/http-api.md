@@ -77,7 +77,9 @@ strictly that carries namespace roles, lists those roles, which bound every call
 says whether that subject holds a grant of its own (not through a group, `everyone` or a
 public grant) of at least viewer on a namespace of the caller's token, or on a collection
 above one; null when it cannot be read. A delegation token also gets `delegation_id`, the consent it
-reads under, and `consent_expires_at`, when that consent ends (null for a token minted
+reads under, `client_kind`, `public` when its bot is a client on the person's device that
+holds no key and `confidential` otherwise, read from the bot's row (503 when it cannot be
+read), and `consent_expires_at`, when that consent ends (null for a token minted
 without it). From `auth_delegation_renew_notice_days` before that end it also gets
 `renewal_link`, a page where the person extends the consent
 ([bots that read as a person](../architecture/delegation.md#renewal)).

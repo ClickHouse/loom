@@ -6610,7 +6610,8 @@ CREATE TABLE IF NOT EXISTS loom.oauth_state
     `generation` UInt32 DEFAULT 0,
     `verified_email` String DEFAULT '',
     `connection_id` String DEFAULT '',
-    `connection_issuer` String DEFAULT ''
+    `connection_issuer` String DEFAULT '',
+    `consent_id` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY record_type

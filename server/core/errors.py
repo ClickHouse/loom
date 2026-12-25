@@ -892,7 +892,9 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     from the dashboard signed in with single sign-on. With sign-in off the message names
     `LOOM_AUTH_REQUIRED=true` instead.
     A content read answers it with `reason: audience_bound` when the request names
-    another audience than the one its token is bound to (`aud_principal`), and with
+    another audience than the one its token is bound to (`aud_principal`), with
+    `reason: audience_not_permitted` when a public client on a person's device names
+    `user:<another person>`, and with
     `reason: audience_user_rows` when it names an audience and a user's rows (a
     `user_id`, `read_scope` `own_session`), and for a token pinned to a user under any
     audience but the person it reads as, spelled as the request names that person (the

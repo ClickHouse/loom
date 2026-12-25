@@ -1964,8 +1964,11 @@ def _init_assistant_instruments(meter: Any) -> None:
 # `grants_only_read`: its other op calls that answer content, a write such as `memory.set`
 # included, answered as a missing namespace (server/auth/bot_flags.py).
 # `delegation_inactive`: a delegation token while delegation is off or its bot or person is
-# no longer active (server/auth/consent.py);
+# no longer active (server/auth/consent.py); `delegation_required`: one whose consent was
+# revoked (server/auth/jwt.py);
 # `delegation_route`: one on a route its consent does not bound (server/auth/bearer.py).
+# `audience_not_permitted`: a public client's content read for another person
+# (server/auth/reach.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
     "malformed",
@@ -1978,12 +1981,14 @@ AUTH_REFUSAL_REASONS = (
     "grants_only",
     "grants_only_read",
     "delegation_inactive",
+    "delegation_required",
     "delegation_route",
     "dpop_proof_required",
     "dpop_proof_invalid",
     "audience_bound",
     "audience_unsupported",
     "audience_required",
+    "audience_not_permitted",
 )
 # `loom.auth.security_events`' outcomes.
 SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")

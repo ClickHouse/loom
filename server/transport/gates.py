@@ -519,8 +519,9 @@ async def audience(
     field in `ignored_args`. Beside it, what a content reply's coverage says of the
     consent behind the read (`consent.delegation_state`); the transport binds both
     (`reach.bound`). A refusal is raised for the transport to answer and ledger, a
-    token's `audience_bound` and a bot's missing audience (`AudienceRequiredError`)
-    counted in `loom.auth.refusals` too, and a bot row that cannot be read answers 503
+    token's `audience_bound`, a public client's `audience_not_permitted` and a bot's
+    missing audience (`AudienceRequiredError`) counted in `loom.auth.refusals` too, and a
+    bot row that cannot be read answers 503
     before anything is read. A token that may not act in the call's org, and a
     grants-only bot calling an op the gate refuses it whatever the call names
     (`bot_flags.refuses_op`), read for themselves: `authorize` refuses them next, and no

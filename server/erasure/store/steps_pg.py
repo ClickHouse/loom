@@ -4676,7 +4676,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.oauth_state": (
         "registered OAuth clients, sessions' refresh grants (who signed in, to which "
         "namespaces, a sealed identity provider token, optional "
-        "verified sign-in email metadata) and owed revocations; swept past expiry, no "
+        "verified sign-in email metadata), public clients' rotating refresh grants (the "
+        "person's subject and a consent id) and owed revocations; swept past expiry, no "
         "memory content."
     ),
     "loom.scim_users": (

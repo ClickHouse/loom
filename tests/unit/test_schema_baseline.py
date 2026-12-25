@@ -510,6 +510,7 @@ def test_the_journal_files() -> None:
         "409_ontology_types.sql",
         "410_write_trace.sql",
         "411_entity_catalog_gate.sql",
+        "421_oauth_state_consent.sql",
     ]
 
 

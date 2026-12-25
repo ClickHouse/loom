@@ -56,7 +56,11 @@ and the authorization code an approval answers.
    records exactly what it showed (`approve_public`), the bot checked again as the one the
    person's org registers the URL to. The client redeems the code with its PKCE verifier
    alone (`redeem_public_code`) for an access token that reads as the person, as the
-   exchange's do, with no refresh grant.
+   exchange's do. Having no key to prove, it gets no refresh grant: the token endpoint
+   keeps a rotating refresh token for it instead, a session of its own that a replay or a
+   logout ends (`server.auth.oauth`), and each refresh mints only while that very consent
+   is live (`refresh_public`), so a consent revoked and approved again needs a new
+   sign-in on the device.
 
 A consent link may name audiences (`group:<id>`, `everyone`, `public`): the consent records
 them from the signed link, and every token issued under it is bound to one of them
@@ -2026,15 +2030,23 @@ async def redeem_code(
 
 
 async def redeem_public_code(
-    *, client_id: str, code: str, redirect_uri: str, code_verifier: str, since: int
-) -> dict[str, Any]:
+    *,
+    client_id: str,
+    code: str,
+    redirect_uri: str,
+    code_verifier: str,
+    since: int,
+    session: str,
+) -> tuple[dict[str, Any], Consent]:
     """Redeem the code a person's approval sent the public client `client_id` (`approve_public`)
-    for an access token that reads as the person (`_mint`): the code the client's, for this
-    redirect URI and PKCE verifier, the URL still registered in the code's org to the code's
-    bot, the consent live, read strongly, the bot and the person standing (`_checked_roles`),
-    and the code unspent. The code is spent last, once every read that decides the token has
-    been made, so a redemption answered 503 can be sent again. No refresh grant: the client
-    has no key to exchange one with. `since` was taken before anything was read."""
+    for an access token that reads as the person (`_mint`), and the consent it reads under:
+    the code the client's, for this redirect URI and PKCE verifier, the URL still registered
+    in the code's org to the code's bot, the consent live, read strongly, the bot and the
+    person standing (`_checked_roles`), and the code unspent. The code is spent last, once
+    every read that decides the token has been made, so a redemption answered 503 can be
+    sent again. No refresh grant: the client has no key to exchange one with. The token
+    ends with `session`, the session the token endpoint's refresh tokens for the client
+    rotate in (`refresh_public`). `since` was taken before anything was read."""
     from server.auth.oauth import verify_pkce_s256
 
     with _counted_unavailable():
@@ -2058,7 +2070,45 @@ async def redeem_public_code(
         ns_roles = await _checked_roles(m, consent, since)
         if not await _spend_once(f"delegation-code:{jti}", int(code_claims["exp"]), "code"):
             raise _counted_refusal("this code was used already")
-        return await _mint(m, consent, ns_roles, since)
+        return await _mint(m, consent, ns_roles, since, session=session), consent
+
+
+async def refresh_public(
+    org: str,
+    person: str,
+    *,
+    client_id: str,
+    consent_id: str,
+    issued_at: int,
+    since: int,
+    session: str,
+) -> dict[str, Any]:
+    """The next access token of the public client `client_id`, whose refresh token, issued
+    at `issued_at` in the session `session`, reads as `person` under consent
+    `consent_id`: the URL still registered in `org` to an active public client, and that
+    very consent live, read strongly, else `delegation_required`, and the client signs in
+    again, which shows the person the approval page. A newer consent of the same person
+    continues no older device's session. Then the bot and the person standing since
+    `issued_at` (`_checked_roles`), and the token, issued at `since`, taken before
+    anything was read, which ends with the session."""
+    with _counted_unavailable():
+        with unavailable("read the client's registration"):
+            m = await machines.by_client_id_url(org, client_id)
+        if m is None:
+            raise _sign_in_again("this client is no longer registered in the person's org")
+        consent = await _by_key(org, ConsentKey(m["name"], person, consent_id))
+        if consent is None or consent.revoked or consent.expires_at <= _now():
+            raise _sign_in_again("the person's consent for this client lapsed or was revoked")
+        ns_roles = await _checked_roles(m, consent, issued_at)
+        return await _mint(m, consent, ns_roles, since, session=session)
+
+
+def _sign_in_again(what: str) -> machines.Refused:
+    """A public client's refresh refused `delegation_required`: it signs in again, and the
+    person approves it again on the page that shows."""
+    return _counted_refusal(
+        f"{what}: sign in through the client again", extra={"reason": DELEGATION_REQUIRED}
+    )
 
 
 async def exchange(
@@ -2351,13 +2401,17 @@ async def _mint(
     *,
     member: str = "",
     bound: str = "",
+    session: str = "",
 ) -> dict[str, Any]:
     """The access token that reads as `consent`'s person, or as `member` under a group
     consent, for bot `m` with `ns_roles` (`_checked_roles`, `token_claims`), bound to the
     audience `bound` (`_binding`; '' for none). A member's token also names the group,
     which every request checks still holds them, and their opt-out's id among its parents,
     which an opt-out revokes. It lives `auth_delegation_token_ttl_s`, never past the
-    consent, and is bound to the DPoP key `jkt` when one is given."""
+    consent, and is bound to the DPoP key `jkt` when one is given. A public client's token
+    also names its refresh session `session` among its parents, so the logout or the
+    replay that ends the session revokes it. Never as its `sid`: a token with one reads as
+    the person's own sign-in session."""
     bot = machines.subject(m["name"])
     person = member or consent.person
     ttl = min(settings.auth_delegation_token_ttl_s, int(consent.expires_at.timestamp()) - since)
@@ -2366,6 +2420,8 @@ async def _mint(
     flags = bot_flags.from_row(m)
     if member:
         claims["parents"].append(opt_out_id(consent.org, m["name"], member))
+    if session:
+        claims["parents"].append(session)
     token = mint_token(
         person,
         consent.org,

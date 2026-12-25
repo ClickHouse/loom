@@ -23,6 +23,7 @@ from server.auth.context import reads_past_claims
 from server.auth.gateway import effective_auth
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
 from server.core.datetimes import iso_utc_ms
+from server.core.errors import LoomServerError
 from server.observability.metrics import record_auth_refusal
 from server.settings import settings
 
@@ -149,7 +150,9 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     `consent_expires_at`, when that consent ends (null for a token minted before the
     claim existed), and within `auth_delegation_renew_notice_days` of it `renewal_link`,
     a link for the person alone that extends it, signed from the token's claims with no
-    read.
+    read. `client_kind`: on a delegation token, `public` when its bot is a client on the
+    person's device that holds no key, else `confidential`, read from the bot's row; a
+    row that cannot be read answers 503.
     `sender_constrained`: the token is bound to a proof key, so it is served only with
     `Authorization: DPoP` and a proof of that key (`server.auth.dpop`).
     `audience`: who a content read of this request would be answered for, as a content op
@@ -263,8 +266,7 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     if ceiling_access and info.subject in settings.trusted_callers_set:
         body["ceiling_access"] = await _ceiling_access(info)
     if read_as.mode == "delegated":  # the person's consent the bot reads under
-        body["delegation_id"] = info.delegation_id
-        body.update(_consent_expiry(info, unverified_claims.get("consent_exp")))
+        body.update(await _delegation(info, read_as.bot, unverified_claims.get("consent_exp")))
     if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
         body["ceiling"] = [{"namespace": ns, "role": role} for ns, role in acting.ns_roles]
     if info.ns_roles:
@@ -312,6 +314,26 @@ async def _ceiling_access(info: AuthInfo) -> list[dict[str, object]]:
         log.warning("whoami: the ceiling's grants were not read (%s)", type(e).__name__)
         raise auth_unavailable(AuthUnavailable("the ceiling's grants cannot be read")) from e
     return [{"namespace": a.namespace, "open": a.open, "granted": a.granted} for a in found]
+
+
+async def _delegation(info: AuthInfo, bot: str, consent_exp: object) -> dict[str, object]:
+    """A delegation token's consent (`delegation_id`), the kind of client its bot is
+    (`client_kind`) and when the consent ends (`_consent_expiry`)."""
+    return {
+        "delegation_id": info.delegation_id,
+        "client_kind": await _client_kind(info.org, bot),
+        **_consent_expiry(info, consent_exp),
+    }
+
+
+async def _client_kind(org: str, bot: str) -> str:
+    """The kind of client a delegation token's bot is, from its row (`bot_flags.for_subject`),
+    never the token. An unread row is no answer: 503, never either kind."""
+    try:
+        flags = await bot_flags.for_subject(org, bot)
+    except LoomServerError as e:
+        raise auth_unavailable(AuthUnavailable("the bot's row cannot be read")) from e
+    return "public" if flags.public_client else "confidential"
 
 
 def _consent_expiry(info: AuthInfo, claim: object) -> dict[str, object]:

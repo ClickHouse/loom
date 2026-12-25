@@ -801,7 +801,7 @@ def refreshes(kind: str, data: dict[str, str]) -> bool:
     if kind == "org_host":
         return data.get("offline") == "1"
     if kind == "mcp" and client_metadata.is_url_client(data.get("client_id", "")):
-        return False  # a public client's approval keeps no session to refresh
+        return False  # a public client's refresh asks no identity provider
     return kind not in ("dashboard", "org_claim", "alias_confirm", "delegation")
 
 
@@ -2414,10 +2414,14 @@ async def _admit_refresh(rid: str, g: Grant) -> None:
     An org the registry lacks is refused after the spend (`_refresh_session`), so its token
     is retired and its IdP token revoked. A grant holding an IdP token is refused unspent
     while no value can be sealed: the IdP rotates that token, and neither the next grant nor
-    a put-back could keep its successor."""
+    a put-back could keep its successor. A public client's is refused unspent while
+    delegation is turned off or not every replica checks delegation tokens
+    (`_delegation_admitted`)."""
     from server.auth.login import refuse_unadmitted_org
 
     try:
+        if g.get("kind") == "delegation":
+            await _delegation_admitted()
         await refuse_unadmitted_org(g["org"])
         if g["upstream_refresh"]:
             require_sealable()
@@ -2480,7 +2484,10 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
 
 
 async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
-    """The refresh grant's checks and new tokens, once the old token is spent."""
+    """The refresh grant's checks and new tokens, once the old token is spent. A public
+    client's grant reads as a person under their consent (`_refresh_delegation`)."""
+    if grant.get("kind") == "delegation":
+        return await _refresh_delegation(grant)
     _refuse_lost_upstream(grant)  # first: a failure below puts the grant back
     from server.auth.login import refreshed_roles
 
@@ -2540,6 +2547,47 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         since=issued_at,
         generation=grant.get("generation", 0) + 1,
     )
+
+
+async def _refresh_delegation(grant: Grant) -> dict[str, Any]:
+    """A public client's next tokens, once its old refresh token is spent: no key and no
+    prompt, the token and its client id alone. Refused when a logout or a replay ended its
+    session on another replica, or its org is not admitted; `consent.refresh_public`
+    checks the consent the token was issued under and mints the access token, and the next
+    refresh token rotates in the same session. A store that cannot be read raises past
+    here, and `_refresh_token_grant` puts the token back. Never `issue_tokens`: that
+    mints the person's own token, with no bot and no bound."""
+    from server.auth import consent
+
+    since = int(time.time())  # before anything is read: see _machine_tokens
+    if await store.revocation_stored(grant["family"]):
+        raise _invalid_grant()
+    await _refuse_unadmitted_grant(grant["org"])
+    try:
+        body = await consent.refresh_public(
+            grant["org"],
+            grant["subject"],
+            client_id=grant["client_id"],
+            consent_id=grant.get("consent_id", ""),
+            issued_at=int(grant["exp"]) - _REFRESH_TTL,  # exp is always mint time + TTL
+            since=since,
+            session=grant["family"],
+        )
+    except machines.Refused as e:
+        raise _refused(e) from None
+    generation = grant.get("generation", 0) + 1
+    refresh = secrets.token_urlsafe(32)
+    # Swapped from the token this refresh spent (`held`), as a session's rotation is.
+    await store.save_refresh(
+        refresh, {**grant, "exp": since + _REFRESH_TTL, "generation": generation}
+    )
+    log.debug(
+        "oauth: public client %s refreshed in %s (generation %d)",
+        grant["client_id"],
+        grant["org"],
+        generation,
+    )
+    return {**body, "refresh_token": refresh}
 
 
 async def _session_connection(grant: Grant) -> org_connections.Connection:
@@ -2639,7 +2687,14 @@ async def _client_credentials_grant(
     f: dict[str, str], audiences: list[str], *, jkt: str = ""
 ) -> dict[str, Any]:
     """Exchange a bot's key proof for a token within its lifetime limit, bound to the DPoP
-    key `jkt` when one is given."""
+    key `jkt` when one is given. A public client, named by its client ID URL, holds no key
+    to prove."""
+    if client_metadata.is_url_client(f.get("client_id", "")):
+        raise OAuthError(
+            "invalid_client",
+            401,
+            description="a public client holds no key; use the authorization code flow",
+        )
     assertion = _client_assertion(f)
     since = int(time.time())  # before the bot is read: see _machine_tokens
     try:
@@ -2709,24 +2764,51 @@ async def _delegation_code_grant(
 
 async def _public_client_code_grant(f: dict[str, str]) -> dict[str, Any]:
     """A public client redeems the code a person's approval sent it, with its PKCE verifier
-    and no key, for an access token that reads as the person (`consent.redeem_public_code`).
-    No refresh token: the client authorizes again for the next token."""
+    and no key, for an access token that reads as the person (`consent.redeem_public_code`)
+    and the first refresh token of a session of its own, which rotates at each refresh
+    (`_refresh_delegation`) and names the consent, so another consent never continues it.
+    The refresh grant is saved after the code is spent: a save that fails answers 503, and
+    the client authorizes again."""
     from server.auth import consent
 
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
     await _delegation_admitted()
+    client_id, family = f.get("client_id", ""), new_jti()
     try:
-        return await consent.redeem_public_code(
-            client_id=f.get("client_id", ""),
+        body, approved = await consent.redeem_public_code(
+            client_id=client_id,
             code=f.get("code", ""),
             redirect_uri=f.get("redirect_uri", ""),
             code_verifier=f.get("code_verifier", ""),
             since=since,
+            session=family,
         )
     except machines.Refused as e:
         raise _refused(e) from None
     except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
         raise _unavailable() from None
+    refresh = secrets.token_urlsafe(32)
+    grant: Grant = {
+        "client_id": client_id,
+        "redirect_uri": "",
+        "code_challenge": "",
+        "subject": approved.person,
+        "org": approved.org,
+        "namespaces": [],
+        "roles": [],
+        "exp": since + _REFRESH_TTL,  # what a refresh reads its issue time back from
+        "family": family,
+        "generation": 0,
+        "upstream_refresh": "",
+        "kind": "delegation",
+        "consent_id": approved.consent_id,
+    }
+    try:
+        await store.save_refresh(refresh, grant)
+    except Exception as e:  # the code is spent: the client authorizes again, told to retry
+        log.warning("oauth: saving a public client's first refresh token failed: %r", e)
+        raise _unavailable() from e
+    return {**body, "refresh_token": refresh}
 
 
 async def _delegation_exchange_grant(

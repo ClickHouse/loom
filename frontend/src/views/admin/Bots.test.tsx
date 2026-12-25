@@ -10,8 +10,9 @@ import { axeViolations } from "../../test/axe";
 
 // Users → Bots lists each bot of the reader's view with its ceiling, the server's words for
 // its flags and its use, and opens a detail with what it acts as, its audience groups, key,
-// quota, what it reads as and delegations. Only a platform admin disables a bot, sets a quota,
-// sees the registration command or counts the items of what a bot reads as.
+// quota, what it reads as and delegations (a public client's client ID URL as text, never
+// requested). Only a platform admin disables a bot, sets a quota, sees the registration
+// command or counts the items of what a bot reads as.
 
 const api = vi.hoisted(() => ({ adminListBots: vi.fn(), adminDisableBot: vi.fn(), previewBotReadsAs: vi.fn() }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
@@ -263,6 +264,28 @@ describe("Bots detail", () => {
     expect(field(await openDetail("b1"), "Key")).toHaveTextContent(/^Key$/);
     expect(field(await openDetail("b2"), "Key")).toHaveTextContent("Issuer https://ci.example");
     expect(field(await openDetail("b3"), "Key")).toHaveTextContent("No key");
+  });
+
+  it("marks a public client, reads No key and shows its client ID URL as text it never requests", async () => {
+    const url = "https://app.example.com/client.json";
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    api.adminListBots.mockResolvedValue(
+      page([bot({ key: false, public_client: true, client_id_url: url }), bot({ name: "b2" })]),
+    );
+    render(<Bots />);
+    await screen.findByRole("table", { name: "Bots" });
+    expect(rowOf("b1").getByText("Public client")).toBeInTheDocument();
+    expect(rowOf("b2").queryByText("Public client")).toBeNull();
+    const region = await openDetail("b1");
+    expect(field(region, "Key")).toHaveTextContent("No key");
+    const shown = field(region, "Client ID URL");
+    expect(shown).toHaveTextContent(url);
+    expect(within(shown).queryByRole("link")).toBeNull();
+    expect(within(shown).getByRole("button", { name: "Copy the client ID URL of b1" })).toBeInTheDocument();
+    expect(within(await openDetail("b2")).queryByText("Client ID URL", { selector: "dt" })).toBeNull();
+    const requested = fetchSpy.mock.calls.map(([input]) => String(input instanceof Request ? input.url : input));
+    expect(requested.filter((u) => u.includes("app.example.com"))).toEqual([]);
+    fetchSpy.mockRestore();
   });
 
   it("reads attribution for a row without flags, and offers no change to it", async () => {

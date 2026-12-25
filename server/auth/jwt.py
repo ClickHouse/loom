@@ -1129,7 +1129,9 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
     (`parent_subjects`, each judged by its own `parent_iats` entry: a child
     minted after the cutoff from an older parent must die with it) and its
     creator's `sub` (judged by the root's `iat`, the oldest in the chain).
-    `iat` is required, so the cutoff always has an anchor."""
+    `iat` is required, so the cutoff always has an anchor. A token a bot holds for a
+    person whose consent (`delegation_id`) was revoked is refused `delegation_required`:
+    the person must approve the bot again."""
     from server.auth.revocation import is_revoked, loaded, snapshot_age_seconds
 
     if not loaded():
@@ -1147,6 +1149,12 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
     (sub, issued_at), (creator, oldest), *chain = _holders(decoded)
     if sub and is_revoked(sub, issued_at=issued_at):
         raise TokenError(f"token sub {sub!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked")
+    delegation = decoded.get("delegation_id")
+    if delegation and is_revoked(str(delegation)):
+        raise TokenError(
+            "the consent behind this token was revoked; the person must approve again",
+            reason="delegation_required",
+        )
     if any(is_revoked(parent) for parent in _str_list(decoded, "parents")):
         raise TokenError(f"a parent of this token is revoked{_REVOKED_NEXT}", reason="revoked")
     if creator and is_revoked(creator, issued_at=oldest):

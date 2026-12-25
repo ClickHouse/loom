@@ -37,7 +37,11 @@ _GRANT_COLUMNS = (
     "verified_email",
     "connection_id",
     "connection_issuer",
+    "consent_id",
 )
+# The refresh grants: a sign-in session's, and a public client's, which reads as the person
+# under the consent it names.
+_REFRESH_TYPES = ("session_refresh", "public_delegation_refresh")
 # Every column the copy writes.
 _COPY_COLUMNS = (
     "org",
@@ -57,6 +61,7 @@ _COPY_COLUMNS = (
     "verified_email",
     "connection_id",
     "connection_issuer",
+    "consent_id",
 )
 # A client used by a sign-in is kept this long after its registration, as ClickHouse's TTL
 # keeps every row.
@@ -106,30 +111,34 @@ async def mark_client_used(client_id: str) -> None:
 
 
 async def save_refresh_grant(rid: str, row: dict[str, Any]) -> None:
-    """Write the grant of the refresh token whose hash is `rid` in place: a new token's, or
-    one put back with the identity provider token it rotated, which replaces it."""
+    """Write the grant of the refresh token whose hash is `rid` in place, under the row's
+    `record_type`: a new token's, or one put back with the identity provider token it
+    rotated, which replaces it."""
     values = [row[c] for c in _GRANT_COLUMNS]
     _refuse_unstorable([row["org"], rid, values], "sign-in session")
     sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in _GRANT_COLUMNS)
     await pg.execute_in_transaction(
         "INSERT INTO loom.oauth_state (org, record_type, id, "
-        f"{', '.join(_GRANT_COLUMNS)}) VALUES ($1, 'session_refresh', $2, "
-        f"{', '.join(f'${i}' for i in range(3, len(_GRANT_COLUMNS) + 3))}) "
+        f"{', '.join(_GRANT_COLUMNS)}) VALUES ($1, $2, $3, "
+        f"{', '.join(f'${i}' for i in range(4, len(_GRANT_COLUMNS) + 4))}) "
         f"ON CONFLICT (org, record_type, id) DO UPDATE SET {sets}, "
         "created_at = clock_timestamp()",
         row["org"],
+        row["record_type"],
         rid,
         *values,
     )
 
 
 async def refresh_grant(rid: str) -> dict[str, Any] | None:
-    """The grant of the refresh token whose hash is `rid`, in whichever org it is."""
+    """The grant of the refresh token whose hash is `rid`, of either record type, in
+    whichever org it is."""
     if pg.unstorable(rid):
         return None
     row = await pg.fetchrow(
-        f"SELECT org, {', '.join(_GRANT_COLUMNS)} FROM loom.oauth_state "
-        f"WHERE record_type = 'session_refresh' AND id = $1 LIMIT 1",
+        f"SELECT org, record_type, {', '.join(_GRANT_COLUMNS)} FROM loom.oauth_state "
+        "WHERE record_type IN ('session_refresh', 'public_delegation_refresh') AND id = $1 "
+        "LIMIT 1",
         rid,
     )
     return None if row is None else dict(row)
@@ -190,7 +199,7 @@ async def live_sessions(after: str | None, limit: int) -> list[dict[str, Any]]:
 def _copied(r: dict[str, Any]) -> dict[str, Any]:
     """A ClickHouse row as the copy stores it: a client or an owed revocation under org ''."""
     out = {name: r.get(name) for name in _COPY_COLUMNS}
-    if r["record_type"] != "session_refresh":
+    if r["record_type"] not in _REFRESH_TYPES:
         out["org"] = ""
     return out
 

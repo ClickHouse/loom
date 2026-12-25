@@ -237,7 +237,7 @@ async def test_a_child_of_a_delegation_token_keeps_its_bot_and_consent_and_dies_
     assert not child.reads_as_creator  # only the exchange mints a reader
     assert d.as_auth("alice").act == "sa:helpdesk"
     monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({CONSENT}))
-    with pytest.raises(TokenError, match="parent"):
+    with pytest.raises(TokenError, match="consent behind this token was revoked"):
         verify_token(raw)
 
 
@@ -273,7 +273,7 @@ async def test_an_answer_for_a_delegation_token_reads_as_the_person_and_ends_wit
     assert answer.ceiling_bound and answer.reads_as_creator and reader_subject(answer) == "alice"
     assert answer.ns_roles == (("a", "viewer"),) and CONSENT in answer.parents
     monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({CONSENT}))
-    with pytest.raises(TokenError, match="parent"):
+    with pytest.raises(TokenError, match="consent behind this token was revoked"):
         verify_token(raw)
 
 

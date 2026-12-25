@@ -821,7 +821,9 @@ failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export
   its end-user issuer's required claims, `grants_only` and `grants_only_read` for a
   grants-only bot's calls, `delegation_inactive` for a delegation token while delegation
   is turned off or once the bot or the person's account is no longer active,
-  `delegation_route` for one on a route that does not serve it, and `dpop_proof_required`
+  `delegation_required` for one whose consent the person revoked, `delegation_route` for
+  one on a route that does not serve it, `audience_not_permitted` for a public client's
+  read for another person, and `dpop_proof_required`
   and `dpop_proof_invalid` for a token bound to a proof key sent without a valid proof)
   are the caller's and stay
   out of both terms, and so does `bot_flags_pending`, a bot's flag this server does not
