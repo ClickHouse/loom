@@ -10368,7 +10368,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The default vector search method of categories, query nodes and events: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of categories and query nodes: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
         "vector_method_default_tracker": {
           "default": "codes_first",
@@ -10419,7 +10419,7 @@
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of categories, query nodes and events, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved: nothing reads it yet."
         },
         "vector_method_threshold_tracker": {
           "default": 1070000,

@@ -21750,6 +21750,24 @@ type NamespaceRegisterOutput struct {
 	LabelPersonWrites  Optional[bool]               `json:"label_person_writes,omitempty"`
 }
 
+// NamespaceRemoveCategoryInput is the request to namespace.remove_category.
+type NamespaceRemoveCategoryInput struct {
+	Org           string `json:"org"`
+	Namespace     string `json:"namespace"`
+	Name          string `json:"name"`
+	IfMatchSHA256 string `json:"if_match_sha256"`
+}
+
+// NamespaceRemoveCategoryOutput is the response from namespace.remove_category.
+type NamespaceRemoveCategoryOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Removed     bool               `json:"removed"`
+	CategoryID  *string            `json:"category_id,omitempty"`
+}
+
 // NamespaceRestoreInput is the request to namespace.restore.
 type NamespaceRestoreInput struct {
 	Org             string                   `json:"org"`
@@ -30125,13 +30143,20 @@ type TuneApplyProposal struct {
 
 // TuneApplyResult is a model used by Loom operations.
 type TuneApplyResult struct {
-	ID       string             `json:"id"`
-	Target   string             `json:"target"`
-	Status   string             `json:"status"`
-	Code     *string            `json:"code,omitempty"`
-	Detail   *string            `json:"detail,omitempty"`
-	Revision Optional[int64]    `json:"revision,omitempty"`
-	Undo     Optional[TuneUndo] `json:"undo,omitempty"`
+	ID           string                     `json:"id"`
+	Target       string                     `json:"target"`
+	Status       string                     `json:"status"`
+	Code         *string                    `json:"code,omitempty"`
+	Detail       *string                    `json:"detail,omitempty"`
+	Revision     Optional[int64]            `json:"revision,omitempty"`
+	Undo         Optional[TuneUndo]         `json:"undo,omitempty"`
+	UndoCategory Optional[TuneCategoryUndo] `json:"undo_category,omitempty"`
+}
+
+// TuneCategoryUndo is a model used by Loom operations.
+type TuneCategoryUndo struct {
+	Op            string `json:"op"`
+	IfMatchSHA256 string `json:"if_match_sha256"`
 }
 
 // TuneCodeSkip is a model used by Loom operations.
