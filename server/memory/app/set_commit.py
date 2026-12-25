@@ -1005,6 +1005,8 @@ async def _set_conflict_verdict(
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)
     if conflict_result.verdict == "rejected" and input.dry_run:
+        from server.memory.app.labels import refused_detail
+
         # A dry run answers the question it was asked — "what would happen?"
         # — as a verdict, not as the 409 the real write would raise, which it keeps for
         # an in-process caller. Nothing is written or counted.
@@ -1025,7 +1027,7 @@ async def _set_conflict_verdict(
             noop=True,
             dry_run=True,
         )
-        out._refusal = pinned_peer_refusal(conflict_result).detail
+        out._refusal = refused_detail(pinned_peer_refusal(conflict_result))
         return _cfg, conflict_result, peers_out, out
     if conflict_result.verdict == "rejected":
         # Counted at the handler boundary via _WRITE_OUTCOME_BY_ERROR_CODE.

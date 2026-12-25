@@ -830,17 +830,20 @@ names the label fields in `ignored_args`. A bot whose derived writes must never 
 unlabelled builds its client with `require_write_labels` (`requireWriteLabels` in
 TypeScript, `RequireWriteLabels` in Go): until `ops.capabilities` reads `write_labels:
 enforced`, which it does once every live replica runs migration 408 and so labels each of
-these writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert` and the
-working-memory writes with its not-applied error, naming `write_labels` with nothing
+these writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert`, the
+working-memory writes and the [bulk writes](#bulk-writes) with its not-applied error, naming `write_labels` with nothing
 stored, and sends nothing. The client keeps `enforced` for its life and reads `pending`
 again after 30 s. During an upgrade from a release at migrations 394 to 405, a replica of
 that release answers `enforced` but stores a working-memory block unlabelled: finish the
 upgrade before relying on the option for working-memory writes, or send a label field
 (`labels: []` for content from outside Loom), which such a replica names in
-`ignored_args`, so the client raises its not-applied error with the block stored. The
-option guards only those ops, the writes that compute a label: every other write of
-content, such as `knowledge.add`, `memory.bulk_set`, `memory.update` and
-`memory.update_by_id`, is stored unlabelled whatever the option, so a bot writes derived
+`ignored_args`, so the client raises its not-applied error with the block stored. A
+replica of a release whose bulk writes compute no label answers `enforced` too and
+stores their entries unlabelled: during an upgrade from it, send a label field on each
+entry, so the client raises its not-applied error with the entries stored. The option
+guards only those ops, the writes that compute a label: every other write of content,
+such as `knowledge.add`, `memory.update` and `memory.update_by_id`, is stored unlabelled
+whatever the option, so a bot writes derived
 content through them. [Run reads](../features/runs.md#labelling-a-write-from-its-run) has
 the full rules, and [labels](../architecture/labels.md#storing-a-labelled-write) how the
 row is stored.

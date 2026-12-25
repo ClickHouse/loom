@@ -210,12 +210,12 @@ def _declared(entry: _BulkSetEntry) -> labels.Declared:
     return labels.Declared.of(entry, refs)
 
 
-def _served(pair: Pair[Mapping[str, Any]] | None) -> RowLabel | None:
+def _served(pair: Pair[dict[str, Any]] | None) -> RowLabel | None:
     """The label of the version the writer is served at the key, None for none."""
     return None if pair is None or pair.served is None else label_rules.row_label(pair.served)
 
 
-def _written_alone(pair: Pair[Mapping[str, Any]] | None) -> bool:
+def _written_alone(pair: Pair[dict[str, Any]] | None) -> bool:
     """Whether the key holds a live version only a write alone handles: one under the
     derived shadow, which only a write alone supersedes, or one hidden from the writer,
     which the batch path, reading the key with no label scope, would compare against."""

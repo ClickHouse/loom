@@ -1024,8 +1024,9 @@ class MemoryClient:
         self.schema: MemorySchemaClient = MemorySchemaClient(agent)
 
     def _set_coalescer(self) -> _SetCoalescer | None:
-        # A client that requires labelled writes sends each set as `memory.set`, the op
-        # that labels it: `memory.bulk_set` stores its rows unlabelled.
+        # A client that requires labelled writes sends each set as `memory.set`: a replica
+        # of a release whose `memory.bulk_set` computes no label still answers labels
+        # enforced, and stores a coalesced set unlabelled.
         transport = getattr(self._agent, "transport", None)
         if not bool(getattr(self._agent, "coalesce_sets", False)) or getattr(
             transport, "require_write_labels", False

@@ -1271,9 +1271,10 @@ client built with `require_write_labels` sends an op the registry marks `stores_
 only once it reads `enforced`, from the `STORES_CONTENT` table each SDK generates; before,
 the call fails with the SDK's not-applied error, naming `write_labels` with nothing stored
 ([upgrades](../operations/upgrades.md)). Those ops, `memory.set`, `memory.pin`,
-`knowledge.upsert` and the working-memory writes, are the writes that compute a label:
-every other write of content, such as `knowledge.add`, `memory.bulk_set`, `memory.update`
-and `memory.update_by_id`, is stored unlabelled whatever the option. A build at the
+`knowledge.upsert`, the working-memory writes and the bulk writes (`memory.bulk_set`,
+`memory.import`, `knowledge.bulk_add`), are the writes that compute a label: every other
+write of content, such as `knowledge.add`, `memory.update` and `memory.update_by_id`, is
+stored unlabelled whatever the option. A build at the
 label-write migration (`label_scope.WRITE_LABELS_MIGRATION`) labels the other writes, but
 names the label fields of a working-memory write in `ignored_args` and stores the block
 unlabelled, a block sent with no label field included, so while such a build serves this
@@ -1283,7 +1284,13 @@ an upgrade from that build, a client whose first read reaches one of its replica
 working-memory writes from then on, and one that lands on such a replica is stored
 unlabelled. Finish the upgrade before relying on `require_write_labels` for
 working-memory writes, or send a label field, which such a replica names in
-`ignored_args`, so the SDK raises its not-applied error with the block stored.
+`ignored_args`, so the SDK raises its not-applied error with the block stored. A build at
+the working-memory gate that computes no label for a bulk write's entries answers
+`"enforced"` as well, and so does this build beside it: during an upgrade from such a
+build, a bulk write that lands on one of its replicas stores its entries unlabelled.
+Finish the upgrade before relying on `require_write_labels` for bulk writes, or send a
+label field on each entry, which such a replica drops and answers no `labels_applied`
+for, so the SDK raises its not-applied error with the entries stored.
 
 An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` argument with
 422 `UNKNOWN_ARGUMENT`, naming the keys in `ignored_args`, and changes nothing

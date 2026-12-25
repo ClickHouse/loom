@@ -2269,9 +2269,7 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     )
     w = await _labelled(ctx, input, label, pair)
     # A write stored apart answers no hint about the shadow's other documents.
-    out = await _write_labelled(
-        KNOWLEDGE_UPSERT, w, duplicate_hints=w.stored_in == input.namespace
-    )
+    out = await _write_labelled(KNOWLEDGE_UPSERT, w, duplicate_hints=w.stored_in == input.namespace)
     # A write stored in a shadow answers under its target's name.
     shown: KnowledgeUpsertOutput = label_scope.present_answer(out, [w.stored_in])
     return shown.model_copy(update=write_labels.reply_fields(label, stored=bool(out.written)))

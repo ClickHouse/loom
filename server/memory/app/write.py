@@ -290,7 +290,11 @@ async def _guard_existing_row(
     refusal = await pin_guard.offered_refusal(input.memory_key, blocker, change)
     if input.dry_run:
         return restated, _pinned_dry_run_output(
-            input, blocker, retyped_from, pinned_key_text(input.memory_key), refusal.detail
+            input,
+            blocker,
+            retyped_from,
+            pinned_key_text(input.memory_key),
+            labels.refused_detail(refusal),
         )
     raise refusal
 

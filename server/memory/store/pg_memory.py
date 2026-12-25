@@ -3356,7 +3356,9 @@ async def served_key_heads(
     return {key_in_namespace(r): _counted(r) for r in rows}
 
 
-async def label_heads_by_identity_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+async def label_heads_by_identity_keys(
+    keys: Sequence[IdentityKey],
+) -> dict[IdentityKey, dict[str, Any]]:
     """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
     key, expired ones included, with its identity, `version`, `input_namespaces` and label
     columns alone; a key with none is absent."""
