@@ -3839,9 +3839,10 @@ information-flow label:
 - `machine_authored`: true when the stored author kind of the passage or document is `bot`
   or `agent`, or a program wrote a turn of the text the read holds;
 - `source_class`: how its writer came by the text (`asserted`, `derived`, `external`,
-  `imported`);
-- `_meta.ifc`: the same three, with `source_class` read `unknown` for a row stored before
-  its class was kept.
+  `imported`), `imported` too for a document that stores no class or one Loom does not
+  know;
+- `_meta.ifc`: the same three, with `source_class` read `unknown` for an item that names
+  none.
 
 `server/auth/audience_label.py` derives `audience_label` from the reach settings the
 namespace already holds, the narrowest rule first:

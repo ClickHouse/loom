@@ -501,6 +501,25 @@ async def test_a_copied_document_s_fenced_fresh_answer_fills_its_room(
     assert fresh_reads.FRESH_CHARS - 6 < taken <= fresh_reads.FRESH_CHARS
 
 
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_fenced_fresh_answer_of_a_document_that_names_no_class_fills_its_room(
+    world: dict[str, Any], stored: str
+) -> None:
+    """Fails when the fresh answer of a document that stores no class, or one Loom does not
+    know, is given the room of an unfenced one: MCP fences it as copied text, and the fences
+    would take it past `FRESH_CHARS`."""
+    world["source_class"] = stored
+    world["answers"][LONG] = _changed(title="計画の改訂" * 200)
+    out = await _get(_one(LONG, fresh=True, reply_chars=50_000), 50_000, fenced=True)
+    assert out.source_class == "imported"
+    assert out.fresh is not None and out.fresh.title
+    sent, _ = fence_untrusted(
+        {"source_class": out.source_class, "fresh": out.fresh.model_dump(mode="json")}, "0" * 8
+    )
+    taken = units.reply_chars({"fresh": sent["fresh"]})
+    assert fresh_reads.FRESH_CHARS - 6 < taken <= fresh_reads.FRESH_CHARS
+
+
 @pytest.mark.parametrize("budget", [None, 50_000])
 async def test_the_source_reads_of_several_documents_start_at_once(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, budget: int | None
