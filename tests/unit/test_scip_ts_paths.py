@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -262,6 +263,73 @@ def test_restore_gives_back_the_bytes_of_a_crlf_tsconfig(tmp_path: Path) -> None
     assert (tmp_path / "web" / "tsconfig.json.scip-bak").read_bytes() == original
     _run(tmp_path, "--restore")
     assert tsconfig.read_bytes() == original
+
+
+@pytest.mark.parametrize("killed", [False, True], ids=["one-pass", "after-a-killed-pass"])
+def test_a_tsconfig_that_is_a_link_is_restored_as_the_link_and_its_target_never_changes(
+    tmp_path: Path, killed: bool
+) -> None:
+    """`web/tsconfig.json` is a link to `tsconfig.src.json`: the patched config takes the
+    link's name, and the file it leads to, which another config can read, keeps its bytes.
+    The restore puts the link back. A killed pass leaves the backup, and the next checkout
+    puts the link back at its name: the pass after it still writes nothing through it."""
+    _workspace(tmp_path)
+    web = tmp_path / "web"
+    link, target = web / "tsconfig.json", web / "tsconfig.src.json"
+    link.rename(target)
+    link.symlink_to("tsconfig.src.json")
+    original = target.read_bytes()
+
+    if killed:
+        _run(tmp_path)
+        link.unlink()
+        link.symlink_to("tsconfig.src.json")
+    assert "patched 1 tsconfig(s)" in _run(tmp_path)
+    assert not link.is_symlink()
+    assert _options(link)["paths"] == {"@acme/shared": ["../packages/shared/src/index.ts"]}
+    assert target.read_bytes() == original
+
+    assert "restored 1 tsconfig(s)" in _run(tmp_path, "--restore")
+    assert os.readlink(link) == "tsconfig.src.json"
+    assert target.read_bytes() == original
+    assert not list(tmp_path.rglob("*.scip-bak"))
+
+
+def test_a_linked_tsconfig_and_the_file_it_leads_to_are_each_patched_from_the_project_s_own(
+    tmp_path: Path,
+) -> None:
+    """The indexer is given `web/tsconfig.json`, a link to `configs/web.json`, and that file
+    too. Each takes entries written from its own directory, the same in either order, and
+    the restore puts both back."""
+    results = []
+    for order in (1, -1):
+        root = tmp_path / f"order{order}"
+        root.mkdir()
+        _workspace(root)
+        link, target = root / "web" / "tsconfig.json", root / "configs" / "web.json"
+        target.parent.mkdir()
+        link.rename(target)
+        link.symlink_to("../configs/web.json")
+        original = target.read_bytes()
+        selected = ["web/tsconfig.json", "configs/web.json"][::order]
+        flags = [arg for rel in selected for arg in ("--config", rel)]
+        assert "patched 2 tsconfig(s)" in _run(root, *flags)
+        results.append((_options(link)["paths"], _options(target)["paths"]))
+        _run(root, *flags, "--restore")
+        assert os.readlink(link) == "../configs/web.json"
+        assert target.read_bytes() == original
+    entries = {"@acme/shared": ["../packages/shared/src/index.ts"]}
+    assert results == [(entries, entries)] * 2
+
+
+def test_restore_keeps_the_mode_of_a_tsconfig(tmp_path: Path) -> None:
+    _workspace(tmp_path)
+    tsconfig = tmp_path / "web" / "tsconfig.json"
+    tsconfig.chmod(0o755)
+
+    _run(tmp_path)
+    _run(tmp_path, "--restore")
+    assert tsconfig.stat().st_mode & 0o777 == 0o755  # git reads the executable bit
 
 
 def _kit(root: Path, web_paths: dict[str, list[str]]) -> Path:

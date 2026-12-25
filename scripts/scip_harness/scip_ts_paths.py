@@ -565,9 +565,17 @@ def paths_for(
 
 def _config_text(path: Path) -> str:
     """A tsconfig as the project wrote it: the backup of one this script
-    has patched, else the file itself."""
-    backup = path.with_name(path.name + ".scip-bak")
-    return (backup if backup.is_file() else path).read_text(encoding="utf-8")
+    has patched, by its own name or, for a link, by that of the file it
+    leads to, else the file itself."""
+    for config in (path, Path(os.path.realpath(path))):
+        if (backup := _backup(config)).is_file():
+            return backup.read_text(encoding="utf-8")
+    return path.read_text(encoding="utf-8")
+
+
+def _backup(tsconfig: Path) -> Path:
+    """Where `_patch` keeps a tsconfig as the project wrote it."""
+    return tsconfig.with_name(tsconfig.name + ".scip-bak")
 
 
 def _parse_tsconfig(text: str) -> dict[str, Any] | None:
@@ -834,7 +842,10 @@ def received(
 def _patch(
     tsconfig: Path, root: Path, packages: list[tuple[str, Path, dict[str, Any]]], dry: bool
 ) -> bool:
-    """Write the workspace entries into one tsconfig; whether it changed."""
+    """Write the workspace entries into one tsconfig; whether it changed. The project's
+    own is moved to its backup, a link as the link it is, and the patched one is a new
+    file at its name: written through a link, it would change the file the link leads to,
+    which another config can read and no backup here holds."""
     cfg_dir = tsconfig.parent
     try:
         cfg, options = _read(tsconfig)
@@ -859,9 +870,10 @@ def _patch(
     print(f"{rel}: +{len(paths)} paths")
     if dry:
         return False
-    backup = tsconfig.with_name(tsconfig.name + ".scip-bak")
-    if not backup.exists():
-        backup.write_bytes(tsconfig.read_bytes())
+    if os.path.lexists(backup := _backup(tsconfig)):  # a killed pass's, still the project's
+        tsconfig.unlink()
+    else:
+        tsconfig.rename(backup)
     tsconfig.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     return True
 
@@ -887,9 +899,8 @@ def main() -> int:
         configs = [pkg_dir / "tsconfig.json" for _n, pkg_dir, _d in packages]
     changed = 0
     for tsconfig in configs:
-        backup = tsconfig.with_name(tsconfig.name + ".scip-bak")
         if args.restore:
-            if backup.exists():
+            if os.path.lexists(backup := _backup(tsconfig)):
                 backup.replace(tsconfig)
                 changed += 1
         elif tsconfig.exists():

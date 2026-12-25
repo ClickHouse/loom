@@ -319,7 +319,8 @@ checkout, where a relative entry would find a file the repository committed.
 `import { f } from "@langfuse/shared"` resolves to nothing. Run
 `scip_ts_paths.py <checkout>` first — it derives `compilerOptions.paths` from
 the workspace packages' `exports` (dist → src) into each consumer's
-`tsconfig.json` (backups beside them; `--restore` puts them back) — or build the
+`tsconfig.json` (backups beside them; `--restore` puts them back; a config that is a
+link is replaced for the run, and the file it leads to is not written) — or build the
 packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.
 
 ## JVM (Java, Kotlin and Scala)
