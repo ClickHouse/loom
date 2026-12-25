@@ -103,14 +103,18 @@ def no_blacklisted_values(monkeypatch):
 @pytest.fixture
 def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """An evidence export's caller reads every row its chunks and links name: the reads of
-    the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none."""
+    the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none, and no live row
+    holds a key they are asked about."""
     import server.memory.store as memory_repo
 
-    async def none(*_a: Any, **_k: Any) -> set[Any]:
+    async def no_keys(*_a: Any, **_k: Any) -> memory_repo.HiddenKeys:
+        return memory_repo.HiddenKeys(set(), set())
+
+    async def no_writers(*_a: Any, **_k: Any) -> set[Any]:
         return set()
 
-    monkeypatch.setattr(memory_repo, "hidden_keys", none)
-    monkeypatch.setattr(memory_repo, "withheld_writer_keys", none)
+    monkeypatch.setattr(memory_repo, "hidden_keys", no_keys)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", no_writers)
 
 
 @pytest.fixture(autouse=True)

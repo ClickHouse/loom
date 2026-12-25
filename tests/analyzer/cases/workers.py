@@ -412,6 +412,7 @@ async def _summary_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
         params={"org": ORG, "ns": NS},
         limit=1,
         order=c["order"],
+        label=None,
     )
 
 

@@ -212,6 +212,7 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
+from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
 from server.memory.app import (
     decision_cascade_acts,
@@ -220,11 +221,13 @@ from server.memory.app import (
     decision_versions_read,
     derived_erasure,
     entity_person_erasure,
+    evidence_transfer,
     run_reads,
 )
 from server.memory.store import (
     Identity,
     MemoryRow,
+    WriterKey,
     decision_sources,
     entity_records,
     hidden_keys,
@@ -2716,20 +2719,26 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),
-    # The rows an evidence export's links and chunks name decide which it leaves out.
+    # The rows an evidence export's links and chunks name decide which it leaves out, and
+    # the digests of the sessions its links name which links it leaves out.
     "hidden keys of exported evidence": lambda c: hidden_keys(
         "acme",
         "team",
         ["k1", "k2"],
-        scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),
     "withheld parents of exported chunks": lambda c: withheld_writer_keys(
         "acme",
         "team",
-        [("a", "-", "k1")],
-        scope=WHOLE_NAMESPACE,
+        [WriterKey("a", "-", "k1")],
         ch=c,  # type: ignore[arg-type]
+    ),
+    "session digests named by exported links": lambda c: _through(
+        evidence_transfer,
+        evidence_transfer._withheld_digests(
+            MemoryExportEvidenceInput(org="acme", namespace="team", kind="edges"), ["summary:s1"]
+        ),
+        c,
     ),
     "label heads of cited documents": lambda c: documents.head_reach(
         "acme",

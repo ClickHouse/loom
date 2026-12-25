@@ -95,7 +95,7 @@ def _verified(
     org: str,
     namespace: str,
     rule: PackRule | None = None,
-    label: LabelScope | None = None,
+    label: LabelScope | None,
 ) -> list[dict[str, Any]]:
     now = naive_utc_now()
     result = []
@@ -127,16 +127,17 @@ async def current_summary_sources(
     org: str,
     namespace: str,
     rule: PackRule | None = None,
-    label: LabelScope | None = None,
+    label: LabelScope | None,
     classed: bool = False,
 ) -> list[dict[str, Any]]:
     """Withhold missing, unverifiable and rewritten lineage, including legacy digests, and
     with a pack's `rule` a digest of any memory the pack would not serve, and with a
     request's `label` scope one of any memory it leaves out (`label_scope.admits`): a
-    digest repeats its memories word for word. With `classed` each row comes back as a
-    copy that names the class its text is served with (`source_class`): copied when any of
-    its sources is (`provenance.copied_of`), the class of each read from the head it was
-    verified by."""
+    digest repeats its memories word for word. `label` has no default: a read that serves
+    a reader passes its scope, and a background job, which serves none, passes None. With
+    `classed` each row comes back as a copy that names the class its text is served with
+    (`source_class`): copied when any of its sources is (`provenance.copied_of`), the class
+    of each read from the head it was verified by."""
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
@@ -243,7 +244,10 @@ async def verified_summary_batch(ch: _CHClient, rows: list[dict[str, Any]]) -> l
     verified: set[int] = set()
     for (org, namespace), batch in groups.items():
         verified.update(
-            id(r) for r in await current_summary_sources(ch, batch, org=org, namespace=namespace)
+            id(r)
+            for r in await current_summary_sources(
+                ch, batch, org=org, namespace=namespace, label=None
+            )
         )
     return [row for row in rows if id(row) in verified]
 
@@ -297,7 +301,7 @@ async def _send_fenced(
         wait_s=refusals._admission_wait_s(),
     ) as mark:
         heads = await _source_heads(ch, batch, org=org, namespace=namespace)
-        admitted = _verified(batch, heads, org=org, namespace=namespace)
+        admitted = _verified(batch, heads, org=org, namespace=namespace, label=None)
         await refusals.check_clickhouse(ch, [policy_row(r) for r in admitted])
         if not admitted:
             return 0
@@ -340,7 +344,7 @@ async def _send_delivered(
             for key, row in current.items()
             if key in durable and pg_memory.unchanged(durable[key], row)
         }
-        admitted = _verified(batch, heads, org=org, namespace=namespace)
+        admitted = _verified(batch, heads, org=org, namespace=namespace, label=None)
         await refusals.check_postgres(conn, [policy_row(r) for r in admitted])
         if not admitted:
             return 0

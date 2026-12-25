@@ -138,6 +138,7 @@ from server.memory.store.lookups import (
 from server.memory.store.reads import (
     CONTAINS_PREDICATE,
     EvidenceMarks,
+    HiddenKeys,
     WriterKey,
     actors_by_key,
     clickhouse_head_versions,
@@ -391,6 +392,7 @@ __all__ = [
     "evidence_marks",
     "EvidenceMarks",
     "hidden_keys",
+    "HiddenKeys",
     "high_memory_ids",
     "identity_tally",
     "list_by_namespace",

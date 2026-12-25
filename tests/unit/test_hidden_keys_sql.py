@@ -1,10 +1,8 @@
 """The two reads behind an evidence export's links and chunks, as real SQL on
 clickhouse-local over the production `loom.memory`: `hidden_keys` hides a key only when no
-live row of it is read, and `withheld_writer_keys` withholds a writer's key when any of that
-writer's rows of it is not read. A row stored with '' for no user answers as '-', and the
-writer read groups both spellings as one writer. Under a read scope bound to one user, a key
-another user also holds under the same label set is still read; under one bound to one
-session, a writer's key with a row in another session is withheld while the key is read."""
+live row of it is read, and names the keys a live row holds, and `withheld_writer_keys`
+withholds a writer's key when any of that writer's rows of it is not read. A row stored with
+'' for no user answers as '-', and the writer read groups both spellings as one writer."""
 
 from __future__ import annotations
 
@@ -16,8 +14,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.naming import shadow_of
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.memory.store import WriterKey, reads
+from server.memory.store import HiddenKeys, WriterKey, reads
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -62,10 +59,9 @@ _ROWS = [
     # Two users at `shared` under one label set.
     _stored("u1", "s1", "shared"),
     _stored("u2", "s2", "shared"),
-    # One writer's rows of `plan` in two sessions, and of `later` in s2 alone.
+    # One writer's rows of `plan` in two sessions.
     _stored("u1", "s1", "plan"),
     _stored("u1", "s2", "plan"),
-    _stored("u1", "s2", "later"),
     # No user, stored as '' and as '-': the '' row carries the removal.
     _stored("", "s1", "notes", removed=(_LAPSED,)),
     _stored("-", "s2", "notes"),
@@ -79,10 +75,8 @@ _ROWS = [
     _stored("u1", "s1", "derived", namespace=_SHADOW, label_set_id=7),
     _stored("u1", "s1", "gone", gone=True),
 ]
-# Every key a row holds.
-_KEYS = list(dict.fromkeys(r["memory_key"] for r in _ROWS))
-_U1 = ReadFilters(scope="own_user", user_id="u1", session_id=None)
-_S1 = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+# Every key a row holds, a deleted row's included, and a digest's key, which none holds.
+_KEYS = [*dict.fromkeys(r["memory_key"] for r in _ROWS), "summary:s1"]
 
 
 class _Answers(KeptCH):
@@ -115,20 +109,18 @@ async def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Answers:
     return ch
 
 
-async def _hidden(ch: _Answers, scope: ReadFilters) -> set[str]:
-    return await reads.hidden_keys("acme", "team", _KEYS, scope=scope, ch=ch)  # type: ignore[arg-type]
-
-
-async def _withheld(ch: _Answers, scope: ReadFilters, *asked: WriterKey) -> set[WriterKey]:
-    return await reads.withheld_writer_keys("acme", "team", asked, scope=scope, ch=ch)  # type: ignore[arg-type]
+async def _withheld(ch: _Answers, *asked: WriterKey) -> set[WriterKey]:
+    return await reads.withheld_writer_keys("acme", "team", asked, ch=ch)  # type: ignore[arg-type]
 
 
 async def test_a_key_is_hidden_when_no_live_row_of_it_is_read(local: _Answers) -> None:
-    assert await _hidden(local, WHOLE_NAMESPACE) == {"lapsed", "labelled"}
-    # Bound to u1: `shared` is read through u1's row, though u2 holds it under the same set.
-    assert await _hidden(local, _U1) == {"lapsed", "labelled", "notes", "draft"}
-    # Bound to u1's session s1: `plan` is read through its s1 row, `later` is in s2 alone.
-    assert await _hidden(local, _S1) == {"lapsed", "labelled", "notes", "draft", "later"}
+    found = await reads.hidden_keys("acme", "team", _KEYS, ch=local)  # type: ignore[arg-type]
+    # Neither the deleted row's key nor the digest's is held.
+    held = set(_KEYS) - {"gone", "summary:s1"}
+    assert found == HiddenKeys({"lapsed", "labelled"}, held)
+    # `shared`'s rows of two users, under one label set, answer as one row.
+    (answer,) = local.answers[-1:]
+    assert [r["memory_key"] for r in answer].count("shared") == 1
 
 
 async def test_a_writers_key_is_withheld_when_any_of_its_rows_is_not_read(
@@ -143,19 +135,13 @@ async def test_a_writers_key_is_withheld_when_any_of_its_rows_is_not_read(
         WriterKey("a", "-", "draft"),
         WriterKey("a", "u1", "gone"),
     ]
-    whole = await _withheld(local, WHOLE_NAMESPACE, *writers)
     # The '' row of `notes` is bound by the '-' key and answers as '-'.
-    assert whole == {WriterKey("a", "u2", "prefs"), WriterKey("a", "-", "notes")}
-    # `draft`'s '' and '-' rows, under one label set, answer as one row.
-    (answer,) = local.answers[-1:]
-    assert [(r["uid"], r["memory_key"]) for r in answer].count(("-", "draft")) == 1
-    bound_to_u1 = await _withheld(local, _U1, *writers)
-    assert bound_to_u1 == {
+    assert await _withheld(local, *writers) == {
         WriterKey("a", "u2", "prefs"),
-        WriterKey("a", "u2", "shared"),
         WriterKey("a", "-", "notes"),
-        WriterKey("a", "-", "draft"),
     }
-    # Bound to s1, u1's `plan` has a row in s2, which may be the one a chunk was cut from.
-    bound_to_s1 = await _withheld(local, _S1, *writers)
-    assert bound_to_s1 == bound_to_u1 | {WriterKey("a", "u1", "plan")}
+    # `draft`'s '' and '-' rows, and u1's rows of `plan` in two sessions, each under one
+    # label set, answer as one row.
+    (answer,) = local.answers[-1:]
+    found = [(r["uid"], r["memory_key"]) for r in answer]
+    assert found.count(("-", "draft")) == 1 and found.count(("u1", "plan")) == 1

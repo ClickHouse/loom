@@ -2291,34 +2291,27 @@ async def evidence_marks(
 
 
 # The live rows of some keys under the plain filter of a namespace and its derived shadow,
-# one per key and set of the label columns `label_scope.admits` tests, with whether the
-# read scope reads any row of them (`in_scope`, at `/*in_scope*/`): a key answers as many
+# one per key and set of the label columns `label_scope.admits` tests: a key answers as many
 # rows as it has label sets, however many users and sessions hold it.
 _KEY_LABELS_SQL = """
-        SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces,
-               max(/*in_scope*/) AS in_scope
+        SELECT DISTINCT memory_key, namespace, label_set_id, reach_removed, input_namespaces
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
           AND memory_key IN {keys:Array(String)}
           AND tombstoned_at IS NULL
-        GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces
         LIMIT {lim:UInt32}
         """
 # The same per writer of a key, for the `(agent, user_id, memory_key)` bound: one row per
-# writer, key and label set, however many sessions hold it, no user answered as '-' (`uid`),
-# with whether the read scope reads every row of them, since any of them may be the row a
-# chunk was cut from.
+# writer, key and label set, however many sessions hold it, no user answered as '-' (`uid`).
 _WRITER_LABELS_SQL = """
-        SELECT agent, if(user_id = '', '-', user_id) AS uid, memory_key, namespace,
-               label_set_id, reach_removed, input_namespaces, min(/*in_scope*/) AS in_scope
+        SELECT DISTINCT agent, if(user_id = '', '-', user_id) AS uid, memory_key, namespace,
+               label_set_id, reach_removed, input_namespaces
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
           AND (agent, user_id, memory_key) IN {writers:Array(Tuple(String, String, String))}
           AND tombstoned_at IS NULL
-        GROUP BY agent, uid, memory_key, namespace, label_set_id, reach_removed,
-                 input_namespaces
         LIMIT {lim:UInt32}
         """
 # The label sets read for one slice of keys. More than these raise, since a set left out
@@ -2335,45 +2328,39 @@ class WriterKey(NamedTuple):
     memory_key: str
 
 
+class HiddenKeys(NamedTuple):
+    """Of some keys, those a live row holds (`held`), and those of them the request reads
+    no live row of (`hidden`)."""
+
+    hidden: set[str]
+    held: set[str]
+
+
 async def hidden_keys(
-    org: str,
-    namespace: str,
-    keys: Collection[str],
-    *,
-    scope: ReadFilters,
-    ch: _CHClient | None = None,
-) -> set[str]:
-    """Of `keys`, those the request reads no row of in `namespace`: a live row of the
-    namespace or of its derived shadow holds the key, and the request's label scope and
-    read scope (`scope`) admit none of them, so memory.list and memory.keys leave the key
-    out. A key no live row holds is not hidden: a typed link or a chunk can name a digest
-    or a deleted row. Reads as `_label_sets`. Its one caller, memory.export_evidence, is
-    refused to a token bound below the namespace (`read_scope.honours_read_scope`), so it
-    passes the whole namespace; a narrower `scope` keeps the answer inside it."""
+    org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
+) -> HiddenKeys:
+    """Of `keys`, those a live row of the namespace or of its derived shadow holds, whatever
+    its status (`held`), and those of them whose live rows the request's label scope admits
+    none of (`hidden`). A key no live row holds is not hidden: a typed link or a chunk can
+    name a digest or a deleted row. Reads as `_label_sets`."""
     if not keys:
-        return set()
+        return HiddenKeys(set(), set())
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     sets = await _label_sets(
-        org, namespace, _KEY_LABELS_SQL, params, "keys", scope=scope, ch=ch, step="hidden_keys"
+        org, namespace, _KEY_LABELS_SQL, params, "keys", ch=ch, step="hidden_keys"
     )
-    read = {str(r["memory_key"]) for r, admitted in sets if admitted}
-    return {str(r["memory_key"]) for r, _ in sets} - read
+    held = {str(r["memory_key"]) for r, _ in sets}
+    return HiddenKeys(held - {str(r["memory_key"]) for r, admitted in sets if admitted}, held)
 
 
 async def withheld_writer_keys(
-    org: str,
-    namespace: str,
-    writer_keys: Collection[WriterKey],
-    *,
-    scope: ReadFilters,
-    ch: _CHClient | None = None,
+    org: str, namespace: str, writer_keys: Collection[WriterKey], *, ch: _CHClient | None = None
 ) -> set[WriterKey]:
     """Of `writer_keys`, those with a live row of the namespace or of its derived shadow
-    that the request's label scope or read scope (`scope`) leaves out; '' and '-' are both
-    no user, answered as '-'. A writer's rows of a key in several sessions answer together:
-    a chunk names its writer and key, and not always the session of the row it was cut
-    from. A writer key no live row holds is not withheld. Reads as `_label_sets`; like
-    `hidden_keys`, its one caller passes the whole namespace."""
+    that the request's label scope leaves out; '' and '-' are both no user, answered as '-'.
+    A writer's rows of a key in several sessions answer together: a chunk names its writer
+    and key, and not always the session of the row it was cut from. A writer key no live row
+    holds is not withheld. Reads as `_label_sets`."""
     if not writer_keys:
         return set()
     bound = {
@@ -2383,14 +2370,7 @@ async def withheld_writer_keys(
     }
     params: dict[str, Any] = {"org": org, "writers": sorted(bound)}
     sets = await _label_sets(
-        org,
-        namespace,
-        _WRITER_LABELS_SQL,
-        params,
-        "writers",
-        scope=scope,
-        ch=ch,
-        step="withheld_writer_keys",
+        org, namespace, _WRITER_LABELS_SQL, params, "writers", ch=ch, step="withheld_writer_keys"
     )
     return {
         WriterKey(str(r["agent"]), str(r["uid"]), str(r["memory_key"]))
@@ -2406,26 +2386,24 @@ async def _label_sets(
     params: dict[str, Any],
     sliced: str,
     *,
-    scope: ReadFilters,
     ch: _CHClient | None,
     step: str,
 ) -> list[tuple[dict[str, Any], bool]]:
     """The label sets `sql` answers (`_KEY_LABELS_SQL`, `_WRITER_LABELS_SQL`), with
     `params[sliced]` bound a slice at a time, each with whether the request's label scope
-    admits it and its read scope (`scope`) reads it, as `sql` aggregates the read scope over
-    the set's rows (any row of a key, every row of a writer's key). It reads every live row
-    of the namespace and its derived shadow under the plain filter, serves none, and reads
-    ClickHouse's copy under the Postgres authority, as memory.keys does. Raises past
+    admits it. It reads every live row of the namespace and its derived shadow under the
+    plain filter, serves none, and reads ClickHouse's copy under the Postgres authority, as
+    memory.keys does. The request's read scope is not tested: the one caller,
+    memory.export_evidence, refuses a request bound below the namespace. Raises past
     `_KEY_LABELS_MAX` label sets in a slice."""
     every = label_scope.every_row(namespace, shadow_of(namespace))
-    in_scope = " AND ".join(scope_where(scope, params)) or "1"
-    sql = label_scope.fill(sql, every, params).replace("/*in_scope*/", in_scope)
+    sql = label_scope.fill(sql, every, params)
     with query_step_tag(step), decision_reads():
         rows = await query_all_sliced(
             ch or _default_client(), sql, params, sliced, ceiling=_KEY_LABELS_MAX
         )
     label = await label_scope.scope(org, [namespace])
-    return [(r, bool(r["in_scope"]) and label_scope.admits(r, label)) for r in rows]
+    return [(r, label_scope.admits(r, label)) for r in rows]
 
 
 async def high_memory_ids(

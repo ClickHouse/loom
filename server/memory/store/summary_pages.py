@@ -31,11 +31,12 @@ async def verified_summary_page(
     params: dict[str, Any],
     limit: int,
     order: Order = "oldest",
-    label: LabelScope | None = None,
+    label: LabelScope | None,
 ) -> list[dict[str, Any]]:
     """Return up to limit+1 proven rows, each naming the class its text is served with
     (`summary_sources.current_summary_sources`), with a request's `label` scope only those
-    whose every source it admits; refuse an incomplete bounded scan."""
+    whose every source it admits (None for a background job, which serves no reader);
+    refuse an incomplete bounded scan."""
     key, ordering, comparison = _ordering(order)
     after: Any = None
     found: list[dict[str, Any]] = []
