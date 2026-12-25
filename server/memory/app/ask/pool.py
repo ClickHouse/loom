@@ -52,7 +52,6 @@ from server.memory.app.ask.retrieval_legs import (
     decomposed_retrieval,
 )
 from server.memory.app.ask.supersession import (
-    StaleMask,
     _drop_superseded,
     mask_stale_sentences,
     resolve_templated_conflicts,
@@ -138,11 +137,12 @@ class _AskRun:
     # The label scopes the precedent's key was hashed from, by namespace (None: no key);
     # the store checks the window against them.
     precedent_scopes: Mapping[str, LabelScope] | None = None
-    # Rows dropped as superseded, sentences masked as stale,
-    # and the masks of the superseded rows (the final pass reuses them).
+    # Rows dropped as superseded, sentences masked as stale, and the superseded rows
+    # with the pool they were read for (the final pass builds its masks from both).
     superseded_dropped: int = 0
     stale_sentences_masked: int = 0
-    stale_masks: list[StaleMask] = dc_field(default_factory=list)
+    retired: list[Any] = dc_field(default_factory=list)
+    first_pool: list[Any] = dc_field(default_factory=list)
     # The question-shaped widening legs: decomposition parts and the bridge
     # entities followed.
     decomposed: list[str] = dc_field(default_factory=list)
@@ -289,18 +289,17 @@ async def _retrieve(run: _AskRun) -> None:
     # and summaries that restate them are masked.
     run.superseded_dropped = 0
     run.stale_sentences_masked = 0
-    run.stale_masks = []
+    run.retired, run.first_pool = [], []
     if _drop_superseded(search_input):
         run.ranked, _old_rows = split_pool_by_state(run.ranked)
         run.ranked, _tpl = resolve_templated_conflicts(run.ranked)
         _old_rows = list(_old_rows) + _tpl
         run.superseded_dropped = len(_old_rows)
         _old_rows += await superseded_rows_for_pool(search_input, run.ranked)
-        run.stale_masks = stale_masks(run.ranked, _old_rows, str(search_input.namespace))
-        if run.stale_masks:
-            run.ranked, run.stale_sentences_masked = mask_stale_sentences(
-                run.ranked, run.stale_masks
-            )
+        run.retired, run.first_pool = _old_rows, run.ranked
+        run.ranked, run.stale_sentences_masked = mask_stale_sentences(
+            run.ranked, stale_masks(run.ranked, _old_rows, str(search_input.namespace))
+        )
         if run.superseded_dropped or run.stale_sentences_masked:
             logger.info(
                 "memory.ask dropped %d superseded row(s), masked %d stale sentence(s)",
@@ -771,11 +770,12 @@ async def _settle_window(run: _AskRun, *, token_budget: int | None) -> bool:
         run.memories, _tpl_late = resolve_templated_conflicts(run.memories)
         run.old_late = list(run.old_late) + _tpl_late
         run.superseded_dropped += len(run.old_late)
-        _retired = run.old_late + await superseded_rows_for_pool(search_input, run.memories)
-        # The current row can be a ranked one the window leaves out.
-        _masks = run.stale_masks + stale_masks(
-            [*run.memories, *run.ranked], _retired, str(search_input.namespace)
-        )
+        _retired = run.retired + run.old_late
+        _retired += await superseded_rows_for_pool(search_input, run.memories)
+        # The current row can be one a later leg found, one the window leaves out or one
+        # a cut took from the pool.
+        _known = [*run.memories, *run.ranked, *run.first_pool]
+        _masks = stale_masks(_known, _retired, str(search_input.namespace))
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "stale-mask final pass: %d mask(s) of the values %s over %d pool rows",

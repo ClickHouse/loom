@@ -447,20 +447,26 @@ def test_what_a_longer_value_pushed_past_an_excerpt_is_not_retired(monkeypatch) 
     assert _masked_from_store(monkeypatch, rows, opening, text) == (notes, 1)
 
 
-async def _settled(monkeypatch, rows, ranked):
-    """The rows the final pass leaves in a window of two of the `ranked` ones."""
+async def _settled(monkeypatch, rows, ranked, *, first=()):
+    """The rows the final pass leaves in a window of two of the `ranked` ones, which
+    joined the `first` rows that the search of the ask found."""
+
+    async def search(_):
+        return SimpleNamespace(results=first)
+
     _store(monkeypatch, rows)
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
     monkeypatch.setattr(pool.read_receipts, "note_window", lambda *_: None)
     run = pool._AskRun(
         search_input=SimpleNamespace(org="o", namespace="n"),
         question="which port?",
-        settings=None,
+        settings=SimpleNamespace(memory_ask_exclude_unverified_external=False),
         target_k=2,
         window=2,
         recency_weight=0.0,
-        ranked=ranked,
-        synth_pool=ranked[:2],
     )
+    await pool._retrieve(run)
+    run.ranked, run.synth_pool = [*ranked, *run.ranked], ranked[:2]
     await pool._settle_window(run, token_budget=None)
     return run.memories
 
@@ -471,6 +477,34 @@ async def test_the_final_pass_reads_the_current_value_past_the_window(monkeypatc
     window = [_hit("k", _port(5432), user="v"), _hit("c", _port(7777), source="chunk", status="")]
     rows = [("k", _port(7777), "k", _port(8123)), ("k", _port(8123), "k", _port(7777))]
     assert await _settled(monkeypatch, rows, [*window, _hit("k", _port(7777))]) == window
+
+
+@pytest.mark.parametrize(
+    ("statement", "values", "first"),
+    [
+        (_port, (7777, 8123, 9000), [_hit("k", _port(7777), status="superseded")]),
+        (
+            "The capital of France is {}.".format,
+            ("Paris", "Harare", "Taipei"),
+            [
+                _hit("k1", "The capital of France is Paris."),
+                _hit("k2", "The capital of France is Harare."),
+            ],
+        ),
+    ],
+    ids=["superseded-hit", "templated"],
+)
+async def test_the_final_pass_reads_a_current_value_a_later_search_found(
+    monkeypatch, statement, values, first
+) -> None:
+    old, _, new = values
+    moved = f"{statement(old)[:-1].replace(' is ', ' moved from ')} to {new}."
+    chunk = _hit("c", f"{statement(old)} {moved}", source="chunk", status="")
+    late = [_hit("k", statement(new)), chunk]
+    for version, fact in enumerate([*first, *late]):
+        fact.version = version
+    memories = await _settled(monkeypatch, [], late, first=first)
+    assert [m.content_excerpt for m in memories] == [statement(new), moved]
 
 
 async def test_a_retired_row_that_joined_the_pool_late_does_not_state_a_current_value(

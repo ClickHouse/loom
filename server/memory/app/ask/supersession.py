@@ -393,26 +393,30 @@ class StaleMask(NamedTuple):
 
 def stale_masks(pool: list[Any], retired: list[Any], namespace: str) -> list[StaleMask]:
     """The masks of the `retired` rows, read beside the current facts of `pool`;
-    `namespace` is that of a hit that names none. A mask holds for every later
-    window of the ask, which can leave the current fact out. Pure."""
+    `namespace` is that of a hit that names none. Pure."""
     if not retired:
         return []
     current: defaultdict[tuple[str, str, str], list[str]] = defaultdict(list)
+    stated: set[str] = set()
     for h in pool:
         if (
             str(getattr(h, "source", "fact") or "fact") == "fact"
             and str(getattr(h, "status", "") or "") != "superseded"
-            and names_row(h)
         ):
-            current[_fact_key(h, namespace)].append(_excerpt(h))
+            stated.add(_excerpt(h))
+            if names_row(h):
+                current[_fact_key(h, namespace)].append(_excerpt(h))
     # A successor is often a retired row too, and one current row serves many.
     read = functools.cache(_stale_tokens)
     masks: list[StaleMask] = []
     for o in retired:
         words = read(_excerpt(o))
         later = [str(getattr(o, "successor_text", "") or "")]
-        for key in getattr(o, "fact_keys", None) or (_fact_key(o, namespace),):
-            later += current.get(key, ())
+        if keys := getattr(o, "fact_keys", None) or (names_row(o) and [_fact_key(o, namespace)]):
+            for key in keys:
+                later += current.get(key, ())
+        else:  # retired by a statement under another key, as its successor can be in turn
+            later += [text for text in stated if templated_conflict(text, _excerpt(o))]
         succ = set[str]().union(*map(read, later))
         # The old value is what the retired row says and none of these does. A
         # row restated word for word by its successor (a same-key
