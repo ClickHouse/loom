@@ -4501,7 +4501,6 @@ async def handle_knowledge_bulk_add(
     others proceed. The entries written are stored under their sources' claims, held
     together (`_store_bulk_under_claim`); every entry answers its outcome. Each entry is
     screened first (`_screened_entries`)."""
-    # not served: a write's prior row; the write serves no text
     b, stored = await _bulk_write(input)
     input = b.input
     uris = [e.source_uri for e in input.entries]

@@ -821,8 +821,8 @@ entry's label before anything is written (`bulk_labels.write_labelled`,
 `writes.handle_knowledge_bulk_add_op`). The run evidence is read once per call: inside
 `labels.one_call`, the request run's record, the token run's, a cited run's, each
 `derived_from` item and whether the target labels people's writes are each read once (a
-cited run refused 422 `derivation_unknown` is read again for each entry that cites it), and
-each entry adds the items it cites and its declarations. Each entry's label also keeps the
+cited run's record once per call, refused 422 `derivation_unknown` or not), and each entry
+adds the items it cites and its declarations. Each entry's label also keeps the
 label of the version it replaces when the writer is served that version: a memory key's
 versions under the target and its shadow are read for every key at once
 (`labels.key_pairs`), a document's for every address at once

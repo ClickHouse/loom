@@ -451,6 +451,7 @@ async def test_a_prefix_satisfied_only_by_held_rows_takes_the_text_fallback(
     it. Fails when a held row suppresses the fallback."""
     import server.memory.store as memory_repo
     from server.memory.app.ask import completion
+    from server.memory.domain import probation
 
     capital = {
         "memory_key": "soviet_union_capital",
@@ -471,9 +472,8 @@ async def test_a_prefix_satisfied_only_by_held_rows_takes_the_text_fallback(
     monkeypatch.setattr(memory_repo, "find_by_content_terms", _by_terms)
     inp = NS(query="What is the capital of the Soviet Union?", org="o", namespace="n")
     for held_out in (True, False):
-        hits = await completion._bridge_complete_memories(
-            inp, ["soviet_union"], [], limit=24, held_out=held_out
-        )
+        with probation.holding_out(held_out):
+            hits = await completion._bridge_complete_memories(inp, ["soviet_union"], [], limit=24)
         assert _keys(hits) == ["soviet_union_capital"]
     assert searched_terms == [["soviet_union"]], "only the held reading took the fallback"
 
@@ -483,8 +483,8 @@ async def test_the_counts_and_the_window_take_only_the_rows_that_stay(
 ) -> None:
     """`identifier_chase_added`, `facet_memories_added` and the injected-row counters count,
     and bridge completion widens the window by, only the rows that pass probation: the
-    injected row and the chase's kept row here, never a held one. Fails when a held row
-    is counted."""
+    injected row, the chase's kept row and option completion's kept row here, never a held
+    one. Fails when a held row is counted."""
     from server.core import request_work as rw
 
     held, kept = _leg_hits("count")
@@ -494,6 +494,9 @@ async def test_the_counts_and_the_window_take_only_the_rows_that_stay(
     assert (bag.injected_facts, bag.injected_chunks) == (1 + len(kept), 0)
     await _named_evidence("identifier")(monkeypatch, [*held, *kept])
     assert (bag.injected_facts, bag.injected_chunks) == (1 + 2 * len(kept), 0)
+    run = await _options(monkeypatch, [*held, *kept])
+    assert _keys(run.ranked) == _keys(kept)
+    assert (bag.injected_facts, bag.injected_chunks) == (1 + 3 * len(kept), 0)
 
     async def _bridged(*_: Any, **__: Any) -> list[Any]:
         return [*held, *kept]
