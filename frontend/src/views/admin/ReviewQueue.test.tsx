@@ -761,7 +761,7 @@ describe("ReviewQueue", () => {
     expect(vi.mocked(listAuditLog).mock.calls[3][1]).toMatchObject({ cursor: "fresh" });
   });
 
-  it("accepts selected current resolver suggestions and reports partial outcomes", async () => {
+  function twoResolverSuggestions() {
     const hashA = "a".repeat(64);
     const hashB = "b".repeat(64);
     const hashC = "d".repeat(64);
@@ -853,6 +853,47 @@ describe("ReviewQueue", () => {
         },
       ],
     });
+    return { hashA, hashB, hashC, hashD };
+  }
+
+  it.each([false, true])(
+    "counts only the remaining visible checks after a manual decision (second selected: %s)",
+    async (both) => {
+      const { hashC, hashD } = twoResolverSuggestions();
+      vi.mocked(resolveConflict).mockResolvedValue({ resolved: true, affected_memory_ids: ["a", "b"], total: 1 });
+      vi.mocked(acceptResolverSuggestions).mockResolvedValue({
+        requested: 1,
+        resolved: 1,
+        stale: 0,
+        failed: 0,
+        results: [{ memory_id: "c", peer_id: "d", status: "resolved" }],
+      });
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+      await user.click(await screen.findByRole("checkbox", { name: /Keep a and retire b/ }, WAIT));
+      if (both) await user.click(screen.getByRole("checkbox", { name: /Keep c and retire d/ }));
+      await user.click(screen.getByRole("button", { name: "Keep A" }));
+      await waitFor(() => expect(screen.queryByRole("checkbox", { name: /Keep a and retire b/ })).toBeNull(), WAIT);
+      expect(screen.getByText(both ? "1 selected" : "0 selected")).toBeVisible();
+      const accept = screen.getByRole("button", { name: "Accept selected" });
+      if (both) {
+        expect(accept).toBeEnabled();
+        await user.click(accept);
+        expect(acceptResolverSuggestions).toHaveBeenCalledWith(expect.anything(), [
+          { memory_id: "c", peer_id: "d", memory_sha256: hashC, peer_sha256: hashD },
+        ]);
+      } else {
+        expect(accept).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Clear selection" })).toBeDisabled();
+        expect(acceptResolverSuggestions).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("accepts selected current resolver suggestions and reports partial outcomes", async () => {
+    const { hashA, hashB, hashC, hashD } = twoResolverSuggestions();
     vi.mocked(acceptResolverSuggestions).mockResolvedValue({
       requested: 2,
       resolved: 1,

@@ -1847,9 +1847,11 @@ function ConflictsPanel() {
   const uniqueSuggestions = [...suggestions.values()];
   const visiblePage = Math.min(suggestionPage, Math.max(0, Math.ceil(uniqueSuggestions.length / 100) - 1));
   const selectableSuggestions = uniqueSuggestions.slice(visiblePage * 100, (visiblePage + 1) * 100);
+  // A manual decision can remove a checked pair while the rest of the page stays open.
+  const selectedItems = selectableSuggestions.filter((s) => bulkSelected.has(s.key));
   // The rows the ticked suggestions retire (each `peer_id`): what rests on them is read while
   // they are ticked, so the confirm can say it.
-  const retiredKeys = selectableSuggestions.filter((s) => bulkSelected.has(s.key)).map((s) => s.peer.memory_key);
+  const retiredKeys = selectedItems.map((s) => s.peer.memory_key);
 
   const loadSuggestions = async () => {
     const signal = queueSignal.current;
@@ -1890,12 +1892,11 @@ function ConflictsPanel() {
     const myQueue = queueKey;
     const myOrg = identity.org;
     const myNamespace = identity.namespace;
-    const items = selectableSuggestions.filter((s) => bulkSelected.has(s.key));
-    if (!items.length) return;
+    if (!selectedItems.length) return;
     const acceptResting = restingNow(identity, retiredKeys);
     const yes = await confirmAction({
       signal,
-      title: `Accept ${items.length} resolver suggestion${items.length === 1 ? "" : "s"}?`,
+      title: `Accept ${selectedItems.length} resolver suggestion${selectedItems.length === 1 ? "" : "s"}?`,
       message: `Each pair is accepted only while both memories are the revisions shown here. Changed or protected conflicts stay in the queue.${
         acceptResting ? ` ${acceptAdds(acceptResting.n, acceptResting.atLeast)}` : ""
       }`,
@@ -1906,7 +1907,7 @@ function ConflictsPanel() {
     try {
       const result = await acceptResolverSuggestions(
         { org: myOrg, namespace: myNamespace },
-        items.map(({ key: _key, target: _target, peer: _peer, confidence: _confidence, ...item }) => item),
+        selectedItems.map(({ key: _key, target: _target, peer: _peer, confidence: _confidence, ...item }) => item),
       );
       if (signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) {
         if (result.resolved) conflictDecided(myQueue);
@@ -2209,16 +2210,16 @@ function ConflictsPanel() {
               type="empty"
               htmlType="button"
               onClick={() => setBulkSelected(new Set())}
-              disabled={busy || bulkSelected.size === 0}
+              disabled={busy || selectedItems.length === 0}
             >
               Clear selection
             </Button>
-            <span className="text-sm text-text-muted">{bulkSelected.size} selected</span>
+            <span className="text-sm text-text-muted">{selectedItems.length} selected</span>
             <BusyButton
               type="primary"
               htmlType="button"
               busy={busy}
-              disabled={bulkSelected.size === 0 || !!resolveReason}
+              disabled={selectedItems.length === 0 || !!resolveReason}
               onClick={() => void acceptSelected()}
             >
               Accept selected
