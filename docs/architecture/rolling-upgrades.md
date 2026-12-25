@@ -20184,8 +20184,9 @@ in ClickHouse as before.
      `handle_not_found` to one sent without it. Nothing is stored in another form, so a
      rollback needs no step.
      `tests/unit/test_read_scope_audience.py`, `tests/unit/test_live_query_handler.py`,
-     `tests/unit/test_live_query_budget.py` and `tests/unit/test_live_search_ops.py`
-     check N's side; the mixed-version gate does not check this rule.
+     `tests/unit/test_live_query_budget.py`, `tests/unit/test_live_query_reduce.py` and
+     `tests/unit/test_live_search_ops.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

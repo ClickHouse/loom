@@ -295,8 +295,9 @@ matches cannot be read answers its sentence alone.
 
 ## Read for an audience
 
-A request sent for an audience (its `audience` field, or the `X-Loom-Audience` header)
-runs a call only in a namespace both you and the audience read
+A request sent for an audience (its `audience` field, over HTTP the `X-Loom-Audience`
+header, or a token bound to one by its `aud_principal` claim) runs a call only in a
+namespace both you and the audience read
 ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). A call to
 an operation in any other namespace answers `not_found`, as an operation that does not
 exist does, and nothing is sent to its source. So does an operation whose spec keeps it
