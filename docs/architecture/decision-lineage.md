@@ -1050,7 +1050,7 @@ decision maker equal to the extractor (`loom-decisions`) as no one, one equal to
 writing agent with no stored basis as `self`, and a ref it cannot parse as the name alone.
 
 An older build stored the extractor as the decision maker of every decision it mined. Once
-every live server runs the build that stores no maker for a mined decision
+every live server runs the build that never stores the extractor as a maker
 (`decision_categories.DECISION_CATEGORIES_MIGRATION`, read by
 `decision_gates.maker_backfill_ready`), the lineage worker's pass empties it
 (`server/memory/app/decision_backfill.py`) for up to a fifth of the pass after the review

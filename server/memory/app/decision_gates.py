@@ -43,6 +43,6 @@ async def revision_ready() -> bool:
 
 
 async def maker_backfill_ready() -> bool:
-    """Whether every live server runs the build that stores no decision maker for a mined
-    decision, so none stores the decision extractor as one behind the backfill."""
+    """Whether every live server runs the build that never stores the decision extractor
+    as a mined decision's maker, so none writes it again behind the backfill."""
     return await instances.fleet_at_cached(DECISION_CATEGORIES_MIGRATION)

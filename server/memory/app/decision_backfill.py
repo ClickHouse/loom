@@ -1,7 +1,7 @@
 """The decision maker backfill (docs/architecture/decision-lineage.md, Versions and their
 sources). An older build stored the decision extractor itself as the decision maker of
 each decision it mined, which every read serves as no one (`decision_people.read_people`).
-Once every live server runs the build that stores none
+Once every live server runs the build that never stores it
 (`decision_gates.maker_backfill_ready`), the lineage worker's pass rewrites each such
 record of the extractor with an empty maker and no basis: org after org in name order, a
 page at a time behind the keyset cursor it keeps in its stored cursor. A round that passed
