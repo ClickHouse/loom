@@ -21,7 +21,14 @@ from server.cli._client import (
     post_op,
     refused_for_agent,
 )
-from server.cli.knowledge_source import _call, _common, _phrase, _principal
+from server.cli.knowledge_source import (
+    UNSERVED_LINE,
+    _call,
+    _common,
+    _phrase,
+    _principal,
+    no_route,
+)
 from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.domain.vector_search_option import (
     binding_text,
@@ -70,12 +77,12 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
     p_set.add_argument("--apply", action="store_true", help="Set the method")
     p_set.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
     p_set.set_defaults(func=_cmd_set)
-    p_report = vsub.add_parser(
-        "report",
-        help="List the vector scopes past their method's report share, or whose graph is "
-        "not helping their searches, ranked by their share of the scan CPU "
-        "(knowledge.vector_search_report).",
+    text = (
+        "List the vector scopes past their method's report share, or whose graph is not "
+        "helping their searches, ranked by their share of the scan CPU "
+        "(knowledge.vector_search_report)."
     )
+    p_report = vsub.add_parser("report", help=text, description=text)
     who = p_report.add_mutually_exclusive_group()
     who.add_argument("--org", default="", help="Default: the token's org")
     who.add_argument(
@@ -289,6 +296,8 @@ def _report_page(
     if status != 200:
         line = detail_line(status, _phrase(status), answered_detail(out))
         print(f"{REPORT_OP} → {line}", file=sys.stderr)
+        if no_route(status, out.get("detail")):
+            print(UNSERVED_LINE.format(op=REPORT_OP), file=sys.stderr)
         return None
     return out
 
