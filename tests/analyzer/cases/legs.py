@@ -1102,25 +1102,54 @@ async def _entity_write(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.apply_entities_batch([item], ch=ch)
 
 
-async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The two reads behind hits that name their row, behind records that cite a memory or
-    name no agent, and behind both."""
-    from server.memory.api.models_search import MemorySearchInput
-    from server.memory.app.deep_evidence import fetch_raw_evidence
-
+def _memory_hits(c: dict[str, Any]) -> list[SimpleNamespace]:
+    """Hits that name their row, records that cite a memory or name no agent, or both."""
     cited = "00000000-0000-0000-0000-000000000002"
     named = SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-"))
     records = [
         SimpleNamespace(memory_key="k2", _record_parent=(cited, "a", "u", "-")),
         SimpleNamespace(memory_key="k3", _record_parent=("", "", "u", "-")),
     ]
+    return {"named": [named], "record": records, "both": [named, *records]}[c["hits"]]
+
+
+async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads behind the memories the hits name."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.deep_evidence import fetch_raw_evidence
+
     asked = {"agent": "a", "user_id": "u", "session_id": "s"} if c["asked"] else {}
     await fetch_raw_evidence(
         search_input=MemorySearchInput(org=ORG, namespace=NS, query="q", **asked),
-        hits={"named": [named], "record": records, "both": [named, *records]}[c["hits"]],
+        hits=_memory_hits(c),
         max_chars_per_memory=800,
         max_chars_total=4000,
         ch=ch,
+    )
+
+
+# One link, so the evidence read runs.
+_LINK_ROWS = rows_by_substring(
+    {
+        "loom.memory_belief_sources": [
+            {
+                "name": [NS, "a", "u", "-", "k1"],
+                "evidence_id": "00000000-0000-0000-0000-000000000003",
+            }
+        ]
+    }
+)
+
+
+async def _source_bodies(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads behind the passages of `bodies="source"`."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.payload import _expand_source_bodies
+
+    asked = {"agent": "a", "user_id": "u", "session_id": "s", "run_id": "r"} if c["asked"] else {}
+    await _expand_source_bodies(
+        _memory_hits(c),
+        MemorySearchInput(org=ORG, namespace=NS, query="q", bodies="source", **asked),
     )
 
 
@@ -1611,6 +1640,13 @@ def cases() -> list[Case]:
             DE,
             _deep_evidence,
             {"hits": ("named", "record", "both"), "asked": (False, True)},
+        ),
+        Case(
+            "source_bodies",
+            "server.memory.app.search.payload",
+            _source_bodies,
+            {"hits": ("named", "record", "both"), "asked": (False, True)},
+            rows=_LINK_ROWS,
         ),
         Case(
             "summary_sources.stored_session_digest",

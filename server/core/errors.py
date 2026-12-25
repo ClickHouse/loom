@@ -357,10 +357,7 @@ class ValidationError(LoomServerError):
     `@me` from a writer with no personal collection, `declares_derivation_required` for
     `derived_from_complete` from a writer not registered with `--declares-derivation`, and
     `person_entry_user` for a write whose label holds a person's entry while the request
-    names another `user_id`. Nothing was written. `memory.promote` answers it with
-    `reason` `labelled_row` for a row that carries a label or a removal: the shared layer
-    carries neither, so the copy would reach readers the label leaves out; nothing was
-    written."""
+    names another `user_id`. Nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -1528,13 +1525,14 @@ class DefinitionPromotionRefusedError(LoomServerError):
 
 class LabelledCopyRefusedError(LoomServerError):
     """422 — no row that carries a label is copied out of its namespace (`memory.copy_to`,
-    `memory.cross_promote`, a copy rule's run, `memory.move_to_team`, `knowledge.move`):
-    one written from reads of other namespaces, served only to a reader of all of them, or
-    one that carries a removal. The copy would be stored in the destination itself, where
-    no read checks a label, and be served to every reader there; a removal of the
-    destination itself would stop the destination's snapshot and export. A copy into the
-    row's own namespace keeps its removals. `knowledge.move`'s refusal names every such
-    document of the call (`labelled`, `labelled_count`)."""
+    `memory.cross_promote`, `memory.promote`, a copy rule's run, `memory.move_to_team`,
+    `knowledge.move`): one written from reads of other namespaces, served only to a reader
+    of all of them, or one that carries a removal. The copy would be stored in the
+    destination itself, where no read checks a label, and be served to every reader there;
+    a removal of the destination itself would stop the destination's snapshot and export.
+    A copy into the row's own namespace keeps its removals, except a promotion: the shared
+    layer has no label column. `knowledge.move`'s refusal names every such document of the
+    call (`labelled`, `labelled_count`). Nothing is written."""
 
     code = "LABELLED_COPY_REFUSED"
     status_code = 422

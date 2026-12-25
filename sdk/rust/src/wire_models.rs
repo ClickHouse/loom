@@ -38634,6 +38634,12 @@ pub struct ConflictRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub version_text: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub pinned: Option<bool>,
     #[serde(
         default,
@@ -39143,6 +39149,8 @@ pub struct ConflictsResolveOutput {
     pub resolved: bool,
     pub decision: ConflictsResolveOutputDecision,
     pub affected_memory_ids: Vec<String>,
+    #[serde(default = "default_conflicts_resolve_output_affected_versions")]
+    pub affected_versions: std::collections::HashMap<String, String>,
     #[serde(default = "default_conflicts_resolve_output_resolved_at")]
     pub resolved_at: Option<String>,
     #[serde(default = "default_conflicts_resolve_output_total")]
@@ -159721,6 +159729,10 @@ fn default_conflicts_propose_revision_output_suggestions() -> Vec<ConflictRevisi
 }
 fn default_conflicts_propose_revision_output_note() -> String {
     serde_json::from_str("\"No changes were applied.\"").expect("schema default")
+}
+fn default_conflicts_resolve_output_affected_versions() -> std::collections::HashMap<String, String>
+{
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_conflicts_resolve_output_resolved_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

@@ -433,15 +433,17 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def serve(data: Path, ready: Path, password: str) -> int:
-    """The Lite app and the shim in this process; `ready` gets their addresses once
-    the app answers its health check. Stops on SIGTERM or SIGINT."""
+def serve(data: Path, ready: Path, password: str, port: int = 0) -> int:
+    """The Lite app and the shim in this process; `ready` gets their addresses once the app
+    answers its health check. The app listens on `port` (0: a free one), so a caller that
+    kills this process can start it again at the same address. Stops on SIGTERM or
+    SIGINT."""
     import httpx
     import uvicorn
 
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind((_LOOPBACK, 0))
+    listener.bind((_LOOPBACK, port))
     port = int(listener.getsockname()[1])
     os.environ.update(
         LOOM_STORAGE="chdb",
@@ -600,6 +602,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.serve),
             Path(os.environ["LOOM_IT_READY"]),
             os.environ["LOOM_IT_SHIM_PASSWORD"],
+            int(os.environ.get("LOOM_IT_PORT") or 0),
         )
     return run([a for a in rest if a != "--"], keep=args.keep, auth=args.auth)
 

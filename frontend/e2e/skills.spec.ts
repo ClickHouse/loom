@@ -552,6 +552,10 @@ test("a peer approves, an administrator approves, then the author publishes the 
     await expect(decision).toBeVisible();
     if (action === "wait") {
       await expect(decision.getByText(/peer@example.com/)).toBeVisible();
+      await expect(decision).toContainText("Peer approval records feedback. This revision is still a draft.");
+      await expect(decision).toContainText(
+        `You can publish once an administrator of ${NAMESPACE} approves this revision.`,
+      );
       await expect(decision.getByRole("button", { name: "Publish", exact: true })).toHaveCount(0);
     } else {
       const label = action === "publish" ? "Publish" : "Approve";

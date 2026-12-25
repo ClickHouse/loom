@@ -16510,6 +16510,7 @@ class ConflictRow(TypedDict, total=False):
     memory_type: Required[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     version: Required[int]
+    version_text: NotRequired[str]
     pinned: Required[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
     conflict_with: Required[list[str]]
@@ -16615,6 +16616,7 @@ class ConflictsResolveOutput(TypedDict, total=False):
     resolved: Required[bool]
     decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     affected_memory_ids: Required[list[str]]
+    affected_versions: NotRequired[dict[str, str]]
     resolved_at: NotRequired[Optional[str]]
     total: NotRequired[Optional[int]]
     open_conflicts: NotRequired[Optional[int]]
