@@ -1268,6 +1268,7 @@ export interface ConflictRow {
   memory_type: string;
   value: unknown;
   version: number;
+  version_text?: string;
   pinned: boolean;
   created_at: string;
   conflict_with: string[];
@@ -1429,6 +1430,13 @@ export interface MemoryProvenance {
   source_trace: string;
   source_kind: string; // conversation | learning | run | contrast | document | memory | extracted | observed | consolidated | app | manual | other
   source_label: string;
+  /** Who wrote the live version: `human:<subject>` or `process:<subject>`, the subject
+   *  `<erased>` once a user erasure reached them; `worker:<name>` for one of Loom's workers;
+   *  "" for a row that records no writer. */
+  actor: string;
+  /** How Loom came to hold the content: asserted | extracted | observed | derived | imported |
+   *  external; "" for a row that stores no class. */
+  source_class: string;
   thread_id: string;
   thread_exists: boolean; // is the source conversation live for the caller (retained, in read scope and session reach)?
   thread_title: string;

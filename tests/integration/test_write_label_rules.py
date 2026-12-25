@@ -45,6 +45,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationPendingError
 from server.erasure.store import census, steps_labels, steps_ledgers
 from server.erasure.store import mutations as erasure_mutations
+from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.domain.run_reads import ServedEntry
@@ -59,7 +60,9 @@ pytestmark = pytest.mark.asyncio
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
 P1 = principal_of(Claims("p1", token_id="jti-p1", person="p1"))
-EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental")
+EXPERIMENTAL = SimpleNamespace(
+    name="knowledge.upsert", maturity="experimental", input_model=KnowledgeUpsertInput
+)
 
 
 async def _no_machine(name: str, **_: Any) -> None:
@@ -582,7 +585,7 @@ async def test_a_personal_agent_that_declares_nothing_is_refused_where_people_ar
         "derivation_required",
         "label_person_writes",
         [],
-        labels.PERSONAL_AGENT_TEXT,
+        labels.PERSONAL_AGENT_TEXT.format(fields="derived_from, derived_from_run"),
     )
     assert await w.rows("loom.memory", "memory_key", "standup_moved") == []
     # A declaration says what it read: stored, labelled from it.

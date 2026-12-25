@@ -375,10 +375,10 @@ class MemorySearchFields(BaseModel):
     #               constants): the write-time clip is 1,200 chars, enough to
     #               show a lemma's statement but not its proof. Same contract
     #               as code.enclosing include_body.
-    #   "source"  — as "unit", then every fact hit that links to a source
-    #               evidence row (memory_belief_sources → memory_evidence)
-    #               is served that passage instead, once per passage, in the
-    #               order served, within body_budget_tokens (the
+    #   "source"  — as "unit", then every fact hit whose own row links to a
+    #               source evidence row (memory_belief_sources →
+    #               memory_evidence) is served that passage instead, once per
+    #               passage, in the order served, within body_budget_tokens (the
     #               facts index the traces, the traces are what is read).
     bodies: Literal["full", "excerpt", "none", "unit", "source"] = "full"
     # Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that
@@ -527,6 +527,10 @@ class MemorySearchFields(BaseModel):
     # `unit` or `source` body, since the parent reads every row it serves. The decisions
     # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
+    # Internal: the class of a query Loom composed from records (`memory.ask`'s entity
+    # follow, a mined decision's restatement check), which the search's trace row stores;
+    # '' for the query the caller sent, stored as `asserted`.
+    _query_class: str = ""
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
     _scope_settled: bool = False
@@ -766,7 +770,7 @@ class _MemorySearchHit(
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
     # A record hit's memory as the record names it, private: the deep pass of memory.ask
-    # opens that memory's turns. None on every other plane.
+    # and `bodies="source"` read that memory's turns. None on every other plane.
     _record_parent: RecordParent | None = None
     # Private: the version of the stored row the hit's text came from, where that is not
     # the row `version` names: a tier row (whose wire version is 0), a governed
@@ -787,6 +791,9 @@ class _MemorySearchHit(
     # keeps from its answering model, as it holds such a row out of its pool
     # (`probation.row_is_probationary`). The hit's `use_guidance` serves them whole.
     _ask_withheld_claims: frozenset[str] = frozenset()
+    # Set on a figure computed for memory.ask's pool, which counts no external memory
+    # nobody attested (`probation.held_out`): the pool's probation keeps it.
+    _probation_read: bool = False
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None
@@ -974,8 +981,16 @@ class _MemorySearchHit(
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""
-    # Provenance class: asserted | extracted | observed |
-    # derived | imported | external; '' when unrecorded.
+    # Provenance class of a memory row: asserted | extracted | observed | derived |
+    # imported | external, and `imported` for a row that stores no class or one this
+    # build does not know (`provenance.fenced_class`), so the prompt fence reads its text
+    # as copied. A governed definition names its source's class when that was copied
+    # (`imported` or `external`, `imported` when unread) and '' for Loom's own text; a
+    # shared copy a search at another time serves names `imported`, since the history of
+    # shared copies keeps no class. The hit that carries the derived aggregate names the
+    # copied class of the memories whose facts it counts (`imported` when unread), else
+    # `derived`. '' on another hit of no memory row (a chunk, a session digest, a record,
+    # the computed date interval).
     source_class: str = ""
     # Who may read the row: its namespace's audience label (`public`, `internal`,
     # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row
@@ -1298,7 +1313,9 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # When populated it's ALSO mirrored as a synthetic first row in `results`
     # (source="derived", memory_key="derived_aggregate", rank_score above the pool
     # max), so results-only readers see the exact answer — the list may then hold
-    # top_k + 1 entries.
+    # top_k + 1 entries. Its `source_class` is `imported` or `external` when a memory
+    # whose facts it counts was copied from outside Loom (one that names no class counts
+    # as copied), so a reader treats the items' objects and units as data; '' otherwise.
     derived_aggregate: Annotated[dict[str, Any] | None, CONTENT] = None
 
 
@@ -1340,6 +1357,10 @@ class _AggregateRow(BaseModel):
     # group_by field values; empty dict when group_by was [].
     group: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
     metric: float  # float for sum/avg/min/max; int for count
+    # `imported` or `external` when a row of the group was copied from outside Loom (a
+    # row that names no class counts as copied), so a reader treats `group`'s values as
+    # data; '' when every row was written in Loom.
+    source_class: str = ""
 
 
 class MemoryAggregateOutput(AudienceEcho):
@@ -1378,6 +1399,9 @@ class _SearchTraceHit(BaseModel):
     source: str = "fact"
     # The chunk's parent fact key (see _MemorySearchHit.parent_memory_key).
     parent_memory_key: str = ""
+    # The row's class when it was copied from outside Loom (`imported` or `external`), so
+    # over MCP its excerpt and type are fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class MemorySearchTraceOutput(AudienceEcho):
@@ -1425,6 +1449,10 @@ class _SearchTraceLogRow(BaseModel):
     ts: datetime
     agent: str
     query: Annotated[str, CONTENT]
+    # `imported` or `external` when the query holds text of records copied from outside
+    # Loom (a query Loom composed from them), or was logged before searches stored a
+    # class: over MCP it is then fenced as data; '' for a query its caller sent.
+    source_class: str = ""
     returned_keys: list[str]
     returned_scores: list[float]
     top_k: int

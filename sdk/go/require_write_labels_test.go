@@ -120,7 +120,17 @@ func TestRequireWriteLabelsReadsNothingWithoutTheOptionOrForAnotherOp(t *testing
 	if got := s.ops(); !reflect.DeepEqual(got, []string{"memory.set", "memory.get"}) {
 		t.Fatalf("got %v", got)
 	}
-	want := map[string]bool{"knowledge.upsert": true, "memory.pin": true, "memory.set": true}
+	want := map[string]bool{
+		"knowledge.bulk_add":     true,
+		"knowledge.upsert":       true,
+		"memory.bulk_set":        true,
+		"memory.import":          true,
+		"memory.pin":             true,
+		"memory.set":             true,
+		"working_memory.append":  true,
+		"working_memory.replace": true,
+		"working_memory.set":     true,
+	}
 	if !reflect.DeepEqual(storesContentOperations, want) {
 		t.Fatalf("storesContentOperations = %v", storesContentOperations)
 	}

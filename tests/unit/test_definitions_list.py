@@ -372,6 +372,25 @@ async def test_each_definition_is_named_by_the_class_of_the_source_that_holds_it
     ]
 
 
+async def test_the_sources_attested_on_their_text_are_named(namespace: dict[str, Any]) -> None:
+    """`source_reasons` names each definition whose source holds its text under an
+    attestation that binds that text, which the term leg serves as the hit's `verified`;
+    an attestation of other text, or none, names none."""
+    sha = "a" * 64
+    rows = [_row(KEY, VALUE, NOW), _row("definition/mrr", {"term": "MRR"}, NOW)]
+    namespace["heads"] = {
+        KEY: _head(KEY, VALUE, verified_by="human:r", verified_sha256=sha, content_sha256=sha),
+        "definition/mrr": _head(
+            "definition/mrr", {"term": "MRR"}, verified_by="human:r", verified_sha256=sha
+        ),
+    }
+    attested: set[str] = set()
+    listed = [definitions._shared(r) for r in rows]
+    reasons = await definitions.source_reasons("o", "n", listed, attested=attested)
+    assert reasons == {KEY: None, "definition/mrr": None}
+    assert attested == {KEY}
+
+
 async def test_a_source_that_names_no_class_is_named_imported(namespace: dict[str, Any]) -> None:
     """A definition whose source was written before rows stored a class names `imported`,
     so its names are fenced as copied text. Fails when the entry names ""."""

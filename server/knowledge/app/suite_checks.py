@@ -55,13 +55,13 @@ async def for_keys(
     required_only: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], Checks]:
-    """The checks of each `(memory_key, content_sha256)` of `contents` whose key a suite
-    of the namespace covers; a key no suite covers has no entry. A key is asked once per
-    content: two proposals of one key each read their own state. One statement when no
-    key is covered; else one more for the pins of the covering revisions, one read a
-    kind and batch of their pinned items when a revision holds a pin, and one counts
-    statement per slice of keys. With `required_only` a key whose suite is not required
-    has no entry either, and no pins or counts are read for it."""
+    """The checks of each `(memory_key, content_sha256)` of `contents` whose key a suite of
+    the namespace covers; a key no suite covers has no entry. A key is asked once per
+    content: two proposals of one key each read their own state. One statement when no key
+    is covered; else one more for the pins of the covering revisions, one read for their
+    file pins and one a kind and batch of their other pinned items when a revision holds a
+    pin, and one counts statement per slice of keys. With `required_only` a key whose suite
+    is not required has no entry either, and no pins or counts are read for it."""
     return await _checks(org, namespace, contents, "memory", required_only, ch)
 
 

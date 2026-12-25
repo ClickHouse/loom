@@ -112,7 +112,14 @@ async def test_semantic_conflict_flags_both_rows(
             "/v1/conflicts.list",
             {"org": ORG, "namespace": ns, "count_only": True, "fresh": True},
         )
+        advice = await a.transport.post(
+            "/v1/conflicts.propose_revision",
+            {"org": ORG, "namespace": ns, "memory_id": written["memory_id"]},
+        )
         stored = await a.memory.get("style_v2")
+    (suggestion,) = advice["suggestions"]
+    assert suggestion["decision"] == "allow"
+    assert "only if they can all be true" in suggestion["rationale"]
     assert len(result["rows"]) == 2, result
     # The write's answer names the status its row holds once flagged.
     assert (written["conflict_verdict"], written["status"]) == ("conflict", "conflicted")
@@ -157,8 +164,16 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
                 "source_class": "external",
             },
         )
+        advice = await a.transport.post(
+            "/v1/conflicts.propose_revision",
+            {"org": ORG, "namespace": ns, "memory_id": written["memory_id"]},
+        )
         stored = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s2"})
         kept = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s1"})
+    (suggestion,) = advice["suggestions"]
+    assert suggestion["decision"] == "revise"
+    assert "At least one other memory shares this key" in suggestion["rationale"]
+    assert "Compare their sources and dates" in suggestion["rationale"]
     assert written["conflict_verdict"] == "clear", written
     assert (written["status"], stored["status"]) == ("conflicted", "conflicted"), written
     assert (kept["memory_id"], kept["status"]) == (held["memory_id"], "conflicted")
@@ -334,6 +349,7 @@ async def test_resolve_revise_supersedes_peers(
         # Both flagged before resolve
         pre = await a.conflicts.list()
         assert len(pre["rows"]) == 2
+        assert all(row["version_text"] == str(row["version"]) for row in pre["rows"])
         # Resolve in favor of style_v2
         resolved = await a.conflicts.resolve(
             winner["memory_id"],
@@ -341,6 +357,9 @@ async def test_resolve_revise_supersedes_peers(
             reason="v2 is the complete statement",
         )
         assert resolved["resolved"] is True
+        assert resolved["affected_versions"] == {
+            row["memory_id"]: row["version_text"] for row in pre["rows"]
+        }
         assert (resolved["total"], resolved["open_conflicts"]) == (0, 0), resolved
         # No remaining conflicts
         post = await a.conflicts.list()
@@ -381,16 +400,21 @@ async def test_resolve_allow_allowlists_the_pair_of_an_accepted_settlement_only(
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
         )
-        assert len((await a.conflicts.list())["rows"]) == 2
+        before = (await a.conflicts.list())["rows"]
+        assert len(before) == 2
 
         nothing = await a.conflicts.resolve(plain["memory_id"], "allow", reason="not flagged")
         assert (nothing["resolved"], nothing["affected_memory_ids"]) == (False, [])
+        assert nothing["affected_versions"] == {}
         assert await a.conflicts.allowlist_list() == []
 
         settled = await a.conflicts.resolve(
             flagged["memory_id"], "allow", reason="both rules stand", resolved_by="itest"
         )
         assert settled["resolved"] is True and len(settled["affected_memory_ids"]) == 2
+        assert settled["affected_versions"] == {
+            row["memory_id"]: row["version_text"] for row in before
+        }
         assert settled["ignored_args"] == ["resolved_by"]
         assert (await a.conflicts.list())["rows"] == []
         for key in ("style", "style_v2"):

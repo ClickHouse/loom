@@ -58,7 +58,8 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as bot:
     await bot.working_memory.set(
         "cursor: ticket 4812\nlease: holds refunds queue", block_key="state", run_id="run-7"
     )
-    await bot.working_memory.append("step 3 done", block_key="state", run_id="run-7")
+    # A bot whose run read nothing declares text from outside Loom with labels=[].
+    await bot.working_memory.append("step 3 done", block_key="state", run_id="run-7", labels=[])
     print(await bot.working_memory.render(run_id="run-7"))
     # <working-memory block="state">cursor: ticket 4812 ...</working-memory>
 ```
@@ -66,14 +67,14 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as bot:
 ### Concurrent writes
 
 Writes to one block run one at a time. Each holds the block's lease from its read of the
-block to the end of its insert, so concurrent appends each build on the one before and none
+block to the end of its inserts, so concurrent appends each build on the one before and none
 is lost.
 
 - A write that waits longer than `LOOM_WORKING_MEMORY_LEASE_WAIT_S` (1 s by default) for
   another write to the block answers 503 `BACKEND_UNAVAILABLE` with `outcome_unknown` false
   and `retryable` true. It wrote nothing: send it again after `retry_after_s`. The SDKs
   resend `set`, `replace` and `delete` themselves, not `append`.
-- A write that fails after its insert was sent answers 503 with `outcome_unknown` true: it
+- A write that fails after an insert was sent answers 503 with `outcome_unknown` true: it
   may have landed. For about two and a half minutes after it (the block lease's TTL with
   the default write timeout), every write to the block is refused as above.
 - Read the block with `working_memory.get` before you resend an `append` or a `replace` that
@@ -89,7 +90,41 @@ delete removes the row, so the next write to the key starts a new block. While a
 of the block's namespace or user deletes a page of blocks, a write of that scope answers
 503 and wrote nothing. Postgres stores less than ClickHouse does: a write whose content or
 key holds a NUL character or a lone surrogate, or whose key (the identity's fields and
-`block_key` together) is over 2,560 bytes in UTF-8, answers 422 and wrote nothing.
+`block_key` together) is over 2,560 bytes in UTF-8, answers 422 and wrote nothing. A
+labelled block's key counts its namespace with the `~derived` suffix of its derived shadow,
+8 bytes more.
+
+### Labelled blocks
+
+A write is labelled as a memory write is, from its run's reads and from
+`derived_from_run` and `labels` ([labels](../../architecture/labels.md#working-memory)).
+A block whose label names a namespace is served only to readers of every namespace it
+names: in `working_memory.get` and `working_memory.render`, the scratchpad of
+`memory.search` and `memory.ask`, and `context.pack`. Any other reader reads it as missing.
+An `append` or a `replace` keeps the namespaces of the text it extends; a `set` takes its
+own. Each write answers `label_checked` and `input_namespaces`, and a run that reads a
+labelled block carries its label into the run's later writes.
+
+A write whose label Loom cannot compute is refused 422 `derivation_required`, and nothing
+is stored:
+
+- A bot's `working_memory.append` or `working_memory.replace` whose run recorded no reads
+  and that sends neither `derived_from_run` nor `labels`. The bot's `working_memory.set` is
+  stored with `label_checked` false.
+- A personal agent's write, on any of the three ops, into a namespace with
+  `label_person_writes` on, when it sends no run, no `derived_from_run` and no `labels`.
+
+Send `derived_from_run` for the run whose reads the text came from, or `labels: []` for
+text from outside Loom. The Python and TypeScript `session.note` take both; the Python
+`run.append_note` and the SDKs' `loom_note` model tool take `labels`.
+
+A label that names one person, from a bot's read for that person, makes the block that
+person's, so a user erasure of the person removes it. A block is read by its exact
+identity, so such a write must send the person's login handle, spelled as the directory
+stores it, as its `user_id`, and is read back under it; a user erasure under that handle
+removes the block. Any other `user_id`, `-`, an address and the handle in another case
+included, is refused 422 `person_entry_user`, whose message names the handle, and nothing
+is stored.
 
 ## Profiles
 

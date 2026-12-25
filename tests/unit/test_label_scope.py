@@ -15,6 +15,7 @@ from hypothesis import strategies as st
 
 from server.core import label_scope, naming
 from server.core.label_scope import GrantFacts, LabelScope, Removal
+from server.core.set_ids import pg_int64
 from tests.unit import clickhouse_local
 
 _FACTS = GrantFacts(
@@ -233,6 +234,29 @@ def test_the_postgres_condition_reads_the_entries_from_the_row_document() -> Non
     assert args == ["org", ["a"], ["r#0:public"], ["b"]]
     sql = label_scope.pg_namespaces(LabelScope(targets=("a",), summary_unread=True), bind)
     assert "jsonb_array_length((row->'reach_removed'))" in sql
+
+
+def test_the_postgres_condition_over_label_columns_reads_the_columns() -> None:
+    """Fails when the form over a table's own label columns reads a `jsonb` field, binds a
+    value into the text, or tests a label set id unsigned where the column holds it
+    signed."""
+    scope = LabelScope(
+        targets=("a",),
+        unheld={"a": ("r#0:public",)},
+        shadows={"a~derived": (2**63 + 5,)},
+        summary_unread=True,
+        allowed=frozenset({"r#0"}),
+    )
+    args: list[Any] = []
+    sql = label_scope.pg_namespaces(scope, label_scope.binder(args), row="", alias="w")
+    assert sql == (
+        "((((w.namespace = ANY($1::text[]) OR (w.namespace = $2::text"
+        " AND w.label_set_id = ANY($3::bigint[]))) AND NOT (w.reach_removed && $4::text[])))"
+        " AND (coalesce(cardinality(w.reach_removed), 0) = 0 OR NOT EXISTS (SELECT 1 FROM"
+        " unnest(w.reach_removed) AS e(v) WHERE NOT (regexp_replace(e.v, ':[a-z_]+$', '')"
+        " = ANY($5::text[])))))"
+    )
+    assert args == [["a"], "a~derived", [pg_int64(2**63 + 5)], ["r#0:public"], ["r#0"]]
 
 
 def test_the_postgres_names_alone_are_the_targets_and_their_readable_shadows() -> None:

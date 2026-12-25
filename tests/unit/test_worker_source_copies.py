@@ -1318,14 +1318,22 @@ async def test_every_selected_copy_counts_past_a_page_of_documents(world) -> Non
 
 
 def test_the_sync_command_opens_the_source_worker_directory(monkeypatch, capsys) -> None:
+    """Fails when the command starts its pass without the source worker directory open, or
+    before it read the revocation list and the signing keyring a crawl turn is judged
+    on."""
     import argparse
     from contextlib import asynccontextmanager
 
+    from server import boot
     from server.cli import knowledge as cli
     from server.knowledge.app import mcp_worker_runtime
 
     seen: list[Any] = []
     result = source_sync.PassResult()
+
+    async def snapshots() -> list[Any]:
+        seen.append("snapshots")
+        return []  # no loop to stop: the reads are stood in
 
     @asynccontextmanager
     async def runtime(path: str):
@@ -1338,13 +1346,14 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch, capsys)
         return result
 
     monkeypatch.setattr(settings, "knowledge_source_worker_routes_file", "/routes.json")
+    monkeypatch.setattr(boot, "start_token_snapshots", snapshots)
     monkeypatch.setattr(mcp_worker_runtime, "source_worker_runtime", runtime)
     monkeypatch.setattr(source_sync, "run_sync", run_sync)
     monkeypatch.setattr(cli, "_record", AsyncMock())
     monkeypatch.setattr(cli, "run_connected", lambda run, **_kw: asyncio.run(run(None)))
     args = argparse.Namespace(org="org", namespace="team", source="", full=False)
     assert cli._cmd_sync(args) == 0
-    assert seen == [("open", "/routes.json"), "sync", "closed"]
+    assert seen == ["snapshots", ("open", "/routes.json"), "sync", "closed"]
     assert "stopped at" not in capsys.readouterr().out
     # A pass its bound stopped names the bound: the document limit, else the time limit.
     result.cut_on("documents")
@@ -1369,6 +1378,7 @@ def test_sync_prints_the_held_count(monkeypatch, capsys) -> None:
     import argparse
     from contextlib import asynccontextmanager
 
+    from server import boot
     from server.cli import knowledge as cli
     from server.knowledge.app import mcp_worker_runtime
 
@@ -1381,6 +1391,7 @@ def test_sync_prints_the_held_count(monkeypatch, capsys) -> None:
     async def run_sync(**_kw: Any) -> Any:
         return result
 
+    monkeypatch.setattr(boot, "start_token_snapshots", AsyncMock(return_value=[]))
     monkeypatch.setattr(mcp_worker_runtime, "source_worker_runtime", runtime)
     monkeypatch.setattr(source_sync, "run_sync", run_sync)
     monkeypatch.setattr(cli, "_record", AsyncMock())

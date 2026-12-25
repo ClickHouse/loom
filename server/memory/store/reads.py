@@ -16,6 +16,7 @@ from server.core import label_scope, pg, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.label_scope import LabelScope
 from server.core.naming import is_shadow, key_names, named, target_of
 from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
@@ -44,6 +45,7 @@ from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
+from server.memory.domain.provenance import SOURCE_CLASSES
 from server.memory.domain.session_memory import Head
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
@@ -991,6 +993,40 @@ async def memory_rows_by_identity_keys(
     return {identity_key(r): _hydrate(r) for r in rows}
 
 
+# What a write's label is decided by of a key's head (`label_heads_by_identity_keys`).
+_IDENTITY_LABEL_HEAD_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_key, version, input_namespaces, "
+    "label_set_id, reach_removed"
+)
+
+
+async def label_heads_by_identity_keys(
+    keys: Sequence[IdentityKey], *, ch: _CHClient | None = None
+) -> dict[IdentityKey, dict[str, Any]]:
+    """The live head of each of N exact identity keys, as `memory_rows_by_identity_keys`
+    reads it with sequential consistency, with only what a write's label is decided by:
+    the identity, `version`, `input_namespaces`, `label_set_id` and `reach_removed`, no
+    value. Keyed by the six-tuple; a key with no live head is absent. Under Postgres, the
+    authority's heads."""
+    if not keys:
+        return {}
+    if pg.enabled():
+        return await pg_memory.label_heads_by_identity_keys(keys)
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""SELECT {_IDENTITY_LABEL_HEAD_COLUMNS}
+        FROM loom.memory FINAL
+        PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
+                 IN {{keys:{_IDENTITY_KEY_TUPLE}}}
+        WHERE tombstoned_at IS NULL
+        {_SEQUENTIAL}
+        """,
+        {"keys": list(keys)},
+        "keys",
+    )
+    return {identity_key(r): r for r in rows}
+
+
 _GUIDANCE_COLUMNS = (
     "memory_id",
     "memory_type",
@@ -1275,9 +1311,9 @@ async def key_heads_across_sessions(
     """The newest version of each of `memory_keys` across the sessions of the identity
     `(org, namespace, agent, user_id)` that `scope` may read, tombstones and every status
     included: `memory_key`, `deleted`, `head_status`, `head_sha256`, `head_sensitivity`,
-    `head_valid_to`.
-    Sequentially consistent, since a write decides on the answer; under Postgres, the
-    authority's heads."""
+    `head_valid_to`, and `head_version`, `head_label_set_id` and `head_reach_removed`, which
+    a caller judges under the request's label scope. Sequentially consistent, since a write
+    decides on the answer; under Postgres, the authority's heads."""
     if not memory_keys:
         return []
     if pg.enabled():
@@ -1300,7 +1336,10 @@ async def key_heads_across_sessions(
                argMax(status, version) AS head_status,
                argMax(content_sha256, version) AS head_sha256,
                argMax(sensitivity, version) AS head_sensitivity,
-               argMax(tuple(valid_to), version).1 AS head_valid_to
+               argMax(tuple(valid_to), version).1 AS head_valid_to,
+               max(version) AS head_version,
+               argMax(label_set_id, version) AS head_label_set_id,
+               argMax(reach_removed, version) AS head_reach_removed
         FROM loom.memory
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -2203,34 +2242,52 @@ _BULK_FETCH_SQL = """
     """
 
 
-async def high_keys(
+class EvidenceMarks(NamedTuple):
+    """What the rows behind a namespace's raw chunks and digests say of them."""
+
+    high: set[str]  # the keys with any version labelled 'high'
+    own: set[str]  # the keys every version of which holds one of Loom's own classes
+
+
+async def evidence_marks(
     org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
-) -> set[str]:
-    """The keys among `keys` with any version labelled 'high', live or deleted, under any
-    memory id (a key deleted and written again gets a new one): the raw chunks and digests
-    behind such a row may hold its text. memory_key follows the identity columns in
-    loom.memory_versions' sort key, so this reads the namespace's memory_key and
-    sensitivity columns. A guard: every version of the namespace's names counts, one the
-    request may not read too."""
+) -> EvidenceMarks:
+    """Of `keys`, live or deleted, under any memory id (a key deleted and written again
+    gets a new one): those with any version labelled 'high', and those every version of
+    which holds one of Loom's own classes (a class of `SOURCE_CLASSES` outside
+    `UNTRUSTED_CLASSES`; an empty one is none). The raw chunks and digests behind a key
+    may hold the text of any of its versions. memory_key follows the identity columns in
+    loom.memory_versions' sort key, so this reads the namespace's memory_key, sensitivity
+    and source_class columns. A guard: every version of the namespace's names counts, one
+    the request may not read too."""
     if not keys:
-        return set()
+        return EvidenceMarks(set(), set())
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    params: dict[str, Any] = {
+        "org": org,
+        "keys": sorted(set(keys)),
+        "own": sorted(SOURCE_CLASSES - UNTRUSTED_CLASSES),
+    }
     sql = await label_scope.filled(
         """
-        SELECT DISTINCT memory_key
+        SELECT memory_key,
+               max(sensitivity = 'high') AS high,
+               min(source_class IN {own:Array(String)}) AS own
         FROM loom.memory_versions
         WHERE org = {org:String}
           AND /*key*/
           AND memory_key IN {keys:Array(String)}
-          AND sensitivity = 'high'
+        GROUP BY memory_key
         """,
         params,
         org=org,
         targets=[namespace],
     )
     rows = await ch.query_all(sql, params=params)
-    return {str(r["memory_key"]) for r in rows}
+    return EvidenceMarks(
+        {str(r["memory_key"]) for r in rows if int(r["high"])},
+        {str(r["memory_key"]) for r in rows if int(r["own"])},
+    )
 
 
 async def high_memory_ids(
@@ -2277,8 +2334,8 @@ async def find_related_by_entities(
     min_overlap: int = 1,
     groups: Callable[[list[str]], Awaitable[list[list[str]]]] | None = None,
     ch: _CHClient | None = None,
-) -> tuple[list[str], list[dict[str, Any]]]:
-    """Return (source_entities, related_rows) for `memory.related`.
+) -> tuple[list[str], list[dict[str, Any]], str]:
+    """Return (source_entities, related_rows, source_class) for `memory.related`.
 
     Two-step query: first fetch the source row's entities, then scan the namespace for
     the rows that intersect them, ranked by overlap count desc. The scan leaves out what
@@ -2293,8 +2350,9 @@ async def find_related_by_entities(
       - source_entities: the entity list on the source row (may be []
         if the extractor hasn't processed it or is disabled).
       - related_rows: list of {memory_id, memory_key, memory_type, version, agent,
-        user_id, session_id, content_excerpt, overlap_count, shared_entities} for
-        matches. Self is excluded.
+        user_id, session_id, source_class, content_excerpt, overlap_count,
+        shared_entities} for matches. Self is excluded.
+      - source_class: the source row's class as stored ('' when it is missing).
 
     If source_entities is empty, related_rows is also empty (no query).
     Both statements stay inside `scope`. The scan and the excerpt fetch are not one
@@ -2313,7 +2371,7 @@ async def find_related_by_entities(
     source_scope = scope_and(scope, source_params)
     source = await ch.query_one(
         f"""
-        SELECT entities, sensitivity
+        SELECT entities, sensitivity, source_class
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {label_scope.namespaces_sql(label, source_params)}
@@ -2329,13 +2387,14 @@ async def find_related_by_entities(
     )
     # A row labelled high after the extractor ran keeps entities mined from its value.
     if source is None or source.get("sensitivity") == "high":
-        return ([], [])
+        return ([], [], "")
     source_entities: list[str] = list(source.get("entities") or [])
+    source_class = str(source.get("source_class") or "")
     if not source_entities:
-        return ([], [])
+        return ([], [], source_class)
     shared = await groups(source_entities) if groups else [[e] for e in source_entities]
     if not shared:
-        return (source_entities, [])
+        return (source_entities, [], source_class)
 
     # Rank on the columns that rank. The namespace scan reads `entities` (and
     # the key columns) for every candidate (about 1.4 MB), and the excerpts of
@@ -2361,6 +2420,7 @@ async def find_related_by_entities(
             agent,
             user_id,
             session_id,
+            source_class,
             arrayIntersect(entities, {{ents:Array(String)}}) AS shared_entities,
             arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
         FROM loom.memory FINAL
@@ -2381,7 +2441,7 @@ async def find_related_by_entities(
         params=related_params,
     )
     if not rows:
-        return (source_entities, rows)
+        return (source_entities, rows, source_class)
     # The scanned versions passed the whole condition; their excerpts need the names alone.
     excerpt_params: dict[str, Any] = {
         "org": identity.org,
@@ -2410,7 +2470,7 @@ async def find_related_by_entities(
         pair = (str(r["memory_id"]), int(r["version"]))
         if pair in by_pair:
             hits.append({**r, "content_excerpt": by_pair[pair]})
-    return (source_entities, hits)
+    return (source_entities, hits, source_class)
 
 
 # OFFSET pages need a total order: created_at is whole-second (a bulk write

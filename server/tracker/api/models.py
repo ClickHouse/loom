@@ -630,9 +630,11 @@ class TrackerSourceListInput(ReplyResume):
 
 
 class TrackerSourceListOutput(BaseModel):
-    # [{name, origin: config|registry, host, port, database, configured,
-    #   store: external|loom, store_spec (a loom binding's, for an admin of every one of
-    #         its namespaces), mode: views|mapping|loom,
+    # [{name, origin: config|registry, host, port, database (on a loom binding, the external
+    #   database it keeps for switching back; "" and 0 when it keeps none), configured,
+    #   store: external|loom, store_spec (a loom binding's, or the one an external binding
+    #         keeps for switching back, for an admin of every one of its namespaces),
+    #   mode: views|mapping|loom,
     #   feed: {provider, last_run_at, ok, error}|None (the last feed run; None when none
     #         was reported),
     #   contract: {ok: bool|None, summary, checked_at, optional_present[], features{}},
@@ -909,35 +911,57 @@ class TrackerSourceInspectOutput(BaseModel):
 
 
 class TrackerSourceSetMappingInput(BaseModel):
-    """Change a registered tracker's mapping, with the same
-    checks as add; `mapping: null` returns it to the views case. An admin
-    of every one of its namespaces may."""
+    """Change a registered tracker's mapping, or switch the store it reads. A mapping change
+    runs the same checks as add, and `mapping: null` returns it to the views case. With
+    `store` (or `store_spec` alone, on a binding over Loom's store), the call switches the
+    store instead: every tracker op of the binding answers from that store from the next
+    request on every replica, the other store's settings are kept for switching back, and
+    the switch is audited as `tracker.source.store_switch` in each of its namespaces. A
+    switch to Loom's store refuses `IDS_FOLLOW_ADDRESSES` while some of its items have no
+    stable host id, unless `allow_address_ids` is sent. An admin of every one of its
+    namespaces may."""
 
     org: str = Field(..., description="The org.")
     name: str = Field(..., description="The tracker's name.")
-    mapping: dict[str, Any] | None = Field(None, description="As tracker.source.add's `mapping`.")
+    mapping: dict[str, Any] | None = Field(
+        None,
+        description="As tracker.source.add's `mapping`; on a switch to store external, omitted "
+        "keeps the stored one.",
+    )
     dry_run: bool = Field(False, description="Check and write nothing.")
     store: TrackerStore | None = Field(
-        None,
-        description="The store to switch the tracker to; a build without tracker store "
-        "switching refuses it.",
+        None, description="Switch the tracker to this store; omitted keeps the store it reads."
     )
     store_spec: StoreSpec | None = Field(
         None,
-        description="As tracker.source.add's `store_spec`; a build without tracker store "
-        "switching refuses it.",
+        description="For store loom, as tracker.source.add's `store_spec`; omitted keeps the "
+        "stored one.",
+    )
+    allow_address_ids: bool = Field(
+        False,
+        description="Switch to store loom although some items have no stable host id yet, so "
+        "their ids follow their addresses.",
     )
 
 
 class TrackerSourceSetMappingOutput(BaseModel):
     # The tracker source changed.
     name: str
-    # The record-contract report for the new mapping (`ok`, missing tables and columns, …).
+    # The record-contract report for the new mapping or store (`ok`, missing tables and
+    # columns, …).
     contract: dict[str, Any] = Field(default_factory=dict)
     # True when the call only checked.
     dry_run: bool = False
-    # True when the new mapping was stored; False on a dry run.
+    # True when the change was stored; False on a dry run.
     written: bool = True
+    # The store the binding reads after the call (on a dry run, would read).
+    store: Literal["external", "loom"] = "external"
+    # For store loom: the spec the binding stores (on a dry run, would store), with every
+    # default written out; null for store external.
+    store_spec: StoreSpec | None = None
+    # On a switch to store loom: the items whose id would follow their address, for their
+    # document holds no host document id, counted under the caller's reach; null otherwise.
+    ids_follow_addresses: int | None = None
 
 
 class TrackerSourceCheckInput(ReplyResume):
@@ -1047,9 +1071,10 @@ class TrackerSourceSetAudienceOutput(BaseModel):
 
 
 class TrackerSourceRotateInput(BaseModel):
-    """Replace a registered source's credential. An admin of every one
-    of its namespaces may; the new credential
-    passes the same read-only and contract checks first."""
+    """Replace a registered source's credential; on a binding over Loom's store, that of
+    the external database it keeps for switching back. An admin of every one of its
+    namespaces may; the new credential passes the same read-only and contract checks
+    first."""
 
     org: str = Field(..., description="The org.")
     name: str = Field(..., description="The source name.")

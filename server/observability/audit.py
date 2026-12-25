@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import re
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from enum import Enum
 from types import UnionType
@@ -36,22 +37,32 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # Rows of the `emit`, `emit_unawaited` and `emit_many` writes that raised since this
-# process started, by event type. The server names every event type (an op name or one of
-# its own events), so the map is bounded and names no tenant.
+# process started, and of the `memory.set` receipts that were not acknowledged
+# (`set_commit._audit_set_receipt`), by event type. The server names every event type (an
+# op name or one of its own events), so the map is bounded and names no tenant.
 _dropped: dict[str, int] = {}
 
 
-def _count_dropped(event_type: str, rows: int) -> None:
+def count_dropped(event_type: str, rows: int) -> None:
+    """Count `rows` audit rows of `event_type` this process could not write. `event_type`
+    is a name the server chose, never a request's value: `/v1/health` prints the counted
+    types to a caller with no token. `emit_strict` counts nothing, since it raises to a
+    caller that answers for the row. The writer of a `memory.set` receipt under the
+    ClickHouse authority, whose memory row is stored by then, counts the receipt here."""
     _dropped[event_type] = _dropped.get(event_type, 0) + rows
 
 
 def stats() -> dict[str, Any]:
-    """Rows of this process's fail-open audit writes that raised, in total and by event
+    """Rows of this process's fail-open audit writes that raised, and of its `memory.set`
+    receipts that were not acknowledged after their row was stored, in total and by event
     type, for `/v1/health` (the `audit_writes_dropped` problem and `?include=events`) and
     `loom.audit.dropped`. An upper bound on the rows missing (an insert that raised may
     have landed, and a failed `memory.auto_supersede` record is owed to the projection
     repair, which writes it), except an op's row a ClickHouse server queued and then
-    failed to flush, which only `system.asynchronous_insert_log` records."""
+    failed to flush, which only `system.asynchronous_insert_log` records, a `memory.set`
+    receipt that was never sent (its row's own insert raised after the row landed, or its
+    write failed or was cancelled before the receipt), and the record of a
+    `namespace.restore` that raised after its rows were restored, which a retry writes."""
     by_event_type = dict(_dropped)
     return {"dropped": sum(by_event_type.values()), "by_event_type": by_event_type}
 
@@ -133,7 +144,7 @@ async def emit(
             consumer=consumer,
         )
     except Exception as e:  # fail open: an audit write never fails the op it records
-        _count_dropped(event_type, 1)
+        count_dropped(event_type, 1)
         log.exception("audit.emit failed for event_type=%s: %s", event_type, e)
         return ""
 
@@ -168,6 +179,28 @@ async def emit_strict(
     return str(row["row_hash"])
 
 
+async def emit_strict_each(
+    event_type: str,
+    *,
+    org: str,
+    namespaces: Iterable[str],
+    actor: str,
+    subject: dict[str, Any] | list[Any] | str | None = None,
+    request_id: str = "",
+) -> None:
+    """`emit_strict` of one event in each of `namespaces`, at one time and in one insert, so
+    its rows land together or none does: for a change that holds in all of them at once."""
+    ts = datetime.now(UTC)
+    rows = [
+        audit_row(event_type, org, ns, actor, subject, request_id=request_id, ts=ts)
+        for ns in namespaces
+    ]
+    if not rows:
+        return
+    await get_client().insert("loom.audit_log", rows, settings=batched_insert_settings())
+    pg_pipeline.record_insert("audit_log", len(rows))
+
+
 # The op audit rows chDB is writing in tasks of this process (`emit_unawaited`).
 _unawaited = TaskSet()
 # not a setting: a backstop for a stalled store, past which a call waits for its row
@@ -192,7 +225,7 @@ async def emit_unawaited(
         # Built here, in the request, whose context gives the token and consumer stamps.
         row = audit_row(event_type, org, namespace, actor, subject, request_id=request_id)
     except Exception as e:  # fail open: an audit write never fails the op it records
-        _count_dropped(event_type, 1)
+        count_dropped(event_type, 1)
         log.exception("audit.emit_unawaited failed for event_type=%s: %s", event_type, e)
         return
     if settings.storage == "chdb" and len(_unawaited) < _UNAWAITED_TASKS_MAX:
@@ -206,7 +239,7 @@ async def _insert_unawaited(row: dict[str, Any]) -> None:
         await get_client().insert("loom.audit_log", [row], settings=unawaited_insert_settings())
         pg_pipeline.record_insert("audit_log", 1)
     except Exception as e:  # fail open: an audit write never fails the op it records
-        _count_dropped(row["event_type"], 1)
+        count_dropped(row["event_type"], 1)
         log.exception("audit.emit_unawaited failed for event_type=%s: %s", row["event_type"], e)
 
 
@@ -244,7 +277,7 @@ async def emit_many(
             await get_client().insert("loom.audit_log", rows, settings=unawaited_insert_settings())
         pg_pipeline.record_insert("audit_log", len(rows))
     except Exception as e:  # fail open: an audit write never fails the op it records
-        _count_dropped(event_type, len(subjects))
+        count_dropped(event_type, len(subjects))
         log.exception("audit.emit_many failed for event_type=%s: %s", event_type, e)
 
 

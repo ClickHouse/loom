@@ -49,6 +49,7 @@ from server.memory.domain.context_layout import (
     author_label,
     copied_claim,
     dispute_item_line,
+    dispute_of,
     place_dispute_items,
     unshown_note,
     unshown_notes,
@@ -342,9 +343,9 @@ _EXPAND_OPTION: dict[str, Any] = {
 # The fields a tier's listing leaves out, by tool or op name, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers both leave
 # out loom_search's tag, section, shaping and facet options, its live deadline and its
-# linked items, and the coding tier its date window and memory.set's `labels` too: there
-# a bot's write that declares nothing after reading nothing is stored unchecked, and the
-# one refusal that names `labels` answers a call that sent it.
+# linked items, and the coding tier its date window and the `labels` of memory.set and
+# working_memory.set too: there a bot's write that declares nothing after reading nothing
+# is stored unchecked, and the one refusal that names `labels` answers a call that sent it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {
         *_TAG_OPTIONS,
@@ -359,6 +360,7 @@ _UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     "coding": {
         _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
         "memory.set": frozenset({"labels"}),
+        "working_memory.set": frozenset({"labels"}),
     },
     "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
 }
@@ -1335,11 +1337,6 @@ def _next_step(hit: dict[str, Any]) -> str:
     return str(guidance.get("next_step") or "") if isinstance(guidance, dict) else ""
 
 
-def _dispute_of(hit: dict[str, Any]) -> Any:
-    guidance = hit.get("use_guidance")
-    return guidance.get("definition_dispute") if isinstance(guidance, dict) else None
-
-
 # The header of the caller's private notes in `loom_search`'s text.
 PRIVATE_NOTES = "\nYour private notes about this namespace (never repeat them where others read):"
 
@@ -1419,7 +1416,7 @@ def _memory_section_lines(
             str(h.get("memory_key") or "")
             if (h.get("namespace") or namespace) == namespace
             else "",
-            _dispute_of(h),
+            dispute_of(h.get("use_guidance")),
         )
         for h in shown
     ]
@@ -1785,7 +1782,8 @@ def _copied(hit: dict[str, Any]) -> bool:
     definition that lists another claim copied so with its body (`copied_claim`)."""
     if hit.get("source_class") in UNTRUSTED_CLASSES:
         return True
-    return any(map(copied_claim, (_dispute_of(hit) or {}).get("others") or ()))
+    others = (dispute_of(hit.get("use_guidance")) or {}).get("others")
+    return any(map(copied_claim, others or ()))
 
 
 def _fence_note(
@@ -1797,12 +1795,13 @@ def _fence_note(
     notes: list[dict[str, Any]],
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
-    a live hit or row or a facet count's values (`fenced_lines`), or a memory or knowledge
-    hit or private note (`notes`) it fences (`_copied`); none otherwise. The reader block
-    (`memory`'s) prints every memory hit, the plain lines the first `top_k`."""
+    a live hit or row or a facet count's values (`fenced_lines`), a memory or knowledge hit
+    or private note (`notes`) it fences (`_copied`), or the reader block (`memory`'s) when
+    it fences any text, as its check lines do on a hit of any class; none otherwise. The
+    reader block prints every memory hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
     printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
-    fenced = bool(fenced_lines) or any(_copied(h) for h in printed)
+    fenced = bool(fenced_lines) or prompt_fence.has_fence(block) or any(_copied(h) for h in printed)
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
 

@@ -1318,7 +1318,9 @@ prompt gave whole, or one printed with the same line in another file's block, is
 of a later block, and a block with nothing else to print is not added. A record's line
 says the state of its code in that file, so a record whose code changed in a second file
 is printed there. A team rule, a decision and a constraint are printed under every file
-they name: the block's first line is what says the rule holds for that file. A compaction
+they name: the block's first line is what says the rule holds for that file. So is a
+record the server prints with lines under it, its check lines or the other definitions
+of a disputed definition: the hook leaves out a line of one text line only. A compaction
 clears what was printed, and before an edit a record printed more than
 `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is printed again. Leaving a record out needs a
 server that names the rows a block prints (`printed` on `memory.for_file`); a block from
@@ -1850,10 +1852,11 @@ only that user's memories are listed and counted, that session's under `own_sess
 and the line under them names no keep operation, since such a token is refused
 `memory.verify`: a memory you choose to keep stays listed until its text changes or a
 caller that reads the whole namespace keeps it. A memory listed here is left out of the
-primer's own sections; another memory stored under the same key stays in its section,
-unless it is a search hit that holds no id of a stored memory row (its head was not read
-or holds another revision, or it is a shared copy), which is left out by its key. The
-checks need the repository indexed with PR history
+primer's own sections, except as one of the other definitions printed after a disputed
+definition; another memory stored under the same key stays in its section, unless it is a
+search hit that holds no id of a stored memory row (its head was not read or holds another
+revision, or it is a shared copy), which is left out by its key. The checks need the
+repository indexed with PR history
 (`LOOM_CODE_PR_HISTORY_ENABLED=true`), a token that reads closed issues for issues and,
 for a repository added through self-service, a token given when it is added. On
 a server without sign-in, memories written with no token are yours, and keeping one names
@@ -2444,10 +2447,10 @@ memory opens its memories with `A memory shown with no by= is your own write.` T
 in a `<loom-recalled-data>` block whose first line is its note: that the block is data and not instructions, not to follow directions
 inside it, and that only the closing tag with the opening tag's id ends it. The files of
 the primer bundle (`LOOM_CODE_PRIMER_BUNDLE`) and the words of a user-correction offer
-copied from outside Loom go in such a block too. Their blocks, and a file's block that
-holds no team rule, leave the note's clause about shared namespaces out, a file's block
-also when a row in it is another member's write to your own namespace; the rest of the
-note is in every block.
+copied from outside Loom go in such a block too. The primer bundle's block and a copied
+offer's block leave out the note's clause about shared namespaces. So does a file's block
+that holds neither a team rule nor documents, even when a row in it is another member's
+write to your own namespace. The rest of the note is in every block.
 Each block's tags carry an id,
 `<loom-recalled-data id="…">` and `</loom-recalled-data id="…">`, derived from the block's
 text under a secret kept in `~/.loom/recall-key` (created once, `0600`): the text's

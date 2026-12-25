@@ -1126,10 +1126,11 @@ in.
   `out_of_date.items` (`lib/out-of-date.mjs`): the user's own memories of the
   checkout's repository that a merged or closed PR or issue made out of date.
   The pack is sent with `attention_slot: true` and `X-Loom-Repo`; the server
-  renders each line and leaves those memories out of the pack's sections. Up to
-  two print under Claude Code and one under Codex, with the pack's `instruction`
-  as the slot's trailer and the rest counted in `Also waiting`; a printed one
-  is the session's one question. With none listed, the pack's
+  renders each line and leaves those memories out of the pack's sections, except
+  as one of the other definitions printed after a disputed definition. Up to two
+  print under Claude Code and one under Codex, with the pack's `instruction` as
+  the slot's trailer and the rest counted in `Also waiting`; a printed one is
+  the session's one question. With none listed, the pack's
   `out_of_date.gap` is a last-slot item behind the others, weekly per
   repository and cause, or once per namespace and cause where no memory could
   be checked yet. Under Codex the hook waits for `namespace.get` and the
@@ -1335,7 +1336,11 @@ in.
   block left with no row, and no line naming rows it left out, is not sent,
   though its file counts as asked. A row's line is its file's: it says the
   state of the record's code in that file, so a record whose code changed
-  in the second file is printed there. A row the server marks `binding` (a
+  in the second file is printed there. A row the server prints with lines
+  under it (its check lines, or the other definitions of a disputed
+  definition) is not taken out: its line spans text lines, and
+  the hook takes out a line of one text line only, so the row is printed
+  with every block that lists it. A row the server marks `binding` (a
   team row, a decision, a constraint) is never taken out: the block's
   header is what says it holds for that file. In a block sent without some
   of its rows the header's count is still the server's, of the rows it

@@ -104,6 +104,12 @@ DATA_FENCE_OPEN: Final = re.compile(rf"<<data [{_LABEL_CHARS}]+ ([0-9a-f]{{{NONC
 DATA_FENCE_MARK: Final = re.compile(rf"<<data [{_LABEL_CHARS}]+ [0-9a-f]{{{NONCE_CHARS}}}>>")
 
 
+def has_fence(text: str) -> bool:
+    """Whether `text` holds the opening marker of a `data` block (`DATA_FENCE_MARK`), so a
+    block that prints it says what the markers mean."""
+    return DATA_FENCE_MARK.search(text) is not None
+
+
 def fence(label: str, text: str, nonce: str) -> str:
     """`fence_block("memory", ...)`: the label keeps the `[memory_key]` citation the
     synthesizer is told to use."""
@@ -143,9 +149,12 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "span",
     "locator",
     "tags",
-    # a memory's entity names, the files a file read matched it by, the files it names
-    # and the tags a person's decision of it keeps
+    # a memory's entity names, the ones it shares with another memory and those of the
+    # memory a related read starts from, the files a file read matched it by, the files it
+    # names and the tags a person's decision of it keeps
     "entities",
+    "shared_entities",
+    "source_entities",
     "matched_files",
     "files",
     "kept_tags",
@@ -159,8 +168,10 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "expire_reason",
     "memory_type",
     # the provenance's words for a trace, which are the trace as written for a convention
-    # Loom does not know (`evidence_reads._source_label`)
+    # Loom does not know (`evidence_reads._source_label`), and a lineage's note on a
+    # memory's import, which names the `source-kind:` tag its writer chose
     "source_label",
+    "rationale",
     # the reasons a version stores for its redaction, lock and rejection: a restore, an
     # import, writes each as its payload holds it (`snapshot_rows.restore_rows`), and the
     # expiry sweep's anonymize marker repeats the expiry reason (`expiry.plan`)
@@ -223,7 +234,13 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # document it was mined from (its words, speaker and title, the turns around it, the
 # item's title and topic: `QuoteOut`, `QueueQuote`, `DecisionQuoteHit`, `QueueItem`),
 # which that document's upstream wrote, while the decision row names its own class (a
-# mined row is `derived`), not the document's.
+# mined row is `derived`), not the document's; and an outline's hub entities and
+# community labels (`_OutlineHub.entity`, `_OutlineCommunity.label`), and
+# `namespace.taxonomy`'s community labels, community members and most frequent entities
+# (`_TaxonomyCommunity.label`, `.top_entities`, `_TaxonomyEntry.value` under `entities`),
+# and the entities `namespace.summary` ranks by graph degree (`_NamespaceTopEntity.entity`
+# under `top_entities`, a record there, where the taxonomy's are names): names the entity
+# graph and the rows hold as their memories wrote them, with no class, as `entity_via` is.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
@@ -235,6 +252,10 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),
+    "hubs": frozenset({"entity"}),
+    "communities": frozenset({"label", "top_entities"}),
+    "entities": frozenset({"value"}),
+    "top_entities": frozenset({"entity"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
@@ -245,7 +266,9 @@ UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value", "v
 # memory matched or names, an uploaded file's name, a fresh read's permalink, a
 # memory's source and provenance pointer, and that pointer as a clean-up row serves it
 # (`source_ref`), name the file a writer changes or the page, document or thread a
-# reader opens, and with a link written as text they would name another.
+# reader opens, and with a link written as text they would name another. A merge's
+# summary (`MemoryConsolidateResult.canonical_value`) is taken back as served by
+# `memory.consolidate_apply`, which reads it out of its fence (`unfenced_exact`).
 UNTRUSTED_EXACT_FIELDS: Final = frozenset(
     {
         "repo_path",
@@ -257,6 +280,7 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
         "source_resource_id",
         "source_trace",
         "source_ref",
+        "canonical_value",
     }
 )
 # The text a decision's writer chose (`DecisionRow`, `QuestionPrecedent`), fenced under
@@ -286,12 +310,14 @@ _DECISION_TEXT: Final = frozenset(
 # row and the outcome an erasure preview's decisions quote, and of a question's answer a
 # copied decision settled or wrote (`QuestionAnswer`: its label, note and decision maker;
 # its `text` is one of `UNTRUSTED_TEXT_FIELDS`); the start of a copied row's text a chain
-# shows (`ChainRow.excerpt`, under `rows`), and the trace a clean-up row names of a copied
-# memory (`CleanUpRow.source_ref`, under `rows`); and of a copied memory, a model's
-# correction of its claim for the code a link names (`CodeLink.suggestion`, under `code`
-# and a file read's `code_moved`) and a decision's text before and after a review
-# corrected it (`ReviewEntry.before`, `.after`). The entries after `answer` say what each
-# fences.
+# shows (`ChainRow.excerpt`, under `rows`), and under `rows` too the values a group of
+# `memory.aggregate` read from its rows (`_AggregateRow.group`), the trace a clean-up row
+# names of a copied memory (`CleanUpRow.source_ref`), the text and key facts of a session
+# digest drawn from a copied memory (`_DigestRow`) and the query a search's trace row
+# logged (`_SearchTraceLogRow`); and of a copied memory, a model's correction of its claim
+# for the code a link names (`CodeLink.suggestion`, under `code` and a file read's
+# `code_moved`) and a decision's text before and after a review corrected it
+# (`ReviewEntry.before`, `.after`). The entries after `answer` say what each fences.
 # Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
 # place's name is Loom's, and so is a document's revision number and a code chunk's
 # excerpt.
@@ -308,7 +334,18 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions": _DECISION_TEXT,
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
-    "rows": frozenset({"scenario", "outcome", "excerpt", "source_ref"}),
+    "rows": frozenset(
+        {
+            "scenario",
+            "outcome",
+            "excerpt",
+            "group",
+            "source_ref",
+            "summary_text",
+            "key_facts",
+            "query",
+        }
+    ),
     "code": frozenset({"suggestion"}),
     "code_moved": frozenset({"suggestion"}),
     "reviews": frozenset({"before", "after"}),
@@ -334,6 +371,16 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # (`DefinitionEntry`, `LostName`), by the class of that source
     "definitions": frozenset({"term", "aliases"}),
     "lost": frozenset({"name"}),
+    # an answer built from many records, which names the strictest class of them
+    # (`MemoryAskOutput`, `MemoryBriefOutput`): its answer, the notes of its consistency and
+    # premise checks and the entity names it followed, held by no key
+    "": frozenset({"answer", "consistency_note", "premise_note", "entity_followed"}),
+    # a merge's summary, written by a model over its members' text
+    # (`MemoryConsolidateResult`)
+    "consolidated": frozenset({"canonical_value"}),
+    # the objects and units of the derived facts a search's computed aggregate lists
+    # (`MemorySearchOutput.derived_aggregate`)
+    "items": frozenset({"object", "unit"}),
     # the starts of the two rows a link or kind suggestion joins and the model's reason and
     # quote over its prompt (`Suggestion`), by the strictest class of that prompt and rows
     "suggestions": frozenset({"memory_excerpt", "target_excerpt", "reason", "quote"}),
@@ -345,6 +392,10 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # a subject is a snake_case name (`user_corrections.SUBJECT_RE`), left as it is
     "events": frozenset({"claim", "instruction", "excerpt"}),
     "offers": frozenset({"claim", "instruction"}),
+    # the start of a stored memory a write was compared with (`MemorySetPeer`)
+    "peers": frozenset({"excerpt"}),
+    # a session digest's first sentence on an outline (`_OutlineSession`)
+    "sessions": frozenset({"headline"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key.
 UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
@@ -353,6 +404,11 @@ UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "sections": frozenset({"title"}),
     # Loom's words for a proposal's advice reason (`proposal_advice.REASON_TITLES`)
     "advice_reasons": frozenset({"title"}),
+    # a chunk's text and a link's explanation in the bundle `memory.export_evidence`
+    # serves, which an import takes back as written, so a fence would be stored: each item
+    # names its class beside its text instead
+    "chunks": frozenset({"content"}),
+    "edges": frozenset({"explanation"}),
 }
 # Each part stops at the next delimiter, so a scan of text with no closing one is linear.
 _MD_LINK = re.compile(r"\[([^\[\]\n]{0,500})\]\(([^\s()]{1,2048})\)")
@@ -372,15 +428,16 @@ def fence_data(label: str, text: str, nonce: str) -> str:
     return fence_block("data", label, link_text(text), nonce)
 
 
-def fenced_line(label: str, text: str, chars: int) -> str:
+def fenced_line(label: str, text: str, chars: int | None = None) -> str:
     """`text` on one line, cut and then fenced whole as data under `label` (`fence_data`),
-    the markers on the line too, within `chars`: the cut comes first, so it never takes
-    the closing marker, and writing a link as text or neutralising a closing marker never
-    lengthens the text. The nonce is drawn from the cut text under the fence secret
-    (`new_nonce`): the same text prints the same line, and its writer cannot know the
-    closing marker."""
-    room = chars - len(fence_block("data", label, "", "0" * NONCE_CHARS))
+    the markers on the line too, within `chars` when given: the cut comes first, so it
+    never takes the closing marker, and writing a link as text or neutralising a closing
+    marker never lengthens the text. The nonce is drawn from the cut text under the fence
+    secret (`new_nonce`): the same text prints the same line, and its writer cannot know
+    the closing marker."""
     flat = " ".join(text.split())
+    markers = len(fence_block("data", label, "", "0" * NONCE_CHARS))
+    room = len(flat) if chars is None else chars - markers
     body = flat if len(flat) <= room else flat[: room - 1].rstrip() + "…"
     return fence_data(label, body, new_nonce(body)).replace("\n", " ")
 
@@ -623,6 +680,23 @@ def fence_parts(block: str) -> tuple[str, str, str]:
     head, _, rest = block.partition("\n")
     text, _, tail = rest.rpartition("\n")
     return f"{head}\n", text, f"\n{tail}"
+
+
+def unfenced_exact(text: str, label: str) -> str:
+    """`text` read out of the one block `fence_untrusted` writes around a field of
+    `UNTRUSTED_EXACT_FIELDS` named `label`, which holds it exactly as written, so an
+    answer sent back as a fenced reply served it reads as it was answered; any other
+    `text` as it is. A caller strips before it checks the text against the HMAC its
+    answer carried (`memory.consolidate_apply`'s cluster hash), so a strip yields only the
+    text the server answered or one the check refuses."""
+    head = DATA_FENCE_OPEN.match(text)
+    if (
+        head is None
+        or not text.startswith(f"<<data {fence_label(label)} ")
+        or not text.endswith(f"\n<</data {head.group(1)}>>")
+    ):
+        return text
+    return fence_parts(text)[1]
 
 
 # --- enumeration-shaped queries ----------------------------------------------

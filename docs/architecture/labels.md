@@ -19,8 +19,11 @@ that holds a `~` is reserved too, as mirror (`acl-<24 hex>`) and code store (`cr
 names are: no request, token, grant or registration may name one
 (`naming.RESERVED_REFUSED`), and the default namespace setting refuses one. The gate
 refuses a request that names one with that refusal before any grant is read, and an
-org-wide read or export leaves shadows out (`naming.reserved_name_sql`). A model endpoint
-treats a shadow as restricted, whatever the directory says
+org-wide read or export leaves shadows out (`naming.reserved_name_sql`). An instance
+export, which carries no label, refuses a namespace whose shadow holds a live memory or
+document, or a deletion refusal, instead
+([every rewrite carries them](#every-rewrite-carries-them)). A model endpoint treats a
+shadow as restricted, whatever the directory says
 (`server/llm/endpoint_posture.py`).
 
 A shadow sorts apart from its target by its namespace, so no label column joins a sort key
@@ -53,22 +56,24 @@ a document read through it, among others. `tests/unit/test_label_table_census.py
 for a content table in none of the three, and for a labelled table whose columns
 `schemas/schema.sql` lacks.
 
-`memory.copy_to`, `memory.cross_promote`, a copy rule's run and `memory.move_to_team` copy
-no labelled row out of its namespace. The copy would be stored in the destination itself,
-whose reads check no label set, so every reader there would be served it. A removal the row
-carries was judged for the readers of the row's namespace, and can be wrong for the
-destination from its first read: an `everyone` removal says that every reader of the row's
-namespace reads the removed one, which the readers of a public destination need not. The
-destination's summary lists none of the row's removals either, so none of them would lapse
-there. `label_scope.copy_widens` decides, and `refuse_labelled_copy` in
-`server/memory/domain/labels.py` refuses with 422 `LABELLED_COPY_REFUSED` before anything is
-written: a row stored in a shadow, one that holds a label set or entries, and one that
-carries a removal, unless the copy stays in the row's own namespace, whose summary tests
-its removals. A removal of the destination itself is refused too. No reader of the
-destination needs it, but a row that carries it is labelled, so the destination's
-`namespace.snapshot` (`labels_not_in_release`) and an instance export that selects it would
-refuse from then on. Moving a private note that carries its team's removal into that team
-therefore answers 422.
+`memory.copy_to`, `memory.cross_promote`, `memory.promote`, a copy rule's run and
+`memory.move_to_team` copy no labelled row out of its namespace. The copy would be stored
+in the destination itself, whose reads check no label set, so every reader there would be
+served it. A removal the row carries was judged for the readers of the row's namespace, and
+can be wrong for the destination from its first read: an `everyone` removal says that every
+reader of the row's namespace reads the removed one, which the readers of a public
+destination need not. The destination's summary lists none of the row's removals either, so
+none of them would lapse there. `label_scope.copy_widens` decides, and
+`refuse_labelled_copy` in `server/memory/domain/labels.py` refuses with 422
+`LABELLED_COPY_REFUSED` before anything is written: a row stored in a shadow, one that
+holds a label set or entries, and one that carries a removal, unless the copy stays in the
+row's own namespace, whose summary tests its removals. A removal of the destination itself
+is refused too. No reader of the destination needs it, but a row that carries it is
+labelled, so the destination's `namespace.snapshot` (`labels_not_in_release`) and an
+instance export that selects it would refuse from then on. Moving a private note that
+carries its team's removal into that team therefore answers 422. `memory.promote` copies
+into `loom.shared`, which has no label column and so keeps no removal: it refuses every
+one, its own namespace's included (`refuse_labelled_copy` with no destination namespace).
 
 A copy rule's evaluation reports such a row `refused`, reason `labelled`, before the bound of
 undecided proposals counts the new matches, so labelled rows take none of its slots. Its
@@ -109,23 +114,34 @@ columns from that row: memory versions and revisions; embeddings from their memo
 for `memory.set`, `memory.bulk_set` and a published revision alike
 (`rows.search_document_row`); documents (`STICKY_COLUMNS`); chunks from the document head
 they are cut from; set chunks from the memory row the write committed; record closes and
-restamps, with the restamped field rows; session briefs; report versions; and
-working-memory blocks, including the blocks the first boot under the Postgres authority
-copies. A row with a new key takes the defaults, but a document written with `moved_from`
-takes the label of the document it replaces, which is in the same org and namespace. A
-build that knows the columns therefore keeps a label a later build wrote through its own
-appends, replacements and deletes.
+restamps, with the restamped field rows; session briefs; report versions; and the
+working-memory blocks the first boot under the Postgres authority copies. A row with a new
+key takes the defaults, but a document written with `moved_from` takes the label of the
+document it replaces, which is in the same org and namespace. A build that knows the
+columns therefore keeps a label a later build wrote through its own appends, replacements
+and deletes. A working-memory write instead stores the label it computes, with its head's
+added when it keeps the head's text ([working memory](#working-memory)).
 
-The memory snapshot carries no label. `namespace.snapshot` of a namespace that holds a
-memory with a label or a removal refuses with 409 `PRECONDITION_FAILED`
-(`reason: "labels_not_in_release"`) and exports nothing, so no restore writes such a row
-back without its label. An instance export refuses the same way for a memory or a document
-that carries one (`instance_export.refuse_labelled`), and removes what it wrote: the bundle
-carries no label either. Nor does it carry label settings: an export that selects a
-namespace whose settings differ from the defaults refuses before it writes anything
-(`instance_export.refuse_label_settings`), or the target would serve a namespace with a
-default label to every reader. The head-state hash leaves the columns out, so it reads the
-same on builds with and without them.
+The memory snapshot carries no label. `namespace.snapshot` refuses with 409
+`PRECONDITION_FAILED` (`reason: "labels_not_in_release"`) and exports nothing when the
+namespace, or its shadow where the caller may read a row, holds a memory with a label, a
+removal or a cited run (`derived_from_run`), under either memory authority, so no restore
+writes such a row back without its label.
+
+The instance export's bundle carries no label either, and the export reads each namespace
+it carries by name. It would leave the namespace's shadow behind: the labelled writes
+stored in it, and the deletion refusals that `memory.delete` or an erasure records under
+its name for such a memory, which keep a deleted value from being written to it again.
+So when the shadow of a namespace whose content the export carries holds a live memory
+or document, or such a refusal, the export refuses before it writes anything and names
+each such namespace (`instance_export.refuse_labelled_shadows`, which reads the Postgres
+tables under the Postgres memory authority). A memory or a document of the namespace
+itself that carries a label, a removal or a cited run refuses it too
+(`instance_export.refuse_labelled`), and the export removes what it wrote. Nor does it
+carry label settings: an export that selects a namespace whose settings differ from the
+defaults refuses before it writes anything (`instance_export.refuse_label_settings`), or
+the target would serve a namespace with a default label to every reader. The head-state
+hash leaves the columns out, so it reads the same on builds with and without them.
 
 ## Label state
 
@@ -223,13 +239,13 @@ for one namespace, `namespace IN [...]` for several, every name but the reserved
 an org-wide read), so a read in an org with no removal entry tests no label column, and a
 read that selects the label columns only to test them selects none
 (`LabelScope.reads_labels`). A read of whole rows selects them as it selects every other
-column and tests none: a namespace snapshot copies each row whole, so a restore keeps a
-hidden row hidden; the report queue reads every column of a report but its search
-reference; and a keyed read selects the row it then judges with `admits`. One read selects
-a label column to decide what it derives: the rows a hypothesis's status is derived from
-(`reads.kind_heads`, `kind_heads_for_write`) carry their `reach_removed`, since whether an
-experiment counts for a row compares the entries both carry (`record_kinds.assesses`), so
-the status is the same whoever reads it.
+column: a namespace snapshot selects them so that `snapshot_fields` refuses a row that
+carries one, which its payload cannot hold; the report queue reads every column of a
+report but its search reference; and a keyed read selects the row it then judges with
+`admits`. One read selects a label column to decide what it derives: the rows a
+hypothesis's status is derived from (`reads.kind_heads`, `kind_heads_for_write`) carry
+their `reach_removed`, since whether an experiment counts for a row compares the entries
+both carry (`record_kinds.assesses`), so the status is the same whoever reads it.
 
 `namespace_labels.request_scope`, the loader boot installs, computes this once per request
 and set of namespaces from one cached read per org of `label_removals` (the grant cache
@@ -434,10 +450,12 @@ The other labelled tables follow the same placement:
   shared with the writes and reads every report; `report_refs.served_report` applies
   `admits` to the one report a get serves. A Postgres report head holds no label column,
   so there is nothing to test there.
-- A working-memory get applies `admits` to the block's newest row, which the writes share;
-  a render and the scratchpad reads take the condition after `FINAL`. The Postgres blocks
-  hold the label columns as columns, and their reads apply `admits` after the fetch: a
-  hidden block reads as missing and takes a place of the read's limit.
+- A working-memory get reads the block's newest row under each name, which the writes
+  share, and serves the one the scope admits ([working memory](#working-memory)); a render
+  and the scratchpad reads take the condition after `FINAL`. The Postgres blocks hold the
+  label columns as columns of their own: a get applies `admits` to the rows it reads, and
+  a render and the scratchpad reads take the condition over the columns
+  (`label_scope.pg_namespaces` with no `row`) and keep one row per block before the limit.
 - A read at a past record time, the change feed and the upstream reads judge the version
   that decides by its own label columns, so a hidden version reads as absent where it
   decides, one withheld for its unstated start too. A hidden delete below a readable head
@@ -475,10 +493,14 @@ by hand.
 
 ## Computing a write's label
 
-`memory.set`, `memory.pin` and `knowledge.upsert` compute each write's label once, in the
-op's wire handler, before any lock or retry (`server/memory/app/labels.py`, with the pure
-rules in `server/memory/domain/labels.py`). Internal callers of the same write paths
-compute none.
+`memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes compute each
+write's label once, in the op's wire handler, before any lock or retry
+(`server/memory/app/labels.py`, with the pure rules in `server/memory/domain/labels.py`);
+`memory.bulk_set`, `memory.import` and `knowledge.bulk_add` compute one per entry ([each
+entry of a bulk write](#each-entry-of-a-bulk-write)), and an ingest op one per item it
+stores ([ingest writes](#ingest-writes)). Internal callers of the same write paths compute
+none. Which ops, workers and statements store content, and how each labels it, is held by
+the [derivation census](#derivation-census).
 
 ### Writer rules
 
@@ -623,7 +645,176 @@ A write whose label is empty is stored in its target, with the label's removals 
 `label_checked`, the declaration (`external` for content from outside Loom, `complete` for
 one built from its declarations alone) and the cited run, with `token_run_excluded`,
 `excluded_reads`, a public client's bot (`act`) and the `derived_from` references the
-write sent (`@me` read as the namespace) when there are any, never content.
+write sent (`@me` read as the namespace) when there are any, never content. `loom doctor
+--rollback-to` reads the
+writer rule of these rows, those of the bulk ops and of source uploads included, to find
+the bots that wrote.
+
+### Each entry of a bulk write
+
+`memory.bulk_set`, `memory.import` and `knowledge.bulk_add` take `derived_from`,
+`derived_from_run`, `labels` and `derived_from_complete` on each entry, and compute every
+entry's label before anything is written (`bulk_labels.write_labelled`,
+`writes.handle_knowledge_bulk_add_op`). The run evidence is read once per call: inside
+`labels.one_call`, the request run's record, the token run's, a cited run's, each
+`derived_from` item and whether the target labels people's writes are each read once, and
+each entry adds the items it cites and its declarations. Each entry's label also keeps the
+label of the version it replaces when the writer is served that version: a memory key's
+versions under the target and its shadow are read for every key at once
+(`labels.key_pairs`), a document's for every address at once
+(`source_claims.served_documents`), each with its version and label columns alone.
+`LOOM_WRITE_LABEL_MAX_NAMESPACES` bounds each entry's label. There is no call-level
+declaration: each entry sends its own.
+
+- **Refused alone.** An entry whose label a write of it alone would refuse is answered
+  with that refusal's reason and is not written; the other entries are. `memory.bulk_set`
+  answers it as the entry's `conflict_verdict` with `version: 0` and the refusal's text
+  in `next`, `memory.import` as a `refused` result with the reason and that text in
+  `message`, and `knowledge.bulk_add` as a `refused` outcome with the code, reason and
+  message. Over MCP that text and message, and those of a refused write alone (below),
+  are the refusal's MCP text. A record or label state that cannot be read refuses the
+  whole call 503 `derivation_pending` before any entry is written.
+- **Written apart.** An entry whose label names no namespace and drops none, over a key
+  with no version in the shadow and none hidden from the writer, is written with the rest
+  by the batch path, which reads a key's versions with no label scope. Any other entry,
+  and every entry of its key, is written alone, as a single write stores a labelled one:
+  its label stored first, then the row in the target's shadow (or the target, for a label
+  that only drops namespaces), over the one current version of its key, with the same
+  checks. The batch path has no shadow, so this keeps one way of storing a labelled row.
+  The entries of one key are written one after another in request order, and four keys
+  at once (`labels.ALONE_AT_ONCE`), once the batch has stored its entries: an entry's
+  checks see what the batch stored and what the call's writes alone of other keys stored
+  before it, in no fixed order across keys. Each such entry costs a single write, so a
+  call writes the first 200 of them, and answers each one past them, and every later
+  entry of its key, `labelled_entries_over_limit` on its own result, which another call
+  writes.
+  The bound is the most sets the Python SDK coalesces into one `memory.bulk_set`, so no
+  coalesced burst meets it, and `memory.import` takes no more entries than that. A memory
+  entry written alone stores no extraction-only field (`topics`, `concepts`, `derived`,
+  `question_topic`, `temporal_anchor`, `temporal_confidence`), and runs neither of the
+  call's `contextualize` and value-update detection (`detect_updates`, or
+  `LOOM_MEMORY_EXTRACT_VALUE_UPDATES` when the call leaves it unset): its result's `next`
+  names each field it sent and each option the batch would have run. It is answered as
+  the batch answers an entry: a merge with `version: 0` and no `memory_id`, a dry run
+  with a version above 0, a dry run over a pinned key or a pinned peer as the refusal of
+  the write (below), and a merge on a call that reinforces nothing (`memory.import`)
+  reinforces no row.
+- **Its write refused.** A 4xx of an entry's write alone is answered on the entry: a code
+  the batch answers per entry as the batch answers it, listed where the batch lists it
+  (`skipped_pinned`, `rejected_pinned`, `skipped_protected`, `skipped_locked`,
+  `skipped_blacklisted`, `skipped_checks_required`, `skipped_review_required`), any other on `memory.bulk_set`
+  as `write_refused` with the code in `next`, on `memory.import` as a `refused` result
+  with reason `write_refused` and the code in `message`, and on `knowledge.bulk_add` as a
+  `refused` outcome with its code and message. An entry body the single write rejects
+  answers the same way, naming the field. A stored entry is listed as the batch lists its
+  verdict (`proposed`, `merged`, `duplicates`, `conflicted`, `retyped`), the list then in
+  request order, each key placed by its first entry in the request; `knowledge.bulk_add`
+  lists every `skipped_checks_required` entry in request order. A 5xx fails the call once the batch
+  and every other key's writes alone have ended, the later entries of its key unwritten;
+  a retry with the same entries restates them.
+- **Answered.** Each result carries `label_checked` and `input_namespaces`, empty where
+  the entry stored no row, and each op answers `labels_applied`, how many entries sent
+  `labels` and had their label computed from them (an entry then refused for its write or
+  past the bound included; on `memory.import`, the first entry of each text alone, and on
+  its dry run too), which `APPLIED_FIELDS` names as the proof of each entry's `labels`,
+  `derived_from_run` and `derived_from_complete`, and of a memory entry's `derived_from`:
+  a server a release behind drops them unnamed and answers none. `knowledge.bulk_add`'s `sources_linked`,
+  `replaces_linked` and `unchanged` count the entries written alone too.
+- **Audited.** An entry written alone leaves the audit row its single write leaves, under
+  the call's op (`memory.bulk_set`, `memory.import`, `knowledge.bulk_add`).
+  `memory.bulk_set`'s one row for the batch (`memory.import`'s batch is written through
+  it) names the call's writer rule and kind and a public client's bot, the token run's
+  `token_run_excluded` once when every stored entry has the same, and, by key, the other
+  label fields of each stored entry whose label it declared, was stored unchecked or
+  cites a run or items (`labels.bulk_audit_fields`). `knowledge.bulk_add`'s batch leaves
+  one row too, with the addresses and revisions of the documents it stored or held as
+  drafts and the same label fields by address.
+- **Coalesced sets.** The Python SDK sends a burst of `memory.set` calls as one
+  `memory.bulk_set`. A coalesced set whose entry wrote nothing under a verdict the SDK
+  neither raises nor answers from the row (a refusal for its label, `write_refused`,
+  `labelled_entries_over_limit`) goes out again as a `memory.set` of its own, in order,
+  and its caller gets that answer. A Python SDK a release behind reads such a row as a
+  write that changed nothing, with no error, so a bot whose sets may be refused for their
+  label or by their write alone needs this release's SDK, or `coalesce_sets=False`, to
+  see those refusals.
+- **Unchecked.** On the stable ops, `memory.bulk_set` and `knowledge.bulk_add`, a bot's
+  entry that declares nothing after its runs read nothing is stored with
+  `label_checked: false`, as a `memory.set` is; `memory.import` refuses it.
+
+An import's re-run compares each key with the version the writer is served under the
+target and its shadow, so an entry an earlier run stored apart is left as it is, and no
+entry is skipped against a version the writer may not read.
+
+### Ingest writes
+
+An op marked `ingest` stores content an upstream carries in:
+`knowledge.source.worker.put` stores a source's copies. An item that sends `labels` or
+`derived_from_run` is labelled from them, as any write is; one that sends neither
+declares an implicit `labels: []` (`Declared.implicit_empty`). The implicit declaration
+stands only when neither the request run nor the token run recorded a read; otherwise
+those reads label the item. When it stands, the label's declaration is `implicit`, which
+`loom.write.label_declared_empty{declaration="implicit"}` counts once the copy is stored.
+An upload is labelled only where its copy is about to be written, so one answered
+`unchanged` or `over_cap` reads no run record, and one whose write is then refused
+(`over_budget`, a required suite) counts no declaration. Whether a mirror's upload stores
+a copy depends on the copy the mirror holds, so its count is private work, which the
+mirror's scope keeps from every public metric to the end of the request. The token run's
+record is read for each copy written, never kept across uploads: a read recorded between
+two uploads labels the later one.
+
+A source whose stored options say `derived: true` carries content built from Loom reads:
+its items take no implicit declaration, and one that sends neither `labels` nor
+`derived_from_run` is refused 422 `VALIDATION_FAILED`, reason `derivation_required`,
+`cause: derived_source` (`labels.source_entry_declaration`); the turn goes on. No
+registration op sets the option yet. A copy is labelled from its upload alone, never
+unioned with the copy it replaces, since it holds the upstream's text. A copy is stored,
+listed, counted and retired in the source's home alone, so a copy whose label names a
+namespace is refused: 422 `label_too_wide` with `cause: source_copy` and `limit: 0` on a
+namespace source, and on a mirror, whose copies are read through their own access lists,
+422 `derived_from_mirror` for a label that names or drops a namespace. Each stored copy
+leaves one audit row with the label's fields, the implicit declaration's included, and
+the sha256 of the copy's address, never the address.
+
+## Derivation census
+
+`tests/unit/test_label_derivation_census.py` holds every path content takes into a
+labelled or dependent table (`label_scope.LABELLED_TABLES`, `DEPENDENT_TABLES`) to an
+account of its label:
+
+- **Statements.** Each function under `server/` that inserts into such a table is listed
+  with what labels its rows: one op, one worker, a rewrite or copy that carries the label
+  columns of the rows it replaces, or a table's one insert that stores the label columns
+  its callers computed. A statement is a `.insert(<table>, ...)` call or an
+  `INSERT INTO <table>` literal, its table read from a string, a module's constant or one
+  imported from another server module (`tests/unit/_insert_sites.py`, which the chunk
+  insert census shares). A client insert whose table is passed in a variable is listed in
+  `_insert_sites.UNRESOLVED` with the tables it may write, and an unlisted one fails.
+- **Ops.** An op that writes and may take content is marked `stores_content` (it computes
+  a label per write or per entry, takes `labels` and answers `label_checked`) or `ingest`
+  (it takes `labels`), or is listed with why: it stores no row of such a table, it
+  rewrites or tombstones rows it read with their label columns, or it stores content
+  without a computed label yet. An op may take content when its input has a field a tag
+  or name rule calls content (`content_fields`), a string field no rule classifies
+  (`unclassified`: input models need not classify their fields, so a text field under any
+  other name counts), or when a hook sends it session text (`session_content`). An op
+  that takes no content and stores rows built from rows it read (a copy, a merge, a
+  promotion) is listed in `DERIVES` with whether its rows carry their sources' labels or
+  are stored unlabelled; no check finds such an op, so the list is kept by review. An op
+  sets at most one mark, and every marked op has an integration case
+  (`tests/integration/label_store_cases.py`). An ingest op that names a source declares
+  each item through `labels.source_entry_declaration`.
+- **Workers.** Each row of the worker registry has one row in
+  `server/workers/derivation_census.py`: it writes no content row (`no_content`), carries
+  the label columns of what it rewrites (`carries`), reads no shadow so writes no
+  content a label names (`skips_shadow`), labels what it derives with the union of its
+  inputs' (`union`), stores what an upstream carries in under the implicit declaration
+  (`ingest`), or stores content with no label computed yet, as the op it replays does
+  (`unlabelled`). A `skips_shadow` worker still reads the namespace's rows that carry
+  removals (`reach_removed`), which are stored in the target, and does not carry those
+  removals into what it writes: a reader a removal hides a row from can be served what
+  such a worker derived from it.
+
+A new op, worker or insert fails the census until it is classified.
 
 ## Storing a labelled write
 
@@ -791,11 +982,12 @@ not select the columns shows there ([monitoring](../operations/monitoring.md#wat
 set or summary that cannot be read refuses the record, which fails closed as any record
 does.
 
-MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_run` and
-`derived_from_complete`; the coding listing, at its ceiling, leaves out `labels` too, and a
-call that sends it is still served. There `memory.set` stores a bot's undeclared write
-that read nothing unchecked, and the one refusal that names `labels` answers a call that
-sent it. Over MCP the `derivation_required` refusal names only `labels`.
+MCP lists `labels` on the memory and working-memory writes and hides `derived_from`,
+`derived_from_run` and `derived_from_complete`; the coding listing, at its ceiling, leaves
+out `labels` on `memory.set` and `working_memory.set` too, and a call that sends it is
+still served. There both store a bot's undeclared write that read nothing unchecked, and
+the one refusal that names `labels` answers a call that sent it. Over MCP the
+`derivation_required` refusal names only `labels`.
 
 ## One current version per key
 
@@ -930,9 +1122,71 @@ tombstoned one included.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read.
-- **Promote.** `memory.promote` refuses a labelled source row (422 `labelled_row`):
-  `loom.shared` carries no label column, so the copy would reach readers the label
-  excludes.
+- **Promote.** `memory.promote` refuses a labelled source row with 422
+  `LABELLED_COPY_REFUSED`, as every copy out of its namespace does: `loom.shared` carries no
+  label column, so the copy would reach readers the label excludes.
+
+## Working memory
+
+`working_memory.set`, `working_memory.append` and `working_memory.replace` take every
+label field except `derived_from`, and compute the block's label once, before the block's
+lease (`labels.label_for_write`). Its label set is stored once the write passes the
+`person_entry_user` refusal (below) and the rollout gate
+([rolling upgrades](#rolling-upgrades)); a refusal after that, of the label's width, of
+an `append` or `replace` past the block's limit, or of a missing block or substring,
+leaves the set stored with no row. A block whose label names a namespace is stored in
+the target's shadow, so a hook's note written after a restricted read reaches only
+readers of that read, `context.pack` included. A block has one head across the two names:
+
+- **Read.** A get reads the block's newest row under each name (`_block_rows`, the pair
+  read that does not take the label condition) and serves the newest one the request's
+  scope admits, a live row before a tombstone of the same version; a tombstone served
+  reads as a missing block. A render and the scratchpad reads keep, per block, the newest
+  row the condition admits (`LIMIT 1 BY` after `FINAL`, `DISTINCT ON` under Postgres)
+  before their limit, and drop it when it is a tombstone. Each block an answer carries is
+  noted with its label columns, so a run that reads a labelled block carries its label
+  into its record, and no reply names the shadow. A get and a render note the blocks they
+  answer. `context.pack` notes the blocks its section keeps: not a block whose key a
+  narrower layer holds, another project's bookmark or a block past the section's cut. The
+  run scratchpad of `memory.search` and `memory.ask` likewise leaves out a session block
+  whose key a run block holds, and a block past its cut.
+- **Write.** Under the block's lease a write reads both rows and builds on the served
+  head alone. `set` stores its own label; `append` and `replace` keep the head's text, so
+  they store the head's label with theirs (`labels.union`), refused 422 `label_too_wide`
+  where the union names more namespaces than `write_label_max_namespaces` and than the
+  head (`labels.held_to_width`), as a revision of a memory is; a label set that union
+  makes is stored before the row. The row lands under the name its label selects,
+  and once it is stored a live row under the other name is tombstoned at the row's
+  version in a second insert; a reader admitted to one name alone then reads the block
+  as missing. The row goes first because ClickHouse commits each partition of an insert
+  on its own: a send that fails between them leaves two live rows, the newer served,
+  and never a block with neither. A hidden head is tombstoned, never merged: a writer
+  who cannot read it starts from the head it is served. Unlike a memory key's, the row's
+  version is drawn above every row of the block under both names, a hidden one included:
+  the tombstone that retires a row under the other name carries the new row's version, so
+  it must outrank that row under `FINAL`, and a reader of both names must find the live
+  row at the top. A version is a write time, so after a hidden row from a clock running
+  ahead the answer's version follows that row's and names nothing it holds.
+- **Delete.** `working_memory.delete` tombstones the block under both names. With no
+  head served it still removes a hidden one and answers `deleted: false`, as for a missing
+  block.
+- **Postgres.** A write locks the block's row under the target first, so writes under
+  either name queue on one row, then stores the row under its name and deletes the
+  other name's row in the same transaction; a label set the union makes commits with the
+  row. The boot copy from ClickHouse carries the label columns, and leaves out a shadow's
+  blocks while an erasure of its namespace is unfinished, as it does the namespace's. A
+  block's key is checked against the index bound under the name it is stored under, so
+  a labelled write of a key that fits only under the namespace is refused 422.
+
+A label that holds a person's entry makes the block that person's, as for a memory write,
+so a user erasure of the person removes it. A block is read by its exact identity, so the
+write must name as its `user_id` the person's login handle as the directory spells it
+(`labels.person_user`), the user a user erasure under that handle matches: any other
+`user_id`, `-`, an address and the handle in another case included, is refused 422
+`person_entry_user`, whose message names the handle, before anything is stored. A memory
+write sent with `user_id` `-` is stored under the person instead; a block stored that way
+would be missing to its writer's next read, and an `append` resent after that read would
+add a second copy to the person's block.
 
 ## Erasure
 
@@ -993,16 +1247,50 @@ user's entry in a bot's form, which a write of this build stored, and its census
 count it: run a user erasure that ran during the rollout again once every replica runs
 this build.
 
+A working-memory write whose label names a namespace also waits until every live build
+reads a block under both names (`label_scope.LABELLED_BLOCKS_MIGRATION`, a marker
+migration): until then it is refused 503 `OVERLOADED` with reason `rollout_incomplete`,
+and nothing is stored. A build below that migration, after a rollback to it, reads a
+block by its key (`working_memory.get`) and writes it under its target alone. Over a block
+stored in the shadow it finds the target's tombstone, or no row under Postgres: its
+`append` stores the addition alone, its `replace` answers 404, and each write it stores is
+unlabelled, under the target, and newer than the shadow row. A reader of both names on
+this build is then served that newer row, and this build's next write retires the shadow
+row, so the shadow's earlier text is lost. On ClickHouse, such a build that runs
+`label_scope.LABEL_MIGRATION` takes the label condition in its render and scratchpad
+reads: they also serve a shadow row the reader may read, beside any live target row of
+the same key, so after such a write its render can serve two blocks under one key. Do not
+roll back below that migration once a working-memory block is stored in a shadow:
+`loom doctor --rollback-to` names each such block (`rollback_labelled_blocks`). No row
+reaches a reader its label leaves out.
+
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
-live build stores labelled writes, that is once each runs this build's migration
-(`label_scope.WRITE_LABELS_MIGRATION`), and `"pending"` before. A client built with
-`require_write_labels` sends an op the registry marks `stores_content` only once it reads
-`enforced`, from the `STORES_CONTENT` table each SDK generates; before, the call fails with
-the SDK's not-applied error, naming `write_labels` with nothing stored
-([upgrades](../operations/upgrades.md)). Those ops, `memory.set`, `memory.pin` and
-`knowledge.upsert`, are the writes that compute a label: every other write of content,
-such as `knowledge.add`, `memory.bulk_set`, `memory.update` and `memory.update_by_id`, is
-stored unlabelled whatever the option.
+live build labels each write that computes a label, that is once each runs the
+working-memory gate (`label_scope.LABELLED_BLOCKS_MIGRATION`), and `"pending"` before. A
+client built with `require_write_labels` sends an op the registry marks `stores_content`
+only once it reads `enforced`, from the `STORES_CONTENT` table each SDK generates; before,
+the call fails with the SDK's not-applied error, naming `write_labels` with nothing stored
+([upgrades](../operations/upgrades.md)). Those ops, `memory.set`, `memory.pin`,
+`knowledge.upsert`, the working-memory writes and the bulk writes (`memory.bulk_set`,
+`memory.import`, `knowledge.bulk_add`), are the writes that compute a label: every other
+write of content, such as `knowledge.add`, `memory.update` and `memory.update_by_id`, is
+stored unlabelled whatever the option. A build at the
+label-write migration (`label_scope.WRITE_LABELS_MIGRATION`) labels the other writes, but
+names the label fields of a working-memory write in `ignored_args` and stores the block
+unlabelled, a block sent with no label field included, so while such a build serves this
+build answers `"pending"`. That build answers `"enforced"` itself once every live build
+runs the label-write migration, and an SDK keeps `enforced` for the client's life: during
+an upgrade from that build, a client whose first read reaches one of its replicas sends
+working-memory writes from then on, and one that lands on such a replica is stored
+unlabelled. Finish the upgrade before relying on `require_write_labels` for
+working-memory writes, or send a label field, which such a replica names in
+`ignored_args`, so the SDK raises its not-applied error with the block stored. A build at
+the working-memory gate that computes no label for a bulk write's entries answers
+`"enforced"` as well, and so does this build beside it: during an upgrade from such a
+build, a bulk write that lands on one of its replicas stores its entries unlabelled.
+Finish the upgrade before relying on `require_write_labels` for bulk writes, or send a
+label field on each entry, which such a replica drops and answers no `labels_applied`
+for, so the SDK raises its not-applied error with the entries stored.
 
 An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` argument with
 422 `UNKNOWN_ARGUMENT`, naming the keys in `ignored_args`, and changes nothing

@@ -73,6 +73,16 @@ async def _search_trace(ch: RecordingCH, c: dict[str, Any]) -> None:
     await vector_search_trace(_q(entity_filter=["nate"] if c["entities"] else []), ch=ch)
 
 
+async def _search_trace_log(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The read of the search trace log, each row with the class of its query, and with
+    the agent and run filters a caller names."""
+    from server.memory.api.models_search import SearchTraceLogInput
+    from server.memory.app.search.trace import handle_memory_search_trace_log
+
+    named = {"agent": "a", "run_id": "r1"} if c["filtered"] else {}
+    await handle_memory_search_trace_log(SearchTraceLogInput(org=ORG, namespace=NS, **named))
+
+
 async def _lexical(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.retrieval.side_legs import _lexical_recall_fallback
 
@@ -244,6 +254,7 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         subject_canonical_expanded=["user", "me"] if c["accessible"] else None,
         since=_AS_OF if c["accessible"] else None,
         rule=_PACK_RULE if c["accessible"] else None,
+        probation=c["triples"],  # as memory.ask's searches read it
     )
 
 
@@ -1091,25 +1102,54 @@ async def _entity_write(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.apply_entities_batch([item], ch=ch)
 
 
-async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The two reads behind hits that name their row, behind records that cite a memory or
-    name no agent, and behind both."""
-    from server.memory.api.models_search import MemorySearchInput
-    from server.memory.app.deep_evidence import fetch_raw_evidence
-
+def _memory_hits(c: dict[str, Any]) -> list[SimpleNamespace]:
+    """Hits that name their row, records that cite a memory or name no agent, or both."""
     cited = "00000000-0000-0000-0000-000000000002"
     named = SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-"))
     records = [
         SimpleNamespace(memory_key="k2", _record_parent=(cited, "a", "u", "-")),
         SimpleNamespace(memory_key="k3", _record_parent=("", "", "u", "-")),
     ]
+    return {"named": [named], "record": records, "both": [named, *records]}[c["hits"]]
+
+
+async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads behind the memories the hits name."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.deep_evidence import fetch_raw_evidence
+
     asked = {"agent": "a", "user_id": "u", "session_id": "s"} if c["asked"] else {}
     await fetch_raw_evidence(
         search_input=MemorySearchInput(org=ORG, namespace=NS, query="q", **asked),
-        hits={"named": [named], "record": records, "both": [named, *records]}[c["hits"]],
+        hits=_memory_hits(c),
         max_chars_per_memory=800,
         max_chars_total=4000,
         ch=ch,
+    )
+
+
+# One link, so the evidence read runs.
+_LINK_ROWS = rows_by_substring(
+    {
+        "loom.memory_belief_sources": [
+            {
+                "name": [NS, "a", "u", "-", "k1"],
+                "evidence_id": "00000000-0000-0000-0000-000000000003",
+            }
+        ]
+    }
+)
+
+
+async def _source_bodies(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads behind the passages of `bodies="source"`."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.payload import _expand_source_bodies
+
+    asked = {"agent": "a", "user_id": "u", "session_id": "s", "run_id": "r"} if c["asked"] else {}
+    await _expand_source_bodies(
+        _memory_hits(c),
+        MemorySearchInput(org=ORG, namespace=NS, query="q", bodies="source", **asked),
     )
 
 
@@ -1415,6 +1455,25 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await instructions.insert_refs(ORG, "0123456789", [ref], ch=ch)
 
 
+async def _consolidation_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The rows `memory.consolidate` reads to merge, and `memory.consolidate_apply` reads
+    again by the ids a preview answered; the ids and keys are bound values, so the whole
+    identity's read is the same statement."""
+    from server.memory.api.models_common import _Identity
+    from server.memory.app import consolidate
+
+    one = "00000000-0000-0000-0000-000000000001"
+    await consolidate.candidates(
+        ch,
+        _Identity(org=ORG, namespace=NS, agent=AGENT, user_id="u1"),
+        age_cutoff=datetime(2026, 1, 1),
+        limit=100,
+        model=MODEL,
+        ids=[one],
+        keys=["k1"],
+    )
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1434,6 +1493,12 @@ def cases() -> list[Case]:
             f"{MS}.search",
             _search_trace,
             {"entities": (False, True)},
+        ),
+        Case(
+            "search_trace_log",
+            "server.memory.app.search.trace",
+            _search_trace_log,
+            {"filtered": (False, True)},
         ),
         Case(
             "lexical_fallback",
@@ -1555,6 +1620,12 @@ def cases() -> list[Case]:
             rows=_QUEUE_ROWS,
         ),
         Case("memory_repo.keys_and_fence", MR, _keys_and_fence, {}),
+        Case(
+            "consolidation_candidates",
+            "server.memory.app.consolidate",
+            _consolidation_candidates,
+            {},
+        ),
         Case("memory_repo.kind_heads", MR, _kind_heads, {"held": (False, True)}),
         Case(
             "memory_repo.live_revisions",
@@ -1569,6 +1640,13 @@ def cases() -> list[Case]:
             DE,
             _deep_evidence,
             {"hits": ("named", "record", "both"), "asked": (False, True)},
+        ),
+        Case(
+            "source_bodies",
+            "server.memory.app.search.payload",
+            _source_bodies,
+            {"hits": ("named", "record", "both"), "asked": (False, True)},
+            rows=_LINK_ROWS,
         ),
         Case(
             "summary_sources.stored_session_digest",
