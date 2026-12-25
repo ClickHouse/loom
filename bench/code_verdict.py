@@ -16,7 +16,7 @@ from pydantic import Field, StrictBool
 
 from bench.bootstrap import bootstrap_statistic
 from bench.code_billing import Statement, attempts, join
-from bench.code_clients import Frozen, Method, Ranking
+from bench.code_clients import Frozen, Method, Ranking, check_ranking
 from bench.code_cost import Row, _loom_code, report
 from bench.code_retrieval import ranking_work
 from bench.sdk_issue_resolution import digest
@@ -57,6 +57,7 @@ def _check(plan: Row, design: Design, rows: list[Row]) -> dict[tuple[str, int], 
     for r in rows:
         key, arm = (r["task"], r["repetition"]), r["arm"]
         assignment = expected[r["attempt"]]
+        check_ranking(assignment, r)
         if (
             r.get("protocol") != plan["protocol"]
             or not r["protocol"]
@@ -210,7 +211,6 @@ def _contrast(pairs: Sample, design: Design, draws: int, scored: bool, shipped: 
 
 class Search(Frozen):
     connectivity: Method
-    focus_count: Annotated[int, Field(strict=True, ge=0, le=8)]
     work: dict[str, Annotated[int, Field(strict=True, ge=0)]]
 
 
@@ -235,7 +235,6 @@ def _ranking(plan: Row, captures: list[Capture], gaps: Counter[str]) -> Row:
         return {}
     seen: set[str] = set()
     graphs: Counter[str] = Counter()
-    focus: Counter[str] = Counter()
     unused = 0
     for capture in captures:
         if capture.attempt not in expected or capture.attempt in seen:
@@ -246,17 +245,12 @@ def _ranking(plan: Row, captures: list[Capture], gaps: Counter[str]) -> Row:
         elif not capture.searches:
             unused += 1
         for search in capture.searches:
-            if search.connectivity not in ("off", selected.connectivity) or (
-                search.focus_count and not selected.focus
-            ):
+            if search.connectivity not in ("off", selected.connectivity):
                 raise ValueError("search differs from candidate policy")
-            proof = ranking_work(search.connectivity, search.focus_count, search.work)
+            proof = ranking_work(search.connectivity, 0, search.work)
             graphs[proof["graph"]] += 1
-            focus[proof["focus"]] += 1
     if missing := len(expected) - len(seen):
         gaps["missing candidate search capture"] += missing
-    if selected.focus and not focus["ran"]:
-        gaps["no observed active-file ranking"] += 1
     if selected.connectivity != "off" and not graphs["ran"]:
         gaps["no observed graph ranking with candidates"] += 1
     return dict(
@@ -264,7 +258,6 @@ def _ranking(plan: Row, captures: list[Capture], gaps: Counter[str]) -> Row:
         attempts=len(expected),
         unused=unused,
         graph_states=dict(graphs),
-        focus_states=dict(focus),
     )
 
 

@@ -553,7 +553,7 @@ def test_candidate_search_policy_is_frozen_and_isolated(tmp_path, spec, client):
         home=str(profile),
         version="1",
         tool_prefix="mcp__candidate__",
-        ranking=dict(connectivity="weighted", focus=True),
+        ranking=dict(connectivity="weighted"),
     )
     spec.update(arms=["A", "F"], format=client, profiles={"F": candidate})
     with pytest.raises(ValueError, match="compact"):
@@ -568,11 +568,14 @@ def test_candidate_search_policy_is_frozen_and_isolated(tmp_path, spec, client):
         if arm == "F":
             assert cell["candidate_search"] == candidate["ranking"]
             assert env["LOOM_PROMPT_CONNECTIVITY"] == "weighted"
-            assert env["LOOM_PROMPT_FOCUS"] == "on"
+            assert "LOOM_PROMPT_FOCUS" not in env
         else:
             assert "candidate_search" not in cell
             assert not any(k.startswith("LOOM_PROMPT") for k in env)
-    candidate["ranking"]["focus"] = False
+    candidate["ranking"]["focus"] = True
+    with pytest.raises(ValueError):
+        Study.model_validate(spec)
+    candidate["ranking"] = dict(connectivity="support")
     assert freeze(Study.model_validate(spec))[0]["protocol"] != plan["protocol"]
     candidate["ranking"]["connectivity"] = "guess"
     with pytest.raises(ValueError):

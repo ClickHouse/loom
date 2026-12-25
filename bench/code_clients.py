@@ -68,11 +68,21 @@ Method = Literal["off", "support", "pagerank", "weighted"]
 
 class Ranking(Frozen):
     connectivity: Method = "off"
-    focus: StrictBool = False
 
     @property
     def selected(self) -> bool:
-        return self.focus or self.connectivity != "off"
+        return self.connectivity != "off"
+
+
+def check_ranking(assignment: Row, receipt: Row) -> None:
+    field = "candidate_search"
+    if field not in assignment and field not in receipt:
+        return
+    if assignment.get("arm") != "F" or field not in assignment or field not in receipt:
+        raise ValueError("unexpected or missing candidate search policy")
+    expected = Ranking.model_validate(assignment[field], strict=True)
+    if not expected.selected or Ranking.model_validate(receipt[field], strict=True) != expected:
+        raise ValueError("candidate search policy differs from assignment")
 
 
 class Profile(Frozen):
@@ -254,8 +264,6 @@ def native(
             raise ValueError("client profile changed after approval")
         if profile.compact:
             env["LOOM_PROMPT_PLAN"] = "compact"
-            if profile.ranking.focus:
-                env["LOOM_PROMPT_FOCUS"] = "on"
             if profile.ranking.connectivity != "off":
                 env["LOOM_PROMPT_CONNECTIVITY"] = profile.ranking.connectivity
         if profile.recall_holdout:

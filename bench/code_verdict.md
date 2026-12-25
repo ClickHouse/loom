@@ -97,11 +97,11 @@ Repeat on a second client and model family before generalizing.
 
 ## Candidate search evidence
 
-When the frozen F profile selects graph or active-file ranking, append
+When the frozen F profile selects graph ranking, append
 `--searches searches.jsonl` to the command. Use an independent observer of
 the compact hook's search requests and replies. Join sessions by the
 assignment's isolated grant and attempt ID. Exclude agent-initiated searches.
-Record the requested method, the count of distinct focus paths and the
+Record the requested method and the
 `connectivity_*`, `focus_paths` and `focus_swaps` integers from
 `retrieval_work`. Omit source text, paths, queries and credentials.
 
@@ -114,21 +114,20 @@ Write one line per F attempt. Replace the example ID with the assignment ID.
   "searches": [
     {
       "connectivity": "support",
-      "focus_count": 0,
       "work": { "connectivity_support": 1, "connectivity_candidates": 2 }
     }
   ]
 }
 ```
 
-Use `off` and zero for absent inputs. Keep search requests with missing counters
+Use `off` for an absent method. Keep search requests with missing counters
 as empty work objects. A complete observation with no search has an empty
 list. Mark any gap in collection with `complete: false`. A client event stream
 that omits requests cannot certify that a search never happened.
 
 Missing or incomplete observations block the decision. A graph method needs
-at least one complete run with candidates. Active-file ranking needs at least
-one run with the expected path count and a swap count, which can be zero.
+at least one complete run with candidates. The one-prompt launcher cannot
+observe a prior turn. Focus counters would indicate a different treatment.
 Check the frequency of sampled, partial, inactive and unused cases before
 interpreting an effect. The paired totals include every attempt. This checks
 exposure to a policy. A causal claim about a single feature needs its own
