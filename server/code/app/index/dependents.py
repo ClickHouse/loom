@@ -151,13 +151,19 @@ def plan_closure_repair(
     """(resolvable miss rows, their edge targets as (symbol_id, qname) dicts,
     count left declined). Pure: rule 3 of the extractor applied to stored
     rows — an `unresolved` site of an ADDED name resolves iff its
-    qualification-filtered candidate set has exactly one member."""
+    qualification-filtered candidate set has exactly one member. A group of
+    several calls needs the parser to check each qualifier."""
     resolvable: list[dict[str, Any]] = []
     targets: list[dict[str, Any]] = []
     left = 0
     for m in misses:
         name = str(m.get("callee_name") or "")
         if name not in names_added or str(m.get("disposition") or "") != "unresolved":
+            continue
+        # Only one spelling survives on the row. Other calls on the line
+        # can have the same leaf name and a different qualifier.
+        if len(m.get("site_ranges") or ()) > 1:
+            left += 1
             continue
         cands = candidates_for_call(name_table, str(m.get("call_text") or name), name)
         if len(cands) == 1:

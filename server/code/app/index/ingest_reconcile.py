@@ -369,8 +369,8 @@ async def _reconcile_edges_and_misses(
     write_guards: bool = True,
 ) -> list[Edge]:
     """Derive this parse's edges and declined sites against the CURRENT name
-    table and key-diff them against the live rows: unchanged keys are kept
-    (never re-inserted), new ones inserted, vanished ones tombstoned. Shared
+    table. Keep unchanged rows, refresh moved sites, insert new keys and
+    tombstone those that vanished. Shared
     by the full ingest and the edges-only dependents path; returns the edges
     so the guard stage can derive its records from them. `write_guards`
     keeps the guard diff here (the dependents path, which re-resolves edges
@@ -416,10 +416,10 @@ async def write_edge_diff(
     snapshot: bool = False,
 ) -> None:
     """Key-diff the edges `path` should hold against its live parser-tier rows: an
-    existing key is kept (never written again), a new one is inserted, one the file no
-    longer holds is tombstoned. Of each edge it reads `edge_kind`, `from_symbol_id`,
+    existing key is refreshed when its site ranges move, a new one is inserted,
+    one the file no longer holds is tombstoned. Of each edge it reads `edge_kind`, `from_symbol_id`,
     `to_symbol_id`, `path`, `line`, `from_qualified_name`, `to_qualified_name` and
-    `confidence`.
+    `confidence` and optional `site_ranges`.
 
     `snapshot`: see the note on snapshot mode above. An existing key whose row differs
     from its record is then written again from the record."""
@@ -481,12 +481,9 @@ async def write_edge_diff(
 
 
 def _miss_as_shipped(row: dict[str, Any], m: Any) -> bool:
-    """Snapshot mode: the live row holds the record's caller name, call text and commit
-    (the caller compares the verdict)."""
-    return (
-        _text(row, "from_qualified_name") == m.from_qualified_name
-        and _text(row, "call_text") == m.call_text
-        and not _at_other_commit(row, m)
+    """Snapshot mode also checks the caller name and commit."""
+    return _text(row, "from_qualified_name") == m.from_qualified_name and not _at_other_commit(
+        row, m
     )
 
 
@@ -509,7 +506,8 @@ async def write_miss_diff(
     `known_empty` says the path has no live row, and the diff then reads none.
 
     `snapshot`: see the note on snapshot mode above. A live row is then refreshed in
-    place also when only its commit, its caller's name or its call text differs."""
+    place also when only its commit or its caller's name differs. All modes refresh
+    the call text and ranges together."""
     existing_misses = [] if known_empty else await repo.live_call_misses_for_path(org, ns, path)
 
     def miss_key(r: dict[str, Any]) -> tuple[str, str, int, str]:
@@ -535,9 +533,9 @@ async def write_miss_diff(
                 str(live.get("disposition") or "") != m.disposition
                 or int(live.get("candidates") or 0) != cands
                 or ranges != live.get("site_ranges", [])
+                or _text(live, "call_text") != m.call_text
                 or (snapshot and not _miss_as_shipped(live, m))
             ):
-                names = {"from_qualified_name": m.from_qualified_name, "call_text": m.call_text}
                 miss_rows.append(
                     CodeRepo.moved_of(
                         "code_call_sites_unresolved",
@@ -546,7 +544,8 @@ async def write_miss_diff(
                         candidates=cands,
                         site_ranges=ranges,
                         indexed_commit=_commit(m, commit_sha, snapshot),
-                        **(names if snapshot else {}),
+                        call_text=m.call_text,
+                        from_qualified_name=m.from_qualified_name,
                     )
                 )
                 refreshed += 1

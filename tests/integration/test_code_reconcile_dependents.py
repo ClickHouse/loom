@@ -654,3 +654,51 @@ async def test_line_only_writer_and_two_tiers_share_one_site_count(env: Any) -> 
     assert await count() == 1
     await repo.insert_rows("code_edges", [repo.tombstone_of("code_edges", legacy)])
     assert await count() == 0
+
+
+async def test_grouped_miss_rechecks_each_qualifier_against_a_clean_index(env: Any) -> None:
+    from dataclasses import replace
+
+    repo, cfg, work, embedder = env
+    path, lib = "src/run.cpp", "src/lib.cpp"
+    source = b"void run() { Alpha::invoke(); Beta::invoke(); }\n"
+    first = _commit(work, {lib: _LIB, path: source})
+    await _index(repo, cfg, embedder, first, [lib, path])
+    (miss,) = await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path)
+    assert miss["call_text"] == "Alpha::invoke"
+    assert len(miss["site_ranges"]) == 2
+    head = _commit(work, {lib: b"namespace Alpha {\nvoid invoke() {}\n}\n"})
+    await _reconcile(repo, cfg, head)
+    clean = replace(cfg, namespace=f"{cfg.namespace}-clean")
+    await _index(repo, clean, embedder, head, [lib, path])
+    for ns in (clean.namespace, cfg.namespace):
+        (missing,) = await repo.live_call_misses_for_path(cfg.org, ns, path)
+        assert missing["call_text"] == "Beta::invoke"
+        assert missing["site_ranges"] == [(30, 44)]
+        (bound,) = [
+            e
+            for e in await repo.live_edges_for_path(cfg.org, ns, path, "treesitter")
+            if e["edge_kind"] == "calls"
+        ]
+        assert bound["to_qualified_name"] == "Alpha::invoke"
+        assert bound["site_ranges"] == [(13, 28)]
+
+
+async def test_jsx_reference_and_calls_keep_one_stable_row(env: Any) -> None:
+    repo, cfg, work, embedder = env
+    path = "src/app.tsx"
+    source = (
+        b"function Label() {return null;}\nfunction App() { Label(); Label(); return <Label/>; }\n"
+    )
+    head = _commit(work, {path: source})
+    versions = []
+    for _ in range(2):
+        await _index(repo, cfg, embedder, head, [path])
+        (bound,) = [
+            e
+            for e in await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+            if e["edge_kind"] == "calls"
+        ]
+        assert [source[a:b] for a, b in bound["site_ranges"]] == [b"Label()", b"Label()"]
+        versions.append(bound["max_version"])
+    assert versions[0] == versions[1]

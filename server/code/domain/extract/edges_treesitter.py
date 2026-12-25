@@ -3733,7 +3733,7 @@ def extract_edges_and_misses(
                 declared = header.declared_ctors(site.written) if header is not None else 0
                 _ctor_site(site.line, site.written, site.argc, declared)
         edges.extend(_registration_edges(pf, name_table, header, enclosing))
-    return _dedupe(edges, misses)
+    return dedupe_edges(edges), _dedupe_misses(misses)
 
 
 def _registration_edges(
@@ -3758,9 +3758,8 @@ def _registration_edges(
     ]
 
 
-def _dedupe(edges: list[Edge], misses: list[CallMiss]) -> tuple[list[Edge], list[CallMiss]]:
-    """Identical (kind, from, to, path, line) edges and (callee, path, line,
-    from) misses collapse — macro expansion repeats a site."""
+def dedupe_edges(edges: list[Edge]) -> list[Edge]:
+    """Keep one row per edge key with the union of its observed sites."""
     seen: dict[tuple[str, str, str, str, int], int] = {}
     out: list[Edge] = []
     more: dict[int, set[tuple[int, int]]] = {}
@@ -3775,9 +3774,13 @@ def _dedupe(edges: list[Edge], misses: list[CallMiss]) -> tuple[list[Edge], list
     for i, spans in more.items():
         spans.update(out[i].site_ranges)
         out[i] = replace(out[i], site_ranges=tuple(sorted(spans)))
+    return out
+
+
+def _dedupe_misses(misses: list[CallMiss]) -> list[CallMiss]:
     seen_m: dict[tuple[str, str, int, str], int] = {}
     out_m: list[CallMiss] = []
-    more.clear()
+    more: dict[int, set[tuple[int, int]]] = {}
     for m in misses:
         km = (m.callee_name, m.path, m.line, m.from_symbol_id)
         if km in seen_m:
@@ -3789,4 +3792,4 @@ def _dedupe(edges: list[Edge], misses: list[CallMiss]) -> tuple[list[Edge], list
     for i, spans in more.items():
         spans.update(out_m[i].site_ranges)
         out_m[i] = replace(out_m[i], site_ranges=tuple(sorted(spans)))
-    return out, out_m
+    return out_m
