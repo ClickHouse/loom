@@ -5430,10 +5430,10 @@ def _hook_mark_row(source_class: str) -> Any:
 def test_a_mark_s_lines_fence_the_decision_text_its_note_quotes_and_name_a_copied_class() -> None:
     """A `document_marks[]` row of `memory.for_file`: its line and the checkout line that
     can replace it fence the decision text the note quotes, whatever the class, as a mark
-    part's `decision` fields are, since a decision's record keeps no class; the row names
-    a copied document's class, so a reply that fences copied text fences what the row
-    holds of it, and names none for a document written in Loom. The note leads the marks
-    header when a mark's line is the first that fences."""
+    part's `decision` fields are, since a mark reads a decision's record without its
+    class; the row names a copied document's class, so a reply that fences copied text
+    fences what the row holds of it, and names none for a document written in Loom. The
+    note leads the marks header when a mark's line is the first that fences."""
     from server.knowledge.app import covering
     from tests.unit._served_marks import S2_OUTCOME, S2_SCENARIO, SCENARIO
 

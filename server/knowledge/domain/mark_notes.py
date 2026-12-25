@@ -1730,10 +1730,10 @@ def fenced_decisions(mark: ServedMark) -> ServedMark:
     """`mark` with what its parts' decisions quote (`_decision_lead`: the scenario, the
     outcome and the realized one, the successor's scenario and outcome) fenced as data on
     the line (`prompt_fence.fenced_line`), for lines a client pastes into a prompt as
-    served: a decision's record keeps no class, and any of it may be copied, so its text
-    is fenced whatever the class, as the answer's `decision` fields are
-    (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`). `UNREADABLE_SCENARIO` is Loom's
-    and stays. The same mark when no part quotes any."""
+    served: a mark reads a decision's text from its record without the record's class,
+    and any of it may be copied, so its text is fenced whatever the class, as the answer's
+    `decision` fields are (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`).
+    `UNREADABLE_SCENARIO` is Loom's and stays. The same mark when no part quotes any."""
     parts = tuple(_fenced_part(p) for p in mark.parts)
     if all(a is b for a, b in zip(parts, mark.parts, strict=True)):
         return mark
