@@ -58,9 +58,12 @@ Python 3.12 or 3.13, and at least 4 GiB, are the design's floor. Platforms and b
 
 ## Moving to the full server
 
-Live memories, and documents with their originals, move from Loom Lite to the full server with `loom instance export` and `loom instance import`. Run the export with Lite stopped, under Lite's settings (`LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH`, and `LOOM_ENV_FILE` for the data directory's `loom.env`), as a [restore](../operations/backup-and-recovery.md#restoring-lite) does for other commands on that directory. It also takes the sealing root Lite starts with, which opens the model settings saved in the dashboard. That root is the `LOOM_SEALING_SECRET` Lite is given, in `loom.env` or its environment. With sign-in off and none given, it is Lite's signing root: `LOOM_JWT_SECRET`, else the directory's `loom.key`. The export writes the selected orgs into a new or empty directory:
+Live memories, and documents with their originals, move from Loom Lite to the full server with `loom instance export` and `loom instance import`. Run the export with Lite stopped, under Lite's settings (`LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH`, and `LOOM_ENV_FILE` for the data directory's `loom.env`), as a [restore](../operations/backup-and-recovery.md#restoring-lite) does for other commands on that directory. It also takes the sealing root Lite starts with, which opens the model settings saved in the dashboard: the `LOOM_SEALING_SECRET` Lite is given, in `loom.env` or Lite's environment, or with sign-in off and none given, [its root secret](../architecture/loom-lite.md#process-model) (`LOOM_JWT_SECRET`, else the directory's `loom.key`). Once model settings are saved there, a command without that root stops. The export writes the selected orgs into a new or empty directory:
 
 ```bash
+export LOOM_STORAGE=chdb
+export LOOM_CHDB_PATH=~/.loom/lite
+export LOOM_ENV_FILE=~/.loom/lite/loom.env
 # only with sign-in off and neither LOOM_SEALING_SECRET nor LOOM_JWT_SECRET set
 export LOOM_SEALING_SECRET="$(cat ~/.loom/lite/loom.key)"
 loom instance export --org <org> --out ./loom-bundle

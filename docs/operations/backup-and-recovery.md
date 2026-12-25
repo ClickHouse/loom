@@ -2231,14 +2231,21 @@ removed since. The restore ends both before any client reaches it:
    `loom signing-key list` every key with its `retired_at` and `loom bot list` every bot,
    active or disabled, run on the directory with the settings file Lite reads (a
    `LOOM_ENV_FILE` you set in place of `loom.env`) and the `LOOM_SEALING_SECRET` Lite is
-   given, in that file or its environment. Each first opens the model settings saved in
-   the dashboard, and stops when they do not open. None needs the signing root. The
+   given, in that file or Lite's environment. Each first opens the model settings saved
+   in the dashboard, and stops when they do not open. None needs the signing root. The
    `loom` command comes with Lite, and uvx runs it as
-   `uvx --python 3.13 --from clickhouse-loom-lite loom`:
+   `uvx --python 3.13 --from clickhouse-loom-lite loom`. When only Lite's environment
+   gives the sealing root, run this line alone first and type the value; `read -s` keeps
+   it off the screen and out of the shell's history:
+
+   ```bash
+   read -rs LOOM_SEALING_SECRET && export LOOM_SEALING_SECRET
+   ```
+
+   Then:
 
    ```bash
    export LOOM_STORAGE=chdb LOOM_CHDB_PATH=~/.loom/lite LOOM_ENV_FILE=~/.loom/lite/loom.env
-   read -rs LOOM_SEALING_SECRET && export LOOM_SEALING_SECRET  # Lite's; only when the file sets none
    loom revoke-token --list --json
    loom signing-key list
    loom bot list
@@ -2307,13 +2314,13 @@ removed since. The restore ends both before any client reaches it:
 
    Then, for each key the copy holds whose `retired_at` is later than the backup,
    `default` included, run `loom signing-key retire <kid>`, or every token it signed
-   verifies again. Beside step 2's settings it needs the signing root: when they set no
-   `LOOM_JWT_SECRET`, pass
-   `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`. A retire that would leave the
-   copy no key to sign with is refused: `loom signing-key rotate` first, and retire once
-   the new key signs (after `--activate-in`, five minutes by default). A key rotated in
-   after the backup is not in the copy: the tokens it signed stop verifying, and their
-   holders get new ones.
+   verifies again. Beside step 2's settings it needs the signing root: when the settings
+   file sets no `LOOM_JWT_SECRET`, pass the one Lite's environment gives, or, when Lite is
+   given none, `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`. A retire that would
+   leave the copy no key to sign with is refused: `loom signing-key rotate` first, and
+   retire once the new key signs (after `--activate-in`, five minutes by default). A key
+   rotated in after the backup is not in the copy: the tokens it signed stop verifying,
+   and their holders get new ones.
 
 4. Start the copy with its workers off, on a port no client is configured for, and issue
    again every delete, erasure, refusal and grant revocation recorded in step 1: the same

@@ -4,7 +4,10 @@
 import` lands the bundle in another deployment that may already serve other teams, by a
 plan the operator reviews first. Run both with the CLI where each deployment's servers
 run, with their settings, or ask the servers to run them
-([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). To
+([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). On
+Loom Lite the CLI also takes
+[the sealing root Lite starts with](../use-cases/loom-lite.md#moving-to-the-full-server),
+which opens the model settings saved in the dashboard. To
 move a whole deployment onto new hosts, see
 [moving a deployment](backup-and-recovery.md#moving-a-deployment) instead.
 
@@ -47,10 +50,8 @@ reconcile pass installs it, so the target's server must be running with
 nothing of the content written, and a rerun resumes. The CLI on chDB, the only process
 on its store, installs it itself, and stops unless its retention settings are the ones
 the server last installed: run it with the server's settings file (for Loom Lite,
-`LOOM_ENV_FILE=<data>/loom.env`). On Loom Lite it also takes
-[the sealing root Lite starts with](../use-cases/loom-lite.md#moving-to-the-full-server),
-which opens the model settings saved in the dashboard. Imported memories and documents
-carry `source_class=imported` and the importing command (`process:cli:instance`), or the
+`LOOM_ENV_FILE=<data>/loom.env`). Imported memories and documents carry
+`source_class=imported` and the importing command (`process:cli:instance`), or the
 platform admin who asked the server for the import, as `actor`. A
 document lands with its text and original, and its `ingested_at` is the import's time;
 the source's record of how it extracted them (`format`, `parser`, `coverage`,
