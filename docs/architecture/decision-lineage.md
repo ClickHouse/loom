@@ -376,12 +376,14 @@ holds.
 
 A writer reviews each decision with `decision.review`, which reads it by the entry's
 `ref` (`loom review show`). A decision stops counting once its own row's newest version
-names another owner, as when the writer that recorded it records it again, as the same
-agent, user and session, with its new owner, or once it is no longer open. A decision of
-the same key another writer records is a row of its own and leaves the row it restates
-counted. No `decision.review` action sets an owner. Decisions store their people by
-name with no person keys, and no address or email resolves to keys
-(`decision_filters.person_keys`), so no decision counts as one whose owner left.
+names another owner, as a correction of its `owner` writes, or as the writer that
+recorded it writes when it records it again, as the same agent, user and session, with
+its new owner, or once it is no longer open. A decision of the same key another writer
+records is a row of its own and leaves the row it restates counted. Decisions store
+their people by name with no person keys, and no address or email resolves to keys
+(`decision_filters.person_keys`), so no decision counts as one whose owner left. For the
+same reason `participant_mine` matches a caller by the items they took part in and the
+decisions they confirmed, never by a `decision:owner:` or `decision:maker:` tag.
 
 ## The cascade
 
@@ -1044,6 +1046,8 @@ people field it sends as `reviewed`, and turns those it leaves that are stored `
 `asserted` as `reviewed` through `restamp_records`, conditioned on the record version read
 under the review lease (`RecordChange.read_version`), and names those fields in its review
 record's `fields`; a record another rewrite changed since the read is left as it stands.
+The same person's confirm sent again writes no record and restamps what the first left,
+as it does after a confirm made before `decision_gates.people_ready` held.
 
 ## Versions and scopes
 

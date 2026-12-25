@@ -111,8 +111,8 @@ _OP: Final = "decision.review_queue"
 _ROLLOUT: Final = "not every replica reads decision reviews yet; retry once the rollout is done"
 _FILTERS: Final = "marked_wrong lists by the mark: filter it by origin or memory_key only"
 # The filters of the waiting view: the marked_wrong view lists by the mark, at every date.
-# The tri-state ones filter when sent (`false` too), the others when set.
-_WAITING_TRI: Final = ("has_check_flags", "needs_evidence")
+# Those None when unset filter when sent (`false` too), the others when set.
+_WAITING_SENT: Final = ("has_check_flags", "needs_evidence", "kind")
 _WAITING_SET: Final = ("source", "participant_mine", "source_uri")
 _CHECKED: Final = ("confirmed", "corrected")
 CONTEXT_CHARS: Final = 300  # not a setting: wire contract of turn_before and turn_after
@@ -235,7 +235,7 @@ async def handle_decision_review_queue(
 
 
 def _check_mark_filters(input: DecisionReviewQueueInput) -> None:
-    sent = [n for n in _WAITING_TRI if getattr(input, n) is not None]
+    sent = [n for n in _WAITING_SENT if getattr(input, n) is not None]
     sent += [n for n in _WAITING_SET if getattr(input, n)]
     if sent:
         raise ValidationError(_FILTERS, reason="filters", fields=sent)

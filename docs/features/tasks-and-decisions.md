@@ -833,25 +833,27 @@ the outcome, reasoning or alternatives do. A correction confirms the decision as
 unchanged whose basis is `field` or `asserted` turns `reviewed` too, and a `stated` or `self` one keeps its basis. A
 confirm restamps an owner, decision maker or due date whose basis is `field` or `asserted` as `reviewed`, over the
 record version it read: a record another write changed meanwhile, such as an erasure's scrub, stays as that write left
-it. An accept writes the proposed version's `field` and `asserted` people fields as `reviewed` the same way. The
-answer's `people` holds the fields as stored, and `unlinked` names those stored as a name alone, linked to no person.
-Until every live server runs a build that keeps the people fields, a correction that sends one is refused with 503
-`OVERLOADED`, reason `rollout_incomplete`.
+it. Such a confirm, or one made before every live server keeps the people fields, leaves them as they are; the same
+person's confirm sent again restamps them and answers `changed: true`. An accept writes the proposed version's `field`
+and `asserted` people fields as `reviewed` the same way. The answer's `people` holds the fields as stored, and
+`unlinked` names those stored as a name alone, linked to no person. Until every live server runs a build that keeps the
+people fields, a correction that sends one is refused with 503 `OVERLOADED`, reason `rollout_incomplete`.
 
 **Proposed revisions.** When a later statement changes a decision a person confirmed, the extractor stores the change as
 a proposed revision instead of a new version
 ([versions and their sources](../architecture/decision-lineage.md#versions-and-their-sources)). `memory.get`,
-`memory.get_by_id` and each `decision.review_queue` row serve it in `proposed_revision`: its `proposed_revision_id`,
-the version it would replace, when it was said, the document that stated it, the quotes it rests on and, in
-`changes`, each field it changes with its current and proposed text. `accept`, with the decision's `content_sha256`
-and the `proposed_revision_id`, makes it the current version, confirmed as written, said at the statement's time;
-`decline`, with the id alone, leaves the decision as it is. A revision of a version that has since changed is
-`stale`: `accept` is refused with reason `proposed_revision_stale`, and a change it holds is made by correcting the
-decision. An accept or decline of a revision already decided that way writes nothing and answers `changed: false`;
-the proposal keeps when it was decided, and the audit row and an accept's review record keep who did. An id that names
-no pending revision answers 409 `no_pending_revision`, and the id with another action 422 `proposed_revision_id`.
-Until every live server runs a build that keeps decision versions, `accept` and `decline` are refused with 503
-`OVERLOADED`, reason `rollout_incomplete`.
+`memory.get_by_id` and each `decision.review_queue` row serve it in `proposed_revision`: its `proposed_revision_id`, the
+version it would replace, when it was said, the document that stated it, the quotes it rests on and, in `changes`, each
+field it changes with its current and proposed text. `accept`, with the decision's `content_sha256` and the
+`proposed_revision_id`, makes it the current version, confirmed as written, said at the statement's time; `decline`,
+with the id alone, leaves the decision as it is. A revision of a version that has since changed is `stale`: `accept` is
+refused with reason `proposed_revision_stale`, and a change it holds is made by correcting the decision. A decline of a
+revision already declined, or an accept of one already accepted sent with the decision's current `content_sha256`,
+writes nothing and answers `changed: false`; an accept sent again with the hash it first named answers 409 `CHANGED`, as
+a correction's retry does. The proposal keeps when it was decided, and the audit row and an accept's review record keep
+who did. An id that names no pending revision answers 409 `no_pending_revision`, and the id with another action 422
+`proposed_revision_id`. Until every live server runs a build that keeps decision versions, `accept` and `decline` are
+refused with 503 `OVERLOADED`, reason `rollout_incomplete`.
 
 `memory.get` and `memory.get_by_id` of a decision serve `review_actions`, and for each action closed to the caller its
 reason in `review_refusals` and its sentence in `review_refusal_text`, which names the item's kind and its source.
@@ -894,15 +896,16 @@ surface.
 | `people_lead`       | a confirm or a correction of an owner or decision maker stored with the basis `field` or `asserted`        |
 | `owner_inactive`    | a correction of the owner of an open decision whose owner's account was deactivated or removed             |
 
-Without `kind` the list holds the first three; `kind` lists one, and `owner_inactive` only when asked, at every date.
-A recorded decision is listed for a proposed revision or its people, with `origin` `recorded` and no item or quote. A
-mined row holds the quote the decision was mined from, the turns before and after it, its check flags, its
-confirmation and the review actions the caller may take. A viewer reads it. `total` counts every page and
-`participant_items` the decisions from items the caller took part in, matched by their verified emails and verified
-aliases as for a confirm, and those the caller confirmed or corrected and did not withdraw. `participant_mine`, `origin`
-(`meeting`, `chat`, `email`, `issue` or `document`, which leaves out the recorded decisions), `source`, `source_uri`
-(each of which also leaves out the recorded decisions), `has_check_flags` and `needs_evidence` narrow the list, and
-`include_quotes` adds up to five other quotes of each decision.
+Without `kind` the list holds the first three; `kind` lists one, and `owner_inactive` only when asked, at every date. A
+recorded decision is listed for its people, an owner or decision maker sent with no support (`people_lead`) or an owner
+who left, with `origin` `recorded` and no item or quote; proposed revisions belong to mined decisions. A mined row holds
+the quote the decision was mined from, the turns before and after it, its check flags, its confirmation and the review
+actions the caller may take. A viewer reads it. `total` counts every page and `participant_items` the decisions from
+items the caller took part in, matched by their verified emails and verified aliases as for a confirm, and those the
+caller confirmed or corrected and did not withdraw. `participant_mine`, `origin` (`meeting`, `chat`, `email`, `issue` or
+`document`, which leaves out the recorded decisions), `source`, `source_uri` (each of which also leaves out the recorded
+decisions), `has_check_flags` and `needs_evidence` narrow the list, and `include_quotes` adds up to five other quotes of
+each decision.
 
 - **The window.** The list holds the last 30 days (`window_days`) by when each decision was said: an unconfirmed
   decision's item time, a proposed revision's statement, a people lead's version. When the first page is empty,

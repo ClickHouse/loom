@@ -723,6 +723,7 @@ async def test_the_fleet_gate_answers_503_before_any_read(queue: _Queue) -> None
         {"needs_evidence": False},
         {"participant_mine": True},
         {"source_uri": "zoom://m1"},
+        {"kind": "proposed_revision"},
     ],
 )
 async def test_marked_wrong_refuses_a_waiting_filter(

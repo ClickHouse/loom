@@ -195,6 +195,7 @@ STALE_REVISION = (
     " or make the change with loom review correct."
 )
 # What each review record did, as its history line words it.
+# An accept is stored as a correction and a decline writes no record, so neither has words.
 ACTION_WORDS: Mapping[str, str] = {
     "confirm": "confirmed",
     "correct": "corrected",
@@ -204,6 +205,9 @@ ACTION_WORDS: Mapping[str, str] = {
     "process_checked": "checked",
     "needs_evidence": "asked for evidence",
 }
+# What a record's `fields` name, by its action: the fields a correction changed, and the
+# people fields a confirm turned confirmed.
+_FIELDS_WORDS: Mapping[str, str] = {"correct": "changed", "confirm": "people confirmed"}
 # A withdraw of a reject reopens the decision.
 REOPENED = "reopened"
 FLAG_WORDS: Mapping[str, str] = {
@@ -1256,8 +1260,9 @@ def _quote_lines(quote: Mapping[str, Any], *, label: str = "Quote") -> list[str]
 
 
 def history_lines(reviews: Sequence[Mapping[str, Any]]) -> list[str]:
-    """One line per review record, oldest first, with a correction's text before and after
-    it, and a reason or note when the server served them."""
+    """One line per review record, oldest first, with the fields a correction changed and
+    the people fields a confirm turned confirmed, a correction's text before and after it,
+    and a reason or note when the server served them."""
     actions = {str(r.get("review_id") or ""): str(r.get("action") or "") for r in reviews}
     out: list[str] = []
     for r in reviews:
@@ -1275,8 +1280,8 @@ def history_lines(reviews: Sequence[Mapping[str, Any]]) -> list[str]:
         if admin:
             who += " (namespace admin)"
         head = f"{_utc(r.get('at'))}  {word:<14}  {who}"
-        if action == "correct" and r.get("fields"):
-            head += f"  changed: {', '.join(r['fields'])}"
+        if action in _FIELDS_WORDS and r.get("fields"):
+            head += f"  {_FIELDS_WORDS[action]}: {', '.join(r['fields'])}"
         if r.get("reason"):
             head += f"  reason: {r['reason']}"
         out.append(head)

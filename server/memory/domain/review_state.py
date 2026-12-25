@@ -166,7 +166,8 @@ class ConfirmedBy(BaseModel):
     )
     at: datetime = Field(description="When they confirmed, UTC.")
     participant: bool = Field(
-        description="True when their verified email was on the item's participant list."
+        description="True when one of their verified emails or verified aliases was on the"
+        " item's participant list."
     )
 
 

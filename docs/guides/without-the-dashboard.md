@@ -1033,11 +1033,14 @@ those decisions.
 $ loom review list --namespace eng
 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11  unconfirmed  meeting  Weekly planning 2026-11-03  Ben 12:34 into the recording  check flags: none  unconfirmed
     Drop the Redis session cache
-7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22  confirmed  recorded  -  -  check flags: none  proposed revision, people lead
+7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22  confirmed  issue  Export ship date 2026-11-02  -  check flags: none  proposed revision, people lead
     Ship on Friday
     Owner: Ben (From a tracker field · not confirmed)
     Proposed revision p1 from Release thread, said 2026-11-04:
       outcome: Ship on Friday -> Ship on Monday
+8d69e1d9-3b2a-4e73-9f4c-2f5e4b8a0c33  unconfirmed  recorded  -  -  check flags: none  people lead
+    Keep raw transcripts 30 days
+    Owner: Ana Diaz (Not confirmed)
 Cy Park left: 2 open decisions need a new owner; loom review list --namespace eng --kind owner_inactive
 Next page: loom review list --namespace eng --cursor eyJ0Ijo
 ```
@@ -1049,7 +1052,8 @@ every date). `--mine` keeps the decisions from items you took part in and those 
 confirmed; `--origin` (`meeting`, `chat`, `email`, `issue` or `document`), `--source`,
 `--with-check-flags` and `--needs-evidence` narrow the list, and `--quotes` adds each
 decision's other quotes to `--json`. Without `--origin`, `--source` or `--source-uri`
-the list also holds recorded decisions. The list holds the last 30 days
+the list also holds recorded decisions whose owner or decision maker no person confirmed;
+proposed revisions belong to mined decisions. The list holds the last 30 days
 (`--window-days`), and `--all-dates` lists every date. An empty page says where the rest
 wait:
 
@@ -1094,9 +1098,10 @@ server's words: a person who is not on the meeting's attendee list reads which o
 verified emails Loom looked for.
 
 `--history` adds the decision's review records, oldest first: who confirmed, corrected,
-marked it wrong or withdrew, and when; for a correction, the changed fields and the text
-before and after it, or `(text no longer kept)`. A reject's reason and a reviewer's note
-print for writers of the namespace only. When the server could not read the review
+marked it wrong or withdrew, and when; for a confirm, the people fields it confirmed; for a
+correction (an accepted revision is one), the changed fields and the text before and after
+it, or `(text no longer kept)`. A reject's reason and a reviewer's note print for writers
+of the namespace only. When the server could not read the review
 records, the confirmation reads `reviews could not be read` and the history `The review
 history could not be read.`, never `unconfirmed` or an empty list. `--json` prints the
 server's answer

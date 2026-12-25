@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core.hashing import served_content_sha256
 from server.core.label_scope import LabelScope
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
@@ -21,7 +22,7 @@ from server.memory.domain.review_state import DEFAULT_KINDS, REVIEW_KINDS
 from server.memory.store import review_queue as store
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord
-from tests.unit.test_review_queue import NOW, NS, _list, _Queue, _row, queued
+from tests.unit.test_review_queue import CY, NOW, NS, _list, _Queue, _record, _row, queued
 
 
 @pytest.fixture
@@ -33,7 +34,7 @@ def queue(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Queue]:
     yield from queued(monkeypatch)
 
 
-def _record(row: Any, body: dict[str, Any], rid: str = "rec-1") -> DecisionRecord:
+def _decision(row: Any, body: dict[str, Any], rid: str = "rec-1") -> DecisionRecord:
     return DecisionRecord(
         row.memory_key,
         json.dumps(body),
@@ -85,9 +86,22 @@ def _recorded(queue: _Queue, n: int, kinds: tuple[str, ...], **over: Any) -> Any
     return row
 
 
-async def test_a_recorded_decisions_revision_is_listed_with_its_changes(queue: _Queue) -> None:
-    row = _recorded(queue, 1, ("proposed_revision",))
-    queue.decisions.append(_record(row, {"outcome": "Ship on Friday", "category": "release"}))
+def _confirmed(queue: _Queue, n: int, kinds: tuple[str, ...], **over: Any) -> Any:
+    """A meeting decision a person confirmed, listed with `kinds`: only a mined decision
+    takes a proposed revision, and only a confirmed one keeps it from a new version."""
+    row = queue.add(n)
+    if over:
+        row = row.model_copy(update=over)
+        queue.heads[str(row.memory_id)] = row
+    queue.keys[-1] = queue.keys[-1]._replace(kinds=kinds)
+    sha = served_content_sha256(row.value)
+    queue.records.append(_record(str(row.memory_id), "confirm", f"human:{CY}", 1, sha))
+    return row
+
+
+async def test_a_mined_decisions_revision_is_listed_with_its_changes(queue: _Queue) -> None:
+    row = _confirmed(queue, 1, ("proposed_revision",))
+    queue.decisions.append(_decision(row, {"outcome": "Ship on Friday", "category": "release"}))
     queue.proposals[row.memory_key] = [_proposal(row)]
     queue.writer = True
     out = await _list()
@@ -95,9 +109,9 @@ async def test_a_recorded_decisions_revision_is_listed_with_its_changes(queue: _
     assert (served.kind, served.kinds, served.origin) == (
         "proposed_revision",
         ["proposed_revision"],
-        "recorded",
+        "meeting",
     )
-    assert served.item.title == "" and served.quote is None
+    assert served.confirmation.state == "confirmed" and served.quote is not None
     rev = served.proposed_revision
     assert rev is not None and not rev.stale
     assert [(c.field, c.current, c.proposed) for c in rev.changes] == [
@@ -110,8 +124,8 @@ async def test_a_recorded_decisions_revision_is_listed_with_its_changes(queue: _
 async def test_a_sensitive_rows_revision_holds_no_words_and_takes_no_accept(
     queue: _Queue,
 ) -> None:
-    row = _recorded(queue, 1, ("proposed_revision",), sensitivity="high")
-    queue.decisions.append(_record(row, {"outcome": "Ship on Friday"}))
+    row = _confirmed(queue, 1, ("proposed_revision",), sensitivity="high")
+    queue.decisions.append(_decision(row, {"outcome": "Ship on Friday"}))
     queue.proposals[row.memory_key] = [_proposal(row)]
     queue.writer = True
     (served,) = (await _list()).rows
@@ -125,22 +139,22 @@ async def test_a_sensitive_rows_revision_holds_no_words_and_takes_no_accept(
 async def test_a_people_lead_is_listed_until_a_person_confirms_the_owner(queue: _Queue) -> None:
     row = _recorded(queue, 2, ("people_lead",))
     queue.decisions.append(
-        _record(row, {"outcome": "Ship", "owner": "Ann", "owner_basis": "field"})
+        _decision(row, {"outcome": "Ship", "owner": "Ann", "owner_basis": "field"})
     )
     (served,) = (await _list()).rows
     assert served.kinds == ["people_lead"] and served.owner == "Ann"
     assert served.use_guidance is not None
     assert "people_unconfirmed" in served.use_guidance.reasons
-    queue.decisions[0] = _record(
+    queue.decisions[0] = _decision(
         row, {"outcome": "Ship", "owner": "Ann", "owner_basis": "reviewed"}
     )
     assert (await _list()).rows == []
 
 
 async def test_a_revision_decided_since_the_page_drops_its_kind(queue: _Queue) -> None:
-    row = _recorded(queue, 1, ("proposed_revision", "people_lead"))
+    row = _confirmed(queue, 1, ("proposed_revision", "people_lead"))
     queue.decisions.append(
-        _record(row, {"outcome": "Ship", "owner": "Ann", "owner_basis": "field"})
+        _decision(row, {"outcome": "Ship", "owner": "Ann", "owner_basis": "field"})
     )
     (served,) = (await _list()).rows
     assert served.kinds == ["people_lead"] and served.proposed_revision is None
@@ -208,6 +222,16 @@ def test_each_kind_holds_only_the_keys_of_its_window() -> None:
     assert "{since:" not in xk
     xm = sql[sql.index("xm AS (") : sql.index("xk AS (")]
     assert "(agent, user_id, session_id, memory_key)" in xm
+
+
+def test_the_other_kinds_are_read_once_into_an_array() -> None:
+    """Fails when `x`, which three CTEs name, is a WITH subquery ClickHouse would run at
+    each of them, rather than a scalar it computes once."""
+    f = store.QueueFilters(origins=("meeting",), since=None, kinds=REVIEW_KINDS)
+    sql = store.queue_keys_sql(f, after=False, label=LabelScope(targets=(NS,)), params={})
+    x = sql[sql.index("x AS (") : sql.index("xe AS (")]
+    assert "arrayJoin((" in x and "SELECT groupArray((agent, user_id" in x
+    assert sql.count("FROM loom.decision_proposals FINAL") == 1
 
 
 def test_a_key_filter_fills_the_arms_and_leaves_no_marker() -> None:

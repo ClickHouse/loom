@@ -18,7 +18,8 @@ S-Q1 names `decision_sources` three times for the unconfirmed kind: twice in the
 `n` (three key columns, no FINAL), which only restricts the reads of `loom.memory` and
 `loom.discussion_turns` to its keys and documents, and once in `e` (FINAL, one live edge
 per key), which ClickHouse evaluates again at each reference and so is referenced once.
-`xe` is referenced twice, over the few keys of the other kinds.
+`x` reads the other kinds' FINAL arms once, into a scalar array that its three references
+unnest; `xe` is referenced twice (`xk`, `mine`), over the few keys of the other kinds.
 
 No statement aliases anything `AS memory_id`: the alias would shadow the UUID column in
 WHERE, ORDER BY and LIMIT BY. The id is served as `mid`.
@@ -230,11 +231,21 @@ def _unconfirmed_ctes(f: QueueFilters, narrow: str) -> list[str]:
 
 def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
     """`x`, `xe` and `xm`: the identities holding the other kinds, the live edge of each
-    mined one, and their decision rows."""
+    mined one, and their decision rows. `x` reads its arms once, into one array: ClickHouse
+    runs a WITH subquery again at each place that names it, and `xe`, `xm` and `xk` each
+    name `x`, while it computes a scalar subquery once."""
     key = _KEY if f.memory_key else ""
     arms = "\n    UNION ALL\n    ".join(_X_ARMS[k].replace(_KEY_AT, key) for k in kinds)
     return [
-        f"x AS (\n    {arms}\n)",
+        f"""x AS (
+    SELECT t.1 AS agent, t.2 AS user_id, t.3 AS session_id, t.4 AS memory_key, t.5 AS kind,
+           t.6 AS at
+    FROM (SELECT arrayJoin((
+    SELECT groupArray((agent, user_id, session_id, memory_key, kind, at)) FROM (
+    {arms}
+    )
+    )) AS t)
+)""",
         f"""xe AS (
     SELECT memory_key, doc_namespace, source_uri, source_name, origin,
            check_flags != '[]' AS has_flags
@@ -364,7 +375,8 @@ def queue_keys_sql(
     ctes.append("u AS (\n    " + "\n    UNION ALL\n    ".join(arms) + "\n)")
     ctes.append(_g(confirmed="caller" in params))
     if "owner_inactive" in others:
-        ctes = [c.replace("/*owned*/", open_owned_sql(params, owner_tags)) for c in ctes]
+        owned = open_owned_sql(params, owner_tags)
+        ctes = [c.replace("/*owned*/", owned) for c in ctes]
     columns = "memory_key, mid, agent, doc_namespace, source_uri, origin, item_time, has_flags"
     sql = f"""WITH {",\n".join(ctes)}
 SELECT {columns}, caller_item, kinds,

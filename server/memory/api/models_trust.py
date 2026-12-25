@@ -119,10 +119,13 @@ class ReviewEntry(BaseModel):
     actor: str
     # When, UTC.
     at: datetime
-    # True when the reviewer's verified email was on the item's participant list.
+    # True when one of the reviewer's verified emails or verified aliases was on the item's
+    # participant list.
     participant: bool
-    # correct: the names of the fields the correction changed (outcome, reasoning,
-    # alternatives); withdraw: ["as_admin"] when a namespace admin undid another's mark.
+    # correct (an accepted proposed revision is one): the names of the fields it changed
+    # (outcome, reasoning, alternatives, decision_maker, owner, due); confirm: the people
+    # fields it turned reviewed (decision_maker, owner, due); withdraw: ["as_admin"] when a
+    # namespace admin undid another's mark.
     fields: list[str] = Field(default_factory=list)
     # correct only: the decision's text before and after the correction, as memory.history
     # serves those versions (redactions applied); null when that version is no longer

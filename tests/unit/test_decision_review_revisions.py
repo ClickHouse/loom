@@ -263,6 +263,22 @@ async def test_a_confirm_leaves_a_record_that_moved_since_its_read(people: _Peop
     assert out.people is not None and out.people.owner_basis == "field"
 
 
+@pytest.mark.parametrize("left", ["before_the_mark", "record_moved"])
+async def test_a_repeated_confirm_restamps_what_the_first_left(people: _People, left: str) -> None:
+    people.ready = left != "before_the_mark"
+    people.moves = left == "record_moved"
+    first = await _review(BEN)
+    assert first.changed and people.restamps == []
+    people.ready, people.moves = True, False
+    again = await _review(BEN)
+    (stamp,) = people.restamps
+    assert stamp["record"]["owner_basis"] == "reviewed"
+    (record,) = people.m.op.world.records  # the repeat writes no record of its own
+    assert again.changed and again.review_id == record.review_id
+    assert again.people is not None and again.people.owner_basis == "reviewed"
+    assert not (await _review(BEN)).changed
+
+
 # accept and decline
 
 

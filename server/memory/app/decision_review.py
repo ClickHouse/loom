@@ -777,8 +777,9 @@ def _check_offered(
 
 async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> DecisionReviewOutput:
     """The review under the lease: decide on the head and records read now, record the
-    action (none for a repeat), converge the status, edges and attestation, and answer: a
-    correction whose version's publication is pending answers that instead."""
+    action (none for a repeat; a repeated confirm restamps the people fields its first
+    one left), converge the status, edges and attestation, and answer: a correction whose
+    version's publication is pending answers that instead."""
     reads = await _review_reads(row)
     head = reads.head
     if head is None:
@@ -814,7 +815,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
         if revision is None:
             raise _no_revision()
         return await _review_revision(
-            input, head, reads, stored, revision, actor, sha, offer, origin=origin
+            input, head, reads, stored, records, revision, actor, sha, offer, origin=origin
         )
     record = _repeated(action, records, actor, facts, offer.actions)
     changed = record is None
@@ -823,6 +824,10 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     if record is not None:
         if action == "reject":
             after = await _reject_again(head, record, sha, may_write=reads.may_write, origin=origin)
+        elif action == "confirm" and actor.startswith(trust.HUMAN_PREFIX):
+            # A confirm made before every server kept the people fields, or over a record
+            # that moved under it, restamps them now: its repeat settles what it left.
+            changed = bool(await _confirm_people(head))
     else:
         # After the repeats: a retry is not refused by what changed since.
         _check_offered(action, head, reads, offer, origin=origin)
@@ -1190,11 +1195,11 @@ async def _active_record(head: MemoryRow) -> ActiveRecord | None:
 
 
 async def _confirm_people(head: MemoryRow) -> tuple[str, ...]:
-    """A person's confirm of the decision `head` turns the people fields no person
-    confirmed (`decision_people.unconfirmed`) `reviewed`, its active record rewritten in
-    place over the version read: the fields rewritten, () when none was or the record
-    moved since the read (another rewrite, such as an erasure's scrub, landed first and
-    stands). Only once every live server keeps the people fields."""
+    """A person's confirm of the decision `head`, or its repeat, turns the people fields
+    no person confirmed (`decision_people.unconfirmed`) `reviewed`, its active record
+    rewritten in place over the version read: the fields rewritten, () when none was or
+    the record moved since the read (another rewrite, such as an erasure's scrub, landed
+    first and stands). Only once every live server keeps the people fields."""
     if not await decision_gates.people_ready():
         return ()
     active = await _active_record(head)
@@ -1261,6 +1266,7 @@ async def _review_revision(
     head: MemoryRow,
     reads: _ReviewReads,
     stored: list[ReviewRecord],
+    records: Sequence[ReviewRecord],
     revision: _Revision,
     actor: str,
     sha: str,
@@ -1268,18 +1274,20 @@ async def _review_revision(
     *,
     origin: str,
 ) -> DecisionReviewOutput:
-    """Accept or decline the proposed revision `revision`. A revision already in the
-    state the action asks for (a retry, or another person's decision first) is a repeat,
-    answered with nothing written, an accept with the caller's own standing review; one
-    otherwise no longer pending (a later statement replaced it, or it was decided the
-    other way) refuses 409 `no_pending_revision`, and an accept of one whose base is no
-    longer the current version 409 `proposed_revision_stale`. A decision marked wrong
-    takes neither. Who decided is not kept on the proposal: the audit row names them,
-    and an accept's review record."""
+    """Accept or decline the proposed revision `revision`, over the decision's `stored`
+    review records as `records` reads them. A revision already in the state the action
+    asks for (another person's decision first, a decline sent again, or an accept sent
+    again with the decision's current content_sha256) is a repeat, answered with nothing
+    written, an accept with the caller's own standing review; an accept sent again with
+    the hash it was first sent with was refused 409 `CHANGED` before this, as a
+    correction's retry is. One otherwise no longer pending (a later statement replaced
+    it, or it was decided the other way) refuses 409 `no_pending_revision`, and an accept
+    of one whose base is no longer the current version 409 `proposed_revision_stale`. A
+    decision marked wrong takes neither. Who decided is not kept on the proposal: the
+    audit row names them, and an accept's review record."""
     action = input.action
     decided = {"accept": "accepted", "decline": "declined"}[action]
     p = revision.proposal
-    records = adopted(stored, row_facts(head, current_sha256=sha))
     if not revision.pending:
         if p.state != decided:
             raise _no_revision()

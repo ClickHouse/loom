@@ -332,7 +332,7 @@ def test_history_prints_each_record_as_stored(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     reviews = [
-        _review("04T14:02", "confirm", "human:ana@acme.com", participant=True),
+        _review("04T14:02", "confirm", "human:ana@acme.com", participant=True, fields=["owner"]),
         _review(
             "05T09:40",
             "correct",
@@ -357,7 +357,8 @@ def test_history_prints_each_record_as_stored(
     assert _run("--history") == 0
     out = capsys.readouterr().out.split(f"content_sha256 {SHA}\n")[1]
     assert out == (
-        "2026-03-04 14:02 UTC  confirmed       ana@acme.com (participant)\n"
+        "2026-03-04 14:02 UTC  confirmed       ana@acme.com (participant)"
+        "  people confirmed: owner\n"
         "2026-03-05 09:40 UTC  corrected       ben@acme.com  changed: outcome, alternatives\n"
         "    before: Keep the in-process cache at 64 MB\n"
         "    after:  (text no longer kept)\n"
