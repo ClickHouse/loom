@@ -831,7 +831,7 @@ async def _similar_record(
             rel[sid] = kind
     from server.tracker.domain.namespaces import ref_of
 
-    for repo_name in src.repos():
+    for repo_name in await src.repos():
         for n in fixes.get("numbers") or []:
             rel.setdefault(ref_of(repo_name, int(n)), "fixed_by")
     if fixes.get("status") == "tracker_unavailable":

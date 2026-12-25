@@ -103,11 +103,9 @@ class ValidationError(LoomServerError):
     that are in `declared` and `declared_more`; and nothing was written.
     `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
     `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
-    `pair_invalid` or `keep_invalid`, and its `field`. `tracker.source.set_mapping`
-    answers it with `reason` `store_switch_unsupported` and `field` for `store` or
-    `store_spec` on a build without tracker store switching. `facts.traverse` with
-    `closure` answers it with `reason` `closure_needs_one_relation`, or
-    `relation_not_transitive` with `relation`.
+    `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
+    answers it with `reason` `closure_needs_one_relation`, or `relation_not_transitive`
+    with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
@@ -2325,7 +2323,9 @@ class BackendUnavailableError(LoomServerError):
     A change of a tracker source (`tracker.source.add`, `set_mapping`, `set_audience`,
     `rotate`, `remove`) answers it with `reason: "sources_registry_unread"` and `retryable:
     true` when the source registry could not be read under the source's claim: nothing was
-    written, so resend the call.
+    written, so resend the call. `tracker.source.check` answers it the same way when the
+    registry row that names the store a binding reads could not be read: nothing was
+    checked, so resend the call.
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait
     when the namespace's team vocabulary could not be read, never an empty block: resend
     the call.

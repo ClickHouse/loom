@@ -283,7 +283,7 @@ async def test_another_repositorys_item_of_the_issues_number_names_no_fix(wired)
         prs=scan_prs(),
         changes={801: fix},
     )
-    src.repos = lambda: ["ClickHouse/ClickHouse", "acme/docs"]  # type: ignore[method-assign]
+    src.repo_names = ["ClickHouse/ClickHouse", "acme/docs"]
     wired(src)
 
     out = await h.handle_code_bisect_candidates(_inp())
