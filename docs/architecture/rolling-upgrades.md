@@ -20246,7 +20246,37 @@ in ClickHouse as before.
      configured window. `tests/integration/test_memory_expiry.py` checks both
      orders of capture and policy changes.
 
-838. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
+838. **A chat source's bot thread rule** (`415_bot_thread_controls.sql`;
+     `source_controls.BOT_THREADS_MIGRATION`): the migration adds `bot_threads_exclude`,
+     `bot_threads_keep_channels` and `bot_threads_keep_authors` to
+     `loom.knowledge_source_controls`, off and empty by default, which N-1 reads past, since
+     its statements name their columns. N writes the rule only once `machines.fleet_at`
+     says every live process runs the migration: before that a `knowledge.source.update`
+     with `bot_threads` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) on N,
+     and N-1 names the field in `ignored_args` and stores nothing. N's sync applies a
+     stored rule only while `machines.fleet_at_cached` holds, so while N-1 serves, N copies
+     every thread as N-1 does and the two builds never take turns removing and writing
+     one. N-1 carries no column of the table: each controls row N-1 writes (an update of
+     the source's controls, or a retention or store check change applied) leaves the three
+     to their defaults, which turns the rule off, as rule 613 resets `exclude_authors`;
+     after a rollback and a roll forward an admin sets the rule again. A stored copy N
+     removes under the rule has the cause `excluded_author`, which N-1 knows, with the
+     rule id `bot_thread`; N-1's hold release finds no such entry in the source's
+     `exclude_authors` and keeps the copy (`cancel`), so N's next read of the thread
+     removes it again, and N's release answers `keep` for such a record until
+     `machines.fleet_at_cached` holds. N-1 serves no `bot_threads` on
+     `knowledge.source.list` or `inspect` and no `sync.bot_threads_left_out` or
+     `sync.bot_threads_forgotten`, which clients read as absent and 0. N-1 keeps N's
+     `slack_bot_threads_lists` key and `slack_bot_threads_left_out` map as it keeps any
+     sync state key it does not read (under the Postgres authority it writes the map's
+     entries into the head's `detail`, and N's next write moves them back to
+     `loom.cursor_entries`). An archive import job N counted under the skip reason
+     `bot_thread` shows that code as sent on N-1's dashboard and command line, which have
+     no words for it. A rollback leaves the columns. `tests/unit/test_chat_bot_threads.py`
+     checks the gate on the write and on the sync; the mixed-version gate does not check
+     this rule.
+
+839. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
      (no migration; no stored form: the registry stores no key and no id). The rule is
      about an operator's entry whose remote names no host (a path or a `file://` URL)
      and whose name starts with an IPv6 address in brackets that holds a `.`, one

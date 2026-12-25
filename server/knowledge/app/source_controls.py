@@ -72,6 +72,7 @@ from server.knowledge.domain.source_controls import (
     RETENTION_UNREADABLE,
     SOURCE_CONTROLS_MIGRATION,
     UNREADABLE_RESTORED,
+    BotThreads,
     Change,
     Controls,
     ControlsUnreadable,
@@ -529,6 +530,7 @@ class GovernanceView:
     secret_policy: str = ""  # '' for the deployment default, and when unreadable
     secret_allow_pattern_count: int = 0
     exclude_authors: list[str] | None = None  # a chat source's, for an admin only
+    bot_threads: dict[str, Any] | None = None  # a chat source's, for an admin only
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set."""
@@ -550,6 +552,7 @@ class GovernanceView:
             "secret_policy": self.secret_policy,
             "secret_allow_pattern_count": self.secret_allow_pattern_count,
             "exclude_authors": self.exclude_authors,
+            "bot_threads": self.bot_threads,
         }
 
 
@@ -713,7 +716,19 @@ def _view(
         exclude_authors=(
             list(controls.exclude_authors) if admin and src.kind in AUTHORED_KINDS else None
         ),
+        bot_threads=(
+            _bot_threads_view(controls.bot_threads) if admin and src.kind in AUTHORED_KINDS else None
+        ),
     )
+
+
+def _bot_threads_view(rule: BotThreads) -> dict[str, Any]:
+    """A chat source's bot thread rule as the wire shows it (`KnowledgeSourceBotThreads`)."""
+    return {
+        "exclude": rule.exclude,
+        "keep_channels": list(rule.keep_channels),
+        "keep_authors": list(rule.keep_authors),
+    }
 
 
 async def is_admin(org: str, namespace: str) -> bool:
