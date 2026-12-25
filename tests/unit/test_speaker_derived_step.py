@@ -34,6 +34,7 @@ import pytest
 from server.auth import machines
 from server.core.errors import OverloadedError
 from server.erasure.app import handlers, hold_waits, speaker_derived, speaker_saga
+from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.scopes import PERSON_DERIVED_MIGRATION
 from server.erasure.store import census, speaker_items
 from server.knowledge.app import document_removals, document_state, speaker_documents
@@ -753,12 +754,15 @@ COPY = "drive://acme/planning-copy"  # one of the person's items behind the mirr
 
 def _copy_recorded(d: DerivedWorld, words: str) -> None:
     """A forged record: the copy filed under the erasure's id as a listed item of the
-    mirror would be, its runs holding `words`, which no preview writes. A judgement that
-    took a source outside the scope's namespaces for an erased one would erase by it."""
-    d.world.item_store[(sw.ERASURE_ID, speaker_items.PREVIEW_DOC, MIRROR, COPY)] = (
-        speaker_items.dumps({"rev": 1, "matched": ["Ana Ruiz"]})
-    )
-    d.preview_runs(COPY, [words], ns=MIRROR)
+    mirror would be, with one turn of the person's holding `words` and its runs, which no
+    preview writes. A judgement that took a source outside the scope's namespaces for an
+    erased one would erase by it."""
+    label = sm.label_hash(sw.ORG, "Ana Ruiz")
+    turn = sm.turn_sha256("Ana Ruiz", words)
+    doc = {"rev": 1, "matched": [label], "turns": [{"hash": turn, "id": "", "label": label}]}
+    runs = sm.runs_record(sw.ORG, {turn: words})
+    for kind, value in ((speaker_items.PREVIEW_DOC, doc), (speaker_items.PREVIEW_RUNS, runs)):
+        d.world.item_store[(sw.ERASURE_ID, kind, MIRROR, COPY)] = speaker_items.dumps(value)
 
 
 async def test_a_row_whose_sources_sit_only_behind_a_mirror_line_is_kept(

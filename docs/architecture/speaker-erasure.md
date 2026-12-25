@@ -1883,7 +1883,7 @@ recorded a row hidden from them, and a key recorded `mirrored` is left to a conf
 that keeps it. A copy a
 block found as a document built from a listed item goes with its line on N whatever the
 fleet runs, since dropping it records less; N-1's preview records it as a per-item row of
-its mirror, and a confirmation of that record waits for migration 409.
+its mirror, and a confirmation of that record waits for migration 432.
 
 Migration 403 adds `loom.speaker_outside_rows`, which only build N reads and writes. A
 build N-1 records no copy left outside and lists none; a saga it resumes leaves the rows N

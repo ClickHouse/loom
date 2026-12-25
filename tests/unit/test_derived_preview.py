@@ -337,11 +337,16 @@ class _Record:
 
 @pytest.mark.parametrize("offered", [True, False])
 async def test_a_row_in_a_mirror_a_block_offers_is_in_the_erasures_reach(
-    fake: Fake, offered: bool
+    fake: Fake, offered: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A namespace admin's request may include a mirror line of its preview, and the
     confirmation then reaches the mirror's derived rows (`scopes.in_reach`): such a
     row is listed, never counted outside the reach; one in a mirror no line offers is."""
+
+    async def no_copies(*_args: Any) -> set[tuple[str, str]]:
+        return set()  # the mirror's document names no one: no copy of the person's
+
+    monkeypatch.setattr(speaker_preview, "_copies_found", no_copies)
     fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING, ns="eng-copies")
     finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
     await finder.page(_runs(), [PLANNING])
