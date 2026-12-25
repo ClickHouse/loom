@@ -124,6 +124,17 @@ def test_judged_flags_refuse_before_any_request(
             ("--judge", "--judge-model", MODEL, "--judge-calibration", "0.9,0.1,50,50"),
             "--judge-calibration does not apply: the judged gates compare graded scores",
         ),
+        *(
+            (
+                ("--from-judged", str(tmp_path / "j.jsonl"), flag, value),
+                f"{flag} is read by --judge alone: --from-judged calls no judge",
+            )
+            for flag, value in (
+                ("--judged-out", str(tmp_path / "again.jsonl")),
+                ("--human-audit-out", str(tmp_path / "audit.jsonl")),
+                ("--judge-workers", "2"),
+            )
+        ),
     ):
         with pytest.raises(SystemExit) as e:
             baseline_replay.main(argv(out, *extra))
@@ -396,6 +407,14 @@ def test_agreement_from_labels(
     refused = ("--from-judged", str(out / "judged.jsonl"), "--human-audit-labels", str(bad))
     assert baseline_replay.main(argv(tmp_path / "bad", *refused)) == 2
     assert "labels file names zz, which this seed did not draw" in capsys.readouterr().err
+    # Another share draws another sample than the one people labelled.
+    assert {r["audit_share"] for r in rows(out / "judged.jsonl")} == {0.2}
+    assert baseline_replay.main(argv(tmp_path / "other", *extra, "--human-audit-share", "0.5")) == 2
+    assert (
+        f"--from-judged {out / 'judged.jsonl'} was judged with --human-audit-share 0.2, not 0.5"
+        in capsys.readouterr().err
+    )
+    assert not (tmp_path / "other").exists()
 
 
 def test_gate_needs_labels_and_is_advisory_without_snapshot(
@@ -530,7 +549,7 @@ def test_an_interrupted_judged_phase_keeps_its_judgements_and_the_replays_report
     out = tmp_path / "out"
     assert judged(out, "--judge-workers", "1") == 130
     *made, last = rows(out / "judged.jsonl")
-    assert last == {"stopped": True, "judge": FP, "replay": made[0]["replay"]}
+    assert last == {"stopped": True, "judge": FP, "replay": made[0]["replay"], "audit_share": 0.2}
     kept = {r["link"].removeprefix(LINK) for r in made}
     assert {a.removeprefix("doc:") for a in asked[:2]} <= kept
     assert asked[2].removeprefix("doc:") not in kept

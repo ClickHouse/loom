@@ -2826,21 +2826,23 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
   --trust-snapshot trust_snapshot.json --gate
 ```
 
-The first step writes every judgement, with the judge's fingerprint and the replay's
-identity, to `--judged-out` (default `<out>/judged.jsonl`), and the sample to
-`--human-audit-out` (default `<out>/audit.jsonl`): a line per drawn document with
+The first step writes every judgement, with the judge's fingerprint, the replay's
+identity and the audit share, to `--judged-out` (default `<out>/judged.jsonl`), and the
+sample to `--human-audit-out` (default `<out>/audit.jsonl`): a line per drawn document with
 `audit_id`, `query_id`, the query, `address` and `link`. People grade each document as the
 judge does, a line per label: `{"audit_id", "grade", "labeler"}`, where `labeler` is a
 pseudonymous key of at most 128 characters, which the report never prints. Several labels
 of one document take the majority, and a tie leaves it unlabelled. The same seed draws the
 same sample, and a label of a document it did not draw refuses the file.
 
-`--from-judged` calls no model. Once the replay has run, and before any report is written,
-it refuses a file of another replay (its recording, map, `--k`, `--classes`, `--as-of`,
-`--sample` or `--seed` differ, or Loom pooled other documents), one that judges a document
-the replay did not pool, and one that compares a query in one order only under
-`--pairwise`. With `--from-judged`, `--judge-model` may name only the judge the file's
-fingerprint is of, and the report then names it. The report gives the judge's exact
+`--from-judged` calls no model, so `--judged-out`, `--human-audit-out` and
+`--judge-workers` are refused beside it, and it draws the sample again only with the
+`--human-audit-share` the file was judged with. Once the replay has run, and before any
+report is written, it refuses a file of another replay (its recording, map, `--k`,
+`--classes`, `--as-of`, `--sample` or `--seed` differ, or Loom pooled other documents), one
+that judges a document the replay did not pool, and one that compares a query in one order
+only under `--pairwise`. With `--from-judged`, `--judge-model` may name only the judge the
+file's fingerprint is of, and the report then names it. The report gives the judge's exact
 agreement with people and its agreement on whether a document helps at all (graded above
 0), each with a Wilson lower bound, and the count of each pair of grades.
 
@@ -2863,6 +2865,8 @@ Each of these refusals comes before any query or judge call:
 | `<flag> <path> ...`                                                        | 2    | a `--from-judged` or `--human-audit-labels` file cannot be read or holds a line that is not a label or a JSON object, a `--from-judged` file ends in a `stopped` row, or a `--judged-out` or `--human-audit-out` file cannot be written |
 | `<path>: ...`                                                              | 2    | a `--trust-snapshot` or `--trust-thresholds` file cannot be read, or the rows of a `--from-judged` file name two judges                                                                                                                 |
 | `--judge-model <model> judges as <fingerprint>, not as <fingerprint>, ...` | 2    | `--judge-model` with `--from-judged` names another judge than the file's                                                                                                                                                                |
+| `<flag> is read by --judge alone: --from-judged calls no judge`            | 2    | `--judged-out`, `--human-audit-out` or `--judge-workers` with `--from-judged`                                                                                                                                                           |
+| `--from-judged <path> was judged with --human-audit-share <share>, ...`    | 2    | `--human-audit-share` with `--from-judged` differs from the share the file was judged with, which drew the sample people labelled                                                                                                       |
 
 `--gate` before people graded the whole sample still writes the report, then exits 1 with
 this line:
@@ -2881,11 +2885,12 @@ of this judge's fingerprint that passes its thresholds
 report's `judged` block holds the pool, the measures, each gate, the audit's agreement and
 the pairwise counts, and the Markdown report gives them under "Judged".
 
-**Private files.** The judged and audit files hold query text and are written readable by
-their owner alone. Delete them, and the labels, once the run is reported. The judge model's
-provider receives each query's text and the first 6,000 characters of every pooled document
-Loom holds, and with `--pairwise` both result lists' opening text: choose a judge endpoint
-that may receive the deployment's content.
+**Private files.** The audit file holds query text, and the judged file query ids and
+document links; both are written readable by their owner alone. Delete them, and the
+labels, once the run is reported. The judge model's provider receives each query's text
+and the first 6,000 characters of every pooled document Loom holds, and with `--pairwise`
+both result lists' opening text: choose a judge endpoint that may receive the deployment's
+content.
 
 #### From an installed SDK
 

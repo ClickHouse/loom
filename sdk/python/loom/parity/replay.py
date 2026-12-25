@@ -44,7 +44,7 @@ import random
 import re
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -507,12 +507,7 @@ class _Run:
             f"{recording.sha256}|{id_map.sha256}|{_canonical(options)}".encode()
         ).hexdigest()
         self.top_k = min(TOP_K_MAX, CHUNK_FACTOR * options.k)
-        # Labels that share a token read through the first of them in sorted order, so
-        # each token reads an address once.
-        first: dict[int, str] = {}
-        self.readers = {
-            label: first.setdefault(id(t), label) for label, t in sorted(transports.items())
-        }
+        self.readers = reader_labels(transports)  # one transport per token
         self.reads: dict[tuple[str, str, str, str], asyncio.Future[_Read]] = {}
         self.coverage: dict[int, _Coverage] = {}
         self.retrieval: dict[int, _Retrieval] = {}
@@ -923,6 +918,14 @@ def token_for(label: str, tokens: Mapping[str, str], default_token: str | None) 
             "or set the default with --principal-token default=env:VAR or LOOM_API_KEY"
         )
     return token
+
+
+def reader_labels(credentials: Mapping[str, Hashable]) -> dict[str, str]:
+    """Each label's reader, from label -> its token (or the transport that holds it):
+    labels that share one read through the first of them in sorted order, so each token
+    reads a document once."""
+    first: dict[Hashable, str] = {}
+    return {label: first.setdefault(held, label) for label, held in sorted(credentials.items())}
 
 
 async def replay(

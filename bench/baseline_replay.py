@@ -3,7 +3,8 @@ system's recorded queries replayed against a loaded Loom deployment under read-o
 and each check row's figure compared with the baseline's, from the SDK package's one
 implementation (`loom.parity`). No ClickHouse access and no model call, but under `--op
 search.query` the server reranks with its default reranker, which may call a model, and
-both phases read at the present time without `known_as_of`.
+both phases read at the present time without `known_as_of`; --judge asks for the judged
+phase, which calls a judge model.
 
     PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py --recording r.jsonl \\
         --map m.csv --server "$LOOM_BASE_URL" --principal-token bot=env:BOT_TOKEN \\
@@ -21,7 +22,8 @@ docs/benchmarks/running.md, "Parity replay".
 `--judge --judge-model M` adds the judged phase (`bench/baseline_judged.py`), which spends
 one judge call per pooled document: it runs only on request, and the replay imports it
 only then. `--from-judged` reads the judgements of an earlier `--judge` run back; the
-phase's flags, the gate's among them, are refused without one of the two.
+phase's flags, the gate's among them, are refused without one of the two, and the flags
+of judging alone with `--from-judged`.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ import asyncio
 import functools
 import os
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from bench import _gate
@@ -60,6 +63,9 @@ JUDGED_ONLY = (
     "--trust-snapshot",
     "--trust-thresholds",
 )
+# The flags only judging reads: --from-judged calls no judge and writes no judged or audit
+# file, so each is refused beside it.
+JUDGING_ONLY = ("--judged-out", "--human-audit-out", "--judge-workers")
 
 
 def _share(value: str) -> float:
@@ -124,6 +130,14 @@ def add_judged_arguments(ap: argparse.ArgumentParser) -> None:
     _gate.add_gate_arguments(ap, repeats=False, credit=False)
 
 
+def _given(
+    ap: argparse.ArgumentParser, args: argparse.Namespace, flags: Sequence[str]
+) -> list[str]:
+    """The flags among `flags` whose value is not the default."""
+    dests = {flag: flag.removeprefix("--").replace("-", "_") for flag in flags}
+    return [flag for flag, dest in dests.items() if getattr(args, dest) != ap.get_default(dest)]
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     replay.add_arguments(ap)
@@ -144,10 +158,11 @@ def main(argv: list[str] | None = None) -> int:
             "take no calibration; a trust snapshot carries the judge's rates"
         )
     if not (args.judge or args.from_judged):
-        for flag in JUDGED_ONLY:
-            dest = flag.removeprefix("--").replace("-", "_")
-            if getattr(args, dest) != ap.get_default(dest):
-                ap.error(f"{flag} is read by the judged phase alone: pass --judge or --from-judged")
+        for flag in _given(ap, args, JUDGED_ONLY):
+            ap.error(f"{flag} is read by the judged phase alone: pass --judge or --from-judged")
+    if args.from_judged:
+        for flag in _given(ap, args, JUDGING_ONLY):
+            ap.error(f"{flag} is read by --judge alone: --from-judged calls no judge")
     if not 0 <= args.gate_failure_limit <= 1:
         ap.error("--gate-failure-limit takes a share from 0 to 1")
     base_url = args.server or os.environ.get("LOOM_BASE_URL")

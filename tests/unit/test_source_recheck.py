@@ -61,7 +61,8 @@ from server.observability import genai
 from server.settings import settings
 from tests.unit import test_assigned_source as assigned
 from tests.unit.principals import acting_as, principal
-from tests.unit.test_cli_knowledge_source import UPDATE, _answers, _run
+from tests.unit.knowledge_source_cli import answer_every_call, run_source
+from tests.unit.test_cli_knowledge_source import UPDATE
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
@@ -297,8 +298,8 @@ def test_the_audit_row_names_it_when_sent(fake: _Store, fleet: dict[str, Any]) -
 def test_the_cli_sends_the_age_alone(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    sent = _answers(monkeypatch, 200, {"name": "handbook"})
-    assert _run([*UPDATE, "--recheck-after-s", "900"]) == 0
+    sent = answer_every_call(monkeypatch, 200, {"name": "handbook"})
+    assert run_source([*UPDATE, "--recheck-after-s", "900"]) == 0
     assert sent == [
         {
             "op": "knowledge.source.update",
@@ -308,11 +309,11 @@ def test_the_cli_sends_the_age_alone(
             "recheck_after_s": 900,
         }
     ]
-    assert _run([*UPDATE, "--recheck-after-s", "900", "--include", "pdf"]) == 2
-    assert _run([*UPDATE, "--recheck-after-s", "900", "--pause"]) == 2
+    assert run_source([*UPDATE, "--recheck-after-s", "900", "--include", "pdf"]) == 2
+    assert run_source([*UPDATE, "--recheck-after-s", "900", "--pause"]) == 2
     assert len(sent) == 1
     with pytest.raises(SystemExit):
-        _run([*UPDATE, "--recheck-after-s", "-1"])
+        run_source([*UPDATE, "--recheck-after-s", "-1"])
 
 
 # ---- the reads ----

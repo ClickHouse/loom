@@ -19,7 +19,8 @@ on request: it spends one judge call per pooled document, two per compared query
 3. Audit. `--human-audit-share` of the pooled documents with text, drawn with `--seed`
    over the sorted pool, go to `--human-audit-out` without the judge's grades, so people
    grade them blind; `--human-audit-labels` reads their grades back, and the report gives
-   the judge's exact and binary agreement with them with Wilson lower bounds.
+   the judge's exact and binary agreement with them with Wilson lower bounds. The judged
+   file records the share, and `--from-judged` draws the same sample only with it.
 4. Measures and gates. Per query and system, nDCG@k with the grade as the gain and
    recall@k over the documents graded above 0, unjudged documents left out of the
    ranking. A judge error breaks its query in both systems; a query with nothing graded
@@ -31,8 +32,8 @@ on request: it spends one judge call per pooled document, two per compared query
    a tie, and a judge error is broken, never a tie.
 
 A stand-in model, a bad flag or a file the phase cannot read or write refuses the run
-before the replay's first query (`prepare`). The judged and audit files hold query text and
-are written readable by their owner alone.
+before the replay's first query (`prepare`). The audit file holds query text, and the
+judged file query ids and document links: both are written readable by their owner alone.
 """
 
 from __future__ import annotations
@@ -368,7 +369,8 @@ def agreement(scope: str, pairs: Sequence[tuple[int, int]]) -> dict[str, Any]:
 
 
 def _write_private(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
-    """JSON lines readable by their owner alone, as the report is: they hold query text."""
+    """JSON lines readable by their owner alone, as the report is: the audit file holds
+    query text, the judged file query ids and document links."""
     text = "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows)
     write_atomic(path, text.encode(), mode=0o600)
 
@@ -408,8 +410,8 @@ class Prepared:
 def prepare(args: argparse.Namespace, base_url: str) -> Prepared:
     """The phase's inputs, checked before any query or judge call: `SystemExit` with the
     line for a stand-in embedder or judge, `replay.InputError` for a server address the
-    replay would refuse, a file the phase could not read or write, or a `--judge-model`
-    that is not the judge of `--from-judged`."""
+    replay would refuse, a file the phase could not read or write, or a `--judge-model` or
+    `--human-audit-share` other than the one `--from-judged` was judged with."""
     try:
         server = checked_base_url(base_url)
     except LoomError as e:  # the replay's refusal, before anything is sent
@@ -425,6 +427,13 @@ def prepare(args: argparse.Namespace, base_url: str) -> Prepared:
             raise replay.InputError(
                 f"--from-judged {args.from_judged} is of a judged phase that stopped part way; "
                 "judge again with --judge"
+            )
+        # The share draws the audit sample: another one draws a sample people did not label.
+        if (shares := {row.get("audit_share") for row in reused}) != {args.human_audit_share}:
+            raise replay.InputError(
+                f"--from-judged {args.from_judged} was judged with --human-audit-share "
+                f"{', '.join(sorted(map(str, shares)))}, not {args.human_audit_share}: pass "
+                "that share, which drew the sample people labelled"
             )
     else:
         for flag, path in (
@@ -487,18 +496,19 @@ def replay_id(inputs: Mapping[str, Any], pools: Mapping[str, Sequence[PoolItem]]
 
 
 def _text(answer: Mapping[str, Any]) -> str:
-    """A found document's text: its content, or for one edited since the time asked
-    (`as_recorded: identified`) the passages of that time, in document order."""
+    """The first JUDGE_DOC_CHARS characters of a found document's text: its content, or
+    for one edited since the time asked (`as_recorded: identified`) the passages of that
+    time, in document order."""
     content = answer.get("content")
     if content is None and isinstance(passages := answer.get("passages"), list):
         content = "\n\n".join(str(p.get("content") or "") for p in passages if isinstance(p, dict))
-    return str(content or "")
+    return str(content or "")[:JUDGE_DOC_CHARS]
 
 
 class _Texts:
     """The text of each pooled document Loom holds, read under its query's principal's
-    token at the query's time. Labels that share a token read through the first of them in
-    sorted order, so each token reads a document once per namespace and time."""
+    token at the query's time, through the replay's reader of each label
+    (`replay.reader_labels`), so each token reads a document once per namespace and time."""
 
     def __init__(
         self,
@@ -509,21 +519,21 @@ class _Texts:
     ) -> None:
         server = checked_base_url(replayed.server)  # the replay checked it
         self.digest = digest
-        self.readers: dict[str, str] = {}
+        token_of = {
+            label: replay.token_for(label, replayed.tokens, replayed.default_token)
+            for label in labels
+        }
+        self.readers = replay.reader_labels(token_of)
         self.transports: dict[str, Transport] = {}
-        first: dict[str, str] = {}
-        for label in sorted(labels):
-            token = replay.token_for(label, replayed.tokens, replayed.default_token)
-            reader = self.readers[label] = first.setdefault(token, label)
-            if reader == label:
-                self.transports[label] = Transport(server, token, consumer=replay.CONSUMER)
-                stack.push_async_callback(self.transports[label].close)
+        for reader in sorted(set(self.readers.values())):
+            self.transports[reader] = Transport(server, token_of[reader], consumer=replay.CONSUMER)
+            stack.push_async_callback(self.transports[reader].close)
 
     async def read(
         self, reader: str, namespace: str, address: str, as_of: str, query_id: str
     ) -> str:
-        """The text's first JUDGE_DOC_CHARS characters; '' when Loom holds none. A read at a
-        past time answers the whole text: it takes no `chars`, so it has no next page."""
+        """The text the judge reads (`_text`); '' when Loom holds none. A read at a past
+        time answers the whole text: it takes no `chars`, so it has no next page."""
         body = {"namespace": namespace, "source_uri": address, "known_as_of": as_of}
         key = f"{namespace}|{address}|{as_of}"
         rid = replay.request_id(self.digest, "judged-get", reader, key)
@@ -531,7 +541,7 @@ class _Texts:
         answer, _ = await replay.call(transport, reader, "knowledge.get", body, rid, query_id)
         if not answer or answer.get("found") is not True:
             return ""
-        return _text(answer)[:JUDGE_DOC_CHARS]
+        return _text(answer)
 
 
 async def read_texts(
@@ -540,7 +550,12 @@ async def read_texts(
     pools: Mapping[str, list[PoolItem]],
     digest: str,
 ) -> dict[str, dict[str, str]]:
-    """Query id -> link -> the text the judge reads, for each pooled document Loom holds."""
+    """Query id -> link -> the text the judge reads, for each pooled document Loom holds.
+
+    A baseline document's read repeats the one the coverage phase sent, under its own
+    request id (`judged-get`): the replay keeps no document text, so phases 1 and 2 hold
+    none in memory for a run that never judges, and the request ledger tells the judged
+    phase's reads apart. The repeats number at most k per query, beside the paid judge calls."""
     options = replayed.result.options
     async with contextlib.AsyncExitStack() as stack:
         texts = _Texts(replayed, {replay.label_of(q) for q in queries}, digest, stack)
@@ -592,9 +607,9 @@ async def judge(
 ) -> _Judged:
     """Grade every pooled document with text and, with `--pairwise`, compare each query's
     lists in both orders. Every judgement made goes to `--judged-out` with the judge's
-    fingerprint and `of`, the replay's (`replay_id`), also when the phase stops before the
-    last one, since each was paid for; the file of a stopped phase ends in a `stopped` row,
-    which `--from-judged` refuses."""
+    fingerprint, `of`, the replay's (`replay_id`), and the audit sample's share, also when
+    the phase stops before the last one, since each was paid for; the file of a stopped
+    phase ends in a `stopped` row, which `--from-judged` refuses."""
     model = args.judge_model
     workers = args.judge_workers
     texts = await read_texts(replayed, queries, pools, of)
@@ -636,7 +651,8 @@ async def judge(
         ]
         if stopped:
             rows.append({"stopped": True})
-        _write_private(_judged_out(args), ({**row, "judge": fp, "replay": of} for row in rows))
+        named = {"judge": fp, "replay": of, "audit_share": args.human_audit_share}
+        _write_private(_judged_out(args), ({**row, **named} for row in rows))
     return _Judged({key: g for key, (g, _) in graded.items()}, orders)
 
 

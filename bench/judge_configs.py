@@ -183,7 +183,7 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
     "baseline_judged": JudgeSpec(
         "bench.baseline_judged",
         prompts=("RELEVANCE_SYSTEM", "PAIRWISE_SYSTEM"),
-        prompt_functions=("render", "length_matched", "_cut"),
+        prompt_functions=("_text", "_sides", "render", "length_matched", "_cut"),
         budgets=(
             ("max_tokens", "JUDGE_MAX_TOKENS"),
             ("doc_chars", "JUDGE_DOC_CHARS"),

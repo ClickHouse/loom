@@ -19,7 +19,7 @@ from server.cli.knowledge_source_push import SWITCH_OFF
 from server.knowledge.api.models_source_push import PushStatusOutput
 from server.settings import Settings
 from tests.unit.cli_notes import IGNORED_NOTE, NOTED, NOTES
-from tests.unit.test_cli_knowledge_source import _answers, _run
+from tests.unit.knowledge_source_cli import answer_every_call, run_source
 
 SCOPE = ["--namespace", "docs", "--org", "acme", "--name", "decks"]
 SENT = {"org": "acme", "namespace": "docs", "name": "decks"}
@@ -115,8 +115,8 @@ def test_status_sends_the_name_and_prints_the_setup(
 ) -> None:
     """Fails when `status` sends another body, prints a key out of order or under
     another name, an expiry as a raw number, or anything on standard error."""
-    sent = _answers(monkeypatch, 200, ACTIVE)
-    assert _run(_argv("status")) == 0
+    sent = answer_every_call(monkeypatch, 200, ACTIVE)
+    assert run_source(_argv("status")) == 0
     assert sent == [{"op": OPS["status"], **SENT, "reveal_challenge": False}]
     out, err = capsys.readouterr()
     assert out == ACTIVE_TEXT and err == ""
@@ -129,27 +129,29 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
     the command does not name is printed, when an active setup with no delivery says
     nothing of it, or when a time the calendar refuses stops the command."""
     off = {"enabled": True, "status": "disabled", "provider": "linear", "generation": ""}
-    _answers(monkeypatch, 200, off | {"callback_url": "", "channels": 0, "expires_at": 0})
-    assert _run(_argv("status")) == 0
+    answer_every_call(monkeypatch, 200, off | {"callback_url": "", "channels": 0, "expires_at": 0})
+    assert run_source(_argv("status")) == 0
     assert capsys.readouterr().out == "status: disabled\nprovider: linear\n"
     # A boolean is no count and no time, and a later server's field is not this build's.
-    _answers(monkeypatch, 200, off | {"channels": True, "expires_at": True, "later": "kept"})
-    assert _run(_argv("status")) == 0
+    answer_every_call(
+        monkeypatch, 200, off | {"channels": True, "expires_at": True, "later": "kept"}
+    )
+    assert run_source(_argv("status")) == 0
     assert capsys.readouterr().out == "status: disabled\nprovider: linear\n"
     active = {"enabled": True, "status": "active", "provider": "gdrive"}
-    _answers(monkeypatch, 200, active | {"last_delivery_at": ""})
-    assert _run(_argv("status")) == 0
+    answer_every_call(monkeypatch, 200, active | {"last_delivery_at": ""})
+    assert run_source(_argv("status")) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "last_delivery_at: none yet"
     # A server one release behind answers no such key.
-    _answers(monkeypatch, 200, active)
-    assert _run(_argv("status")) == 0
+    answer_every_call(monkeypatch, 200, active)
+    assert run_source(_argv("status")) == 0
     assert "last_delivery_at" not in capsys.readouterr().out
     # Only an active setup waits for a delivery.
-    _answers(monkeypatch, 200, off | {"last_delivery_at": ""})
-    assert _run(_argv("status")) == 0
+    answer_every_call(monkeypatch, 200, off | {"last_delivery_at": ""})
+    assert run_source(_argv("status")) == 0
     assert "last_delivery_at" not in capsys.readouterr().out
-    _answers(monkeypatch, 200, active | {"expires_at": 1e20})
-    assert _run(_argv("status")) == 0
+    answer_every_call(monkeypatch, 200, active | {"expires_at": 1e20})
+    assert run_source(_argv("status")) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "expires_at: 1e+20"
 
 
@@ -160,19 +162,19 @@ def test_the_switch_off_line_is_the_first_line_and_no_next_step_follows(
     notification, when the switch prints as a field of the source, or when a next step
     is offered that the server would refuse."""
     answer = PENDING_LINEAR | {"enabled": False}
-    _answers(monkeypatch, 200, answer)
-    assert _run(_argv("status")) == 0
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source(_argv("status")) == 0
     out, err = capsys.readouterr()
     lines = out.splitlines()
     assert lines[0] == SWITCH_OFF and "status: pending" in lines[1:]
     assert not [line for line in lines if line.startswith("enabled")]
     assert err == ""
-    assert _run([*_argv("status"), "--json"]) == 0
+    assert run_source([*_argv("status"), "--json"]) == 0
     out, err = capsys.readouterr()
     assert json.loads(out) == answer and err == f"{SWITCH_OFF}\n"
     # An answer without the switch is not one that says it is on.
-    _answers(monkeypatch, 200, {"status": "pending", "provider": "linear"})
-    assert _run(_argv("status")) == 0
+    answer_every_call(monkeypatch, 200, {"status": "pending", "provider": "linear"})
+    assert run_source(_argv("status")) == 0
     out, err = capsys.readouterr()
     assert out.splitlines()[0] == SWITCH_OFF and err == ""
 
@@ -196,16 +198,16 @@ def test_the_challenge_is_printed_only_with_reveal_challenge(
         challenge_fingerprint=FINGERPRINT,
         verification_token=TOKEN,
     )
-    sent = _answers(monkeypatch, 200, answer)
-    assert _run(_argv("status")) == 0
+    sent = answer_every_call(monkeypatch, 200, answer)
+    assert run_source(_argv("status")) == 0
     out, err = capsys.readouterr()
     assert sent[-1]["reveal_challenge"] is False and TOKEN not in out + err
-    assert _run([*_argv("status"), "--reveal-challenge"]) == 0
+    assert run_source([*_argv("status"), "--reveal-challenge"]) == 0
     out, err = capsys.readouterr()
     assert sent[-1]["reveal_challenge"] is True
     assert f"verification_token: {TOKEN}" in out.splitlines() and TOKEN not in err
     for command in ("enable", "confirm", "disable"):
-        assert _run(_argv(command)) == 0
+        assert run_source(_argv(command)) == 0
         out, err = capsys.readouterr()
         assert "status: pending" in out and TOKEN not in out + err, command
 
@@ -215,16 +217,16 @@ def test_enable_and_disable_send_the_switch_and_print_the_state(
 ) -> None:
     """Fails when the two commands send the same switch, when either names an agent, a
     user or a session, or when the state the op answered is not printed."""
-    sent = _answers(monkeypatch, 200, PENDING_LINEAR)
-    assert _run(_argv("enable")) == 0
+    sent = answer_every_call(monkeypatch, 200, PENDING_LINEAR)
+    assert run_source(_argv("enable")) == 0
     assert sent == [{"op": OPS["enable"], **SENT, "enabled": True}]
     assert capsys.readouterr().out == (
         f"status: pending\nprovider: linear\nscheme: provider\ngeneration: {GENERATION}\n"
         f"callback_url: {CALLBACK}\n"
     )
     # A source that holds no setup answers no scheme.
-    sent = _answers(monkeypatch, 200, _answer(enabled=True, provider="linear"))
-    assert _run(_argv("disable")) == 0
+    sent = answer_every_call(monkeypatch, 200, _answer(enabled=True, provider="linear"))
+    assert run_source(_argv("disable")) == 0
     assert sent == [{"op": OPS["disable"], **SENT, "enabled": False}]
     out, err = capsys.readouterr()
     assert out == "status: disabled\nprovider: linear\n" and err == ""
@@ -315,8 +317,8 @@ def test_each_next_step_command_parses(
     """Fails when a printed line names a command or a flag the family does not have,
     loses the namespace to the shell, or leaves out the server or the org the run was
     given, so the next step acts where the shell resolves."""
-    _answers(monkeypatch, 200, _answer(enabled=True, **fields))
-    assert _run(_argv("status", TEAM)) == 0
+    answer_every_call(monkeypatch, 200, _answer(enabled=True, **fields))
+    assert run_source(_argv("status", TEAM)) == 0
     printed = capsys.readouterr().err
     assert printed == f"{line}\n"
     command = shlex.split(printed.split("loom knowledge ", 1)[1])
@@ -340,13 +342,13 @@ def test_each_state_prints_its_next_step(
     a settled state names one, when a command or the JSON form leaves the line out, or
     when it lands on standard output."""
     answer = _answer(enabled=True, **fields)
-    _answers(monkeypatch, 200, answer)
+    answer_every_call(monkeypatch, 200, answer)
     expected = f"{line}\n" if line else ""
     for command in COMMANDS:
-        assert _run(_argv(command, TEAM)) == 0
+        assert run_source(_argv(command, TEAM)) == 0
         out, err = capsys.readouterr()
         assert err == expected and "Next:" not in out, command
-        assert _run([*_argv(command, TEAM), "--json"]) == 0
+        assert run_source([*_argv(command, TEAM), "--json"]) == 0
         out, err = capsys.readouterr()
         assert json.loads(out) == answer and err == expected, command
 
@@ -361,9 +363,9 @@ def test_confirm_sends_the_fingerprint_and_reads_nothing(
 ) -> None:
     """Fails when a Notion confirmation waits on standard input or sends a signing
     secret beside its fingerprint."""
-    sent = _answers(monkeypatch, 200, ACTIVE | {"provider": "notion"})
+    sent = answer_every_call(monkeypatch, 200, ACTIVE | {"provider": "notion"})
     monkeypatch.setattr(sys, "stdin", _Unread())
-    assert _run(_argv("confirm")) == 0
+    assert run_source(_argv("confirm")) == 0
     assert sent == [
         {
             "op": OPS["confirm"],
@@ -385,18 +387,18 @@ def test_confirm_reads_the_signing_secret_from_a_file_and_from_stdin(
     """Fails when the secret is sent with the file's spaces or newline, when `-` does
     not read standard input, when a pipe the shell names is not read, or when a
     fingerprint is sent beside the secret."""
-    sent = _answers(monkeypatch, 200, ACTIVE | {"provider": "linear"})
+    sent = answer_every_call(monkeypatch, 200, ACTIVE | {"provider": "linear"})
     held = tmp_path / "secret"
     held.write_text(f" {SECRET}\n", encoding="utf-8")
-    assert _run(_by_secret(str(held))) == 0
+    assert run_source(_by_secret(str(held))) == 0
     monkeypatch.setattr(sys, "stdin", io.StringIO(f"{SECRET}\n"))
-    assert _run(_by_secret("-")) == 0
+    assert run_source(_by_secret("-")) == 0
     # What `<(command)` hands a command: a path that names a pipe, not a regular file.
     reader, writer = os.pipe()
     os.write(writer, f"{SECRET}\n".encode())
     os.close(writer)
     try:
-        assert _run(_by_secret(f"/dev/fd/{reader}")) == 0
+        assert run_source(_by_secret(f"/dev/fd/{reader}")) == 0
     finally:
         os.close(reader)
     body = {"op": OPS["confirm"], **SENT, "generation": GENERATION, "signing_secret": SECRET}
@@ -426,8 +428,8 @@ def test_the_signing_secret_is_never_printed(
         (0, {"detail": "connection refused"}, 1),
     ):
         for form in ([], ["--json"]):
-            sent = _answers(monkeypatch, status, answer)
-            assert _run([*_by_secret(str(held)), *form]) == code
+            sent = answer_every_call(monkeypatch, status, answer)
+            assert run_source([*_by_secret(str(held)), *form]) == code
             out, err = capsys.readouterr()
             assert sent[-1]["signing_secret"] == SECRET
             assert SECRET not in out + err, (status, form)
@@ -438,18 +440,18 @@ def test_a_secret_file_that_cannot_be_read_or_is_empty_sends_nothing(
 ) -> None:
     """Fails when a confirmation is sent with no secret, or when a secret typed in
     place of a file's path is sent as the secret or printed."""
-    sent = _answers(monkeypatch, 200, ACTIVE)
+    sent = answer_every_call(monkeypatch, 200, ACTIVE)
     missing = str(tmp_path / "missing")
-    assert _run(_by_secret(missing)) == 2
+    assert run_source(_by_secret(missing)) == 2
     out, err = capsys.readouterr()
     assert out == "" and err == "--signing-secret-file: cannot read the file it names\n"
     # A path that exists and cannot be read is named, with the reader's reason.
-    assert _run(_by_secret(str(tmp_path))) == 2
+    assert run_source(_by_secret(str(tmp_path))) == 2
     out, err = capsys.readouterr()
     assert out == "" and err == f"--signing-secret-file: cannot read {tmp_path} (Is a directory)\n"
     blank = tmp_path / "blank"
     blank.write_text("  \n", encoding="utf-8")
-    assert _run(_by_secret(str(blank))) == 2
+    assert run_source(_by_secret(str(blank))) == 2
     out, err = capsys.readouterr()
     assert out == "" and err == f"--signing-secret-file: {blank} holds no secret\n"
     # The flag's value is a path, whatever it looks like: under the flag's own name,
@@ -457,7 +459,7 @@ def test_a_secret_file_that_cannot_be_read_or_is_empty_sends_nothing(
     monkeypatch.chdir(tmp_path)
     shorter = [*_by_secret(SECRET)[:-2], "--signing-secret", SECRET]
     for argv in (_by_secret(SECRET), shorter, _by_secret(SECRET * 20)):
-        assert _run(argv) == 2
+        assert run_source(argv) == 2
         out, err = capsys.readouterr()
         assert "--signing-secret-file: cannot read" in err and SECRET not in out + err
     assert sent == []
@@ -468,7 +470,7 @@ def test_confirm_needs_a_generation_and_exactly_one_proof(
 ) -> None:
     """Fails when a confirmation can be sent without the generation that fences it,
     with no proof, or with two, and when a second option could carry a secret."""
-    sent = _answers(monkeypatch, 200, ACTIVE)
+    sent = answer_every_call(monkeypatch, 200, ACTIVE)
     confirm = ["push", "confirm", *SCOPE]
     fingerprint = ["--challenge-fingerprint", FINGERPRINT]
     for argv, named in (
@@ -483,7 +485,7 @@ def test_confirm_needs_a_generation_and_exactly_one_proof(
         ),
     ):
         with pytest.raises(SystemExit) as refused:
-            _run(argv)
+            run_source(argv)
         err = capsys.readouterr().err
         assert refused.value.code == 2 and sent == []
         assert all(text in err for text in named), err
@@ -510,12 +512,12 @@ def test_a_refusal_prints_the_code_and_message_and_exits_1(
     standard output, or loses the server's code or message."""
     op = OPS[command]
     for status, code, message in REFUSALS:
-        _answers(monkeypatch, status, {"detail": {"code": code, "message": message}})
-        assert _run(_argv(command)) == 1
+        answer_every_call(monkeypatch, status, {"detail": {"code": code, "message": message}})
+        assert run_source(_argv(command)) == 1
         out, err = capsys.readouterr()
         assert out == "" and err == f"{op} → HTTP {status} {code}: {message}\n"
-    _answers(monkeypatch, 0, {"detail": "connection refused"})
-    assert _run(_argv(command)) == 1
+    answer_every_call(monkeypatch, 0, {"detail": "connection refused"})
+    assert run_source(_argv(command)) == 1
     out, err = capsys.readouterr()
     assert out == "" and err == f"{op} → no Loom answer: connection refused\n"
 
@@ -534,8 +536,8 @@ def test_text_a_server_sent_stays_on_its_line(
         callback_url=HOSTILE,
         verification_token=HOSTILE,
     )
-    _answers(monkeypatch, 200, answer)
-    assert _run([*_argv("status"), "--reveal-challenge"]) == 0
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source([*_argv("status"), "--reveal-challenge"]) == 0
     out, err = capsys.readouterr()
     assert out.splitlines() == [
         "status: active",
@@ -547,8 +549,8 @@ def test_text_a_server_sent_stays_on_its_line(
         "last_delivery_at: none yet",
     ]
     assert err == ""
-    _answers(monkeypatch, 200, PENDING_LINEAR | {"generation": HOSTILE})
-    assert _run(_argv("status")) == 0
+    answer_every_call(monkeypatch, 200, PENDING_LINEAR | {"generation": HOSTILE})
+    assert run_source(_argv("status")) == 0
     err = capsys.readouterr().err
     assert err.splitlines() == [err[:-1]]
     command = shlex.split(err.split("loom knowledge ", 1)[1])
@@ -563,13 +565,13 @@ def test_every_command_needs_a_name_and_a_namespace(
 ) -> None:
     """Fails when a command can be sent without the source it acts on, or when the
     group alone is anything but a usage error that names what is missing."""
-    sent = _answers(monkeypatch, 200, ACTIVE)
+    sent = answer_every_call(monkeypatch, 200, ACTIVE)
     for scope, flag in (
         (["--namespace", "docs", "--org", "acme"], "--name"),
         (["--org", "acme", "--name", "decks"], "--namespace"),
     ):
         with pytest.raises(SystemExit) as refused:
-            _run(_argv(command, scope))
+            run_source(_argv(command, scope))
         assert refused.value.code == 2 and sent == []
         assert flag in capsys.readouterr().err
     with pytest.raises(SystemExit) as refused:
@@ -585,15 +587,15 @@ def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
     """Fails when a push command's text drops the field the server did not apply or the
     part the answer is missing, prints either ahead of its next-step line, or when
     `--json`, whose standard output is the answer with both keys, prints them as lines."""
-    _answers(monkeypatch, 200, PENDING_LINEAR)
-    assert _run(_argv(command)) == 0
+    answer_every_call(monkeypatch, 200, PENDING_LINEAR)
+    assert run_source(_argv(command)) == 0
     plain = capsys.readouterr()
     assert plain.err.startswith("Next: ") and plain.err.count("\n") == 1
-    _answers(monkeypatch, 200, PENDING_LINEAR | NOTED)
-    assert _run(_argv(command)) == 0
+    answer_every_call(monkeypatch, 200, PENDING_LINEAR | NOTED)
+    assert run_source(_argv(command)) == 0
     noted = capsys.readouterr()
     assert (noted.out, noted.err) == (plain.out, plain.err + NOTES)
-    assert _run([*_argv(command), "--json"]) == 0
+    assert run_source([*_argv(command), "--json"]) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == PENDING_LINEAR | NOTED
     assert printed.err == plain.err
@@ -616,16 +618,16 @@ def test_enable_sends_a_scheme_only_when_one_is_named(
 ) -> None:
     """Fails when the provider's scheme, the server's default, is sent, so a server
     without schemes would name it as ignored, or when Standard Webhooks is not."""
-    sent = _answers(monkeypatch, 200, PENDING_HINTS)
-    assert _run([*_argv("enable"), "--scheme", "standard_webhooks"]) == 0
-    assert _run([*_argv("enable"), "--scheme", "provider"]) == 0
+    sent = answer_every_call(monkeypatch, 200, PENDING_HINTS)
+    assert run_source([*_argv("enable"), "--scheme", "standard_webhooks"]) == 0
+    assert run_source([*_argv("enable"), "--scheme", "provider"]) == 0
     assert sent == [
         {"op": OPS["enable"], **SENT, "enabled": True, "scheme": "standard_webhooks"},
         {"op": OPS["enable"], **SENT, "enabled": True},
     ]
     assert "scheme: standard_webhooks\n" in capsys.readouterr().out
     with pytest.raises(SystemExit) as refused:
-        _run([*_argv("enable"), "--scheme", "unsigned"])
+        run_source([*_argv("enable"), "--scheme", "unsigned"])
     assert refused.value.code == 2 and len(sent) == 2
 
 
@@ -637,20 +639,20 @@ def test_a_scheme_the_server_did_not_apply_ends_with_1_and_no_next_step(
     confirmation, or when the scheme is named on more than its not-applied line."""
     unapplied = PENDING_LINEAR | {"ignored_args": ["scheme"]}
     line = "not applied by this server: scheme; try again after the upgrade\n"
-    _answers(monkeypatch, 200, unapplied)
+    answer_every_call(monkeypatch, 200, unapplied)
     argv = [*_argv("enable"), "--scheme", "standard_webhooks"]
-    assert _run(argv) == 1
+    assert run_source(argv) == 1
     out, err = capsys.readouterr()
     assert out.startswith("status: pending\n")
     assert err == line
-    assert _run([*argv, "--json"]) == 1
+    assert run_source([*argv, "--json"]) == 1
     out, err = capsys.readouterr()
     assert json.loads(out) == unapplied and err == line
     # A field the run did not send keeps its note.
-    _answers(
+    answer_every_call(
         monkeypatch, 200, PENDING_LINEAR | {"ignored_args": ["scheme", *NOTED["ignored_args"]]}
     )
-    assert _run(argv) == 1
+    assert run_source(argv) == 1
     assert capsys.readouterr().err == f"{IGNORED_NOTE}\n{line}"
 
 
@@ -659,11 +661,11 @@ def test_a_standard_webhooks_setup_is_confirmed_from_standard_input(
 ) -> None:
     """Fails when the whsec_ value is not read from standard input, is sent with its
     newline, or reaches either stream."""
-    sent = _answers(monkeypatch, 200, PENDING_HINTS | {"status": "active"})
+    sent = answer_every_call(monkeypatch, 200, PENDING_HINTS | {"status": "active"})
     monkeypatch.setattr(sys, "stdin", io.StringIO(f"{WHSEC}\n"))
     argv = _by_secret("-")
     assert WHSEC not in argv
-    assert _run(argv) == 0
+    assert run_source(argv) == 0
     assert sent == [
         {"op": OPS["confirm"], **SENT, "generation": GENERATION, "signing_secret": WHSEC}
     ]
@@ -675,10 +677,10 @@ def test_a_refused_secret_prints_the_servers_message_without_the_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     message = "the signing secret must be a whsec_ value of 24 to 64 bytes"
-    _answers(monkeypatch, 422, {"detail": {"code": "VALIDATION_FAILED", "message": message}})
+    answer_every_call(monkeypatch, 422, {"detail": {"code": "VALIDATION_FAILED", "message": message}})
     held = tmp_path / "held"
     held.write_text(SECRET, encoding="utf-8")
-    assert _run(_by_secret(str(held))) == 1
+    assert run_source(_by_secret(str(held))) == 1
     out, err = capsys.readouterr()
     assert out == "" and err == f"{OPS['confirm']} → HTTP 422 VALIDATION_FAILED: {message}\n"
     assert SECRET not in err
@@ -688,10 +690,10 @@ def test_a_refused_secret_prints_the_servers_message_without_the_value(
 def test_status_prints_the_hint_share_as_a_number_only(
     share: float, line: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _answers(monkeypatch, 200, ACTIVE | {"hint_share": share})
-    assert _run(_argv("status")) == 0
+    answer_every_call(monkeypatch, 200, ACTIVE | {"hint_share": share})
+    assert run_source(_argv("status")) == 0
     assert capsys.readouterr().out.endswith(f"{line}\n")
     for absent in (None, True, "0.4"):
-        _answers(monkeypatch, 200, ACTIVE | {"hint_share": absent})
-        assert _run(_argv("status")) == 0
+        answer_every_call(monkeypatch, 200, ACTIVE | {"hint_share": absent})
+        assert run_source(_argv("status")) == 0
         assert "hint_share" not in capsys.readouterr().out
