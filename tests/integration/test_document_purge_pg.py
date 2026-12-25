@@ -367,19 +367,20 @@ _ADDRESSES = tuple(f"doc://made-up/{n}" for n in ("one", "two", "three", "four",
 async def test_a_head_is_a_purged_documents_by_its_id_or_by_its_commit_time_and_the_version_a_record_holds(
     own_pg: Any,
 ) -> None:
-    """Six heads of org-a's namespace a, each at the address of one `purged` record, as
+    """Six heads of org-a's namespace a, each at the address of a `purged` record, as
     `pg_documents.purged_heads` answers them (version, named, timed). `one`, at version 7
     under another id, was committed before its record entered the state and stands above
     the version 5 the record holds: answered, neither named nor timed. `two`, at version
-    3, stands below it: named. `three` carries the id its record names, a record that
-    entered the state before the commit: named. `four` was committed before a record
-    that holds no version entered the state: timed. `five` and `six`, at versions 7 and
-    3, were committed after their records entered the state under another id: not
-    answered, whatever the version. Namespace b of org-a and namespace a of org-b hold a
-    head at each address that carries the id its record names: none is answered. Fails
-    when a head above the version a record holds is named or timed, when a version at or
-    below it names a head committed since the record entered the state, or when the read
-    reaches the address in another namespace or another org."""
+    3, stands below it: named. `two` has a second record that holds no version, so it is
+    named by the first and timed by the second. `three` carries the id its record names,
+    a record that entered the state before the commit: named. `four` was committed
+    before a record that holds no version entered the state: timed. `five` and `six`, at
+    versions 7 and 3, were committed after their records entered the state under another
+    id: not answered, whatever the version. Namespace b of org-a and namespace a of
+    org-b hold a head at each address that carries the id its record names: none is
+    answered. Fails when a head above the version a record holds is named or timed, when
+    a version at or below it names a head committed since the record entered the state,
+    or when the read reaches the address in another namespace or another org."""
     from server.knowledge.store import pg_documents
 
     async def commit(rows: list[dict[str, Any]]) -> None:
@@ -404,6 +405,7 @@ async def test_a_head_is_a_purged_documents_by_its_id_or_by_its_commit_time_and_
     records = [
         (one, "r-one", 5, ahead),
         (two, "r-two", 5, ahead),
+        (two, "r-two-2", 0, ahead),
         (three, "r-three", 0, past),
         (four, "r-four", 0, ahead),
         (five, "r-five", 5, past),
@@ -411,12 +413,13 @@ async def test_a_head_is_a_purged_documents_by_its_id_or_by_its_commit_time_and_
     ]
     assert await pg_documents.purged_heads(*_HERE, records) == {
         one: (7, False, False),
-        two: (3, True, False),
+        two: (3, True, True),
         three: (5, True, False),
         four: (7, False, True),
     }
     # The other two namespaces' heads are their own namespaces' answers: each named by
-    # its id, and the one at `four` committed before a record that holds no version too.
-    named = {uri: (2, True, uri == four) for uri in _ADDRESSES}
+    # its id, and those at `two` and `four` committed before a record that holds no
+    # version too.
+    named = {uri: (2, True, uri in (two, four)) for uri in _ADDRESSES}
     assert await pg_documents.purged_heads("org-a", "b", records) == named
     assert await pg_documents.purged_heads("org-b", "a", records) == named

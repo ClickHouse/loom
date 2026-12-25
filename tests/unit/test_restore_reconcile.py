@@ -6085,9 +6085,9 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
 
     async def purged_heads(org: str, ns: str, found: Any) -> dict[str, tuple[int, bool, bool]]:
         asked.append((org, ns, sorted(found)))
-        # The record names the head at kb://c; the one at kb://d carries another id and
-        # was committed before the record, which holds no version, entered `purged`.
-        return {"kb://c": (1, True, False), "kb://d": (4, False, True)}
+        # The record names the head at kb://c; the one at kb://d carries another id. Each
+        # was committed before its record, which holds no version, entered `purged`.
+        return {"kb://c": (1, True, True), "kb://d": (4, False, True)}
 
     hashes = {address_sha256(u): u for u in ("kb://c", "kb://d")}
     newest_of: list[Any] = []
@@ -6259,13 +6259,11 @@ def _purged_heads_world(monkeypatch: pytest.MonkeyPatch, calls: list[Any]) -> An
     async def found(org: str, ns: str, purged: Any) -> dict[str, tuple[int, bool, bool]]:
         calls.append(("found", org, ns, [(uri, doc_id, below) for uri, doc_id, below, _ in purged]))
         # The record names the heads at kb://a and kb://c; those at kb://d and kb://e
-        # carry another id and were committed before their record, which holds no
+        # carry another id. All four were committed before their record, which holds no
         # version, entered `purged`; the one at kb://f, another id too, stands above the
         # version its record holds.
         named = ("kb://a", "kb://c")
-        return {
-            uri: (7, uri in named, below == 0 and uri not in named) for uri, _, below, _ in purged
-        }
+        return {uri: (7, uri in named, below == 0) for uri, _, below, _ in purged}
 
     async def dropped(org: str, ns: str, floors: Any) -> int:
         calls.append(("dropped", org, ns, list(floors)))
