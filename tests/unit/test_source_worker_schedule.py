@@ -381,6 +381,7 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "verified_gap_seconds": INTERVAL,
         "copies_expired_at": "",
         "last_full_at": "",
+        "first_full_at": "",
         "absent_held": 6,
         "copies": 40,
         "next_due_at": detail["not_before"],
@@ -411,6 +412,12 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     listed = _ended({}, listing="complete")
     shown = schedule.shown(listed, version=VERSION, interval=INTERVAL, now=NOW)
     assert shown["last_full_at"] == listed["last_full_at"] != ""
+    # When the first full listing completed, as the state holds it past later listings.
+    first = _iso(NOW - timedelta(days=30))
+    assert shown["first_full_at"] == listed["first_full_at"] != ""
+    again = _ended({"first_full_at": first}, listing="complete")
+    shown_again = schedule.shown(again, version=VERSION, interval=INTERVAL, now=NOW)
+    assert (shown_again["first_full_at"], shown_again["last_full_at"]) == (first, _iso(NOW))
     # A state no reader reported counts in, or one whose counts do not read, shows none:
     # a count that does not read is left out, never shown as 0.
     assert shown["reader_stats"] == shown["dropped_elements"] == shown["failed_reasons"] == {}

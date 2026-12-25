@@ -247,6 +247,10 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         result.kind_state[NO_ACCESS] = _unreadable(keys, kept)
         return result
     inst, installed = opened
+    # With no repository's stamp, the turn begins the source's first listing, from its start.
+    result.walk_began = bool(keys) and not any(
+        sync.valid_stamp(str((kept.get(k) or {}).get("stamp") or "")) for k in keys
+    )
     if whole:
         # Complete or not: a list that never completes (a page that keeps failing, or one
         # past `github_issues.MAX_REPOSITORY_PAGES`) is read whole once a full interval, not
@@ -264,8 +268,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     go_on = True
     read: list[_Repository] = []
     for n, key in enumerate(keys[start:] + keys[:start]):
-        item = items[key]
-        repo = _Repository(key, item, dict(kept.get(key) or {}), github.ignore_digest(item))
+        repo = _Repository(
+            key, items[key], dict(kept.get(key) or {}), github.ignore_digest(items[key])
+        )
         repo.copies = by_repo.get(key, {})
         kept[key] = repo.state
         next_key = key

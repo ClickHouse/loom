@@ -723,6 +723,8 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
                 "status": "ok",
                 "changed": 2,
                 "full_listed_at": "t0",
+                "last_full_at": "t-last",
+                "first_full_at": "t-first",
             }
         ),
     }
@@ -734,12 +736,14 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assert listed.enabled
     sync = listed.sources[0].sync.model_dump()
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
+    # When the last and the first full listing completed, as the sync state holds them.
+    assert (sync["last_full_at"], sync["first_full_at"]) == ("t-last", "t-first")
     # The pending count is shown, never the mined documents' addresses.
     # The fields only a source assigned to a worker subject fills stay empty.
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
-    assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats", "failed_reasons"}
+    assigned_only |= {"absent_held", "copies", "reader_stats", "failed_reasons"}
     assigned_only |= {"dropped_elements"}
     assigned_only |= {"profile_changed", "fields", "identities"}
     # Derived from the setting when shown, never stored; empty with no revoked token. A
@@ -6033,3 +6037,71 @@ def test_an_account_or_an_audience_waits_for_the_fleet_that_reads_it(
     assert refused.value.to_detail()["retry_after_s"] == 30
     assert scoped["asked"] == [gate] and account_store.requests == []
     assert (ORG, NS, "calls") not in fake.rows
+
+
+def test_inspect_reads_the_sources_state_sequentially(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when inspect reads the sync state of a source whose details the caller is
+    shown from a replica behind the pass records it reads sequentially, so it may show a
+    turn's pass beside the listing as it was before that turn."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    fake.states["design-decks"] = {"state_value": "", "detail": json.dumps({"status": "ok"})}
+    read, seen = fake.read_states, []
+
+    async def read_states(*args: Any, **kw: Any) -> dict[str, Any]:
+        seen.append(sequential_reads_active())
+        return await read(*args, **kw)
+
+    monkeypatch.setattr(fake, "read_states", read_states)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    assert asyncio.run(app.handle_knowledge_source_inspect(body)).sync.status == "ok"
+    assert seen == [True]
+
+
+@pytest.mark.parametrize("narrowed", [True, False])
+def test_a_platform_admin_s_read_narrowed_to_an_audience_shows_no_mirrored_progress(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, narrowed: bool
+) -> None:
+    """Fails when a platform admin's list or inspect narrowed to an audience shows a
+    mirrored source's listing read off its mirror, or reads the mirror at all, or when
+    the same admin's read for itself does not show it."""
+    from server.knowledge.app import mirrors, source_passes
+    from server.knowledge.domain import source_passes as passes
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
+    read: list[str] = []
+
+    async def live_mirror(org: str, ns: str) -> str:
+        return "mirror-of-the-namespace"
+
+    async def mirror_states(org: str, ns: str, ids: dict[str, str]) -> dict[str, Any]:
+        read.append(ns)
+        listing = passes.ListingProgress("2026-03-01T10:00:00+00:00", base_done=40)
+        return {sid: {"detail": json.dumps({passes.LISTING: listing.stored()})} for sid in ids}
+
+    async def nothing_recorded(migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    monkeypatch.setattr(source_passes.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(source_passes.source_store, "read_states", mirror_states)
+    monkeypatch.setattr(source_passes.machines, "fleet_at_cached", nothing_recorded)
+    monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: True)
+    _retirement_reads(monkeypatch)  # inspect reads a mirrored source's retirements too
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    with _narrowed() if narrowed else contextlib.nullcontext():
+        entry = asyncio.run(app.handle_knowledge_source_list(listed)).sources[0]
+        seen = asyncio.run(app.handle_knowledge_source_inspect(inspected))
+    for progress in (entry.progress, seen.progress):
+        assert progress is not None
+        if not narrowed:
+            assert (progress.scope, progress.documents_done) == ("all", 40)
+            continue
+        assert progress.scope == "admitted"
+        figures = progress.model_dump(exclude={"engine", "scope"})
+        assert set(figures.values()) <= {None, ""}, figures
+    assert read == ([] if narrowed else ["mirror-of-the-namespace"] * 2)

@@ -237,6 +237,20 @@ def test_with_no_default_the_call_names_no_namespace_and_says_to_pass_one(
     assert said in err and err.endswith("; pass --namespace\n")
 
 
+def test_a_call_in_another_org_from_a_token_with_no_default_says_it_has_none(
+    wire, capsys, monkeypatch
+) -> None:
+    """Fails when a token with no default namespace, calling in another org, is said to
+    have its default namespace in the org the server answers for it."""
+    _signed_in(monkeypatch, sub="ada@example.test", org="agt", namespaces=["*"], roles=["admin"])
+    wire.queue = [(200, {"org": "agt", "namespace": "", "readable": ["agt-team"]})]
+    cli.main([*SET, "--org", "oth"])
+    assert "namespace" not in wire.seen[1][2]
+    err = capsys.readouterr().err
+    assert err.endswith(": this token has no default namespace; pass --namespace\n")
+    assert "is in org" not in err
+
+
 def test_a_call_in_another_org_or_that_names_its_namespace_gets_no_default(
     wire, capsys, monkeypatch
 ) -> None:
