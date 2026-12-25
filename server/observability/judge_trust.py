@@ -22,6 +22,7 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,6 +36,8 @@ FINGERPRINT_RE: Final = re.compile(r"jf1:[0-9a-f]{32}")
 # Bounds the stored text: a snapshot holds counts and rates, one pair per cohort.
 SNAPSHOT_MAX_CHARS: Final = 16_384
 SNAPSHOT_VERSION: Final = 1
+# Rates are stored to 4 places, so `youden_j` may differ from tpr - fpr by half the last.
+_J_ROUNDING: Final = 0.5e-4
 # The tiers of an abstaining judge's cascade, in order, that decide an operative claim.
 TIERS: Final = ("checker", "verifier", "second_family", "undecided")
 
@@ -210,8 +213,9 @@ _SNAPSHOT_KINDS: Final[dict[str, str]] = {
 
 def parse_snapshot(text: str) -> TrustSnapshot:
     """The snapshot `snapshot_json` wrote. Raises ValueError naming the first problem:
-    the size, the version, a missing or unknown key, or a figure of the wrong type or
-    range."""
+    the size, the version, a missing or unknown key, a figure of the wrong type or range,
+    a cohort or tier named twice, tiers out of TIERS order, or two figures that disagree
+    (`youden_j` and tpr - fpr, `labels` and the sum of the cohort counts)."""
     if len(text) > SNAPSHOT_MAX_CHARS:
         raise ValueError(
             f"trust snapshot is {len(text):,} characters; at most {SNAPSHOT_MAX_CHARS:,}"
@@ -228,20 +232,33 @@ def parse_snapshot(text: str) -> TrustSnapshot:
             raise ValueError(f"trust snapshot lacks {key}")
     if unknown := sorted(obj.keys() - _SNAPSHOT_KINDS.keys() - {"version"}):
         raise ValueError(f"trust snapshot has an unknown key {unknown[0]}")
-    return TrustSnapshot(**{key: _field(obj, key, kind) for key, kind in _SNAPSHOT_KINDS.items()})
+    s = TrustSnapshot(**{key: _field(obj, key, kind) for key, kind in _SNAPSHOT_KINDS.items()})
+    # A gate checks min_j on youden_j and corrects Δ by tpr - fpr, and checks min_labels
+    # and min_per_cohort on the two counts: each pair has to tell one figure.
+    if abs(s.youden_j - (s.tpr - s.fpr)) > _J_ROUNDING:
+        raise ValueError(
+            f"trust snapshot youden_j {s.youden_j:g} is not tpr - fpr ({s.tpr - s.fpr:.4f})"
+        )
+    if (by_cohort := sum(n for _, n in s.labels_by_cohort)) != s.labels:
+        raise ValueError(
+            f"trust snapshot labels {s.labels} is not the sum of labels_by_cohort ({by_cohort})"
+        )
+    return s
 
 
 def snapshot_json(s: TrustSnapshot) -> str:
     """The snapshot as stored: its version and every field, keys sorted, pairs as
-    two-item lists. Raises ValueError past SNAPSHOT_MAX_CHARS."""
-    text = json.dumps(
-        {"version": SNAPSHOT_VERSION, **dataclasses.asdict(s)}, sort_keys=True, indent=1
+    two-item lists, and a closing newline. Raises ValueError past SNAPSHOT_MAX_CHARS,
+    measured on the text `parse_snapshot` reads back."""
+    text = (
+        json.dumps({"version": SNAPSHOT_VERSION, **dataclasses.asdict(s)}, sort_keys=True, indent=1)
+        + "\n"
     )
     if len(text) > SNAPSHOT_MAX_CHARS:
         raise ValueError(
             f"trust snapshot is {len(text):,} characters; at most {SNAPSHOT_MAX_CHARS:,}"
         )
-    return text + "\n"
+    return text
 
 
 _THRESHOLD_KINDS: Final[dict[str, str]] = {
@@ -353,9 +370,14 @@ def _pairs(value: Any, at: str, kind: str) -> tuple[tuple[str, Any], ...]:
         isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) and p[0] for p in value
     ):
         raise ValueError(f"{at}: {value!r} is not a list of [name, figure] pairs")
+    names = [name for name, _ in value]
+    if len(set(names)) < len(names):
+        raise ValueError(f"{at}: {Counter(names).most_common(1)[0][0]} is named twice")
     if kind == "cohort_counts":
         return tuple(sorted((name, _count(n, f"{at} {name}")) for name, n in value))
-    unknown = [name for name, _ in value if name not in TIERS]
+    unknown = [name for name in names if name not in TIERS]
     if unknown:
         raise ValueError(f"{at}: tier {unknown[0]} is not one of {', '.join(TIERS)}")
+    if names != sorted(names, key=TIERS.index):
+        raise ValueError(f"{at}: tiers {', '.join(names)} are not in the order {', '.join(TIERS)}")
     return tuple((name, _number(share, f"{at} {name}", 0.0, 1.0)) for name, share in value)

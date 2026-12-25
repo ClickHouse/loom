@@ -365,7 +365,7 @@ def snapshot_command(args: argparse.Namespace) -> int:
         thresholds = load_thresholds(args.trust_thresholds)
         if args.cohorts:
             thresholds = dataclasses.replace(
-                thresholds, cohorts=tuple(c for c in args.cohorts.split(",") if c)
+                thresholds, cohorts=tuple(c.strip() for c in args.cohorts.split(",") if c.strip())
             )
         # The local file first: a bad one is refused before a call to the server.
         judged = read_judgments(Path(args.judgments))

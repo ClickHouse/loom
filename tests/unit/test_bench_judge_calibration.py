@@ -197,9 +197,11 @@ def test_snapshot_mode_measures_the_judge_against_peoples_labels(
     assert capsys.readouterr().out.splitlines()[-1] == (
         f"trust snapshot {FP}: FAILING — labels 129 < 500; cohort cohort-c: labels 0 < 20 -> {out}"
     )
-    # --cohorts names the main cohorts the check reads.
-    code, out = _snapshot(tmp_path, "--cohorts", "cohort-c")
-    assert "FAILING — cohort cohort-c: labels 0 < 20" in capsys.readouterr().out
+    # --cohorts names the main cohorts the check reads, each name stripped.
+    code, out = _snapshot(tmp_path, "--cohorts", "cohort-a, cohort-c,")
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        f"trust snapshot {FP}: FAILING — cohort cohort-c: labels 0 < 20 -> {out}"
+    )
 
 
 def _label(answer: str, label: str, labeler: str, kind: str = "person") -> jc.HumanLabel:
@@ -291,7 +293,7 @@ def _row(answer: str, *labels: str, judge: str = FP) -> dict[str, object]:
                 {**_row(f"ans-{n:03d}", "CORRECT", "CORRECT"), "cohort": f"{n:03d}" + "c" * 1000}
                 for n in range(1, 20)
             ],
-            "trust snapshot is 20,014 characters; at most 16,384",
+            "trust snapshot is 20,015 characters; at most 16,384",
         ),
     ],
 )

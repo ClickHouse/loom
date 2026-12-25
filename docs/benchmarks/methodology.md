@@ -173,9 +173,12 @@ labels ([judge calibration](#judge-calibration)) and writes the snapshot
 A gate that reads a snapshot of its own judge's fingerprint takes the snapshot's TPR and
 FPR as its [calibration](#judge-calibration), so the Δ/J correction and the J the trust
 line prints are one figure; `--trust-snapshot` and `--judge-calibration` do not go
-together. The figures a snapshot must reach are gate configuration: `--trust-thresholds
-<json>` on a harness that takes the gate flags, `gate.trust_thresholds` in a
-`read_surface.py` plan. A field left out keeps its default:
+together. A snapshot whose `youden_j` is not its TPR − FPR to the 4 places rates are
+stored to, whose `labels` is not the sum of its cohort counts, or that names a cohort or
+tier twice or lists its tiers out of order is refused. The figures a snapshot must reach
+are gate configuration: `--trust-thresholds <json>` on a harness that takes the gate
+flags, `gate.trust_thresholds` in a `read_surface.py` plan. A field left out keeps its
+default:
 
 | Threshold         | Default | Reads                                                                     |
 | ----------------- | ------- | ------------------------------------------------------------------------- |
@@ -198,9 +201,12 @@ with its own, and the run names neither, so neither is checked.
 
 `raw_sessions.py` uses one `--model` as the agent and the judge, so every comparison it
 records reads `advisory`, and `python -m bench.raw_sessions decide` reads no advisory
-comparison: a decision row that needs one reads not decidable and names the trust state.
-`stage-check` still skips BEAM when the `lme` gate fails by its statistics and both is not
-clearly best: the same judge would grade BEAM, so the skip claims no verdict.
+verdict: a decision row that needs one reads not decidable and names the trust state. Two
+readings use the advisory `lme` gate's statistics instead, because the same judge would
+grade BEAM: `stage-check` skips BEAM when the gate's upper bound is below its margin and
+both is not clearly best, and its line says it read an advisory gate's statistics and
+why the gate is advisory; `decide` reads the same skip, so a row that needs a BEAM
+record names `BEAM skipped` and asks for none. Neither reading is a verdict.
 
 ## Metrics
 
@@ -1269,30 +1275,30 @@ when it names none. The verdict reads `withheld (<code>)`, its sentence becomes
 the command exits 1. A notice withholds nothing. `--check` lints the stored report.json
 as well, so a hand edit is named by the rule it breaks.
 
-| Code                         | Rule                                                                                                                                                 |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `basis_missing`              | A figure without a measured, estimated or modelled basis.                                                                                            |
-| `modelled_as_result`         | A modelled figure in a result column, such as a modelled model cost feeding cost-of-pass.                                                            |
-| `judged_set_small`           | An answer-quality verdict on fewer judged questions than `judged_set_size(J, margin)`.                                                               |
-| `margin_off_rule`            | A plan margin outside 7 and 5, or a verdict read at another margin than the plan's.                                                                  |
-| `trials_off_rule`            | A plan with other than 3 trials, or an arm judged fewer times on a compared question.                                                                |
-| `judge_floor`                | No judge J, or one below 0.6: no answer-quality gate runs.                                                                                           |
-| `time_verdict_basis`         | A time verdict without both time statistics and the p95 bound against A5, the plan's spread, enough paired timings, or a guarded cohort.             |
-| `listing_mismatch`           | An arm B row or proof on another listing than the plan's for its cohort.                                                                             |
-| `a5_incomplete`              | A cost or time verdict against an A5 whose plan record lacks a technique without naming it omitted, or whose proof failed.                           |
-| `first_evidence_definitions` | A time-to-first-evidence comparison whose sides differ in definition, or where a side is a proxy.                                                    |
-| `tokens_estimated`           | Tokens per question estimated on a side, in the replay or before and after the cutover.                                                              |
-| `guard_missing`              | A cost verdict without every upper bound the guard reads, a cost verdict for a cohort that is not guarded, or a gated guarded cohort without one.    |
-| `claim_after_failed_guard`   | Cost sentence 3 or 4 for a cohort whose guard failed.                                                                                                |
-| `cutover_without_exception`  | A recorded cutover of a cohort whose guard failed, without an owner exception that carries figures.                                                  |
-| `decomposition_stale`        | A verdict on a decomposition window that ended more than 14 days before the step.                                                                    |
-| `no_held_back`               | After a cutover, a gated guarded cohort that can split its traffic without a held-back window, or with an arm of no unit.                            |
-| `window_change`              | A main or goal cohort's window holding more than one model or prompt version, or recording none.                                                     |
-| `baseline_missing`           | Cost sentence 3 or 4 without a stored baseline report dated before the step.                                                                         |
-| `addressable_exceeded`       | Cost sentence 3 with a tokens-per-question cut beyond the addressable share, or with the share not measured.                                         |
-| `proof_failed`               | A score printed for an arm whose proof failed.                                                                                                       |
-| `cohort_small`               | Notice: a guarded main or goal cohort, or a held-back arm, under 30 units, reported and not gated.                                                   |
-| `judge_untrusted`            | Notice: an answer-quality verdict reads `advisory` (no passing trust snapshot of the plan's judge, or a circular judge); no saving is claimed on it. |
+| Code                         | Rule                                                                                                                                                                                   |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `basis_missing`              | A figure without a measured, estimated or modelled basis.                                                                                                                              |
+| `modelled_as_result`         | A modelled figure in a result column, such as a modelled model cost feeding cost-of-pass.                                                                                              |
+| `judged_set_small`           | An answer-quality verdict on fewer judged questions than `judged_set_size(J, margin)`.                                                                                                 |
+| `margin_off_rule`            | A plan margin outside 7 and 5, or a verdict read at another margin than the plan's.                                                                                                    |
+| `trials_off_rule`            | A plan with other than 3 trials, or an arm judged fewer times on a compared question.                                                                                                  |
+| `judge_floor`                | No judge J, or one below 0.6: no answer-quality gate runs.                                                                                                                             |
+| `time_verdict_basis`         | A time verdict without both time statistics and the p95 bound against A5, the plan's spread, enough paired timings, or a guarded cohort.                                               |
+| `listing_mismatch`           | An arm B row or proof on another listing than the plan's for its cohort.                                                                                                               |
+| `a5_incomplete`              | A cost or time verdict against an A5 whose plan record lacks a technique without naming it omitted, or whose proof failed.                                                             |
+| `first_evidence_definitions` | A time-to-first-evidence comparison whose sides differ in definition, or where a side is a proxy.                                                                                      |
+| `tokens_estimated`           | Tokens per question estimated on a side, in the replay or before and after the cutover.                                                                                                |
+| `guard_missing`              | A cost verdict without every upper bound the guard reads, a cost verdict for a cohort that is not guarded, or a gated guarded cohort without one.                                      |
+| `claim_after_failed_guard`   | Cost sentence 3 or 4 for a cohort whose guard failed.                                                                                                                                  |
+| `cutover_without_exception`  | A recorded cutover of a cohort whose guard failed, without an owner exception that carries figures.                                                                                    |
+| `decomposition_stale`        | A verdict on a decomposition window that ended more than 14 days before the step.                                                                                                      |
+| `no_held_back`               | After a cutover, a gated guarded cohort that can split its traffic without a held-back window, or with an arm of no unit.                                                              |
+| `window_change`              | A main or goal cohort's window holding more than one model or prompt version, or recording none.                                                                                       |
+| `baseline_missing`           | Cost sentence 3 or 4 without a stored baseline report dated before the step.                                                                                                           |
+| `addressable_exceeded`       | Cost sentence 3 with a tokens-per-question cut beyond the addressable share, or with the share not measured.                                                                           |
+| `proof_failed`               | A score printed for an arm whose proof failed.                                                                                                                                         |
+| `cohort_small`               | Notice: a guarded main or goal cohort, or a held-back arm, under 30 units, reported and not gated.                                                                                     |
+| `judge_untrusted`            | Notice: an answer-quality verdict reads `advisory` (no passing trust snapshot of the plan's judge, a circular judge, or gold no person wrote or verified); no saving is claimed on it. |
 
 **Triggers.** Each reads met, not met or not measurable, with its figure:
 
@@ -1305,7 +1311,9 @@ as well, so a hand edit is named by the rule it breaks.
 | batched-query saving           | An arm that batches its queries cuts calls, turns or tokens per question by at least 10% against B. | the paired questions a 10% cut at the arm's spread needs |
 | table-default quality          | B with the table format by default is non-inferior to B in answer quality, with a passing proof.    | the judged set and three trials of each question         |
 
-The table-default gate reads B only in the cohorts where the table arm ran and proved.
+The table-default gate reads B only in the cohorts where the table arm ran and proved. An
+advisory verdict reads not measurable, naming why the judge is not trusted, with the
+statistical verdict and figure.
 
 **After the cutover.** The fallback rate per integration and week, where a nonzero week
 prints a line that reopens that integration's cutover; upstream calls per question, the

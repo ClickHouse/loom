@@ -123,6 +123,22 @@ def test_a_snapshot_round_trips() -> None:
         ({"labels_by_cohort": [["a", -2]]}, "trust snapshot labels_by_cohort a: -2 is not a"),
         ({"coverage_by_tier": [["second_opinion", 0.5]]}, "tier second_opinion is not one of"),
         ({"extra": 1}, "trust snapshot has an unknown key extra"),
+        # A name listed twice, tiers out of order, and two figures that tell one value
+        # but disagree, are refused rather than read one way by one reader.
+        (
+            {"labels_by_cohort": [["cohort-a", 70], ["cohort-a", 70]]},
+            "trust snapshot labels_by_cohort: cohort-a is named twice",
+        ),
+        (
+            {"coverage_by_tier": [["checker", 0.5], ["checker", 0.5]]},
+            "trust snapshot coverage_by_tier: checker is named twice",
+        ),
+        (
+            {"coverage_by_tier": [["verifier", 0.3], ["checker", 0.6]]},
+            "tiers verifier, checker are not in the order checker, verifier, second_family",
+        ),
+        ({"youden_j": 0.5}, "trust snapshot youden_j 0.5 is not tpr - fpr (0.9000)"),
+        ({"labels": 141}, "trust snapshot labels 141 is not the sum of labels_by_cohort (140)"),
     ],
 )
 def test_a_bad_figure_is_refused_by_name(stored: dict[str, Any], message: str) -> None:
@@ -154,6 +170,24 @@ def test_the_size_is_checked_first() -> None:
     )
     with pytest.raises(ValueError, match="at most 16,384"):
         snapshot_json(many)
+
+
+def test_the_writer_and_the_reader_measure_one_text() -> None:
+    # Every text snapshot_json returns loads, up to the last character it allows.
+    def named(n: int) -> TrustSnapshot:
+        return dataclasses.replace(SNAPSHOT, labels_by_cohort=(("c" * n, SNAPSHOT.labels),))
+
+    longest = 1 + SNAPSHOT_MAX_CHARS - len(snapshot_json(named(1)))
+    text = snapshot_json(named(longest))
+    assert len(text) == SNAPSHOT_MAX_CHARS and parse_snapshot(text) == named(longest)
+    with pytest.raises(ValueError, match="^trust snapshot is 16,385 characters; at most 16,384$"):
+        snapshot_json(named(longest + 1))
+
+
+def test_j_is_read_to_the_four_places_rates_are_rounded_to() -> None:
+    assert parse_snapshot(json.dumps(_stored(youden_j=0.90004))).youden_j == 0.90004
+    with pytest.raises(ValueError, match="youden_j 0.9001 is not tpr - fpr"):
+        parse_snapshot(json.dumps(_stored(youden_j=0.9001)))
 
 
 def test_a_snapshot_at_every_threshold_passes() -> None:

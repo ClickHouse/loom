@@ -3862,12 +3862,18 @@ def stage_check(record: Mapping[str, Any], folder: Path) -> tuple[int, list[str]
         )
     sha = h["plan_sha256"][:8]
     if stage == "lme" and h["gate_verdict"] == "fail" and not h["both_clearly_best"]:
-        ub = record["analysis"]["gate"]
-        _, _, upper = interval(ub)
+        g = record["analysis"]["gate"]
+        _, _, upper = interval(g)
+        # A statistical reading, not a verdict: the same judge would grade BEAM.
+        advisory = (
+            f" by the statistics of an advisory gate ({g['trust']})"
+            if g["verdict"] == "advisory"
+            else ""
+        )
         return 4, [
-            f"stage-check: healthy; BEAM skipped: raw clearly worse on {record['title']} (ub "
-            f"{pp(upper)} < {pp(record['plan']['gate']['margin_pp'])} pp) and both is not "
-            f"clearly best{note}"
+            f"stage-check: healthy; BEAM skipped: {record['title']} ub {pp(upper)} < "
+            f"{pp(record['plan']['gate']['margin_pp'])} pp{advisory}, and both is not clearly "
+            f"best{note}"
         ]
     return 0, [f"stage-check: healthy (stage {stage}, plan {sha}){note}"]
 

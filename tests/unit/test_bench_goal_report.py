@@ -1371,6 +1371,20 @@ def test_the_table_default_reads_b_only_where_the_table_arm_ran(fixture_manifest
     assert trigger("table_default_quality", with_rows(fixture_manifest, rows)).state == "met"
 
 
+def test_the_table_default_under_an_untrusted_judge_is_not_measurable(
+    fixture_manifest: Manifest,
+) -> None:
+    # An advisory verdict is neither met nor not met: the reason names the trust state.
+    rows = gw.rows("cohort-a", {"b": gw.B, "b_table": gw.B}, 309, seed=23)
+    m = dataclasses.replace(with_rows(fixture_manifest, rows), trust_snapshot=None)
+    state = trigger("table_default_quality", m)
+    assert (state.state, state.figure) == ("not measurable", "")
+    assert state.reason.startswith(
+        f"the judge is not trusted (no trust snapshot for {gw.JUDGE_FINGERPRINT}); "
+        "statistically pass: "
+    )
+
+
 # ---------------------------------------------------------------- names
 
 

@@ -19,11 +19,12 @@ exceptions. It writes report.md and report.json:
                raise tokens per question outside the goal cohorts, and the lint findings
 
 Each answer-quality verdict passes through the trust of the run's label judge: without a
-passing trust snapshot of the plan's judge fingerprint, or under a judge of the run model's
-family, it reads `advisory`, claims no saving, and the lint adds the notice
-`judge_untrusted`. The lint turns every verdict that breaks the decision rule into
-`withheld`, naming the rule, and the command exits 1. `--check` regenerates the report and
-fails on any byte that differs from the stored report.md or report.json.
+passing trust snapshot of the plan's judge fingerprint, under a judge of the run model's
+family, or over gold no person wrote or verified, it reads `advisory`, claims no saving,
+and the lint adds the notice `judge_untrusted`. The lint turns every verdict that breaks
+the decision rule into `withheld`, naming the rule, and the command exits 1. `--check`
+regenerates the report and fails on any byte that differs from the stored report.md or
+report.json.
 
     PYTHONPATH=$PWD .venv/bin/python bench/goal_report.py --from DIR/manifest.json \
         [--out DIR] [--check]
@@ -1481,11 +1482,13 @@ def _table_quality(m: Manifest, r: Mapping[str, Any]) -> TriggerState:
             f"{result.n} judged questions and {trials} trials; the floor is {need} and "
             f"{need * RULES.trials}"
         )
-    return _state(
-        result.verdict == "pass",
-        f"{result.verdict}: {result.delta_pp:+.1f} points (95% CI {result.lb_pp:+.1f} to "
-        f"{result.ub_pp:+.1f})",
-    )
+    figure = f"{result.delta_pp:+.1f} points (95% CI {result.lb_pp:+.1f} to {result.ub_pp:+.1f})"
+    if result.verdict == "advisory":  # an untrusted judge's labels tell neither state
+        return _unmeasurable(
+            f"the judge is not trusted ({result.trust}); statistically "
+            f"{result.statistical_verdict}: {figure}"
+        )
+    return _state(result.verdict == "pass", f"{result.verdict}: {figure}")
 
 
 TRIGGERS: Final = (

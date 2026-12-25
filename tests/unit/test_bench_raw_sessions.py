@@ -1915,7 +1915,8 @@ def test_stage_check_codes(tmp_path: Path) -> None:
     record["stage_health"]["gate_verdict"] = "fail"
     code, lines = stage_check(record, tmp_path)
     assert code == 4 and lines[0].startswith(
-        "stage-check: healthy; BEAM skipped: raw clearly worse on LongMemEval-S (ub −6.0 < −3.0 pp)"
+        "stage-check: healthy; BEAM skipped: LongMemEval-S ub −6.0 < −3.0 pp, and both is not "
+        "clearly best; note: "
     )
 
 
@@ -1943,7 +1944,14 @@ def test_advisory_lme_gate_that_fails_statistically_skips_beam(tmp_path: Path) -
     }
     record["stage_health"] = raw_sessions.stage_health(record)
     code, lines = stage_check(record, tmp_path)
-    assert code == 4 and lines[0].startswith("stage-check: healthy; BEAM skipped: raw clearly")
+    # The line reads the statistics and names why the gate is advisory: it claims no verdict.
+    assert code == 4 and lines[0].startswith(
+        "stage-check: healthy; BEAM skipped: LongMemEval-S ub "
+    )
+    assert (
+        f"pp by the statistics of an advisory gate ({analysis['gate']['trust']}), and both"
+        in (lines[0])
+    )
     # decide reads the same skip, so no row asks for a BEAM record.
     evidence = _lme_evidence(tmp_path)
     evidence.lme.analysis["gate"] = analysis["gate"]

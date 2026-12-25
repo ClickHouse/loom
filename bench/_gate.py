@@ -84,7 +84,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import re
 import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -393,13 +392,9 @@ class JudgeContext:
         the gate's Δ/J correction then reads the J the trust line prints. A snapshot of
         another judge says nothing about this one."""
         s = self.snapshot
-        return None if s is None or s.fingerprint != self.fingerprint else snapshot_calibration(s)
-
-
-def snapshot_calibration(s: TrustSnapshot) -> JudgeCalibration:
-    """A trust snapshot's TPR and FPR, measured against people's labels, as a gate's
-    calibration."""
-    return JudgeCalibration(s.tpr, s.fpr, s.n_pos, s.n_neg, judge_model=s.fingerprint)
+        if s is None or s.fingerprint != self.fingerprint:
+            return None
+        return JudgeCalibration(s.tpr, s.fpr, s.n_pos, s.n_neg, judge_model=s.fingerprint)
 
 
 def require_people_gold(
@@ -483,29 +478,25 @@ def rows_fingerprint(rows: Iterable[Mapping[str, Any]], *, source: str) -> str:
     return next(iter(counts))
 
 
-# A model id's date suffix, in either spelling: `-20251001` or `-2024-08-06`.
-_DATE_SUFFIX: Final = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
-
-
-def _model_family(model: str) -> str:
-    """The model id without its provider prefix or date suffix: `openai/gpt-4o-2024-08-06`
-    is `gpt-4o`, and `claude-haiku-4-5-20251001` is `claude-haiku-4-5`."""
-    return _DATE_SUFFIX.sub("", model.rpartition("/")[2])
-
-
 def circular_arms(
     judge_models: Sequence[str], arms: Mapping[str, Sequence[str]]
 ) -> tuple[str, ...]:
     """`<arm>: <model>` for each model a compared arm names that is of a judge model's
-    family (`_model_family`), sorted: a judge that grades its own model's answers is
-    circular."""
-    judges = {_model_family(m) for m in judge_models}
+    family (`agent_loop.model_family`), sorted: a judge that grades its own model's
+    answers is circular. agent_loop loads an HTTP client and the price table, so it is
+    imported here, by a judged gate only."""
+    try:
+        from bench.agent_loop import model_family
+    except ModuleNotFoundError:  # `python bench/<runner>.py` puts bench/ on sys.path
+        from agent_loop import model_family  # type: ignore[no-redef]
+
+    judges = {model_family(m) for m in judge_models}
     return tuple(
         sorted(
             f"{arm}: {m}"
             for arm, models in arms.items()
             for m in dict.fromkeys(models)
-            if _model_family(m) in judges
+            if model_family(m) in judges
         )
     )
 
@@ -1559,7 +1550,6 @@ __all__ = [
     "require_one_fingerprint",
     "require_people_gold",
     "rows_fingerprint",
-    "snapshot_calibration",
     "split_labels",
     "trusted_verdict",
     "verdict_for",

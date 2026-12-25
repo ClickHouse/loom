@@ -61,7 +61,6 @@ from bench._gate import (
     require_one_fingerprint,
     require_people_gold,
     rows_fingerprint,
-    snapshot_calibration,
     trusted_verdict,
     verdict_for,
     worst,
@@ -1214,7 +1213,7 @@ def test_the_snapshot_of_the_judge_is_its_calibration(tmp_path: Path) -> None:
         gold="person_written",
     )
     assert judge.snapshot == TRUSTED and judge.circular == ()
-    assert judge.calibration == snapshot_calibration(TRUSTED)
+    assert judge.calibration == JudgeCalibration(0.93, 0.03, 90, 50, judge_model=FP)
     g = gate_from_args(argparse.Namespace(), a, b, judge=judge)
     assert g.calibration is not None
     assert (g.calibration["tpr"], g.calibration["fpr"]) == (0.93, 0.03)
