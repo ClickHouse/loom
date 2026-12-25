@@ -1961,8 +1961,7 @@ async def handle_knowledge_source_list(
     )
     await _count_held(input.org, input.namespace, found, entries)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
-    _fill_governance(found, entries, views)
-    await _fill_tiers(found, entries, viewer)
+    await _fill_governance(found, entries, views, viewer)
     await _fill_cascades(input.org, input.namespace, found, entries)
     applied = await _fill_unresolved(input, found, entries)
     await _fill_profiles(
@@ -2170,12 +2169,16 @@ async def _governance(
     return await source_controls.governance_views(org, namespace, found, admin=admin, syncs=syncs)
 
 
-def _fill_governance(
-    found: list[KnowledgeSource], entries: list[Any], views: Mapping[str, GovernanceView]
+async def _fill_governance(
+    found: list[KnowledgeSource],
+    entries: list[Any],
+    views: Mapping[str, GovernanceView],
+    viewer: _WorkerViewer,
 ) -> None:
     """Each served source's retention, reaction and exclusion rule fields from its view,
     and a recording source's held store deletions in its sync block; a source whose
-    retention or rules cannot be read shows blocked."""
+    retention or rules cannot be read shows blocked. Then each source's tier
+    (`_fill_tiers`), whose `tier_mismatch` heads those blocked reasons."""
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
         if view is None:
@@ -2190,6 +2193,7 @@ def _fill_governance(
         elif view.rules_unreadable and entry.sync is not None:
             entry.sync.status = "blocked"
             entry.sync.reason = controls_domain.RULES_UNREADABLE
+    await _fill_tiers(found, entries, viewer)
 
 
 async def _fill_tiers(
@@ -2481,8 +2485,7 @@ async def handle_knowledge_source_inspect(
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
         await _fill_profile(src, output, counts=details and domain.served(src))
-        _fill_governance([src], [output], views)
-        await _fill_tiers([src], [output], viewer)
+        await _fill_governance([src], [output], views, viewer)
         output.archive_imports = await _archive_imports(src, viewer)
         return output
 

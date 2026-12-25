@@ -139,11 +139,11 @@ async def update(
     from server.knowledge.app import sources  # it imports this module
 
     domain.changed_alone(input, TIER_FIELDS, reason="tier_alone")
-    await sources._require_source_admin(src.org, src.namespace)
+    await sources.require_source_admin(src.org, src.namespace)
     await _require_tier_fleet()
     text = (input.tier_override_reason or "").strip()
     async with sources.sources_lease(src.org, src.namespace):
-        fresh = await sources._fresh_under_lease(src, "knowledge.source.update")
+        fresh = await sources.fresh_under_lease(src, "knowledge.source.update")
         before = fresh.tier
         tier = before if input.tier is None else input.tier
         stored = environment_tier.override_from_json(fresh.tier_override)

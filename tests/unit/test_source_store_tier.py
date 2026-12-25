@@ -162,7 +162,7 @@ def test_a_paused_worker_registration_keeps_its_tier(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(connected_sources, "require_operator", AsyncMock())
     monkeypatch.setattr(source_ops, "sources_lease", lease)
-    monkeypatch.setattr(source_ops, "_fresh_under_lease", AsyncMock(return_value=held))
+    monkeypatch.setattr(source_ops, "fresh_under_lease", AsyncMock(return_value=held))
     monkeypatch.setattr(source_ops.store, "insert_worker_registration", insert)
     body = KnowledgeSourceUpdateInput(org="acme", namespace="team", name="handbook", paused=True)
     asyncio.run(source_ops._set_paused(held, body, True))

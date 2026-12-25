@@ -111,7 +111,7 @@ def test_the_tier_reason_comes_before_an_unread_governance_reason() -> None:
     turn = source_sync.TurnResult()
     turn.blocked = [TIER_MISMATCH]
     turn.block_checked = (TIER_MISMATCH,)
-    source_sync._record_turn(detail, turn, "2026-12-13T13:00:00+00:00")
+    source_sync._record_turn(detail, turn, "2026-12-13T13:00:00+00:00", transcribing=False)
     assert detail["blocked"] == [TIER_MISMATCH, HOLDS_UNREADABLE]
     shown = sync_of(json.dumps(detail))
     assert (shown["status"], shown["reason"]) == ("blocked", TIER_MISMATCH)
