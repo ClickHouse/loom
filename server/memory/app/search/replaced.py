@@ -120,7 +120,8 @@ def place_replaced(ctx: SearchContext, brought: Sequence[_MemorySearchHit]) -> N
             behind.setdefault((h.namespace or input.namespace, h.superseded_by), []).append(h)
     added = {id(h) for h in brought}
     placed: dict[int, _MemorySearchHit] = {}
-    room = (input._kept_hits or input.top_k) // 2
+    # A role's ceiling can lower `top_k` below what the caller keeps.
+    room = min(input._kept_hits or input.top_k, input.top_k) // 2
     ties = Counter(map(_rank, ctx.all_hits))
     last = 0.0  # the score of the row placed last
 
@@ -130,8 +131,10 @@ def place_replaced(ctx: SearchContext, brought: Sequence[_MemorySearchHit]) -> N
         score = last if ties[last] > 1 else math.nextafter(last, -math.inf)
         comps = old.score_components
         comps[REPLACED_LIFT] = score - old.rank_score
-        # The digests take their scores from the band of the raw ones, which no boost widens.
-        comps.setdefault("rank_score_raw", h.score_components.get("rank_score_raw", h.rank_score))
+        # The digests take their scores from the band of the raw ones, which the move leaves as
+        # it was: a found row keeps its own, and an added one has none but its successor's.
+        scored = h if id(old) in added else old
+        comps["rank_score_raw"] = scored.score_components.get("rank_score_raw", scored.rank_score)
         comps["rank_score"] = old.rank_score = score
 
     def place(h: _MemorySearchHit) -> None:

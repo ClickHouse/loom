@@ -234,14 +234,23 @@ async def test_only_the_first_facts_of_the_ranking_are_followed(links: _Links) -
 
 
 @pytest.mark.parametrize(
-    ("top_k", "page"), [(1, ["new", "x", "found"]), (5, ["new", "found", "old0", "x"])]
+    ("top_k", "kept", "page"),
+    [
+        (1, 0, ["new", "x", "found"]),
+        (5, 0, ["new", "found", "old0", "x"]),
+        # a role's ceiling lowered `top_k` below what the caller keeps
+        (4, 10, ["new", "found", "old0", "x"]),
+    ],
 )
-async def test_at_most_half_a_page_moves(links: _Links, top_k: int, page: list[str]) -> None:
+async def test_at_most_half_a_page_moves(
+    links: _Links, top_k: int, kept: int, page: list[str]
+) -> None:
     """The one the search found itself goes first; one that got no place keeps its own rank
     when the search found it, and is not served when it did not."""
     for old in ("old0", "old1", "found"):
         links.add(old, "new")
     ctx = _ctx(_hit("new", 0.9), _hit("x", 0.8), _hit("found", 0.1, "new"), top_k=top_k)
+    ctx.input._kept_hits = kept
     assert [key for key, _ in await _ranked(ctx)] == page
 
 
@@ -262,22 +271,25 @@ async def test_a_fact_under_a_floor_the_caller_chose_takes_no_place(
     assert _keys(await _page(ctx)) == page
 
 
-@pytest.mark.parametrize("found", [False, True], ids=["brought", "found"])
+@pytest.mark.parametrize(
+    ("found", "score"), [(False, 0.755), (True, 0.555)], ids=["brought", "found"]
+)
 async def test_the_move_leaves_the_band_the_digests_are_scored_in(
-    links: _Links, found: bool
+    links: _Links, found: bool, score: float
 ) -> None:
-    """A digest is scored between the facts' scores before their boosts, and a replaced fact
-    takes the boosted one of its successor."""
+    """A digest is scored between the lowest and the highest of the facts' scores before their
+    boosts. A replaced fact takes the boosted one of its successor, and one that an additive arm
+    found was the lowest."""
     links.add("old", "new")
     scores = []
     for follow in (False, True):
         boosted = _hit("new", 1.25, score_components={"rank_score_raw": 0.81})
-        old = [_hit("old", 0.75, "new", source="anchor")][: int(found)]
+        old = [_hit("old", 0.3, "new", source="anchor")][: int(found)]
         digest = _hit("summary:s", 0.5, source="summary")
         ctx = _ctx(boosted, _hit("x", 0.8), _hit("y", 0.7), *old, digest, follow=follow)
         await _page(ctx)
         scores.append(digest.rank_score)
-    assert scores == [pytest.approx(0.755)] * 2
+    assert scores == [pytest.approx(score)] * 2
 
 
 async def test_the_confidence_is_that_of_the_page_without_the_replaced_fact(
