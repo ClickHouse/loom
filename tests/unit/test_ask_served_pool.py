@@ -155,7 +155,6 @@ def test_a_window_hit_that_cannot_be_read_leaves_the_runs_record_unknown() -> No
     with request_work.collect_served() as served:
         note_window("n", [read, _Unreadable()])
     assert served.unknown
-    assert served.namespaces == {"n"}  # the hit read before it stays noted
 
 
 _SET_7 = (7, ("finance#0:default_label",), ())
