@@ -29,7 +29,14 @@ import pytest
 
 from server.auth import authz, machines, service_accounts
 from server.core import grant_cache, leases, ratelimit, shielded
-from server.core.errors import LoomServerError, ModelCallRefused, OverloadedError
+from server.core.errors import (
+    HoldsUnreadableError,
+    LegalHoldError,
+    LoomServerError,
+    ModelCallRefused,
+    ModelEndpointInsecure,
+    OverloadedError,
+)
 from server.core.hashing import sha256_document_text
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -64,6 +71,7 @@ from server.knowledge.domain.assigned_source import (
     encode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
+from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
@@ -79,6 +87,8 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import arg_check
 from tests.unit.embedder_tokens import CountsTokens
+from tests.unit.hold_deferral_fakes import Records
+from tests.unit.hold_deferral_fakes import records as records  # the fixture
 from tests.unit.principals import acting_as, principal
 from tests.unit.source_claims_fake import FakeLeases
 
@@ -2821,6 +2831,68 @@ def test_a_commit_never_moves_the_checkpoint_past_a_removal_it_did_not_apply(
     assert world.detail()["checkpoint"] == "after"
 
 
+@pytest.mark.parametrize("kept", ["holds_unread", "delete_holds_unread", "hold_placed_since"])
+def test_a_reported_retirement_the_holds_keep_back_refuses_the_commit(
+    world: _World, library: _Library, records: Records, monkeypatch: pytest.MonkeyPatch, kept: str
+) -> None:
+    """Fails when a commit whose reported copies stayed live, because the holds could not
+    be read or a hold placed since the read refused the delete, counts them retired or
+    stores its checkpoint: a reported copy has no queue entry, so nothing would retire it.
+    Fails too when the same commit sent again under a hold it reads, or a later one whose
+    every copy that hold keeps, is refused, or does not defer the held copy once and
+    retire the other."""
+    src = world.assign()
+    claim = _claim().claim
+    held_uri = library.seed(src.source_id, "page-1")
+    free_uri = library.seed(src.source_id, "page-2")
+    gone = [{"document_id": d, "kind": "gone"} for d in ("page-1", "page-2")]
+    assert _commit(claim, 1, checkpoint="before").status == "ok"
+
+    async def unread(org: str, namespace: str, uris: list[str]) -> dict[str, tuple[int, ...]]:
+        raise HoldsUnreadable("the holds did not answer")
+
+    async def refused(input: Any, **_: Any) -> None:
+        if kept == "hold_placed_since":
+            raise LegalHoldError("held", namespace=HOME, held=[held_uri])
+        raise HoldsUnreadableError("unread")
+
+    if kept == "holds_unread":
+        monkeypatch.setattr(cleanup.legal_holds, "held_documents", unread)
+    else:
+        monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", refused)
+    error = _refused(
+        lambda: _commit(claim, 2, checkpoint="after", observations=gone), "HOLDS_UNREADABLE"
+    )
+    assert (error.status_code, error.message) == (503, unreadable_message("retire"))
+    after = world.detail()
+    assert (after["checkpoint"], after["turn_seq"]) == ("before", 1)
+    assert {held_uri, free_uri} <= set(library.docs) and library.deletes == []
+    assert records.deferrals == [] and world.leases
+
+    # The same commit again, under a hold it reads on the first copy: the hold keeps that
+    # copy with the reported path's deferral, which the hold's release runs, the other
+    # copy is retired, and the checkpoint is stored.
+    async def covered(org: str, namespace: str, uris: list[str]) -> dict[str, tuple[int, ...]]:
+        return {uri: (7,) for uri in uris if uri == held_uri}
+
+    monkeypatch.setattr(cleanup.legal_holds, "held_documents", covered)
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", library.bulk_delete)
+    assert _commit(claim, 2, checkpoint="after", observations=gone).status == "ok"
+    assert held_uri in library.docs and library.deletes == [[free_uri]]
+    (deferral,) = records.deferrals
+    assert (deferral["docs"], deferral["cause"], deferral["change_id"]) == (
+        {held_uri: (7,)},
+        "store_retired",
+        "",
+    )
+    assert world.detail()["checkpoint"] == "after"
+    # A commit whose every reported copy the hold keeps is settled too: it lands, and the
+    # copy's deferral is not written again.
+    last = _commit(claim, 3, checkpoint="end", done=True, observations=gone[:1])
+    assert last.status == "ok" and held_uri in library.docs
+    assert len(records.deferrals) == 1 and world.detail()["checkpoint"] == "end"
+
+
 @pytest.mark.parametrize("moved", ["another_holder", "lapsed", "row_rewritten"])
 def test_the_guard_refuses_after_the_lease_moved(
     world: _World, library: _Library, moved: str
@@ -3977,3 +4049,24 @@ def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
     monkeypatch.setattr(kh, "handle_knowledge_upsert", upsert)
     assert _put(claim).status == "stored"
     assert counted == [(PUT, "implicit")]
+
+
+def test_a_put_whose_embedding_call_was_not_sent_for_its_endpoint_raises_that_error(
+    world: _World, library: _Library
+) -> None:
+    """Fails when a put whose embedding call was not sent, for an endpoint the scope's
+    posture refuses, answers `over_budget`: a count that leaves the source `ok` and names
+    the gateway's budget, where the answer must name the endpoint's setting. The put
+    raises MODEL_ENDPOINT_INSECURE, writes nothing and leaves no audit row."""
+    src = world.assign()
+    claim = _claim().claim
+
+    def held() -> None:
+        raise ModelEndpointInsecure("the embedding endpoint is plain HTTP", hold_s=300.0)
+
+    library.embedder.during = held
+    refused = _refused(lambda: _put(claim), "MODEL_ENDPOINT_INSECURE")
+    assert isinstance(refused, ModelEndpointInsecure) and refused.status_code == 503
+    assert library.embedder.calls == 1  # the sentinel: the refusal is the embedding call's
+    assert library.writes == 0 and library.audits == []
+    assert library.copies(src.source_id) == []

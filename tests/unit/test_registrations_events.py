@@ -659,3 +659,76 @@ function bill() {}
 for (bus.on('a', bill); bus.on('b', bill); bus.on('c', bill)) { break; }
 """
     assert _receivers(source, path) == [BUS, BUS, f"conditional:{BUS}"]
+
+
+class _Checkout:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def bill(self) -> None:
+        pass
+
+    def on(self, key: str, callback: object) -> None:
+        self.calls.append(key)
+
+    def start(self, enabled: bool) -> None:
+        self.on("opened", self.bill)
+        if not enabled:
+            return
+        self.on("paid", self.bill)
+
+
+def test_the_handler_skipped_at_runtime_has_a_conditional_receiver() -> None:
+    import inspect
+
+    disabled, enabled = _Checkout(), _Checkout()
+    disabled.start(False)
+    enabled.start(True)
+    facts = [f for f in _facts(inspect.getsource(_Checkout), "pay.py") if f.role == "on"]
+    assert disabled.calls == ["opened"]
+    assert enabled.calls == ["opened", "paid"]
+    assert [f.key for f in facts] == enabled.calls
+    assert [f.key for f in facts if f.receiver == "type:_Checkout"] == disabled.calls
+    assert facts[-1].receiver == "conditional:type:_Checkout"
+
+
+@pytest.mark.parametrize("path", ["src/pay.js", "src/pay.ts"])
+def test_an_exit_guards_later_siblings_in_the_same_function(path: str) -> None:
+    source = """import {bus} from './bus';
+function bill() {}
+function start() {
+    const check = () => { if (ready) return; throw Error(); };
+    if (paused) log("return");
+    try { if (paused) throw Error(); } catch (e) { log(e); }
+    bus.on('opened', bill);
+    if (disabled) { if (silent) return; }
+    bus.on('paid', bill);
+}
+function register() { if (!enabled) throw Error(); bus.on('k', bill); }
+function finish() { return bus.on('done', bill); }
+"""
+    guarded = f"conditional:{BUS}"
+    assert _receivers(source, path) == [BUS, guarded, guarded, BUS]
+
+
+def test_an_exit_in_a_try_does_not_skip_finally_or_an_unrelated_registration() -> None:
+    source = """from .bus import bus
+def bill(): pass
+def start():
+    try:
+        if disabled: return
+    finally:
+        bus.on("opened", bill)
+    bus.connect(bill)
+def install():
+    try:
+        if disabled: raise ValueError()
+    except:
+        bus.on("error", bill)
+    bus.on("loaded", bill)
+    if disabled: raise RuntimeError()
+    @bus.on("paid")
+    def notify(): pass
+"""
+    guarded = f"conditional:{BUS}"
+    assert _receivers(source, "src/pay.py") == [BUS, guarded, guarded, BUS, guarded]

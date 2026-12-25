@@ -143,9 +143,11 @@ lists and fetches on its own host, so retention applies in three places:
   pass would remove it. Every other reported copy retires as reported, a held one with
   the reported path's deferral, which retires it once the hold is released whatever
   the retention says then, since the upstream reported it gone. Every copy retires as
-  reported when the controls, the copies' heads or the holds cannot be read. The commit
-  reads the controls for this itself, not from the turn's cache: a retention cleared or
-  lengthened is in force at once.
+  reported when the controls, the copies' heads or the holds cannot be read, and holds
+  that the reported path cannot read either refuse the commit before its checkpoint
+  moves ([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). The
+  commit reads the controls for this itself, not from the turn's cache: a retention
+  cleared or lengthened is in force at once.
 
 A worker that follows moves (a sitemap reader that follows redirects) is asked where a
 listed document it sent no put lives only when a full listing leaves a copy unnamed,

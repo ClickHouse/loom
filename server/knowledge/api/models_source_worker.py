@@ -755,7 +755,9 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     copies or more, the commit's `absent` observations retire nothing, the commit is
     recorded and the answer's `absent_held` is that total, until
     `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn.
-    `error: access_revoked` retires every copy of the source."""
+    Legal holds that cannot be read, or a hold placed while the commit runs, keep a
+    reported copy and refuse the commit with 503 HOLDS_UNREADABLE, and no checkpoint is
+    stored. `error: access_revoked` retires every copy of the source."""
 
     model_config = _PRIVATE
 

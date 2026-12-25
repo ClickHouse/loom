@@ -264,6 +264,8 @@ async def _refresh(
     ):
         await turns.admitted(turn, copy.uri)
         return _answer("unchanged", plan, source_uri=copy.uri)
+    # not served: the copy's own text is screened and written again as the copy, and the
+    # put answers a status alone
     with own_write_reads():
         live = await documents_repo.get_one(src.org, copy.home, copy.uri)
     if live is None or live.actor != SYNC_WORKER_ACTOR:

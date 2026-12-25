@@ -17,6 +17,8 @@ from server.code.app.search.rerank import _rerank_stage
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
 from server.code.domain.deadline import Budget
+from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
+from server.code.domain.index.state import NAME_TABLE_KEY, REPAIR_KEYS, SHIPMENT_UNFINISHED_KEY
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.settings import settings
 from tests.unit.code_search_world import PickModel
@@ -55,6 +57,10 @@ def _site(u: str, v: str, tier: str = "treesitter") -> dict[str, Any]:
     }
 
 
+def _state_read(head=_HEAD, **entries):
+    return {"ns": {"git_head": {"value": head, "version": 1}, **entries}}, 99
+
+
 class _Repo:
     def __init__(self) -> None:
         self.stats_calls: list[list[str]] = []
@@ -66,9 +72,9 @@ class _Repo:
         self.pause = False
         self.cancelled = False
 
-    async def get_state(self, org, ns, key):
-        assert (org, ns, key) == ("org", "ns", "git_head")
-        return _HEAD
+    async def state_with_clock(self, org, namespaces):
+        assert (org, namespaces) == ("org", ["ns"])
+        return _state_read()
 
     async def edges_for_symbols(self, org, ns, ids, **kw):
         assert (org, ns) == ("org", "ns")
@@ -398,13 +404,58 @@ async def test_a_moving_head_drops_the_walk_before_rereading_edges(
     repo, st = _Repo(), _state()
     monkeypatch.setattr(settings, "code_map_render_attempts", 2)
     monkeypatch.setattr(
-        repo, "get_state", AsyncMock(side_effect=[_HEAD, "c" * 40, "c" * 40, "c" * 40])
+        repo, "state_with_clock", AsyncMock(side_effect=[_state_read(), _state_read("c" * 40)])
     )
     units = await _run(repo, st)
     assert [u.symbol for u in units] == _ORDER
     assert st.result.partial_reason == "connectivity: index changed"
     assert len(repo.calls) == 4
     assert "connectivity_support" not in st.work
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key", [NAME_TABLE_KEY, *REPAIR_KEYS, *WATERMARK_KEYS, "git_head", "clone_head"]
+)
+async def test_publication_can_move_without_a_new_commit(monkeypatch, key) -> None:
+    repo, st = _Repo(), _state()
+    value = "0" if key in REPAIR_KEYS else _HEAD
+    reads = [_state_read(**{key: {"value": value, "version": v}}) for v in (1, 2)]
+    read = AsyncMock(side_effect=reads)
+    monkeypatch.setattr(repo, "state_with_clock", read)
+    units = await _run(repo, st)
+    assert read.await_count == 2 and len(repo.calls) == 4
+    if key == "clone_head":
+        assert units[2].symbol == "check" and not st.result.partial
+    else:
+        assert [u.symbol for u in units] == _ORDER
+        assert st.result.partial_reason == "connectivity: index changed"
+        assert not st.reranked and "connectivity_support" not in st.work
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", REPAIR_KEYS)
+@pytest.mark.parametrize("before", [True, False])
+async def test_repairs_withhold_connections(monkeypatch, key, before) -> None:
+    repo, st = _Repo(), _state()
+    pending = _state_read(**{key: {"value": "1", "version": 2}})
+    reads = [pending] if before else [_state_read(), pending]
+    monkeypatch.setattr(repo, "state_with_clock", AsyncMock(side_effect=reads))
+    assert [u.symbol for u in await _run(repo, st)] == _ORDER
+    assert st.result.partial_reason == "connectivity: repair pending"
+    assert len(repo.calls) == (0 if before else 4)
+
+
+@pytest.mark.asyncio
+async def test_shipment_starts_during_a_walk(monkeypatch) -> None:
+    repo, st = _Repo(), _state()
+    monkeypatch.setattr(graph.shipments, "external", lambda *_: True)
+    during = _state_read(**{SHIPMENT_UNFINISHED_KEY: {"value": "sending"}})
+    monkeypatch.setattr(repo, "state_with_clock", AsyncMock(side_effect=[_state_read(), during]))
+    async with graph.shipments.fan_out_round(repo, "org", ["ns"]):
+        assert [u.symbol for u in await _run(repo, st)] == _ORDER
+    assert st.result.partial_reason == "connectivity: index changed"
+    assert len(repo.calls) == 4
 
 
 @pytest.mark.asyncio

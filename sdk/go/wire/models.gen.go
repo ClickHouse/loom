@@ -2880,6 +2880,15 @@ type CodeDecisionRef struct {
 	RunID     *string `json:"run_id,omitempty"`
 }
 
+// CodeDeliveredRange is a model used by Loom operations.
+type CodeDeliveredRange struct {
+	Path      string `json:"path"`
+	StartLine int64  `json:"start_line"`
+	EndLine   int64  `json:"end_line"`
+	Commit    string `json:"commit"`
+	BlobSHA   string `json:"blob_sha"`
+}
+
 // CodeDiagramInput is the request to code.diagram.
 type CodeDiagramInput struct {
 	Audience       Optional[string] `json:"audience,omitempty"`
@@ -4657,49 +4666,50 @@ type CodeScipStatusOutput struct {
 
 // CodeSearchInput is the request to code.search.
 type CodeSearchInput struct {
-	Audience         Optional[string] `json:"audience,omitempty"`
-	ReplyChars       Optional[int64]  `json:"reply_chars,omitempty"`
-	IncludeLessons   *bool            `json:"include_lessons,omitempty"`
-	LessonNamespaces *[]string        `json:"lesson_namespaces,omitempty"`
-	FocusPaths       *[]string        `json:"focus_paths,omitempty"`
-	Org              *string          `json:"org,omitempty"`
-	Namespace        *string          `json:"namespace,omitempty"`
-	Agent            *string          `json:"agent,omitempty"`
-	UserID           *string          `json:"user_id,omitempty"`
-	Consumer         *string          `json:"consumer,omitempty"`
-	Query            string           `json:"query"`
-	Report           *string          `json:"report,omitempty"`
-	TopK             *int64           `json:"top_k,omitempty"`
-	TokenBudget      Optional[int64]  `json:"token_budget,omitempty"`
-	PathPrefix       *string          `json:"path_prefix,omitempty"`
-	Cursor           *string          `json:"cursor,omitempty"`
-	ExcludeUnitIds   *[]string        `json:"exclude_unit_ids,omitempty"`
-	Rerank           *string          `json:"rerank,omitempty"`
-	Expand           *bool            `json:"expand,omitempty"`
-	Annotate         *bool            `json:"annotate,omitempty"`
-	Bodies           Optional[string] `json:"bodies,omitempty"`
-	KindPrior        Optional[string] `json:"kind_prior,omitempty"`
-	PrLegBefore      Optional[string] `json:"pr_leg_before,omitempty"`
-	EmbeddingModel   *string          `json:"embedding_model,omitempty"`
-	Fresh            *bool            `json:"fresh,omitempty"`
-	MinFanIn         *int64           `json:"min_fan_in,omitempty"`
-	SortBy           *string          `json:"sort_by,omitempty"`
-	Pattern          *string          `json:"pattern,omitempty"`
-	Regex            *bool            `json:"regex,omitempty"`
-	CaseSensitive    *bool            `json:"case_sensitive,omitempty"`
-	PathGlobs        *[]string        `json:"path_globs,omitempty"`
-	ExcludeGlobs     *[]string        `json:"exclude_globs,omitempty"`
-	Langs            *[]string        `json:"langs,omitempty"`
-	Connectivity     *string          `json:"connectivity,omitempty"`
-	Legs             Optional[string] `json:"legs,omitempty"`
-	TrackPath        *string          `json:"track_path,omitempty"`
-	VectorModel      *string          `json:"vector_model,omitempty"`
-	VectorShortlist  Optional[int64]  `json:"vector_shortlist,omitempty"`
-	LLMLegs          Optional[string] `json:"llm_legs,omitempty"`
-	DeadlineMs       Optional[int64]  `json:"deadline_ms,omitempty"`
-	Namespaces       *[]string        `json:"namespaces,omitempty"`
-	RepoGroup        *string          `json:"repo_group,omitempty"`
-	IncludePerItem   json.RawMessage  `json:"include_per_item,omitempty"`
+	Audience         Optional[string]      `json:"audience,omitempty"`
+	ReplyChars       Optional[int64]       `json:"reply_chars,omitempty"`
+	IncludeLessons   *bool                 `json:"include_lessons,omitempty"`
+	LessonNamespaces *[]string             `json:"lesson_namespaces,omitempty"`
+	FocusPaths       *[]string             `json:"focus_paths,omitempty"`
+	Org              *string               `json:"org,omitempty"`
+	Namespace        *string               `json:"namespace,omitempty"`
+	Agent            *string               `json:"agent,omitempty"`
+	UserID           *string               `json:"user_id,omitempty"`
+	Consumer         *string               `json:"consumer,omitempty"`
+	Query            string                `json:"query"`
+	DeliveredRanges  *[]CodeDeliveredRange `json:"delivered_ranges,omitempty"`
+	Report           *string               `json:"report,omitempty"`
+	TopK             *int64                `json:"top_k,omitempty"`
+	TokenBudget      Optional[int64]       `json:"token_budget,omitempty"`
+	PathPrefix       *string               `json:"path_prefix,omitempty"`
+	Cursor           *string               `json:"cursor,omitempty"`
+	ExcludeUnitIds   *[]string             `json:"exclude_unit_ids,omitempty"`
+	Rerank           *string               `json:"rerank,omitempty"`
+	Expand           *bool                 `json:"expand,omitempty"`
+	Annotate         *bool                 `json:"annotate,omitempty"`
+	Bodies           Optional[string]      `json:"bodies,omitempty"`
+	KindPrior        Optional[string]      `json:"kind_prior,omitempty"`
+	PrLegBefore      Optional[string]      `json:"pr_leg_before,omitempty"`
+	EmbeddingModel   *string               `json:"embedding_model,omitempty"`
+	Fresh            *bool                 `json:"fresh,omitempty"`
+	MinFanIn         *int64                `json:"min_fan_in,omitempty"`
+	SortBy           *string               `json:"sort_by,omitempty"`
+	Pattern          *string               `json:"pattern,omitempty"`
+	Regex            *bool                 `json:"regex,omitempty"`
+	CaseSensitive    *bool                 `json:"case_sensitive,omitempty"`
+	PathGlobs        *[]string             `json:"path_globs,omitempty"`
+	ExcludeGlobs     *[]string             `json:"exclude_globs,omitempty"`
+	Langs            *[]string             `json:"langs,omitempty"`
+	Connectivity     *string               `json:"connectivity,omitempty"`
+	Legs             Optional[string]      `json:"legs,omitempty"`
+	TrackPath        *string               `json:"track_path,omitempty"`
+	VectorModel      *string               `json:"vector_model,omitempty"`
+	VectorShortlist  Optional[int64]       `json:"vector_shortlist,omitempty"`
+	LLMLegs          Optional[string]      `json:"llm_legs,omitempty"`
+	DeadlineMs       Optional[int64]       `json:"deadline_ms,omitempty"`
+	Namespaces       *[]string             `json:"namespaces,omitempty"`
+	RepoGroup        *string               `json:"repo_group,omitempty"`
+	IncludePerItem   json.RawMessage       `json:"include_per_item,omitempty"`
 }
 
 // CodeSearchOutput is the response from code.search.
@@ -10319,16 +10329,20 @@ type GrantsRevokeInput struct {
 	Org       string `json:"org"`
 	Namespace string `json:"namespace"`
 	Subject   string `json:"subject"`
+	DryRun    *bool  `json:"dry_run,omitempty"`
 }
 
 // GrantsRevokeOutput is the response from grants.revoke.
 type GrantsRevokeOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Revoked     bool               `json:"revoked"`
-	RevokedAt   Optional[string]   `json:"revoked_at,omitempty"`
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Revoked           bool               `json:"revoked"`
+	RevokedAt         Optional[string]   `json:"revoked_at,omitempty"`
+	DryRun            *bool              `json:"dry_run,omitempty"`
+	Withheld          *[]WithheldTarget  `json:"withheld,omitempty"`
+	WithheldTruncated *bool              `json:"withheld_truncated,omitempty"`
 }
 
 // GrantsShareAgentInput is the request to grants.share_agent.
@@ -25573,11 +25587,13 @@ type RepoAudienceCounts struct {
 
 // RepoAudiencePreview is a model used by Loom operations.
 type RepoAudiencePreview struct {
-	Namespaces    *[]string `json:"namespaces,omitempty"`
-	Chunks        *int64    `json:"chunks,omitempty"`
-	Files         *int64    `json:"files,omitempty"`
-	Rows          *int64    `json:"rows,omitempty"`
-	PreviewSHA256 string    `json:"preview_sha256"`
+	Namespaces        *[]string         `json:"namespaces,omitempty"`
+	Chunks            *int64            `json:"chunks,omitempty"`
+	Files             *int64            `json:"files,omitempty"`
+	Rows              *int64            `json:"rows,omitempty"`
+	PreviewSHA256     string            `json:"preview_sha256"`
+	Withheld          *[]WithheldTarget `json:"withheld,omitempty"`
+	WithheldTruncated *bool             `json:"withheld_truncated,omitempty"`
 }
 
 // RepoGroup is a model used by Loom operations.
@@ -31135,6 +31151,13 @@ type WhyPr struct {
 	URL         *string `json:"url,omitempty"`
 	LinesBlamed *int64  `json:"lines_blamed,omitempty"`
 	MergeSHA    *string `json:"merge_sha,omitempty"`
+}
+
+// WithheldTarget is a model used by Loom operations.
+type WithheldTarget struct {
+	Namespace string `json:"namespace"`
+	Rows      int64  `json:"rows"`
+	Counted   *bool  `json:"counted,omitempty"`
 }
 
 // WordView is a model used by Loom operations.

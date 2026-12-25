@@ -25,6 +25,7 @@ from server.core.errors import (
     LoomServerError,
     ModelCallDeferred,
     ModelCallRefused,
+    ModelEndpointInsecure,
     ProviderUnavailableError,
     ValidationError,
 )
@@ -556,6 +557,38 @@ def test_a_refused_embedding_answers_every_entry_over_budget(
     answer = _batch(claim, _entry("page-1"), _entry("page-2"))
     assert _statuses(answer) == ["over_budget", "over_budget"]
     assert lane.writes == 0
+
+
+def test_an_embedding_call_not_sent_for_its_endpoint_fails_the_batch_with_that_error(
+    world: ops._World, lane: ops._Library
+) -> None:
+    """Fails when a batch whose embedding call was not sent, for an endpoint the scope's
+    posture refuses, answers its entries `over_budget`: a count that leaves the source
+    `ok` and names the gateway's budget, where the answer must name the endpoint's
+    setting. The first entry to write answers `failed` with MODEL_ENDPOINT_INSECURE and
+    no wait, an entry answered before it keeps its answer, and nothing is written."""
+    src = world.assign()
+    claim = ops._claim().claim
+
+    def held() -> None:
+        raise ModelEndpointInsecure("the embedding endpoint is plain HTTP", hold_s=300.0)
+
+    lane.embedder.during = held
+    answer = _batch(claim, _entry("page-1"), _entry("page-2"))
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    first = answer.results[0]
+    assert (first.error_code, first.retry_after_s) == ("MODEL_ENDPOINT_INSECURE", 0)
+    assert lane.embedder.calls == 1  # the sentinel: the refusal is the embedding call's
+    assert lane.writes == 0 and lane.audits == [] and lane.copies(src.source_id) == []
+    # After an answered entry too: that one keeps its answer and the first to write fails.
+    lane.embedder.during = None
+    assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
+    writes = lane.writes
+    lane.embedder.during = held
+    after = _batch(claim, _entry("page-1"), _entry("page-2"), _entry("page-3"))
+    assert _statuses(after) == ["unchanged", "failed", "not_attempted"]
+    assert after.results[1].error_code == "MODEL_ENDPOINT_INSECURE"
+    assert lane.writes == writes and lane.copies(src.source_id) == _uris(src, "page-1")
 
 
 def test_a_window_refused_as_too_long_splits_the_batch(
@@ -1237,6 +1270,30 @@ def test_a_mirrored_batch_with_no_list_makes_no_mirror_and_stores_nothing(
     answer = _batch(claim, _entry("page-1"), _entry("page-2"))
     assert [(r.status, r.reason) for r in answer.results] == [("access_missing", "absent")] * 2
     assert (mirror.made, lane.docs, lane.stored_at_reads) == (0, {}, [])
+
+
+def test_a_mirrored_batch_whose_embedding_call_was_not_sent_fails_with_that_error(
+    world: ops._World, lane: ops._Library, mirror: mirrored._Mirrors
+) -> None:
+    """Fails when a mirrored source's batch whose embedding call was not sent, for an
+    endpoint the mirror's posture refuses, answers `over_budget` or stores a copy. The
+    first entry to write answers `failed` with MODEL_ENDPOINT_INSECURE and no wait, and
+    an entry after it answers `not_attempted`, one without a list included."""
+    mirrored._mirrored(world)
+    claim = ops._claim().claim
+
+    def held() -> None:
+        raise ModelEndpointInsecure("the embedding endpoint is plain HTTP", hold_s=300.0)
+
+    lane.embedder.during = held
+    answer = _batch(claim, _entry("page-1", access=mirrored._list()), _entry("page-2"))
+    assert [(r.status, r.reason) for r in answer.results] == [
+        ("failed", ""),
+        ("not_attempted", ""),
+    ]
+    first = answer.results[0]
+    assert (first.error_code, first.retry_after_s) == ("MODEL_ENDPOINT_INSECURE", 0)
+    assert lane.embedder.calls == 1 and lane.docs == {} and lane.audits == []
 
 
 async def test_a_screen_of_other_text_than_the_entrys_is_refused(reads: list[list[str]]) -> None:

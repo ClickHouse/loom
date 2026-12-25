@@ -347,6 +347,9 @@ _EXPAND_OPTION: dict[str, Any] = {
 # linked items, and the coding tier its date window and the `labels` of memory.set and
 # working_memory.set too: there a bot's write that declares nothing after reading nothing
 # is stored unchecked, and the one refusal that names `labels` answers a call that sent it.
+# `context` alone lists its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps
+# `include_superseded` off each listing that joins `context` to another tier, since
+# `core+context` has no room for it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {
         *_TAG_OPTIONS,
@@ -364,6 +367,7 @@ _UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         "working_memory.set": frozenset({"labels"}),
     },
     "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
+    "context": {_LOOM_SEARCH_TOOL_NAME: frozenset({"include_superseded"})},
 }
 
 
@@ -454,9 +458,9 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "type": "array",
                         "items": {"type": "string"},
                         "description": (
-                            "Filter memory and knowledge by ANY supplied tag; profile, "
-                            "conversations and tracker search ignore tags. Coding rows carry "
-                            "`project:<folder>` and `repo:<id>` (the id in the session primer)."
+                            "Memory and knowledge with ANY of these tags; no other section "
+                            "takes tags. Coding rows carry `project:<folder>` and `repo:<id>` "
+                            "(the id in the session primer)."
                         ),
                     },
                     **_TAG_OPTIONS,
@@ -467,8 +471,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": list(get_args(SearchInput.model_fields["recipe"].annotation)),
                         "default": "",
                         "description": (
-                            "Retrieval profile. Leave it out for Loom's default; fast is cheapest, "
-                            "quality widens hybrid recall, verbatim/code favor lexical matches."
+                            "Retrieval profile. Unset is Loom's default; fast is cheapest, "
+                            "quality widens recall, verbatim/code favor lexical matches."
                         ),
                     },
                     "page": {
@@ -481,7 +485,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "type": "boolean",
                         "default": False,
                         "description": (
-                            "A `why:` note per memory hit: its ranking terms and provenance."
+                            "A `why:` note per memory hit: ranking terms and provenance."
                         ),
                     },
                     **_LIVE_OPTIONS,
@@ -498,6 +502,10 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "Also memories kept for one session, branch or person; true "
                             "when the user means this task, session or branch."
                         ),
+                    },
+                    "include_superseded": {
+                        "type": "boolean",
+                        "description": "Also replaced facts: what held before.",
                     },
                     "known_as_of": {
                         "type": "string",
@@ -516,10 +524,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     },
                     "until": {
                         "type": "string",
-                        "description": (
-                            "ISO time with an offset: only memory and documents dated at or "
-                            "before it."
-                        ),
+                        "description": "As `since`: dated at or before it.",
                     },
                     **_SECTION_OPTIONS,
                     **_EXPAND_OPTION,

@@ -12,10 +12,10 @@ label-checked: the gate's label step still runs after it, so the namespace's def
 must be read by the person within the consent and the bot's roles, and by the audience,
 and its labelled rows need every label namespace.
 
-A person's own token, another bot, an attribution run and a kept authority never take the
-rule. A restricted namespace, a repository, a shadow, a reserved name and a personal
-collection are never working namespaces: their gates need a grant or a join the bot's
-role does not stand in for. A collection is admitted only through the bot's own live
+A person's own token, another bot, an attribution run and a check by `authz.claims_reach`
+never take the rule. A restricted namespace, a repository, a shadow, a reserved name and a
+personal collection are never working namespaces: their gates need a grant or a join the
+bot's role does not stand in for. A collection is admitted only through the bot's own live
 grant there, capped by the token's claim.
 """
 

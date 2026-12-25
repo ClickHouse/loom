@@ -544,6 +544,8 @@ async def _write_original(
     org, where, job_id = src.org, str(job["namespace"]), str(job["ingestion_id"])
     if await ingest_jobs.cancel_requested(org, where, job_id):
         return "superseded"
+    # not served: the head's bytes digest and write time alone decide whether the job is
+    # superseded
     with sequential_reads():
         head = await documents.get_one(org, where, ref.address)
     if (

@@ -10,10 +10,10 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
-from server.auth import aliases, bot_flags, field_access
+from server.auth import aliases, bot_flags, field_access, namespace_labels
 from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
-from server.core import grant_cache, pg, pg_grants, pg_registry
+from server.core import grant_cache, label_scope, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import (
@@ -25,7 +25,7 @@ from server.core.errors import (
 )
 from server.core.field_classes import check_defined, defined
 from server.core.listed_names import quoted_name
-from server.core.principals import PUBLIC, is_public
+from server.core.principals import EVERYONE, PUBLIC, is_public
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -39,6 +39,7 @@ from server.identity.api.models_grants import (
     GrantsResolveOutput,
     GrantsRevokeInput,
     GrantsRevokeOutput,
+    WithheldTarget,
     _GrantEntry,
     _PendingForMeEntry,
     _ResolvedGrant,
@@ -771,7 +772,8 @@ async def revoke_grant(
     revoke, checked before any change and again on the row read under the
     grant's claim. Every live row of the person's (`_live_grant_rows`) goes. The
     rows and the admin count are read before any claim, past a write another
-    replica just made, as the reads under the claims are."""
+    replica just made, as the reads under the claims are. With `dry_run` the same
+    refusals run, then `_revoke_preview` answers and nothing is written."""
     from server.core.ch import own_write_reads
 
     with own_write_reads():
@@ -786,6 +788,8 @@ async def revoke_grant(
         admins = [row for _, row in rows if _active_admin(row)]
         if admins:
             await _refuse_last_admin(input, admins)
+    if input.dry_run:
+        return await _revoke_preview(input, held=bool(rows))
     revoked_at = None
     taken: list[str] = []
     try:
@@ -806,6 +810,23 @@ async def revoke_grant(
     if revoked_at is None:
         return GrantsRevokeOutput(revoked=False)
     return GrantsRevokeOutput(revoked=True, revoked_at=revoked_at)
+
+
+async def _revoke_preview(input: GrantsRevokeInput, *, held: bool) -> GrantsRevokeOutput:
+    """A dry run's answer, after every refusal the revoke itself makes: the rows a revoke
+    of `everyone` or `public` would withhold, per place the caller reads; nothing for
+    another subject, whose grant no removal rests on, or for a grant not `held`."""
+    subject = input.subject.strip().lower()
+    if subject not in (EVERYONE, PUBLIC) or not held:
+        return GrantsRevokeOutput(revoked=False, dry_run=True)
+    change = label_scope.GrantChange("revoke", input.namespace, subject=subject)
+    withheld, cut = await namespace_labels.lapse_preview(input.org, change)
+    return GrantsRevokeOutput(
+        revoked=False,
+        dry_run=True,
+        withheld=[WithheldTarget.of(w) for w in withheld],
+        withheld_truncated=cut,
+    )
 
 
 async def _invitation_gone(org: str, email: str) -> None:
