@@ -230,12 +230,18 @@ rolling source is never mined: `mine_decisions: true` is refused for one (reason
 refuses a copy of one before any model call. Nothing else is kept apart from a copy:
 a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped
 or not, or one whose row was not read) skips the LLM response cache and stores no
-precedent, and the curator drafts no answer from such a copy (`rolling_source`). The
-search trace log keeps to its 180-day TTL a query Loom composed from records, such as an
-entity `memory.ask` follows, which a rolling copy's words can reach. It writes the query
-only when both gates are on: the log itself (`search_trace_log_enabled`, off by default)
-and query capture, which a namespace's `capture_generation_io` sets, else
-`langfuse_capture_io_level` (off by default).
+precedent, and the curator drafts no answer from such a copy (`rolling_source`). A query
+Loom composed from records can hold a rolling copy's words, which the search trace log
+would keep to its 180-day TTL and the query nodes with no TTL, so neither stores one
+unless its composer read those records as no copy that may be rolling. The restatement
+check of a mined decision reads the mined document by the response cache's test, so the
+statement of a decision mined from a Drive copy is not stored; the name an entity
+`memory.ask` follows is drawn from memories that no read traces to a copy, so it is never
+stored. The trace row is still written, with its keys, scores and class and an empty
+query, as for a query not captured; no query node is written. Any query is stored only
+where its store is on (`search_trace_log_enabled`, `memory_query_nodes_enabled`, both off
+by default) and query capture is on, which a namespace's `capture_generation_io` sets,
+else `langfuse_capture_io_level` (off by default).
 `knowledge.restore` and the hold answers read the removal cause `rolling_expired`, a
 copy removed at the end of its window.
 
