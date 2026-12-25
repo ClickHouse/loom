@@ -1215,12 +1215,54 @@ claim a handler reads from the token itself (the membership ops, the new name of
 `collection.create`, and a new name of `namespace.register` or `namespace.restore` under
 a token with no role map), the join rule of `namespace.join`, the right of the owner a
 first write named to complete a registration, a collection a handler reads through the
-sharing reads (`sharing.readable`, `sharing.roles`) and a collection's `owner` record
-nothing. A stored answer whose handler admitted the caller by one of these is served to
-any token of the same org, subject and pinned end user through the same parties that
-passes the role gate and the checks the answer records: a token whose role map does not
-reach the namespace reads the answer the first call was given, and so does a repeat of a
-join once its grant is revoked or the namespace closed; nothing is written for either.
+sharing reads (`sharing.readable`, `sharing.roles`), a collection's `owner` and the
+org-wide view's admission of a repository through the token without its own reach
+(`CachedGate.admits_without_reach`) record nothing. A stored answer whose handler
+admitted the caller by one of these is served to any token of the same org, subject and
+pinned end user through the same parties that passes the role gate and the checks the
+answer records: a token whose role map does not reach the namespace reads the answer the
+first call was given, and so does a repeat of a join once its grant is revoked or the
+namespace closed; nothing is written for either.
+
+`namespace.join` and the org-wide view of an org admin's erasure take the label step
+outside the gate (`namespace_labels.admits`), and their stored answers record what it
+admitted on a namespace with a default label, at viewer. The view decides each name of a
+namespace list, and a namespace or a session only where the gate's admin check of its
+namespace refused (`_admin_of_scope_namespace`): an org admin who holds the label of a
+namespace that is not restricted, a repository or a collection passes that check through
+its own reach, and the check, label step included, is recorded at admin. The view
+records a labelled name itself where it is restricted or where its label names a
+namespace with a default label of its own: the gate's viewer check of the name at a
+repeat asks the restricted gate and takes the same label step as the view. For any other
+labelled name it records each namespace the label names, so names that share a label
+record its namespaces once. A collection, which an org admin erases without reading it,
+records the namespaces its label names in either case, and a join, whose caller may hold
+no read of the namespace, records the caller's read of each namespace the label names. A
+repeat by a caller who stopped reading a recorded namespace has the call run, and its
+handler answers as for a name that does not exist. What this leaves:
+
+- A recorded check of a label namespace also takes that namespace's own default label,
+  which the label step leaves out. While the caller does not hold it, each repeat of a
+  join runs the join as the same call with no key would: what it answers, and whether it
+  files a request or grants a role, depends on the caller's grants and requests and on
+  the namespace's rule at the repeat (`namespace_membership._join`). Each repeat of an
+  org admin's erasure of a collection so labelled starts another erasure.
+- A recorded check also admits a bot's working namespace in its delegated or strict run
+  (`working.working_admits`), which the label step does not, so a bot that reads a label
+  namespace only that way is served the repeat.
+- An org admin's erasure of a namespace or a namespace list also reads the legal holds of
+  its scope through the org-wide view (`hold_waits.admin_namespaces`), which records
+  viewer on each namespace the token names that the gate admits. An erasure that would
+  record more than 32 checks keeps no stored answer, so a keyed retry of it after a lost
+  reply starts another erasure. Each namespace counts once among the token's names, the
+  labelled names recorded themselves and the namespaces the labels of the other labelled
+  names and of the collections name: beside the token's names, eleven collections whose
+  labels name three namespaces each, none shared and none the token names, record 33.
+- A default label set or changed after the call is asked at the repeat only on a
+  recorded namespace.
+- An org admin's speaker erasure, whose answer holds the saga's id, `in_progress` and the
+  time of the request, records nothing of the labels its view reads.
+
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either

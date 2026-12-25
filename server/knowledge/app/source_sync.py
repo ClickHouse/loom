@@ -242,6 +242,7 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_profile import StoredProfile, needs_refetch, strip_entries
+from server.knowledge.domain.source_push import HINT_REQUEST, count_hint
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
@@ -4346,7 +4347,8 @@ async def _write_state(
     turn resolved (`slack_follow.clear_follow_state`), and a recording source that lists
     meeting ids now keeps no keys of a walk by scope (`stale_walk_keys`); nor does a page
     store source whose workspace item an update removed during the turn keep its
-    traversal's."""
+    traversal's. A served source counts the documents the turn wrote by what started it
+    (`_count_hints`)."""
     read_detail = json_object(read.get("detail", ""))
     asked = read_detail.get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
@@ -4372,6 +4374,8 @@ async def _write_state(
             )
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
+        if served(src):
+            _count_hints(detail, _trigger(read_detail, turn), turn.changed)
         _record_turn(detail, turn, now, transcribing=media_sources.transcribes(src))
         ended = _advance_listing(src, detail, turn, now)
         if (held := _upstream_kept(turn, asked)) is not None:
@@ -4451,13 +4455,11 @@ def _pass_record(
     (`source_passes.copy_records` places a mirrored one's), complete when it `ended` at
     its listing's end (`_advance_listing`): started by the request the state `read` held,
     the full one when it asked for that, else by a change notice the turn read early, else
-    by the schedule."""
-    asked = json_object(read.get("detail", ""))
-    trigger: passes.Trigger = "schedule"
-    if asked.get("requested_at"):
-        trigger = "full" if asked.get("full") is True else "request"
-    elif HINTED_AT in turn.kind_state:
-        trigger = "hint"
+    by the schedule (`_trigger`). It counts the documents the turn wrote as a hint's or the
+    poll's first by that trigger (`count_hint`) for every pass, while the sync state
+    counts only a served source's, from the first turn a hint started (`_count_hints`)."""
+    trigger = _trigger(json_object(read.get("detail", "")), turn)
+    first = count_hint({}, trigger, turn.changed)
     return passes.PassRecord(
         org=src.org,
         namespace=src.namespace,
@@ -4481,6 +4483,8 @@ def _pass_record(
             skipped=turn.skipped,
             withheld=turn.held + turn.quota_held + turn.checks_held_total,
         ),
+        hint_first=first["first_by_hint"],
+        poll_first=first["first_by_poll"],
     )
 
 
@@ -4522,6 +4526,27 @@ def _recovery_request(
     ):
         return None
     return source_ops.request_over(detail, full=False, retry=["dependency"])
+
+
+def _trigger(started: dict[str, Any], turn: TurnResult) -> passes.Trigger:
+    """What started `turn`, from the sync state `started` it started from: the request
+    it held (a change notification's when `HINT_REQUEST` holds that request's stamp, as
+    `source_push.request_sync` writes it; else the full one when it asked for that; else
+    a person's), else a change notice the turn read early, else the schedule."""
+    asked = started.get("requested_at")
+    if asked:
+        if started.get(HINT_REQUEST) == asked:
+            return "hint"
+        return "full" if started.get("full") is True else "request"
+    return "hint" if HINTED_AT in turn.kind_state else "schedule"
+
+
+def _count_hints(detail: dict[str, Any], trigger: str, changed: int) -> None:
+    """A source's hint counts in its sync state `detail` once a turn started by `trigger`
+    wrote `changed` documents (`count_hint`): kept from the first turn a hint started on,
+    so a source no hint reaches holds none and answers no share."""
+    if trigger == "hint" or "hints" in detail:
+        detail["hints"] = count_hint(detail.get("hints"), trigger, changed)
 
 
 def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again: bool) -> None:
@@ -4745,6 +4770,7 @@ async def _write_mirrored_state(
     stored = json_object(current.get("detail", ""))
     kept = (
         *REQUEST_KEYS,
+        HINT_REQUEST,
         HINTED_AT,
         PENDING_OLDEST,
         *recording_scope.SHOWN_KEYS,

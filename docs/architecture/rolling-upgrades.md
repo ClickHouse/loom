@@ -21104,9 +21104,41 @@ in ClickHouse as before.
      `tests/unit/test_speaker_derived_step.py` checks the
      gate and `tests/unit/test_erasure_census_speaker.py` ties the constant to the file;
      the mixed-version gate does not check this rule.
+869. **A `memory.set` that waits for its verdict lists earlier memories near it** (no
+     migration; wire change: `memory.set` gains the output `older`). N reads the rows of the
+     candidates its verdict already found and answers them with a `next`; N-1 answers without
+     both. The update that `next` names is one N-1 serves with the same result, so either
+     build can take it. A resend of a keyed call gets the stored answer, with or without the
+     list, from either build. N-1 does not know the setting `memory_set_older_max`. A rollback
+     needs no step. `tests/unit/test_older_notes.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
-869. **An erasure's audit rows around its ledger rows** (migration
-     `431_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+870. **A Standard Webhooks push setup is written once every process verifies its
+     deliveries** (migration `431_standard_webhooks_gate.sql`, which holds no
+     statement): `knowledge.source.push_configure` with `scheme: standard_webhooks`
+     refuses with `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s: 30`)
+     and writes nothing until every live process runs migration 431
+     (`machines.require_fleet`, `STANDARD_WEBHOOKS_MIGRATION`): N-1 knows no
+     `standard_webhooks` provider and refuses every delivery to such a setup with 403,
+     so a sender's events would be dropped by whichever replica took them. The setup
+     schemes N-1 knows are configured as before. A call with `scheme` that N-1 serves
+     sets up a linear source's provider scheme and names `scheme` in `ignored_args`,
+     which the CLI, the dashboard and every SDK report as not applied
+     (`APPLIED_FIELDS`). The 401 that N answers an unproven Standard Webhooks delivery
+     needs no gate: no sender signs for a setup before it exists. N writes
+     `hint_requested_at` and `hints` in a source's sync state, and N-1 copies keys it
+     does not know when it rewrites a state. `hint_requested_at` holds the stamp of the
+     request a delivery recorded, and N reads a turn as a notification's only while the
+     request it serves has that stamp, so the key a turn N-1 ran leaves behind names no
+     later request. N-1's turns add nothing to `hints`, so while both builds run the
+     hint share counts the turns N runs. A rollback leaves both keys, which nothing
+     reads, and a setup N-1 refuses deliveries to until an admin disables it.
+     `tests/unit/test_source_push.py` checks the gate; the mixed-version gate does not
+     check this rule, since its processes run with source push off and no public HTTPS
+     origin, which every setup and delivery needs.
+
+871. **An erasure's audit rows around its ledger rows** (migration
+     `432_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and
@@ -21139,14 +21171,14 @@ in ClickHouse as before.
      request. N-1 writes both after those rows and passes a failed write, so a session
      erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
      export neither carries nor names it. N-1 here is a build from migration
-     `205_session_erasure.sql`, which brought the session scope, to 430: a deployment
+     `205_session_erasure.sql`, which brought the session scope, to 431: a deployment
      upgraded from 1.4 by the full stop ran none before N. Every build before N writes
      any other saga's receipt after its completed row and passes a failed write, so an
      erasure it completed whose request is older than the export's ledger may have no
      receipt once the ledger's TTL drops its row, and the export does not name it. The
      export's file holds erasures from the last beat of a process of any build before N
      in `loom.instances`, plus a live window and the shutdown drain, or from when N's
-     first process applied migration 431 when that is later, or from when the last `loom`
+     first process applied migration 432 when that is later, or from when the last `loom`
      command of a build before N stopped when that is later, which beats into no row and
      which the export refuses to go without (`--older-commands-stopped`) once a process
      of such a build beat (`receipts_from`), and the apply refuses a point before then:
@@ -21179,7 +21211,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-870. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
+872. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
      no stored form, no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

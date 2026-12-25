@@ -60,6 +60,8 @@ def pass_row(record: PassRecord) -> dict[str, Any]:
         "failed": record.failed,
         "withheld": record.withheld,
         "total_estimate": record.total_estimate,
+        "hint_first": record.hint_first,
+        "poll_first": record.poll_first,
     }
 
 

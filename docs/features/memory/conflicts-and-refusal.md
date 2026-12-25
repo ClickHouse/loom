@@ -214,6 +214,8 @@ lists what it retired.
 
 Every write answers with `conflict_verdict`, the `peers` it was judged against (closest
 first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>, ...)`.
+The memories a `clear` answer may list as `older` are not peers: no verdict was reached against
+them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new-one)).
 
 | Verdict     | Meaning                                                                                                                                                                                                                                        | Row written                                                        |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |

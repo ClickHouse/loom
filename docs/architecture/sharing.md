@@ -614,6 +614,14 @@ table by a computed name (a table function or a dictionary), so a statement read
 only by spelling its name, and only an escape in a quoted identifier spells it otherwise.
 The text is not lexed, so a quote or comment form that ClickHouse reads otherwise than a
 scan (a Unicode quote, a `$` inside a name) hides nothing.
+`knowledge.dedup_list`, and the list and a release or purge without its confirm of
+`knowledge.source.held`, refuse the same way where a class of the namespace is hidden from
+the request, as from an admin's read run through a bot or narrowed to an audience that
+does not read it: their answers name documents' titles, and the held list the text around
+a value, and none is masked. A release or purge sent with its confirm is not refused this
+way. A 403 `field_class_not_granted` names the class and the grants that may lack it (the
+caller's, that of a bot the read runs through and that of the audience it is narrowed
+to), never which of them does.
 A read of a
 [tracker binding on Loom's store](../features/tracker/loom-store.md#who-reads-what)
 serves no item where a class is hidden from the request in a read namespace it reads, as

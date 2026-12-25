@@ -130,7 +130,7 @@ async def level_nearest(
         order, limit = "distance ASC", places + _CUT_SPARE
     else:
         order, limit = f"distance ASC, {_KEY_ORDER}", places
-    vector = vector_search_settings(limit=limit, quantized=codes)
+    vector = vector_search_settings(limit=limit, quantized=codes, table="loom.memory_embeddings")
     settings_head = f"{vector}," if vector else "SETTINGS"
     rows = await ch.query_all(
         f"""

@@ -9,9 +9,11 @@ import {
   DOCUMENTS_IN_LIBRARY,
   evidenceWords,
   fileTypePatterns,
+  hintShareText,
   isTrackerItem,
   kindLabel,
   LAST_FULL_LISTING,
+  LAST_HINT,
   linearDataSetNames,
   missingScopesLines,
   NO_DOCUMENT_LIMIT,
@@ -276,6 +278,13 @@ export function Overview({
           {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
           {limit && <div>{limit}</div>}
         </MetaRow>
+        {/* Answered to the place's administrators alone, and by no older server. */}
+        {!!detail.sync.last_hint_at && (
+          <MetaRow label={LAST_HINT}>
+            <ListTime time={detail.sync.last_hint_at} />
+            {hintShareText(detail.sync.hint_share)}
+          </MetaRow>
+        )}
         {/* The upstream budget, answered to a namespace admin alone. The declared rate
             follows where the words show another figure, and a throttled source's words
             already count its rate-limited calls. */}
