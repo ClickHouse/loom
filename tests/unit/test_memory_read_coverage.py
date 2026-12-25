@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -29,6 +30,7 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_records import (
     MemoryRecordHistoryInput,
     MemoryRecordQueryInput,
+    MemoryRecordQueryOutput,
     MemoryRecordRow,
 )
 from server.memory.api.models_temporal import MemoryHistoryInput
@@ -36,11 +38,18 @@ from server.memory.app import curation, handlers, id_namespace, query
 from server.memory.app.past_time import HistoryGuard
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.search import pg_validation
+from server.memory.store.history import HistoryVersion
 
 ABSENCE = "An empty result is not evidence of absence."
 RID = "11111111-1111-4111-8111-111111111111"
 MID = "6f1f0a52-6f5b-4f0c-9d5e-0d4b8f1f2a10"
-PAST = Coverage(complete=True, summary="Read as recorded.", known_as_of="2026-01-01T00:00:00Z")
+# A past-time block names the clock it read by; a block of the present names none.
+PAST = Coverage(
+    complete=True,
+    summary="Read as recorded.",
+    clock="record",
+    known_as_of=datetime(2026, 1, 1, tzinfo=UTC),
+)
 
 
 def test_a_read_with_nothing_withheld_is_complete() -> None:
@@ -198,8 +207,10 @@ def test_memory_list_answers_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_memory_history_answers_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _nothing(*_: Any, **__: Any) -> Any:
-        return []
+    listed: list[HistoryVersion] = []
+
+    async def _listed(*_: Any, **__: Any) -> list[HistoryVersion]:
+        return listed
 
     async def _no(*_: Any, **__: Any) -> bool:
         return False
@@ -212,13 +223,30 @@ def test_memory_history_answers_the_block(monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(pg_validation, "admit", _no)
-    monkeypatch.setattr(memory_repo, "list_history", _nothing)
+    monkeypatch.setattr(memory_repo, "list_history", _listed)
     monkeypatch.setattr(curation, "history_guard", _guard)
     monkeypatch.setattr(curation, "_audit_high_history", _no_audit)
     ask = MemoryHistoryInput(org="acme", namespace="support", agent="bot", memory_key="refunds")
     out = asyncio.run(curation.handle_memory_history(ask))
     assert out.rows == []
     _complete(out, 0)
+    listed.append(
+        HistoryVersion.from_row(
+            {
+                "memory_id": MID,
+                "version": 3,
+                "value": "Refunds take five days.",
+                "agent": "bot",
+                "confidence": 1.0,
+                "source_trace": "",
+                "source_class": "",
+                "created_at": datetime(2026, 1, 2, tzinfo=UTC),
+            }
+        )
+    )
+    out = asyncio.run(curation.handle_memory_history(ask))
+    assert [r.version for r in out.rows] == [3]
+    _complete(out, 1)
 
 
 class _Rows:
@@ -247,5 +275,10 @@ def test_record_reads_answer_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
     history = MemoryRecordHistoryInput(org="acme", namespace="support", record_id=RID)
     _complete(asyncio.run(records.handle_memory_record_history(history)), 1)
     served.clear()
+    _complete(asyncio.run(records.handle_memory_record_query(ask)), 0)
     out = asyncio.run(records.handle_memory_record_history(history))
     assert out.coverage is not None and out.coverage.summary.endswith(ABSENCE)
+    # A query at a time answers the block of the time it read.
+    _served(monkeypatch, records, "query_at", MemoryRecordQueryOutput(rows=[], coverage=PAST))
+    at = ask.model_copy(update={"known_as_of": datetime(2026, 1, 1, tzinfo=UTC)})
+    assert asyncio.run(records.handle_memory_record_query(at)).coverage == PAST

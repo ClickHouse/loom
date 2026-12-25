@@ -8,7 +8,7 @@ request and at its merge base with the base branch (`server.operations.stable_co
 so a change the base branch made since the fork is not read as the pull request's. It
 reads the changelog from the body as the release tooling does
 (`scripts/release/prepare.py`), and `server/operations/deprecations.py` at the newest
-final release tag below the merge base with `ast`, so it runs on a checkout with no
+released final tag below the merge base with `ast`, so it runs on a checkout with no
 dependencies installed.
 
     PR_BODY="$(gh pr view --json body -q .body)" \\
@@ -19,10 +19,8 @@ from __future__ import annotations
 
 import argparse
 import ast
-import dataclasses
 import json
 import os
-import re
 import subprocess
 import sys
 from collections.abc import Iterable, Mapping, Sequence
@@ -33,7 +31,13 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.release.prepare import NO_ENTRY, UNCLASSIFIED, changelog  # noqa: E402
+from scripts.release.prepare import (  # noqa: E402
+    FINAL,
+    NO_ENTRY,
+    UNCLASSIFIED,
+    UNRELEASED,
+    changelog,
+)
 from server.operations.deprecations import Deprecation  # noqa: E402
 from server.operations.stable_contracts import (  # noqa: E402
     DEPRECATIONS_FILE,
@@ -48,8 +52,6 @@ from server.operations.stable_contracts import (  # noqa: E402
 
 SNAPSHOT = "tests/unit/snapshots/stable_op_contracts.json"
 BREAKING = "Backward Incompatible Change"
-# A final release's tag; a release candidate's (`v1.3.0-rc.1`) is not a release.
-_FINAL_TAG = re.compile(r"v\d+\.\d+\.\d+")
 
 
 class Git(Protocol):
@@ -58,7 +60,8 @@ class Git(Protocol):
         ...
 
     def newest_tag(self, rev: str) -> str | None:
-        """The newest final release tag merged into `rev`; None when there is none."""
+        """The newest released final tag merged into `rev` (`newest_final`); None when
+        there is none."""
         ...
 
     def merge_base(self, base: str, head: str) -> str:
@@ -93,15 +96,18 @@ class _Checkout:
 
 
 def newest_final(tags: Iterable[str]) -> str | None:
-    """The first final release tag of `tags`, listed newest first."""
-    return next((tag for tag in tags if _FINAL_TAG.fullmatch(tag)), None)
+    """The first released final tag of `tags`, listed newest first: a release candidate's
+    (`v1.3.0-rc.1`) is no release, and neither is a final tag whose tag run published
+    nothing (`UNRELEASED`)."""
+    return next(
+        (t for t in tags if FINAL.fullmatch(t.removeprefix("v")) and t not in UNRELEASED), None
+    )
 
 
 def read_rows(source: str) -> list[Deprecation]:
     """The rows of a `deprecations.py` text, read with `ast`: each row is a call with
     literal arguments, so no build is imported. A text with no `DEPRECATIONS` tuple of such
     calls, or a row whose arguments are not a `Deprecation`'s, raises ValueError."""
-    names = [f.name for f in dataclasses.fields(Deprecation)]
     for node in ast.parse(source).body:
         target = node.target if isinstance(node, ast.AnnAssign) else None
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
@@ -115,12 +121,10 @@ def read_rows(source: str) -> list[Deprecation]:
         for call in value.elts:
             if not isinstance(call, ast.Call):
                 raise ValueError("a DEPRECATIONS row is not a call")
-            args: dict[str, Any] = dict(
-                zip(names, (ast.literal_eval(a) for a in call.args), strict=False)
-            )
-            args |= {k.arg: ast.literal_eval(k.value) for k in call.keywords if k.arg}
+            args = [ast.literal_eval(a) for a in call.args]
+            kwargs = {k.arg: ast.literal_eval(k.value) for k in call.keywords if k.arg}
             try:
-                rows.append(Deprecation(**args))
+                rows.append(Deprecation(*args, **kwargs))
             except TypeError as e:
                 raise ValueError(f"{ast.unparse(call)} is not a Deprecation row: {e}") from e
         return rows

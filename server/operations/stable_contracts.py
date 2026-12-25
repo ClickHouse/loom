@@ -56,6 +56,9 @@ _UPPER_BOUNDS: Final = ("maximum", "exclusiveMaximum", "maxLength", "maxItems")
 _EXACT_BOUNDS: Final = ("pattern", "format")
 # What follows a path where a longer one goes on under it.
 _SEPARATORS: Final = frozenset(".[{|")
+# The separators as the body of a pattern's character set, and that set.
+_SEPARATOR_CHARS: Final = re.escape("".join(sorted(_SEPARATORS)))
+_SEPARATOR: Final = re.compile(f"[{_SEPARATOR_CHARS}]")
 # The sides a client sends (a refusal's body is parsed to retry), and those it reads.
 INPUT_SIDES: Final = frozenset({"input", "request", "error"})
 # The fields every read op's answer shares, as `server.core.read_envelope.Envelope`
@@ -113,6 +116,8 @@ def flatten(model: type[BaseModel], *, side: Side) -> Flat:
             siblings = {k: v for k, v in node.items() if k != "$ref"}
             walk({**defs[name], **siblings}, path, required, {**seen, name: path})
             return
+        # `_nullable` is flatten's own mark, never a schema key: a union of one type and
+        # null hands it to that type's node, whose path then holds `null` among its types.
         branches = node.get("anyOf") or node.get("oneOf")
         if branches is None and len(node.get("allOf") or ()) == 1:
             branches = node["allOf"]
@@ -262,19 +267,20 @@ def _sides(entry: Mapping[str, Any]) -> list[str]:
     return [k for k in entry if k not in ("contract", "maturity")]
 
 
-_LAST_SEGMENT = re.compile(r"(\.[^.\[{|]+|\[\d*\]|\{\}|\|[^.\[{|]+)$")
+# A path's last segment: `.name`, `[]`, `[0]`, `{}` or `|type`.
+_LAST_SEGMENT = re.compile(rf"(\.[^{_SEPARATOR_CHARS}]+|\[\d*\]|\{{\}}|\|[^{_SEPARATOR_CHARS}]+)$")
 
 
 def _parent(path: str) -> str:
     """The path that holds `path`; `$` for a top-level one."""
-    if path == "$" or not re.search(r"[.\[{|]", path):
+    if path == "$" or not _SEPARATOR.search(path):
         return "$"
     return _LAST_SEGMENT.sub("", path) or "$"
 
 
 def top_field(path: str) -> str:
     """The top-level field a path lies under."""
-    return re.split(r"[.\[{|]", path, maxsplit=1)[0]
+    return _SEPARATOR.split(path, maxsplit=1)[0]
 
 
 def _types(attrs: Mapping[str, Any]) -> set[str]:
@@ -569,7 +575,7 @@ def envelope_conformance(op: Operation) -> list[str]:
         if flat.get(path) != shared.get(path)
     ]
     call = {p: a for p, a in flatten(NextCall, side="output").items() if p != "$"}
-    for path in sorted(p for p in flat if re.split(r"[.\[{|]", p)[-1] == "next"):
+    for path in sorted(p for p in flat if _SEPARATOR.split(p)[-1] == "next"):
         held = {p[len(path) + 1 :]: flat[p] for p in flat if p.startswith(f"{path}.")}
         if held != call:
             errors.append(f"{op.name}: {path} is not a NextCall")

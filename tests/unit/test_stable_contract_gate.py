@@ -9,12 +9,20 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
-from scripts.gates.stable_contract_changelog import SNAPSHOT, main, newest_final, read_rows
+from scripts.gates.stable_contract_changelog import (
+    SNAPSHOT,
+    _Checkout,
+    main,
+    newest_final,
+    read_rows,
+)
+from scripts.release.prepare import UNRELEASED
 from server.core.paths import REPO_ROOT
 from server.operations.stable_contracts import DEPRECATIONS_FILE, flatten
 
@@ -64,7 +72,7 @@ class _Git:
     """The files of each revision; `head` forked from `base` at `fork`."""
 
     def __init__(
-        self, files: dict[tuple[str, str], str], tag: str | None = "v1.4.0", fork: str = "base"
+        self, files: dict[tuple[str, str], str], tag: str | None = "v1.2.0", fork: str = "base"
     ) -> None:
         self.files = files
         self.tag = tag
@@ -107,7 +115,7 @@ def _files(
         ("head", DEPRECATIONS_FILE): head_rows or _rows(),
     }
     if tag_rows is not None:
-        files[("v1.4.0", DEPRECATIONS_FILE)] = tag_rows
+        files[("v1.2.0", DEPRECATIONS_FILE)] = tag_rows
     return files
 
 
@@ -200,7 +208,7 @@ def test_the_gate_runs_on_a_python_with_no_packages() -> None:
     files = _files(
         _snap(), _snap(_OutLessNote, 2), head_rows=_rows(NOTE_ROW), tag_rows=_rows(NOTE_ROW)
     )
-    sent = [{f"{rev}:{path}": text for (rev, path), text in files.items()}, "v1.4.0"]
+    sent = [{f"{rev}:{path}": text for (rev, path), text in files.items()}, "v1.2.0"]
     run = subprocess.run(
         [sys.executable, "-I", "-S", "-c", _ISOLATED_GATE, str(REPO_ROOT)],
         input=json.dumps([*sent, _body("Backward Incompatible Change", BUMP)]),
@@ -217,7 +225,7 @@ def test_a_bump_whose_row_is_not_released_fails(capsys: pytest.CaptureFixture[st
     assert _gate(capsys, git, _body("Backward Incompatible Change", BUMP)) == (
         1,
         [
-            "`x.read` contract 2: note has no deprecation row in v1.4.0; announce it a minor release ahead"
+            "`x.read` contract 2: note has no deprecation row in v1.2.0; announce it a minor release ahead"
         ],
     )
 
@@ -232,11 +240,11 @@ def test_a_same_shape_bump_needs_its_changed_row_released(
     assert _gate(capsys, git, _body("Backward Incompatible Change", entry)) == (
         1,
         [
-            "`x.read` contract 2: note has no deprecation row in v1.4.0; announce it a minor "
+            "`x.read` contract 2: note has no deprecation row in v1.2.0; announce it a minor "
             "release ahead"
         ],
     )
-    git.files[("v1.4.0", DEPRECATIONS_FILE)] = _rows(CHANGED_ROW)
+    git.files[("v1.2.0", DEPRECATIONS_FILE)] = _rows(CHANGED_ROW)
     assert _gate(capsys, git, _body("Backward Incompatible Change", entry)) == (
         0,
         ["stable contract changes: x.read"],
@@ -260,11 +268,11 @@ def test_a_route_side_that_went_is_announced_by_its_name(
     files = _files(route(1, "hit"), route(2), head_rows=_rows(row), tag_rows=_rows(row))
     git = _Git(files)
     assert _gate(capsys, git, body) == (0, ["stable contract changes: /v1/x"])
-    git.files[("v1.4.0", DEPRECATIONS_FILE)] = _rows()
+    git.files[("v1.2.0", DEPRECATIONS_FILE)] = _rows()
     assert _gate(capsys, git, body) == (
         1,
         [
-            "`/v1/x` contract 2: event:hit has no deprecation row in v1.4.0; announce it a "
+            "`/v1/x` contract 2: event:hit has no deprecation row in v1.2.0; announce it a "
             "minor release ahead"
         ],
     )
@@ -283,12 +291,27 @@ def test_a_release_candidate_is_no_release() -> None:
     assert newest_final(["v1.3.0-rc.2", "v1.3.0-rc.1"]) is None
 
 
+def test_a_final_tag_that_published_nothing_is_no_release(tmp_path: Path) -> None:
+    """Fails when a final tag whose tag run published nothing (`UNRELEASED`), merged
+    above a released one, is read as the newest release: no user received its rows, so a
+    rise checked against them would break callers no release warned."""
+    dead = max(UNRELEASED)
+    assert newest_final(["v9.0.0-rc.1", dead, "v0.1.0"]) == "v0.1.0"
+    # The same through git, the newest first as `git tag --sort=-v:refname` lists them.
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=test", "-c", "user.email=a@example.com"]
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for tag in ("v0.1.0", dead):
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", tag], check=True)
+        subprocess.run([*git, "tag", tag], check=True)
+    assert _Checkout(tmp_path).newest_tag("HEAD") == "v0.1.0"
+
+
 def test_a_tag_without_the_rows_file_fails_closed(capsys: pytest.CaptureFixture[str]) -> None:
     git = _Git(_files(_snap(), _snap(_OutLessNote, 2), head_rows=_rows(NOTE_ROW)))
     assert _gate(capsys, git, _body("Backward Incompatible Change", BUMP)) == (
         1,
         [
-            "`x.read` contract 2: v1.4.0 carries no server/operations/deprecations.py; announce "
+            "`x.read` contract 2: v1.2.0 carries no server/operations/deprecations.py; announce "
             "the change in a released deprecation row first"
         ],
     )
@@ -333,3 +356,6 @@ def test_rows_are_read_without_importing_them() -> None:
     # A row of another field set, as an older or newer build may write, names the row.
     with pytest.raises(ValueError, match=r"Deprecation\('x.read', since=2\) is not a"):
         read_rows(_rows("Deprecation('x.read', since=2),"))
+    # So does one with more arguments than a row holds, which is refused, not cut short.
+    with pytest.raises(ValueError, match=r"'Read `total` instead.', 'extra'\) is not a"):
+        read_rows(_rows(NOTE_ROW.replace("),", ', "extra"),')))
