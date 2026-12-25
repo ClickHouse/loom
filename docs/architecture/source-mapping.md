@@ -1054,7 +1054,11 @@ by change, which the next call starts 60 seconds before. Under `body_format: obj
 each listed row also carries the checkpoint after it (`Listed.checkpoint`), the walk
 going on below a row of the walk and the listing by change above a row of that listing.
 A turn that gives up a row's file commits the checkpoint of the row listed before it and
-ends; when the row is the turn's first, it commits the row's own and goes on. One id of
+ends, once it fetched a row and moved its checkpoint on, so the next turn lists from
+right before the file. Otherwise ending would spare the next turn nothing, and the turn
+commits the row's own and goes on. A resumed walk is such a case: its listing by change
+starts 60 seconds before the newest row it named and names that row again, current, so a
+turn that reached the file past that row alone is still where it started. One id of
 2,048 bytes fits a commit whatever characters it holds; when both positions hold ids too
 long for the commit together, the listing by change keeps only its time, so the next
 call lists some of its rows again and skips none. A checkpoint the reader did not write,

@@ -25,8 +25,15 @@ from loom_source_worker.loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.table import TableSource, kept_tags
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
-from loom_source_worker.sync import PUT_BATCH, SyncLimits, TurnReport, run_turn
-from loom_source_worker.sync_types import ConfirmsAbsence, Page, ReaderError, SourceReader
+from loom_source_worker.sync import COMMIT_RESERVE_S, PUT_BATCH, SyncLimits, TurnReport, run_turn
+from loom_source_worker.sync_types import (
+    ORIGINAL_MIN_BYTES_PER_S,
+    ORIGINAL_RESERVE_S,
+    ConfirmsAbsence,
+    Page,
+    ReaderError,
+    SourceReader,
+)
 from object_fakes import KEY_ID, SECRET, Bucket, credential, objects_block
 from table_fakes import (
     BINDING,
@@ -108,6 +115,10 @@ class _Held(Loom):
         self.copies: dict[str, str] = {}
         self.checkpoint = ""
         self.retired: list[str] = []
+        # What a put answers in place of the scripted answer, by document id: one that
+        # names no upload, and one that names an upload.
+        self.probe_answers: dict[str, str] = {}
+        self.upload_answers: dict[str, str] = {}
 
     async def claim(
         self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
@@ -133,6 +144,9 @@ class _Held(Loom):
         self, arguments: dict[str, Any], *, timeout_s: float | None = None
     ) -> dict[str, Any]:
         answer = await super().put(arguments, timeout_s=timeout_s)
+        answers = self.upload_answers if "upload_id" in arguments else self.probe_answers
+        if arguments["document_id"] in answers:
+            return {"status": answers[arguments["document_id"]]}
         if answer["status"] == "stored":
             self.copies[arguments["document_id"]] = arguments["revision"]
         return answer
@@ -2234,3 +2248,67 @@ async def test_a_manifest_turn_reads_nothing_the_server_does_not_need(
     report = await _turn(loom, table, held, store=store)
     assert report.counts["withheld_n1"] == 1 and report.counts["objects_audio"] == 0
     assert loom.sent("put") == [] and store.requests == []
+
+
+@pytest.mark.parametrize("newest", ["current", "uncopied"])
+@pytest.mark.parametrize(
+    ("refusal", "error", "passed"),
+    [
+        ("extractor", "internal", "failed"),
+        ("signature", "reconnect_required", "object_refused"),
+        ("time", "", "too_large"),
+    ],
+)
+async def test_a_resumed_walk_passes_a_file_it_reaches_past_a_row_listed_again(
+    password: Path, key_file: Path, refusal: str, error: str, passed: str, newest: str
+) -> None:
+    """Fails when a turn that resumes a walk ends at a file it gives up after its listing
+    by change named the newest row again: that listing starts a minute before the newest
+    row it named, so every turn would reach the file past that row alone and end there,
+    and no row older than the file would ever be copied. The newest row is current, or
+    one the server copies nothing of, which each turn fetches again. The file's upload
+    finds no extractor, the bucket refuses its key's signature before serving any read,
+    or only a turn's first instant leaves the time to carry it. The turn that fetched a
+    row before the file and moved its checkpoint on ends there, and the next one passes
+    it and copies the rows after it."""
+    # A row a walk page, each older than the one before by more than the lookback.
+    file_key = "calls/Week 3 review.pdf"
+    rows = [
+        _object_row(f"row-{n}", START_MS + n * 100_000, f"calls/{n}.pdf", _PDF)
+        for n in (1, 2, 4, 5, 6)
+    ]
+    loom, store = _Held(), _store(*((f"calls/{n}.pdf", _PDF) for n in (1, 2, 4, 5, 6)))
+    loom.features = ["originals"]
+    size = len(_PDF)
+    if refusal == "extractor":
+        loom.upload_answers["row-3"] = "extractor_unavailable"
+    elif refusal == "signature":
+        refused = b"<Error><Code>SignatureDoesNotMatch</Code></Error>"
+        store.instead["team-recordings", file_key] = httpx.Response(403, content=refused)
+    else:
+        window = loom.turn_ends_in_s - COMMIT_RESERVE_S - ORIGINAL_RESERVE_S
+        size = window * ORIGINAL_MIN_BYTES_PER_S
+    rows.append(_object_row("row-3", START_MS + 300_000, file_key, _PDF, size_bytes=size))
+    store.put(file_key, _PDF)
+    # The rows the turn fetches before the file read nothing of the bucket.
+    uncopied = ["row-4", *(["row-6"] if newest == "uncopied" else [])]
+    loom.probe_answers = dict.fromkeys(uncopied, "no_extractor")
+    copied = ["row-5", *(["row-6"] if newest == "current" else [])]
+    table, held = Table(rows), _manifest(password, key_file, page_rows=2)
+    # The walk's first page is read, and its second fails.
+    table.instead[("walk", 2)] = httpx.Response(503)
+    first = await _turn(loom, table, held, store=store)
+    assert (first.error, sorted(loom.copies)) == ("upstream_unavailable", copied)
+
+    resumed = await _turn(loom, table, held, store=store)
+
+    assert (resumed.error, resumed.listing) == (error, "partial")
+    assert resumed.counts["no_extractor"] == 1 and resumed.counts[passed] == 0
+    assert json.loads(loom.checkpoint)["down"] == [START_MS + 400_000, "cm93LTQ="]
+
+    again = await _turn(loom, table, held, store=store)
+
+    assert again.error == "" and _cursors(table, "listing")[-1][1] == ""
+    named_again = "unchanged" if newest == "current" else "no_extractor"
+    assert (again.counts[named_again], again.counts[passed]) == (1, 1)
+    assert sorted(loom.copies) == ["row-1", "row-2", *copied]

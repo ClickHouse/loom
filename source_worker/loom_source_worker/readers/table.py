@@ -1819,25 +1819,27 @@ def _sampled(
     return original
 
 
-async def _differs(reader: ObjectReader, original: OriginalRow, deadline: float) -> str:
+async def _differs(reader: ObjectReader, original: OriginalRow, deadline: float) -> tuple[str, int]:
     """How the object `original` names differs from its row, read whole as a turn reads
-    it; '' for one that matches it. A read `deadline` cut raises `timeout`: the check's
-    time ran out, not the row's."""
+    it, '' for one that matches it, and the bytes the read took. A read `deadline` cut
+    raises `timeout`: the check's time ran out, not the row's."""
+    read = 0
     try:
         async with reader.open(original, deadline=deadline) as body:
-            async for _ in body:
-                pass
+            async for chunk in body:
+                read += len(chunk)
     except ObjectMismatch as e:
-        return _DIFFERS[e.what]
+        # A SHA-256 is compared at the row's last byte, whose chunk is held back.
+        return _DIFFERS[e.what], original.size_bytes if e.what == "sha256" else read
     except ObjectMissing:
-        return "missing"
+        return "missing", read
     except ObjectRefused:
-        return "refused by the bucket"
+        return "refused by the bucket", read
     except ReaderError as e:
         if e.code == "timeout" and _past(deadline):
             raise
-        return e.code
-    return ""
+        return e.code, read
+    return "", read
 
 
 def _past(deadline: float) -> bool:
@@ -2061,10 +2063,10 @@ class TableSource:
     ) -> Finding:
         """`object_rows`: each row of `sample` read as a turn reads it, newest first and
         SAMPLE_BATCH_ROWS rows a statement, and its object read whole and checked against
-        it while the bytes read stay within the sample's bound; a row whose object would
-        pass it is not read. Once `deadline` has passed, the rows judged by then are
-        reported and the rest counted late. A statement that fails otherwise raises its
-        `ReaderError`."""
+        it while the bytes read stay within the sample's bound; a row whose stated size
+        would pass it is not read, and a read refused at its answer's head reads no byte.
+        Once `deadline` has passed, the rows judged by then are reported and the rest
+        counted late. A statement that fails otherwise raises its `ReaderError`."""
         ids = sample.ids or await self._newest(session, sample.rows, deadline)
         values = {"participants_bytes": str(MAX_PARTICIPANTS_BYTES), **session.scope}
         failed: list[tuple[str, str]] = []
@@ -2086,8 +2088,8 @@ class TableSource:
                     elif spent + original.size_bytes > sample.max_bytes:
                         unread += 1
                     else:
-                        differs = await _differs(reader, original, deadline)
-                        spent += original.size_bytes
+                        differs, read = await _differs(reader, original, deadline)
+                        spent += read
                         if differs:
                             failed.append((document_id, differs))
                         else:

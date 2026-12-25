@@ -19,8 +19,6 @@ import pytest
 from loom_source_worker.loom_client import LoomError, ToolCallerLoom
 from loom_source_worker.sync import (
     COMMIT_RESERVE_S,
-    ORIGINAL_MIN_BYTES_PER_S,
-    ORIGINAL_RESERVE_S,
     ORIGINALS,
     PUT_BATCH,
     SyncLimits,
@@ -28,6 +26,8 @@ from loom_source_worker.sync import (
     run_turn,
 )
 from loom_source_worker.sync_types import (
+    ORIGINAL_MIN_BYTES_PER_S,
+    ORIGINAL_RESERVE_S,
     ObjectMismatch,
     ObjectMissing,
     ObjectRefused,
@@ -1025,6 +1025,44 @@ async def test_a_signature_refused_before_any_read_passes_the_first_row_alone() 
 
     assert files.started[-1] == "1" and report.error == ""
     assert files.opened[2:] == ["b", "c"] and sorted(server.copies) == ["b", "c"]
+
+
+@pytest.mark.parametrize(
+    ("refusal", "passed"),
+    [("extractor", "failed"), ("signature", "object_refused"), ("time", "too_large")],
+)
+async def test_a_file_after_rows_the_turn_found_current_is_passed_at_once(
+    refusal: str, passed: str
+) -> None:
+    """Fails when a turn ends at a file it gives up after rows it fetched none of, as
+    their copies were current: the next turn would reach the file past the same rows, as
+    late, and ending there would gain it nothing. The file is passed, and the row after
+    it is stored."""
+    clock = _LoopClock()
+    server, files = _FileServer(), _Files({key: key.encode() for key in "abc"})
+    server.hold("a", files.revision("a"), "a")
+    if refusal == "extractor":
+        server.upload_answers["b"] = "extractor_unavailable"
+    elif refusal == "signature":
+        files.open_fails["b"] = SignatureRefused()
+    else:
+        # The whole of a turn carries it, but not what is left once its fetch took its time.
+        files.clock, files.fetch_costs["b"] = clock, 10.0
+        window = server.turn_ends_in_s - COMMIT_RESERVE_S
+        files.sizes["b"] = (window - ORIGINAL_RESERVE_S - 5) * ORIGINAL_MIN_BYTES_PER_S
+
+    report = await _file_turn(server, files, clock=clock)
+
+    assert (report.error, report.listing) == ("", "complete")
+    assert files.fetched == ["b", "c"] and sorted(server.copies) == ["a", "c"]
+    assert report.counts == {
+        **_NO_COUNTS,
+        "listed": 3,
+        "unchanged": 1,
+        "uploaded": 1,
+        passed: 1,
+        "objects_document": 2,
+    }
 
 
 @pytest.mark.parametrize(

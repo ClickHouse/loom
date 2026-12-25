@@ -644,6 +644,41 @@ def test_the_byte_bound_leaves_a_larger_object_unread_and_counts_neither_way(
     ]
 
 
+def test_a_read_refused_before_its_first_byte_spends_none_of_the_byte_bound(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+) -> None:
+    """Fails when an object refused at its answer's head, missing from the bucket or
+    served at another size than its row states, spends that size of `--max-bytes`: the
+    rows after it would be left unread as past the bound, and the check would judge
+    none of them."""
+    store = Bucket()
+    rows = _clean(store, 2)
+    store.put("calls/cut.pdf", b"a deck cut short")
+    rows += [
+        _object_row("row-3", START_MS + 3, "calls/gone.pdf", b"x" * 4096),
+        _object_row("row-4", START_MS + 4, "calls/cut.pdf", b"x" * 4096),
+    ]
+    held = _manifest(password, credential(tmp_path / "objects.json"))
+
+    code, lines, _ = _check(
+        monkeypatch, capsys, Table(rows), held, "--max-bytes", "4096", store=store
+    )
+
+    assert (code, lines[-4:]) == (
+        1,
+        [
+            "FAIL object_rows: 2 of 4 rows failed",
+            "    row-4: size differs",
+            "    row-3: missing",
+            "table-check: 10 passed, 1 failed",
+        ],
+    )
+    assert len(store.requests) == 4 and store.read == 36
+
+
 def test_the_rows_checked_are_the_newest_current_or_those_named(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

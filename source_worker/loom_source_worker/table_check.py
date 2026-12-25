@@ -50,7 +50,7 @@ from .readers.table import (
 )
 from .readers.table_kit import Finding
 from .service_backend import PROFILE_BYTES, Profile
-from .sync import ORIGINAL_MIN_BYTES_PER_S
+from .sync_types import ORIGINAL_MIN_BYTES_PER_S
 from .upstream_http import Resolver
 
 PROG: Final = "loom-source-sync table-check"

@@ -170,6 +170,13 @@ class FacetOut:
     value: str
 
 
+# Not settings: the seconds a turn keeps for the put after a file's upload, and the
+# slowest read of a file a turn plans for, in bytes a second. A file starts only when the
+# turn has the time left to carry it at that rate.
+ORIGINAL_RESERVE_S: Final = 120
+ORIGINAL_MIN_BYTES_PER_S: Final = 4 * 1024 * 1024
+
+
 @dataclass(frozen=True, repr=False)
 class OriginalRow:
     """A file a row names in an object store, as the row states it: the turn uploads its
