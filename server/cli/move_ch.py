@@ -504,8 +504,8 @@ def collapses(engine: str) -> bool:
 
 
 def _listed(client: Any, database: str) -> dict[str, tuple[str, str, str]]:
-    """{table: (engine, partition key, sorting key)} of `database`, views and the engine's
-    own tables left out."""
+    """{table: (engine, partition key, sorting key)} of `database`, views, the staging tables
+    a restore, a deployment move or an absorb creates, and the engine's own tables left out."""
     return {
         str(name): (str(engine), str(key), str(sort))
         for name, engine, key, sort in client.query(
@@ -548,8 +548,9 @@ def refuse_rebuilding(client: Any, database: str) -> None:
 
 
 def inventory(client: Any, database: str) -> dict[str, Table]:
-    """Every table of `database` with its engine and columns, views, the engine's own
-    tables and the rebuild tools' copies (`rebuild_copies`) left out."""
+    """Every table of `database` with its engine and columns, views, the staging tables a
+    restore, a deployment move or an absorb creates, the engine's own tables and the rebuild
+    tools' copies (`rebuild_copies`) left out."""
     listed = _listed(client, database)
     tables = {n: v for n, v in listed.items() if _beside(n, listed) is None}
     columns: dict[str, list[Column]] = {name: [] for name in tables}

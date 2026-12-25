@@ -322,9 +322,10 @@ def test_a_table_rebuild_s_rollback_copy_and_twin_are_left_out_and_a_twin_refuse
     move_ch.refuse_rebuilding(_Catalog("code_chunks", "code_chunks_pre_rebuild"), "loom")
 
 
-def test_the_engine_s_own_tables_are_left_out() -> None:
-    assert ".inner_id.1234".startswith(move_ch._OWN_PREFIXES)
-    assert "_move_ab12_memory".startswith(move_ch._OWN_PREFIXES)
+def test_staging_and_engine_tables_are_left_out() -> None:
+    # A restore's, a move's or an absorb's staging table, and a refreshable view's inner one.
+    src = _Catalog("memory", "_move_ab12_memory", "_restore_ab12_memory", ".inner_id.1234")
+    assert set(move_ch.inventory(src, "loom")) == {"memory"}
 
 
 def _table(name: str, *cols: tuple[str, str, str], engine: str = "MergeTree") -> Table:
