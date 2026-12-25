@@ -1,7 +1,8 @@
 """The writes that end a turn or edit a source's status send its state notice once that
-write returned and the sources lease is released, whatever ends the call after it: a
-turn's end, a worker's commit and an edit of the sync detail (`edit_sync_detail`). A
-write that raises sends nothing. A source not shared with its namespace sends none."""
+write returned and the sources lease is released, whatever ends the call after it, a
+cancellation included: a turn's end, a worker's commit and an edit of the sync detail
+(`edit_sync_detail`). A write that raises sends nothing. A source not shared with its
+namespace sends none."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any
 
+import anyio
 import pytest
 
 from server.knowledge.app import source_notices, source_sync
@@ -43,7 +45,8 @@ class _Announced(list[tuple[str, dict[str, Any]]]):
 @pytest.fixture
 def announced(monkeypatch: pytest.MonkeyPatch) -> _Announced:
     """Requested after `world`, whose sources lease it wraps: an announcement made while
-    the lease is held fails the call."""
+    the lease is held fails the call. An announcement suspends before it lands, as its
+    outbox insert does, so a cancelled request is cancelled there."""
     sent = _Announced()
     inner = app.sources_lease
 
@@ -58,6 +61,7 @@ def announced(monkeypatch: pytest.MonkeyPatch) -> _Announced:
 
     async def announce(changes: Any, **_: Any) -> bool:
         assert not sent.held, "announced while the sources lease is held"
+        await asyncio.sleep(0)
         sent.extend((event, {**change, "stored": sent.read_stored()}) for event, change in changes)
         return True
 
@@ -119,6 +123,31 @@ def test_a_turn_whose_lease_release_fails_after_its_write_still_sends(
     monkeypatch.setattr(app, "sources_lease", unreleased)
     with pytest.raises(RuntimeError):
         asyncio.run(source_sync._write_state(src, {}, _turn("failed")))
+    assert _states(announced) == [("ok", "failed")]
+    assert announced[0][1]["stored"]["state"] == "failed"
+
+
+def test_a_turn_cancelled_after_its_write_still_sends(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced
+) -> None:
+    """The request is cancelled once the write returned, and anyio cancels it again at
+    every await: the announcement still lands, then the cancellation goes on."""
+    src = _added(fake, monkeypatch, announced)
+    write = fake.write_state
+
+    async def cancelled_turn() -> bool:
+        with anyio.CancelScope() as scope:
+
+            async def written_then_cancelled(*args: Any, **kwargs: Any) -> Any:
+                written = await write(*args, **kwargs)
+                scope.cancel()
+                return written
+
+            monkeypatch.setattr(fake, "write_state", written_then_cancelled)
+            await source_sync._write_state(src, {}, _turn("failed"))
+        return scope.cancelled_caught
+
+    assert asyncio.run(cancelled_turn())
     assert _states(announced) == [("ok", "failed")]
     assert announced[0][1]["stored"]["state"] == "failed"
 

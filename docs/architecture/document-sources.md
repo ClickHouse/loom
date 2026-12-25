@@ -3930,9 +3930,9 @@ sends none: a namespace's webhook must not learn of a source its readers do not 
   and the lease is released (`source_notices.sent_on_exit`): a write that fails sends
   nothing, and two writers never both send one move. Once the write returned, the event
   is announced whatever ends the call after it (a lease release, a later step, a
-  cancellation), since the stored record holds the move back from every later write. A
-  status another write sets, such as a governance pass's block, is sent by the next of
-  these writes.
+  cancelled request, whose send runs to its end through `shielded.finish_cleanup`), since
+  the stored record holds the move back from every later write. A status another write
+  sets, such as a governance pass's block, is sent by the next of these writes.
 - **At most once.** The record is written before the event is announced, so an
   announcement whose outbox insert fails, or a write that landed although its call
   raised, loses that event; the source's next move sends the next one.

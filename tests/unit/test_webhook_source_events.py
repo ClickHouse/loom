@@ -223,7 +223,7 @@ def test_a_viewers_list_entry_names_the_source_its_notice_names(
     monkeypatch.setattr(source_notices.webhooks, "announce", announce)
     asyncio.run(source_ops.handle_knowledge_source_add(_add()))
     src = fake.rows[(ORG, NS, "design-decks")]
-    asyncio.run(source_notices.send(src, Notice("ok", "failed", AT)))
+    asyncio.run(source_notices.send([(src, Notice("ok", "failed", AT))]))
     with acting_as(principal("viewer", namespaces=(NS,))):
         listed = asyncio.run(
             source_ops.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))

@@ -5,23 +5,25 @@ The writes that end a turn or edit a source's status (a native turn's state writ
 source's commit, `sources.edit_sync_detail`) record the notice in the detail they write,
 inside the sources lease, so the record lands in the same version as the status
 (`Notices.recorded`), and send it once that write returned, outside the lease
-(`sent_on_exit`). A write that raises sends nothing, and a retry finds the record and sends
-no second notice. Once the write returned, the notice is sent whatever ends the call after
-it: the stored record holds it back from every later write. Delivery is at most once: an
-announcement whose outbox insert fails, or a write that landed although its call raised,
-loses that notice, and the source's next move sends the next one. A status another write
+(`sent_on_exit`). A write that raises sends nothing: if it landed anyway, its record holds
+the move back from the retry and that move is lost; if it did not, the retry records the
+move and sends it. Once the write returned, the notice is sent whatever ends the call after
+it, a cancellation included, since the stored record holds it back from every later write.
+Delivery is at most once: that lost move, or an announcement whose outbox insert fails,
+loses its notice, and the source's next move sends the next one. A status another write
 sets is sent by the next of these writes, which compares with the record. A source not
 shared with its namespace sends none, since a namespace's webhook must not learn it exists.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 from server.core.datetimes import utc_now
+from server.core.shielded import finish_cleanup
 from server.knowledge.domain.source_notices import Notice, noted
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.memory.app import webhooks
@@ -57,22 +59,27 @@ class Notices:
 
 @asynccontextmanager
 async def sent_on_exit() -> AsyncIterator[Notices]:
-    """Send each notice the block marked due when it exits, however it exits: a step
-    that fails after the write returned (a lease release, a later check, a cancellation)
-    must not lose a notice the stored record already holds back. Entered before the
+    """Send the notices the block marked due when it exits, however it exits: a step that
+    fails after the write returned (a lease release, a later check) must not lose a notice
+    the stored record already holds back, and a cancelled request, which anyio cancels
+    again at every await, still finishes the send (`finish_cleanup`). Entered before the
     sources lease, so the send waits for no lease."""
     notices = Notices()
     try:
         yield notices
     finally:
-        for src, notice in notices.due:
-            await send(src, notice)
+        if notices.due:
+            await finish_cleanup(send(notices.due), name="knowledge.source.notices")
 
 
-async def send(src: KnowledgeSource, notice: Notice) -> None:
-    """One `source.state_changed` to the namespace's webhooks that take it. Never raises
-    (`webhooks.announce`)."""
-    change = source_change(
+async def send(due: Sequence[tuple[KnowledgeSource, Notice]]) -> None:
+    """One `source.state_changed` for each notice of `due` to its namespace's webhooks
+    that take it, in one announcement. Never raises (`webhooks.announce`)."""
+    await webhooks.announce([("source.state_changed", _change(src, n)) for src, n in due])
+
+
+def _change(src: KnowledgeSource, notice: Notice) -> dict[str, Any]:
+    return source_change(
         org=src.org,
         namespace=src.namespace,
         source_id=src.source_id,
@@ -80,4 +87,3 @@ async def send(src: KnowledgeSource, notice: Notice) -> None:
         state=notice.state,
         at=notice.at,
     )
-    await webhooks.announce([("source.state_changed", change)])
