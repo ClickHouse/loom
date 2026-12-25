@@ -142,7 +142,10 @@ def test_comparator_and_short_tasks_can_veto_a_pooled_win() -> None:
 
 def test_answer_claims_are_independent_and_required() -> None:
     p, d, rows, cards = study()
+    for row in rows:
+        row.update(correct=int(row["arm"] == "F"), unsupported=0)
     for changed in [
+        [],
         cards[:-1],
         [c.model_copy(update={"unsupported": 1}) if i % 3 == 2 else c for i, c in enumerate(cards)],
     ]:

@@ -237,7 +237,7 @@ def verdict(
                 if card := scores.get(r["attempt"]):
                     r.update(correct=mean(card.claims.values()), unsupported=card.unsupported)
             pairs.append((a, b))
-        scored = all("correct" in r for pair in pairs for r in pair)
+        scored = all(r["attempt"] in scores for pair in pairs for r in pair)
         estimates[arm] = _contrast(pairs, design, draws, scored, arm == "D")
         if arm == "A":
             cohorts = {}
