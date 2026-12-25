@@ -225,7 +225,7 @@ def _read_jsonl_records(path: Path) -> list[dict[str, Any]]:
                 continue
             try:
                 obj = json.loads(stripped)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):  # no JSON, or nested past the parser's depth
                 continue
             if isinstance(obj, dict):
                 records.append(obj)

@@ -28,7 +28,7 @@ def json_object(text: Any) -> Any:
         return None
     try:
         return json.loads(m.group(0))
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # no JSON, or nested past the parser's depth
         return None
 
 

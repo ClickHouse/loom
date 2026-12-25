@@ -46,6 +46,16 @@ class _JsonList(_Resp):
         return ["OK"]
 
 
+class _TooDeep(_Resp):
+    """A 200 whose JSON nests past the parser's depth."""
+
+    def __init__(self) -> None:
+        super().__init__(200)
+
+    def json(self) -> Any:
+        raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+
+
 class _Client:
     """Scripted GET: each entry is a _Resp or an exception to raise."""
 
@@ -162,7 +172,7 @@ def _health(version: str) -> _Resp:
     return _Resp(200, {"status": "OK", "version": version})
 
 
-def _obs_page(trace_ids: list[str], cursor: str | None) -> _Resp:
+def _obs_page(trace_ids: list[str], cursor: Any) -> _Resp:
     meta = {"cursor": cursor} if cursor else {}
     return _Resp(
         200,
@@ -240,6 +250,7 @@ async def test_langfuse_4_lookup_refuses_a_truncated_set(backend, monkeypatch) -
         _Resp(200, {"version": "dev"}),
         _NotJson(),
         _JsonList(),
+        _TooDeep(),
     ],
 )
 async def test_an_unreadable_server_version_fails_closed(backend, resp) -> None:
@@ -275,6 +286,49 @@ async def test_the_server_version_is_probed_once_per_backend(backend) -> None:
         "observations",
         "observations",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["3.227.0", "4.76.0"])
+@pytest.mark.parametrize(
+    "page",
+    [
+        _NotJson(),
+        _JsonList(),
+        _TooDeep(),
+        _Resp(200, {"meta": {"totalPages": 1}}),
+        _Resp(200, {"data": {}}),
+        _Resp(200, {"data": {"id": "a", "traceId": "a"}}),
+        _Resp(200, {"data": ["a"]}),
+        _Resp(200, {"data": [{"id": "a", "traceId": "a"}], "meta": ["more"]}),
+        _Resp(200, {"data": [{"id": "a", "traceId": "a"}], "meta": None}),
+    ],
+    ids=[
+        "not json",
+        "a list",
+        "too deep",
+        "no data",
+        "data an empty object",
+        "data no list",
+        "a row no object",
+        "meta no object",
+        "meta null",
+    ],
+)
+async def test_a_page_that_is_no_page_of_rows_fails_closed(backend, version, page) -> None:
+    """Fails when a lookup's 200 answer that cannot be read raises an error that is not
+    the backend's, which the erasure step reports and `prompts.evaluate` answers 502
+    for, or is read as a page with no rows, which would end the lookup as complete."""
+    c = _Client([_health(version), page])
+    with pytest.raises(eb.ErasureBackendError, match="no page of rows"):
+        await backend.find_trace_ids(c, tags=["org:o"])
+
+
+@pytest.mark.asyncio
+async def test_langfuse_4_lookup_fails_closed_on_a_cursor_that_is_no_text(backend) -> None:
+    c = _Client([_health("4.76.0"), _obs_page(["t1"], ["c1"])])
+    with pytest.raises(eb.ErasureBackendError, match="cursor that is no text"):
+        await backend.find_trace_ids(c, tags=["org:o"])
 
 
 @pytest.mark.asyncio
