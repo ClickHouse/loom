@@ -217,6 +217,8 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | How reads treat the namespace's code-linked memories when their code changes: `retire_removed` (the default), `flag` or `revise`. |
 | `curator_mode` | `str \| None` | Whether the curator's scheduled pass reads the namespace: `off` for a row that never set a mode, else the stored word (`findings`, `assist`, or a mode a newer build stored, served as it is). |
 | `review_policy` | `str \| None` | Whether new shared memory from a writer who is not a person is refused: `off` for a row that never set the rule, else the stored word (`independent`). |
+| `writer_proposals` | `str \| None` | Writers submit new shared memories for review when this is `required`. |
+| `writer_proposals_ready` | `bool` |  |
 | `memory_protection` | `str \| None` | Whether only a person may change a memory a person pinned or verified: `off` for a row that never set the rule, else the stored word (`people`). |
 | `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused'] \| None` | What the automatic clean-up expires here; '' is off. |
 | `memory_protection_ready` | `bool` | Whether every replica runs a build that keeps the protection, which `people` waits for. |
@@ -628,6 +630,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
 | `review_policy` | `Literal['off', 'independent'] \| None` | `None` | Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`: `off` (the default) or `independent`. |
+| `writer_proposals` | `Literal['off', 'required'] \| None` | `None` | With `required`, writers and agents submit new shared memories as proposals for a person who administers the namespace to accept. |
 | `memory_protection` | `Literal['off', 'people'] \| None` | `None` | Who may change a memory a person pinned or verified: `off` (the default), any writer, or `people`, only a person on their own call. |
 | `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused'] \| None` | `None` | Whether Loom expires memories here daily; left out keeps the stored choice, the empty string turns it off, `misleading` expires those agents reported as misleading at least twice and more often than used, and `misleading_and_unused` also… |
 | `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
@@ -653,6 +656,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `classification` | `Literal['standard', 'restricted']` | The classification this write stored. |
 | `retention_applies_by` | `datetime \| None` | When a change of `retention_days` reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
 | `review_policy` | `str` | The review rule stored by this write: `off`, or the stored word. |
+| `writer_proposals` | `str` |  |
 | `memory_protection` | `str` | The memory protection stored by this write: `off`, or the stored word. |
 | `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused']` | The automatic clean-up stored by this write; '' is off. |
 | `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo`, `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise. |

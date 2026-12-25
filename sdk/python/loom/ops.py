@@ -8793,6 +8793,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "memory_protection": "memory_protection",
+        "writer_proposals": "writer_proposals",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
         "working_for": "",
@@ -40139,6 +40140,8 @@ class NamespaceGetOutput(TypedDict, total=False):
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[str]]
     review_policy: NotRequired[Optional[str]]
+    writer_proposals: NotRequired[Optional[str]]
+    writer_proposals_ready: NotRequired[bool]
     memory_protection: NotRequired[Optional[str]]
     clean_up_auto: NotRequired[Optional[Literal["", "misleading", "misleading_and_unused"]]]
     memory_protection_ready: NotRequired[bool]
@@ -40474,6 +40477,7 @@ class NamespaceEntry(TypedDict, total=False):
     visibility: NotRequired[Literal["private", "public"]]
     curator_mode: NotRequired[str]
     review_policy: NotRequired[str]
+    writer_proposals: NotRequired[str]
     memory_protection: NotRequired[str]
     clean_up_auto: NotRequired[Literal["", "misleading", "misleading_and_unused"]]
     user_corrections: NotRequired[Optional[bool]]
@@ -40847,6 +40851,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
     review_policy: NotRequired[Optional[Literal["off", "independent"]]]
+    writer_proposals: NotRequired[Optional[Literal["off", "required"]]]
     memory_protection: NotRequired[Optional[Literal["off", "people"]]]
     clean_up_auto: NotRequired[Optional[Literal["", "misleading", "misleading_and_unused"]]]
     archived_on: NotRequired[Optional[str]]
@@ -40949,6 +40954,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
     review_policy: NotRequired[Optional[Literal["off", "independent"]]]
+    writer_proposals: NotRequired[Optional[Literal["off", "required"]]]
     memory_protection: NotRequired[Optional[Literal["off", "people"]]]
     clean_up_auto: NotRequired[Optional[Literal["", "misleading", "misleading_and_unused"]]]
     archived_on: NotRequired[Optional[str]]
@@ -40974,6 +40980,7 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     classification: NotRequired[Literal["standard", "restricted"]]
     retention_applies_by: NotRequired[Optional[str]]
     review_policy: NotRequired[str]
+    writer_proposals: NotRequired[str]
     memory_protection: NotRequired[str]
     clean_up_auto: NotRequired[Literal["", "misleading", "misleading_and_unused"]]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]

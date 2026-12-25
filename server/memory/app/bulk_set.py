@@ -1921,11 +1921,13 @@ async def _bulk_review(
             input.org, input.namespace, [entry.memory_key for entry in input.entries], ch=ch
         )
         return {}
-    covered = review_policy.applies(review_gate.writer(), input.user_id, input.session_id)
+    writer = review_gate.writer()
+    covered = review_policy.applies(input.user_id, input.session_id)
     if state.strict_append or not covered:
         return {}
-    rules = await review_gate.rule_of(ch, input.org, input.namespace)
-    if review_policy.rule_on(rules[(input.org, input.namespace)].review):
+    scope = input.org, input.namespace
+    rules = await review_gate.rule_of(ch, *scope)
+    if await review_gate.rule_for(*scope, writer, rules[scope]):
         state.review = True
         state.fact_keys = await memory_repo.keys_holding_facts(
             input.org, input.namespace, [entry.memory_key for entry in input.entries], ch=ch

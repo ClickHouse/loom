@@ -52,6 +52,7 @@ class NamespaceClient:
         retrieval_defaults: dict[str, Any] | None = None,
         review_policy: str | None = None,
         memory_protection: Literal["off", "people"] | None = None,
+        writer_proposals: Literal["off", "required"] | None = None,
         clean_up_auto: Literal["", "misleading", "misleading_and_unused"] | None = None,
         curator_mode: str | None = None,
         reminder_inbox: str | None = None,
@@ -103,6 +104,7 @@ class NamespaceClient:
         when the server that answered does not keep the switch);
         `coverage_sweep` turns the extraction coverage sweep on or off.
 
+        `writer_proposals` — `required` holds a writer’s new shared memories for an admin.
         `memory_protection` — `people` lets only a person, on their own call,
         change a memory a person pinned or verified; `off` lets any writer.
         Only a signed-in person who administers the namespace changes it.
@@ -150,6 +152,7 @@ class NamespaceClient:
             "retrieval_defaults": retrieval_defaults,
             "review_policy": review_policy,
             "memory_protection": memory_protection,
+            "writer_proposals": writer_proposals,
             "clean_up_auto": clean_up_auto,
             "curator_mode": curator_mode,
             "reminder_inbox": reminder_inbox,

@@ -45,6 +45,7 @@ from server.core.errors import (
     RetentionAppliesError,
     ValidationError,
 )
+from server.core.governance_fields import WRITER_PROPOSALS_MIGRATION
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import (
     RESERVED_REFUSED,
@@ -666,6 +667,14 @@ PERSON_RULES: Final = (
         "not every replica enforces the review policy; retry after the rollout",
         lambda: reviewers.person() is not None,
     ),
+    PersonRule(
+        "writer_proposals",
+        "whether writers must submit proposals",
+        "writer proposals cannot be required",
+        WRITER_PROPOSALS_MIGRATION,
+        machines.ROLLOUT_INCOMPLETE,
+        reviewers.own_call,
+    ),
     # A person's own call, as for the memories it protects: an agent holding a token its
     # person made would turn it off and then change them.
     PersonRule(
@@ -1169,6 +1178,39 @@ async def _record_rule_changes(
         )
 
 
+async def _admit_registration_update(
+    input: NamespaceRegisterInput, existing: dict[str, Any], caller: str
+) -> None:
+    """Check access and ownership before planning a change to an existing namespace."""
+    # Only an admin reads the attribution opt-out list (`namespace.get`), so only
+    # an admin changes it, label settings or the rule for writer proposals.
+    # An owner completing registration may have no grant.
+    await require_admin_of_existing(
+        existing,
+        input.org,
+        input.namespace,
+        caller,
+        visibility=input.visibility,
+        owner_may_complete=not attribution_settings.changes(input)
+        and not label_settings.sent(input)
+        and input.writer_proposals is None,
+    )
+    # The check admitted the caller on this namespace: its history rules judge the
+    # update before a row is written, and the call's ledger row is filed there. A
+    # first registration admits the caller on no namespace and asks none.
+    request_work.note_row_namespace(input.org, input.namespace)
+    await gate_row("namespace.register")
+    if owner_moved(existing, input.owner_email):
+        # The account's login signs in as its owner, and the claim cap ties the
+        # owner to the email: neither may move to someone else here.
+        raise PreconditionFailedError(
+            f"{input.namespace!r} is an account with a login, owned by "
+            f"{existing.get('owner_email')!r}: send that owner_email to update its "
+            "settings. To hand it to someone else, release it (loom claim-release), "
+            "which ends its grants and its login."
+        )
+
+
 @pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
@@ -1189,32 +1231,7 @@ async def handle_namespace_register(
         existing = await namespaces_repo.fetch_row(input.org, input.namespace, ch=ch)
 
         if existing is not None:
-            # Only an admin reads the attribution opt-out list (`namespace.get`), so only
-            # an admin changes it, or a label setting: the owner completing the
-            # registration may not.
-            await require_admin_of_existing(
-                existing,
-                input.org,
-                input.namespace,
-                caller,
-                visibility=input.visibility,
-                owner_may_complete=not attribution_settings.changes(input)
-                and not label_settings.sent(input),
-            )
-            # The check admitted the caller on this namespace: its history rules judge the
-            # update before a row is written, and the call's ledger row is filed there. A
-            # first registration admits the caller on no namespace and asks none.
-            request_work.note_row_namespace(input.org, input.namespace)
-            await gate_row("namespace.register")
-            if owner_moved(existing, input.owner_email):
-                # The account's login signs in as its owner, and the claim cap ties the
-                # owner to the email: neither may move to someone else here.
-                raise PreconditionFailedError(
-                    f"{input.namespace!r} is an account with a login, owned by "
-                    f"{existing.get('owner_email')!r}: send that owner_email to update its "
-                    "settings. To hand it to someone else, release it (loom claim-release), "
-                    "which ends its grants and its login."
-                )
+            await _admit_registration_update(input, existing, caller)
         else:
             await refuse_taken_name(input.org, input.namespace, caller, ch)
         input = await _with_owner(input, existing, caller)
@@ -1345,6 +1362,7 @@ async def handle_namespace_register(
         classification=row["classification"],
         retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
         review_policy=review_policy.served(row["review_policy"]),
+        writer_proposals=review_policy.served(row["writer_proposals"]),
         memory_protection=review_policy.served(row["memory_protection"]),
         clean_up_auto=clean_up_auto_of(row["clean_up_auto"]),
         document_rules=await _document_rules_set(input, change, setter),
@@ -1420,6 +1438,7 @@ async def _dry_run(
             "restricted" if str(stored.get("classification") or "") == "restricted" else "standard"
         ),
         review_policy=review_policy.served(stored.get("review_policy")),
+        writer_proposals=review_policy.served(stored.get("writer_proposals")),
         memory_protection=review_policy.served(stored.get("memory_protection")),
         clean_up_auto=clean_up_auto_of(stored.get("clean_up_auto")),
         attribution_preview=opt_out.preview(verdict.shown) if opt_out is not None else None,
@@ -1472,6 +1491,7 @@ _LISTED = (
     "visibility",
     "curator_mode",
     "review_policy",
+    "writer_proposals",
     "memory_protection",
     "clean_up_auto",
     "user_corrections",
@@ -1597,6 +1617,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 visibility=r.get("visibility") or "private",
                 curator_mode=curator.stored_mode(r.get("curator_mode")),
                 review_policy=review_policy.served(r.get("review_policy")),
+                writer_proposals=review_policy.served(r.get("writer_proposals")),
                 memory_protection=review_policy.served(r.get("memory_protection")),
                 clean_up_auto=clean_up_auto_of(r.get("clean_up_auto")),
                 user_corrections=_switch(r.get("user_corrections")),
@@ -1648,6 +1669,7 @@ _GET_COLUMNS = (
     "code_change_policy",
     "curator_mode",
     "review_policy",
+    "writer_proposals",
     "memory_protection",
     "clean_up_auto",
     "user_corrections",
@@ -1693,6 +1715,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                code_change_policy,
                curator_mode,
                review_policy,
+               writer_proposals,
                memory_protection,
                clean_up_auto,
                user_corrections,
@@ -1796,8 +1819,10 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         code_change_policy=code_change.policy_of(str(row.get("code_change_policy") or "")),
         curator_mode=curator.stored_mode(row.get("curator_mode")),
         review_policy=review_policy.served(row.get("review_policy")),
+        writer_proposals=review_policy.served(row.get("writer_proposals")),
         memory_protection=review_policy.served(row.get("memory_protection")),
         clean_up_auto=clean_up_auto_of(row.get("clean_up_auto")),
+        writer_proposals_ready=await machines.fleet_at_cached(WRITER_PROPOSALS_MIGRATION),
         memory_protection_ready=await machines.fleet_at_cached(
             protection.MEMORY_PROTECTION_MIGRATION
         ),

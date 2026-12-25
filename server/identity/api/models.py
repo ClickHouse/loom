@@ -370,6 +370,15 @@ class NamespaceRegisterInput(BaseModel):
             "None keeps the stored rule."
         ),
     )
+    writer_proposals: Literal["off", "required"] | None = Field(
+        default=None,
+        description=(
+            "With `required`, writers and agents submit new shared memories as proposals "
+            "for a person who administers the namespace to accept. An admin can still "
+            "write directly on their own call. Only a signed-in admin acting in person "
+            "can change this rule. The default is `off`. Omission keeps the stored rule."
+        ),
+    )
     memory_protection: Literal["off", "people"] | None = Field(
         default=None,
         description=(
@@ -436,6 +445,7 @@ class NamespaceRegisterOutput(BaseModel):
     retention_applies_by: datetime | None = None
     # The review rule stored by this write: `off`, or the stored word.
     review_policy: str = "off"
+    writer_proposals: str = "off"
     # The memory protection stored by this write: `off`, or the stored word.
     memory_protection: str = "off"
     # The automatic clean-up stored by this write; '' is off.
@@ -485,6 +495,7 @@ class _NamespaceEntry(BaseModel):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str = "off"
+    writer_proposals: str = "off"
     # Whether only a person may change a memory a person pinned or verified: `off` for a
     # row that never set the rule, else the stored word (`people`).
     memory_protection: str = "off"
@@ -632,6 +643,9 @@ class NamespaceGetOutput(AudienceEcho):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str | None = None
+    # Writers submit new shared memories for review when this is `required`.
+    writer_proposals: str | None = None
+    writer_proposals_ready: bool = False
     # Whether only a person may change a memory a person pinned or verified: `off` for a
     # row that never set the rule, else the stored word (`people`).
     memory_protection: str | None = None

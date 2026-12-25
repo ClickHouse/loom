@@ -1861,6 +1861,17 @@ trace can be switched off.
 
 ### The review rule
 
+The namespace's `writer_proposals` column defaults to the empty string. Any nonempty
+value requires proposals from writers and agents. This extends review to a signed-in
+person with a writer grant and to an agent using a person's token. Only a direct admin
+call (`reviewers.own_admin_call`) can add or revise a shared fact without review. The
+server checks the caller's role in each destination namespace. Neither the author of
+a row nor a job's recorded actor conveys this permission. A review permit still names
+the exact version and content that the reviewer accepted. A signed-in admin can change
+this setting on their own call, which records `namespace.writer_proposals`. A turn-on
+requires every live server to enforce it. It leaves the separate rule for who can
+review their own work unchanged.
+
 A namespace's `review_policy` (`loom.namespaces.review_policy`: `''` is off, `independent`
 is on, and any other stored value reads as on) refuses new shared memory from a writer
 who is not a person. It is enforced in the admission every memory commit passes
@@ -1908,10 +1919,10 @@ is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
   read that fails, and a row whose namespace the read did not answer, refuse the write
   with 503 `OVERLOADED`, in a namespace with the rule on or off.
 - **The cost** is one point read of `loom.namespaces` on its key `(org, namespace)` for
-  every namespace-wide write by a writer who is not a person, in every namespace. A
-  person's write sends the statements it sent before. An op refused before its write adds
-  one such read for each call by a writer who is not a person, and `conflicts.bulk_accept`
-  one for each pair that names a shared row.
+  every shared write, including a person's. A single read covers both rules and memory
+  protection. A pass can reuse that read at commit. Operations that check the rules
+  before writing also read them once, or once per pair of shared rows in
+  `conflicts.bulk_accept`.
 - **The restore permit.** `loom instance import` restores rows that were served in the
   instance they came from, and writes them inside `review_policy.restoring()`; nothing
   else enters it.

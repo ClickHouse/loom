@@ -676,34 +676,31 @@ async def _keys(ch: Any, org: str) -> set[str]:
     return keys
 
 
-async def test_a_failed_policy_read_refuses_a_service_account_with_503_in_both_kinds_of_namespace(
+async def test_a_failed_policy_read_refuses_shared_writes_with_503_in_both_kinds_of_namespace(
     space: _Space,
     connected: Any,
     writing_as: Callable[[str], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a write by a writer who is not a person is stored without its rule,
-    in a namespace with the rule on or off, or when the read's failure reaches a person."""
+    """A shared write must know both rules even for a person and in an open namespace."""
     space.turn("independent")  # NS holds the rule; "open" has no row and reads as off
 
     async def _down(_ch: Any, _org: str, _namespaces: Any) -> dict[str, str]:
         raise ConnectionError("the namespace table is unreachable")
 
     monkeypatch.setattr(review_gate, "read", _down)
-    writing_as("process:release-bot")
-    for namespace in (NS, "open"):
-        with pytest.raises(OverloadedError) as refused:
-            await handle_memory_set(_write(space.org, "facts/unread", namespace))
-        assert refused.value.status_code == 503
-        assert refused.value.to_detail() == {
-            "code": "OVERLOADED",
-            "message": "the namespace's rules could not be read; nothing was written",
-            "retry_after_s": 1,
-        }
-    writing_as(f"human:{ALICE}")
-    for namespace in (NS, "open"):
-        await handle_memory_set(_write(space.org, "facts/person", namespace))
-    assert await _keys(connected, space.org) == {"facts/person"}
+    for writer in ("process:release-bot", f"human:{ALICE}"):
+        writing_as(writer)
+        for namespace in (NS, "open"):
+            with pytest.raises(OverloadedError) as refused:
+                await handle_memory_set(_write(space.org, "facts/unread", namespace))
+            assert refused.value.status_code == 503
+            assert refused.value.to_detail() == {
+                "code": "OVERLOADED",
+                "message": "the namespace's rules could not be read; nothing was written",
+                "retry_after_s": 1,
+            }
+    assert await _keys(connected, space.org) == set()
 
 
 async def test_a_namespace_table_outage_stores_nothing(
@@ -712,9 +709,7 @@ async def test_a_namespace_table_outage_stores_nothing(
     writing_as: Callable[[str], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The rule read fails for a run of writes. Fails when any row of a service account
-    lands during the outage, when a person's write is refused during it, or when the
-    service account's writes do not land once the read answers again."""
+    """Both writers wait for a readable policy and resume as soon as the store answers."""
     read = review_gate.read
     outage = {"on": True, "reads": 0}
 
@@ -730,13 +725,16 @@ async def test_a_namespace_table_outage_stores_nothing(
         with pytest.raises(OverloadedError):
             await handle_memory_set(_write(space.org, f"outage/bot/{n}"))
         writing_as(f"human:{ALICE}")
-        await handle_memory_set(_write(space.org, f"outage/person/{n}"))
-    assert outage["reads"] == 8, "a person's write read the rule, or a bot's did not"
-    assert await _keys(connected, space.org) == {f"outage/person/{n}" for n in range(8)}
+        with pytest.raises(OverloadedError):
+            await handle_memory_set(_write(space.org, f"outage/person/{n}"))
+    assert outage["reads"] == 16
+    assert await _keys(connected, space.org) == set()
     outage["on"] = False
     writing_as("process:release-bot")
     await handle_memory_set(_write(space.org, "outage/bot/after"))
-    assert "outage/bot/after" in await _keys(connected, space.org)
+    writing_as(f"human:{ALICE}")
+    await handle_memory_set(_write(space.org, "outage/person/after"))
+    assert await _keys(connected, space.org) == {"outage/person/after", "outage/bot/after"}
 
 
 async def _statements(
@@ -766,16 +764,15 @@ async def _statements(
     return shapes, rule
 
 
-async def test_a_person_issues_the_statements_of_main_and_a_service_account_exactly_one_more(
+async def test_a_person_and_a_service_account_each_read_both_review_rules_once(
     space: _Space,
     connected: Any,
     writing_as: Callable[[str], None],
     pg_sent: list[tuple[str, str]],
 ) -> None:
-    """With the rule off. Fails when a person's write reads the rule, when a service
-    account's write does not read it exactly once, or when every write of a service
-    account sends a statement over the namespace registry or the memory tables, other
-    than that read, that no write of a person sends.
+    """With both rules off, each shared write reads them in one statement. Fails
+    when every service account write sends an extra statement over the namespace
+    registry or the memory tables that no write of a person sends.
 
     The statements are compared by shape, write by write: a write's follow-up work runs
     after it answers and a cache refills on its own clock, so two writes do not send the
@@ -798,15 +795,13 @@ async def test_a_person_issues_the_statements_of_main_and_a_service_account_exac
     sent = list(pg_sent)
     people = [await _statements(connected, sent, f"{tag}-person-{n}") for n in range(rounds)]
     bots = [await _statements(connected, sent, f"{tag}-bot-{n}") for n in range(rounds)]
-    assert [rule for _, rule in people] == [0] * rounds
+    assert [rule for _, rule in people] == [1] * rounds
     assert [rule for _, rule in bots] == [1] * rounds
     assert all(shapes for shapes, _ in people), "a person's write logged no statement"
     of_a_person = set().union(*(shapes for shapes, _ in people))
     every_bot_write = set.intersection(*(set(shapes) for shapes, _ in bots))
     more = {shape: bots[0][0][shape] for shape in every_bot_write - of_a_person}
-    assert len(more) == 1, more
-    rule_read = RULE_READ_PG if pg.enabled() else RULE_READ
-    assert rule_read in next(iter(more.values())), more
+    assert not more, more
 
 
 # ----------------------------------------------------------------------- the race
@@ -1233,7 +1228,7 @@ _SENT_BY: dict[str, Callable[..., Any]] = {
 }
 # The rule read under the Postgres authority, which `pg_registry.select` builds for
 # `review_gate.read`. The cases that count one for a covered write fail when it changes.
-RULE_READ_PG = "SELECT namespace, review_policy, memory_protection FROM loom.namespaces WHERE "
+RULE_READ_PG = "SELECT namespace, review_policy, memory_protection, writer_proposals FROM loom.namespaces WHERE "
 
 
 async def _rule_reads(ch: Any, sent: list[tuple[str, str]], tag: str) -> int:
@@ -1279,6 +1274,78 @@ def _entries(*pairs: tuple[str, str]) -> list[dict[str, Any]]:
 
 def _bulk(space: _Space, entries: list[dict[str, Any]], who: str, **more: Any) -> dict[str, Any]:
     return space.call("memory.bulk_set", {"agent": AGENT, "entries": entries, **more}, who)
+
+
+def test_writer_proposals_hold_members_and_agents_until_an_admin_accepts(
+    space: _Space, mint_test_token: Callable[..., str]
+) -> None:
+    """A writer cannot publish to the team by omitting proposed or resetting the rule."""
+    space.tokens["member"] = mint_test_token(
+        org=space.org, namespaces=[NS], subject="member@loom.test", is_service_account=False
+    )
+    assert space.register().json()["writer_proposals"] == "off"
+    published = space.set("facts/route", "Take the blue line", "member")
+    assert published.status_code == 200 and published.json()["status"] == "active", published.text
+    required = space.register(writer_proposals="required")
+    assert required.status_code == 200, required.text
+    assert required.json()["writer_proposals"] == "required"
+    assert space.register(description="Team travel").json()["writer_proposals"] == "required"
+    for who in ("member", "bot"):
+        assert space.register(who, writer_proposals="off").status_code == 403
+    rules = space.call("namespace.get", {}, "alice", base=space.strict)
+    assert (rules["writer_proposals"], rules["review_policy"]) == ("required", "off")
+    for who in ("member", "bot"):
+        key, text = f"facts/{who}", f"Use the {who} entrance for deliveries"
+        wrote = space.set(key, text, who, proposed=False)
+        assert wrote.status_code == 200, wrote.text
+        assert wrote.json()["status"] == "proposed"
+        assert review_policy.MEMBER_ADVISORY in wrote.json()["advisories"]
+        space.unserved(key)
+        _accept(space, key)
+        assert space.serves(key, text)["status"] == "active"
+    attempt = space.set("facts/route", "Take the green line", "member")
+    assert attempt.status_code == 409, attempt.text
+    detail = attempt.json()["detail"]
+    assert (
+        detail["code"] == "KEY_HOLDS_FACT" and review_policy.MEMBER_OVER_FACT in detail["message"]
+    )
+    batch = _bulk(
+        space,
+        _entries(("facts/route", "Take the yellow line"), ("facts/fare", "A ticket costs five")),
+        "member",
+    )
+    assert batch["proposed"] == ["facts/fare"]
+    assert batch["skipped_review_required"] == ["facts/route"]
+    space.unserved("facts/fare")
+    assert space.get("facts/route")["value"] == "Take the blue line"
+    direct = space.set("facts/route", "Take the red line", "alice")
+    assert direct.status_code == 200 and direct.json()["status"] == "active", direct.text
+    space.serves("facts/route", "Take the red line")
+    for scope in ({"user_id": "member"}, {"session_id": "s1"}):
+        personal = space.set("notes/private", "Bring a book", "member", **scope)
+        assert personal.status_code == 200 and personal.json()["status"] == "active", personal.text
+        space.serves("notes/private", "Bring a book", **scope)
+    assert space.register(writer_proposals="off").json()["writer_proposals"] == "off"
+    assert space.set("facts/next", "Buy a new ticket", "member").json()["status"] == "active"
+    space.unserved("facts/fare")
+
+
+def test_writer_proposals_cover_an_admins_mcp_client(space: _Space) -> None:
+    """An admin can publish in person. A tool working for that admin proposes instead."""
+    assert space.register(writer_proposals="required").json()["writer_proposals"] == "required"
+    arguments = {"org": space.org, "namespace": NS, "agent": AGENT}
+    arguments |= {"memory_key": "facts/clock", "value": "The station clock runs fast"}
+    call = {"name": "loom_op", "arguments": {"op": "memory.set", "arguments": arguments}}
+    response = space.http.post(
+        f"{space.strict}/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+        headers={"Authorization": f"Bearer {space.tokens['alice']}"},
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result.get("isError") is not True, result
+    assert result["structuredContent"]["status"] == "proposed", result
+    space.unserved("facts/clock")
 
 
 def test_a_bulk_write_answers_each_entry(space: _Space, ch_client: Any) -> None:
@@ -1490,14 +1557,13 @@ async def test_a_covered_batch_issues_one_rule_read_and_one_held_keys_read(
     assert await _count(connected, tag, HELD_KEYS_READ) == (0 if pg.enabled() else 1)
 
 
-async def test_a_persons_bulk_write_issues_the_statements_of_main(
+async def test_a_persons_bulk_write_reads_the_rules_once_for_the_whole_batch(
     space: _Space,
     connected: Any,
     writing_as: Callable[[str], None],
     pg_sent: list[tuple[str, str]],
 ) -> None:
-    """Fails when a person's batch, in a namespace with the rule on, reads the rule or
-    the held keys, or is stored as proposals."""
+    """Independent review checks once for writer proposals and reads no held keys."""
     space.turn("independent")
     writing_as(f"human:{ALICE}")
     entries = _entries(*((f"person/{n}", f"value {n} {uuid.uuid4().hex}") for n in range(3)))
@@ -1512,7 +1578,7 @@ async def test_a_persons_bulk_write_issues_the_statements_of_main(
     assert await _count(connected, tag, "loom.memory") > 0, "the batch logged no statement"
     if pg.enabled():
         assert _tagged(pg_sent, tag), "the batch sent Postgres no statement"
-    assert await _rule_reads(connected, pg_sent, tag) == 0
+    assert await _rule_reads(connected, pg_sent, tag) == 1
     assert await _count(connected, tag, HELD_KEYS_READ) == 0
     for n in range(3):
         served = await asyncio.to_thread(space.serves, f"person/{n}", entries[n]["value"])

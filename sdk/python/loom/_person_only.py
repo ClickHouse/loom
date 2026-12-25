@@ -33,6 +33,7 @@ PERSON_ONLY_FIELDS: Mapping[str, tuple[str, ...]] = {
         "document_review",
         "classification",
         "memory_protection",
+        "writer_proposals",
     ),
 }
 LIMIT_TEXT = (

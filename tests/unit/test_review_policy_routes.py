@@ -1,6 +1,6 @@
 """The review rule on the ops the commit check does not hold, and the
 table that names what the rule answers every op that writes: each op is in exactly one
-of the two tables, a person's call reads no rule, an unread rule refuses, and a
+of the two tables, a person's call checks the writer rule, an unread rule refuses, and a
 background revision the rule refuses is counted and kept from failing its pass."""
 
 from __future__ import annotations
@@ -112,6 +112,7 @@ class _Namespaces:
                 "namespace": params["namespaces"][0],
                 "review_policy": self.rule,
                 "memory_protection": "",
+                "writer_proposals": "",
             }
         ]
 
@@ -122,13 +123,14 @@ def _calling_as(monkeypatch: pytest.MonkeyPatch, auth: Any, ch: _Namespaces) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_person_reads_no_rule_on_a_refused_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when `refuse_non_person` issues a statement for an actor that begins
-    `human:`, or lets a service account past a rule that is on."""
+async def test_shared_content_routes_check_writer_proposals_even_for_people(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Independent review permits a person. Only a direct admin may skip writer proposals."""
     ch = _Namespaces(rp.INDEPENDENT)
     _calling_as(monkeypatch, _token("alice"), ch)
     await review_routes.refuse_non_person("o", "ns")
-    assert ch.statements == []
+    assert len(ch.statements) == 1
 
     for auth in (_token("bot", sa=True), None):  # a service account, and no identity
         _calling_as(monkeypatch, auth, ch := _Namespaces(rp.INDEPENDENT))

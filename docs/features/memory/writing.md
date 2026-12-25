@@ -179,6 +179,19 @@ id, content hash, actor, source class, verdict; never the value, and no content 
 
 ### The review rule
 
+For a team that wants an admin to check new shared memories, choose **Require proposals
+from writers** in the namespace settings (`writer_proposals: "required"`). Writers and
+agents can use `memory.set` as usual. An answer of `status: "proposed"` means the
+suggestion is waiting in **Review queue → Proposals**. It enters team recall only after
+an admin reads and accepts that version. For a change to an accepted fact, open a
+correction with `knowledge.corrections.open`. A batch lists the new proposals in
+`proposed` and the protected keys it left alone in `skipped_review_required`.
+
+An admin using their own sign-in can save directly or choose `proposed: true`. An MCP
+client or a delegated agent acting for the admin submits proposals. This setting starts
+off and leaves user and session scopes and skill publishing alone. Turning it off leaves
+pending proposals in the queue.
+
 A namespace whose `review_policy` is `independent`
 ([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) serves
 new shared memory only once a person wrote or accepted it. The rule is off by default,
