@@ -1,0 +1,630 @@
+{"ref": "document-01-a", "item": "document-01", "support": [{"start": 145, "end": 225}], "maker": {"start": 145, "end": 150}, "provenance": "unverified"}
+{"ref": "document-01-b", "item": "document-01", "support": [{"start": 333, "end": 388}], "provenance": "unverified"}
+{"ref": "document-01-c", "item": "document-01", "support": [{"start": 435, "end": 508}], "owner": {"start": 435, "end": 440}, "due": "2026-02-06", "provenance": "unverified"}
+{"ref": "document-01-f", "item": "document-01", "support": [{"start": 620, "end": 729}], "provenance": "unverified"}
+{"ref": "document-01-e", "item": "document-01", "support": [{"start": 731, "end": 808}], "owner": {"start": 731, "end": 736}, "due": "2026-02-05", "provenance": "unverified"}
+{"ref": "meeting-01-a", "item": "meeting-01", "support": [{"turn": 7, "start": 0, "end": 88}], "maker": {"turn": 7}, "due": "2026-02-19", "provenance": "unverified"}
+{"ref": "meeting-01-c", "item": "meeting-01", "support": [{"turn": 10, "start": 0, "end": 108}], "maker": {"turn": 10, "start": 0, "end": 4}, "provenance": "unverified"}
+{"ref": "meeting-01-e", "item": "meeting-01", "support": [{"turn": 12, "start": 19, "end": 78}, {"turn": 18, "start": 4, "end": 121}], "maker": {"turn": 18}, "provenance": "unverified"}
+{"ref": "meeting-01-b", "item": "meeting-01", "support": [{"turn": 21, "start": 0, "end": 61}], "owner": {"turn": 21}, "due": "2026-02-12", "provenance": "unverified"}
+{"ref": "meeting-01-d", "item": "meeting-01", "support": [{"turn": 22, "start": 0, "end": 77}], "owner": {"turn": 22}, "due": "2026-02-05", "provenance": "unverified"}
+{"ref": "meeting-01-f", "item": "meeting-01", "support": [{"turn": 26, "start": 44, "end": 124}, {"turn": 27, "start": 0, "end": 8}], "owner": {"turn": 26, "start": 44, "end": 49}, "due": "2026-02-16", "provenance": "unverified"}
+{"ref": "chat-001-a", "item": "chat-001", "support": [{"turn": 1, "start": 56, "end": 142}], "maker": {"turn": 1, "start": 56, "end": 61}, "due": "2026-02-19", "same_as": [{"item": "meeting-01", "span": {"turn": 7, "start": 0, "end": 88}}], "provenance": "unverified"}
+{"ref": "chat-001-b", "item": "chat-001", "support": [{"turn": 4, "start": 0, "end": 63}], "owner": {"turn": 4}, "due": "2026-02-03", "provenance": "unverified"}
+{"ref": "issue-001-a", "item": "issue-001", "support": [{"turn": 1, "start": 32, "end": 101}], "due": "2026-02-19", "same_as": [{"item": "meeting-01", "span": {"turn": 7, "start": 0, "end": 88}}, {"item": "chat-001", "span": {"turn": 1, "start": 56, "end": 142}}], "provenance": "unverified"}
+{"ref": "issue-001-b", "item": "issue-001", "support": [{"turn": 2, "start": 0, "end": 62}, {"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 2, "start": 0, "end": 5}, "due": "2026-02-13", "provenance": "unverified"}
+{"ref": "issue-001-c", "item": "issue-001", "support": [{"turn": 7, "start": 0, "end": 87}], "maker": {"turn": 7}, "provenance": "unverified"}
+{"ref": "email-001-a", "item": "email-001", "support": [{"turn": 1, "start": 54, "end": 135}], "maker": {"turn": 1, "start": 54, "end": 58}, "same_as": [{"item": "meeting-01", "span": {"turn": 10, "start": 0, "end": 108}}], "provenance": "unverified"}
+{"ref": "email-001-b", "item": "email-001", "support": [{"turn": 1, "start": 136, "end": 254}], "maker": {"turn": 1}, "same_as": [{"item": "meeting-01", "span": {"turn": 12, "start": 19, "end": 78}}], "provenance": "unverified"}
+{"ref": "email-001-c", "item": "email-001", "support": [{"turn": 2, "start": 14, "end": 65}], "owner": {"turn": 2}, "due": "2026-02-17", "provenance": "unverified"}
+{"ref": "email-001-d", "item": "email-001", "support": [{"turn": 4, "start": 5, "end": 61}], "owner": {"turn": 4, "start": 5, "end": 10}, "due": "2026-02-12", "provenance": "unverified"}
+{"ref": "email-002-a", "item": "email-002", "support": [{"turn": 1, "start": 10, "end": 108}], "provenance": "unverified"}
+{"ref": "email-002-b", "item": "email-002", "support": [{"turn": 2, "start": 13, "end": 59}], "owner": {"turn": 2}, "due": "2026-02-11", "provenance": "unverified"}
+{"ref": "email-002-c", "item": "email-002", "support": [{"turn": 3, "start": 0, "end": 31}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "chat-002-a", "item": "chat-002", "support": [{"turn": 1, "start": 10, "end": 119}], "maker": {"turn": 1, "start": 10, "end": 15}, "same_as": [{"item": "document-01", "span": {"start": 333, "end": 388}}], "provenance": "unverified"}
+{"ref": "chat-002-b", "item": "chat-002", "support": [{"turn": 4, "start": 0, "end": 56}], "owner": {"turn": 4}, "due": "2026-02-10", "provenance": "unverified"}
+{"ref": "issue-002-a", "item": "issue-002", "support": [{"turn": 3, "start": 0, "end": 124}], "maker": {"turn": 3}, "same_as": [{"item": "document-01", "span": {"start": 145, "end": 225}}], "provenance": "unverified"}
+{"ref": "issue-002-b", "item": "issue-002", "support": [{"turn": 4, "start": 0, "end": 61}, {"turn": 5, "start": 0, "end": 30}], "owner": {"turn": 4, "start": 0, "end": 5}, "due": "2026-02-13", "provenance": "unverified"}
+{"ref": "document-02-a", "item": "document-02", "support": [{"start": 173, "end": 282}], "maker": {"start": 173, "end": 178}, "provenance": "unverified"}
+{"ref": "document-02-b", "item": "document-02", "support": [{"start": 352, "end": 453}], "provenance": "unverified"}
+{"ref": "document-02-c", "item": "document-02", "support": [{"start": 516, "end": 590}], "provenance": "unverified"}
+{"ref": "document-02-d", "item": "document-02", "support": [{"start": 678, "end": 764}], "owner": {"start": 678, "end": 683}, "due": "2026-02-20", "provenance": "unverified"}
+{"ref": "document-02-e", "item": "document-02", "support": [{"start": 766, "end": 839}], "owner": {"start": 766, "end": 772}, "due": "2026-02-11", "provenance": "unverified"}
+{"ref": "meeting-02-a", "item": "meeting-02", "support": [{"turn": 8, "start": 0, "end": 91}], "maker": {"turn": 8}, "due": "2026-02-23", "provenance": "unverified"}
+{"ref": "meeting-02-b", "item": "meeting-02", "support": [{"turn": 11, "start": 0, "end": 121}], "maker": {"turn": 11, "start": 0, "end": 5}, "provenance": "unverified"}
+{"ref": "meeting-02-c", "item": "meeting-02", "support": [{"turn": 12, "start": 0, "end": 61}], "owner": {"turn": 12}, "due": "2026-02-13", "provenance": "unverified"}
+{"ref": "meeting-02-f", "item": "meeting-02", "support": [{"turn": 16, "start": 32, "end": 82}, {"turn": 17, "start": 0, "end": 63}], "owner": {"turn": 17}, "due": "2026-02-11", "provenance": "unverified"}
+{"ref": "meeting-02-e", "item": "meeting-02", "support": [{"turn": 18, "start": 0, "end": 80}, {"turn": 22, "start": 0, "end": 52}], "maker": {"turn": 22}, "provenance": "unverified"}
+{"ref": "meeting-02-g", "item": "meeting-02", "support": [{"turn": 25, "start": 0, "end": 91}], "maker": {"turn": 25}, "provenance": "unverified"}
+{"ref": "chat-003-a", "item": "chat-003", "support": [{"turn": 1, "start": 27, "end": 98}], "maker": {"turn": 1, "start": 27, "end": 31}, "due": "2026-02-23", "same_as": [{"item": "meeting-02", "span": {"turn": 8, "start": 0, "end": 91}}], "provenance": "unverified"}
+{"ref": "chat-003-b", "item": "chat-003", "support": [{"turn": 4, "start": 0, "end": 45}], "owner": {"turn": 4}, "due": "2026-02-10", "provenance": "unverified"}
+{"ref": "issue-003-a", "item": "issue-003", "support": [{"turn": 1, "start": 0, "end": 66}], "due": "2026-02-23", "same_as": [{"item": "meeting-02", "span": {"turn": 8, "start": 0, "end": 91}}, {"item": "chat-003", "span": {"turn": 1, "start": 27, "end": 98}}], "provenance": "unverified"}
+{"ref": "issue-003-b", "item": "issue-003", "support": [{"turn": 2, "start": 0, "end": 68}, {"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 2, "start": 0, "end": 5}, "due": "2026-02-16", "provenance": "unverified"}
+{"ref": "issue-003-c", "item": "issue-003", "support": [{"turn": 5, "start": 0, "end": 57}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-003-a", "item": "email-003", "support": [{"turn": 1, "start": 37, "end": 105}], "maker": {"turn": 1, "start": 37, "end": 42}, "same_as": [{"item": "meeting-02", "span": {"turn": 11, "start": 0, "end": 121}}], "provenance": "unverified"}
+{"ref": "email-003-b", "item": "email-003", "support": [{"turn": 1, "start": 106, "end": 185}], "owner": {"turn": 1, "start": 106, "end": 112}, "due": "2026-02-13", "same_as": [{"item": "meeting-02", "span": {"turn": 12, "start": 0, "end": 61}}], "provenance": "unverified"}
+{"ref": "email-003-c", "item": "email-003", "support": [{"turn": 2, "start": 8, "end": 64}], "owner": {"turn": 2}, "due": "2026-02-12", "provenance": "unverified"}
+{"ref": "chat-004-a", "item": "chat-004", "support": [{"turn": 1, "start": 0, "end": 132}], "maker": {"turn": 1, "start": 22, "end": 28}, "same_as": [{"item": "document-02", "span": {"start": 516, "end": 590}}], "provenance": "unverified"}
+{"ref": "chat-004-b", "item": "chat-004", "support": [{"turn": 2, "start": 17, "end": 65}], "owner": {"turn": 2}, "due": "2026-02-24", "provenance": "unverified"}
+{"ref": "issue-004-a", "item": "issue-004", "support": [{"turn": 2, "start": 0, "end": 141}], "maker": {"turn": 2}, "same_as": [{"item": "document-02", "span": {"start": 352, "end": 453}}], "provenance": "unverified"}
+{"ref": "issue-004-b", "item": "issue-004", "support": [{"turn": 3, "start": 0, "end": 70}, {"turn": 4, "start": 0, "end": 29}], "owner": {"turn": 3, "start": 0, "end": 4}, "due": "2026-03-04", "provenance": "unverified"}
+{"ref": "email-004-a", "item": "email-004", "support": [{"turn": 1, "start": 79, "end": 157}], "maker": {"turn": 1}, "provenance": "unverified"}
+{"ref": "email-004-b", "item": "email-004", "support": [{"turn": 2, "start": 15, "end": 69}], "owner": {"turn": 2}, "due": "2026-02-16", "provenance": "unverified"}
+{"ref": "document-03-a", "item": "document-03", "support": [{"start": 146, "end": 242}], "maker": {"start": 146, "end": 150}, "provenance": "unverified"}
+{"ref": "document-03-b", "item": "document-03", "support": [{"start": 286, "end": 362}], "provenance": "unverified"}
+{"ref": "document-03-c", "item": "document-03", "support": [{"start": 419, "end": 485}], "owner": {"start": 419, "end": 424}, "due": "2026-02-27", "provenance": "unverified"}
+{"ref": "document-03-d", "item": "document-03", "support": [{"start": 555, "end": 631}], "provenance": "unverified"}
+{"ref": "document-03-e", "item": "document-03", "support": [{"start": 700, "end": 757}], "owner": {"start": 700, "end": 704}, "due": "2026-03-18", "provenance": "unverified"}
+{"ref": "meeting-03-a", "item": "meeting-03", "support": [{"turn": 7, "start": 0, "end": 74}], "maker": {"turn": 7}, "due": "2026-03-02", "provenance": "unverified"}
+{"ref": "meeting-03-b", "item": "meeting-03", "support": [{"turn": 12, "start": 0, "end": 91}], "maker": {"turn": 12, "start": 0, "end": 5}, "provenance": "unverified"}
+{"ref": "meeting-03-c", "item": "meeting-03", "support": [{"turn": 14, "start": 0, "end": 71}], "owner": {"turn": 14, "start": 0, "end": 7}, "due": "2026-02-25", "provenance": "unverified"}
+{"ref": "meeting-03-d", "item": "meeting-03", "support": [{"turn": 16, "start": 0, "end": 62}], "owner": {"turn": 16}, "due": "2026-02-27", "provenance": "unverified"}
+{"ref": "meeting-03-e", "item": "meeting-03", "support": [{"turn": 17, "start": 0, "end": 78}, {"turn": 19, "start": 0, "end": 55}], "maker": {"turn": 19}, "provenance": "unverified"}
+{"ref": "meeting-03-f", "item": "meeting-03", "support": [{"turn": 20, "start": 0, "end": 72}], "maker": {"turn": 20}, "provenance": "unverified"}
+{"ref": "chat-005-a", "item": "chat-005", "support": [{"turn": 1, "start": 0, "end": 68}], "maker": {"turn": 1}, "due": "2026-03-02", "same_as": [{"item": "meeting-03", "span": {"turn": 7, "start": 0, "end": 74}}], "provenance": "unverified"}
+{"ref": "chat-005-b", "item": "chat-005", "support": [{"turn": 4, "start": 0, "end": 62}], "owner": {"turn": 4}, "due": "2026-02-26", "provenance": "unverified"}
+{"ref": "issue-005-a", "item": "issue-005", "support": [{"turn": 1, "start": 0, "end": 49}], "due": "2026-03-02", "same_as": [{"item": "meeting-03", "span": {"turn": 7, "start": 0, "end": 74}}, {"item": "chat-005", "span": {"turn": 1, "start": 0, "end": 68}}], "provenance": "unverified"}
+{"ref": "issue-005-b", "item": "issue-005", "support": [{"turn": 2, "start": 0, "end": 47}, {"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 2, "start": 0, "end": 5}, "due": "2026-03-01", "provenance": "unverified"}
+{"ref": "issue-005-c", "item": "issue-005", "support": [{"turn": 5, "start": 0, "end": 62}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-005-a", "item": "email-005", "support": [{"turn": 1, "start": 49, "end": 134}], "maker": {"turn": 1, "start": 49, "end": 54}, "same_as": [{"item": "meeting-03", "span": {"turn": 12, "start": 0, "end": 91}}], "provenance": "unverified"}
+{"ref": "email-005-b", "item": "email-005", "support": [{"turn": 1, "start": 135, "end": 208}], "owner": {"turn": 1, "start": 135, "end": 142}, "due": "2026-02-25", "same_as": [{"item": "meeting-03", "span": {"turn": 14, "start": 0, "end": 71}}], "provenance": "unverified"}
+{"ref": "email-005-c", "item": "email-005", "support": [{"turn": 3, "start": 0, "end": 78}], "owner": {"turn": 3}, "due": "2026-02-28", "provenance": "unverified"}
+{"ref": "chat-006-a", "item": "chat-006", "support": [{"turn": 1, "start": 0, "end": 123}], "maker": {"turn": 1}, "same_as": [{"item": "document-03", "span": {"start": 286, "end": 362}}], "provenance": "unverified"}
+{"ref": "chat-006-b", "item": "chat-006", "support": [{"turn": 2, "start": 13, "end": 56}], "owner": {"turn": 2}, "due": "2026-03-09", "provenance": "unverified"}
+{"ref": "issue-006-a", "item": "issue-006", "support": [{"turn": 2, "start": 0, "end": 132}], "maker": {"turn": 2}, "same_as": [{"item": "document-03", "span": {"start": 555, "end": 631}}], "provenance": "unverified"}
+{"ref": "issue-006-b", "item": "issue-006", "support": [{"turn": 3, "start": 0, "end": 51}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-03-13", "provenance": "unverified"}
+{"ref": "email-006-a", "item": "email-006", "support": [{"turn": 2, "start": 20, "end": 99}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "email-006-b", "item": "email-006", "support": [{"turn": 3, "start": 12, "end": 52}], "owner": {"turn": 3}, "due": "2026-03-06", "provenance": "unverified"}
+{"ref": "document-04-a", "item": "document-04", "support": [{"start": 54, "end": 187}], "maker": {"start": 54, "end": 59}, "provenance": "unverified"}
+{"ref": "document-04-b", "item": "document-04", "support": [{"start": 189, "end": 255}], "provenance": "unverified"}
+{"ref": "document-04-c", "item": "document-04", "support": [{"start": 257, "end": 323}], "owner": {"start": 257, "end": 261}, "due": "2026-06-30", "provenance": "unverified"}
+{"ref": "document-04-d", "item": "document-04", "support": [{"start": 325, "end": 439}], "provenance": "unverified"}
+{"ref": "document-04-e", "item": "document-04", "support": [{"start": 441, "end": 511}], "owner": {"start": 441, "end": 447}, "due": "2026-03-16", "provenance": "unverified"}
+{"ref": "meeting-04-a", "item": "meeting-04", "support": [{"turn": 5, "start": 0, "end": 71}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "meeting-04-b", "item": "meeting-04", "support": [{"turn": 6, "start": 0, "end": 38}], "owner": {"turn": 6}, "due": "2026-03-20", "provenance": "unverified"}
+{"ref": "meeting-04-e", "item": "meeting-04", "support": [{"turn": 9, "start": 0, "end": 67}, {"turn": 16, "start": 0, "end": 33}], "maker": {"turn": 16}, "due": "2026-04-24", "provenance": "unverified"}
+{"ref": "meeting-04-c", "item": "meeting-04", "support": [{"turn": 11, "start": 0, "end": 86}], "maker": {"turn": 11, "start": 0, "end": 4}, "provenance": "unverified"}
+{"ref": "meeting-04-d", "item": "meeting-04", "support": [{"turn": 12, "start": 0, "end": 51}], "owner": {"turn": 12}, "due": "2026-03-11", "provenance": "unverified"}
+{"ref": "meeting-04-f", "item": "meeting-04", "support": [{"turn": 17, "start": 0, "end": 57}], "owner": {"turn": 17, "start": 0, "end": 5}, "due": "2026-04-01", "provenance": "unverified"}
+{"ref": "chat-007-a", "item": "chat-007", "support": [{"turn": 1, "start": 13, "end": 80}], "maker": {"turn": 1, "start": 13, "end": 18}, "same_as": [{"item": "meeting-04", "span": {"turn": 5, "start": 0, "end": 71}}], "provenance": "unverified"}
+{"ref": "chat-007-b", "item": "chat-007", "support": [{"turn": 4, "start": 0, "end": 47}], "owner": {"turn": 4}, "due": "2026-03-09", "provenance": "unverified"}
+{"ref": "issue-007-a", "item": "issue-007", "support": [{"turn": 1, "start": 0, "end": 56}], "same_as": [{"item": "meeting-04", "span": {"turn": 5, "start": 0, "end": 71}}, {"item": "chat-007", "span": {"turn": 1, "start": 13, "end": 80}}], "provenance": "unverified"}
+{"ref": "issue-007-b", "item": "issue-007", "support": [{"turn": 2, "start": 0, "end": 51}, {"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 2, "start": 0, "end": 5}, "due": "2026-04-22", "provenance": "unverified"}
+{"ref": "issue-007-c", "item": "issue-007", "support": [{"turn": 5, "start": 0, "end": 59}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-007-a", "item": "email-007", "support": [{"turn": 1, "start": 44, "end": 106}], "owner": {"turn": 1, "start": 44, "end": 50}, "due": "2026-03-20", "same_as": [{"item": "meeting-04", "span": {"turn": 6, "start": 0, "end": 38}}], "provenance": "unverified"}
+{"ref": "email-007-b", "item": "email-007", "support": [{"turn": 1, "start": 107, "end": 197}], "maker": {"turn": 1, "start": 107, "end": 111}, "same_as": [{"item": "meeting-04", "span": {"turn": 11, "start": 0, "end": 86}}], "provenance": "unverified"}
+{"ref": "email-007-c", "item": "email-007", "support": [{"turn": 2, "start": 0, "end": 80}], "owner": {"turn": 2}, "due": "2026-03-31", "provenance": "unverified"}
+{"ref": "chat-008-a", "item": "chat-008", "support": [{"turn": 1, "start": 0, "end": 119}], "maker": {"turn": 1, "start": 35, "end": 40}, "same_as": [{"item": "document-04", "span": {"start": 189, "end": 255}}], "provenance": "unverified"}
+{"ref": "chat-008-b", "item": "chat-008", "support": [{"turn": 2, "start": 17, "end": 70}], "owner": {"turn": 2}, "due": "2026-03-17", "provenance": "unverified"}
+{"ref": "issue-008-a", "item": "issue-008", "support": [{"turn": 2, "start": 0, "end": 80}], "maker": {"turn": 2}, "same_as": [{"item": "document-04", "span": {"start": 325, "end": 439}}], "provenance": "unverified"}
+{"ref": "issue-008-b", "item": "issue-008", "support": [{"turn": 3, "start": 0, "end": 56}], "owner": {"turn": 3}, "due": "2026-03-20", "provenance": "unverified"}
+{"ref": "email-008-a", "item": "email-008", "support": [{"turn": 1, "start": 56, "end": 163}], "maker": {"turn": 1}, "provenance": "unverified"}
+{"ref": "email-008-b", "item": "email-008", "support": [{"turn": 4, "start": 0, "end": 44}], "owner": {"turn": 4}, "due": "2026-04-20", "provenance": "unverified"}
+{"ref": "document-05-a", "item": "document-05", "support": [{"start": 161, "end": 258}], "maker": {"start": 161, "end": 166}, "provenance": "unverified"}
+{"ref": "document-05-b", "item": "document-05", "support": [{"start": 338, "end": 392}], "provenance": "unverified"}
+{"ref": "document-05-c", "item": "document-05", "support": [{"start": 457, "end": 536}], "owner": {"start": 457, "end": 462}, "due": "2026-04-10", "provenance": "unverified"}
+{"ref": "document-05-d", "item": "document-05", "support": [{"start": 538, "end": 594}], "provenance": "unverified"}
+{"ref": "document-05-e", "item": "document-05", "support": [{"start": 658, "end": 716}], "owner": {"start": 658, "end": 662}, "due": "2026-03-23", "provenance": "unverified"}
+{"ref": "meeting-05-a", "item": "meeting-05", "support": [{"turn": 6, "start": 0, "end": 96}], "maker": {"turn": 6}, "provenance": "unverified"}
+{"ref": "meeting-05-e", "item": "meeting-05", "support": [{"turn": 8, "start": 0, "end": 39}, {"turn": 17, "start": 0, "end": 84}], "maker": {"turn": 17}, "provenance": "unverified"}
+{"ref": "meeting-05-b", "item": "meeting-05", "support": [{"turn": 9, "start": 12, "end": 98}], "maker": {"turn": 9, "start": 12, "end": 16}, "provenance": "unverified"}
+{"ref": "meeting-05-c", "item": "meeting-05", "support": [{"turn": 11, "start": 0, "end": 56}], "owner": {"turn": 11, "start": 0, "end": 5}, "due": "2026-03-20", "provenance": "unverified"}
+{"ref": "meeting-05-d", "item": "meeting-05", "support": [{"turn": 13, "start": 0, "end": 52}], "owner": {"turn": 13}, "due": "2026-03-17", "provenance": "unverified"}
+{"ref": "meeting-05-f", "item": "meeting-05", "support": [{"turn": 19, "start": 0, "end": 45}], "maker": {"turn": 19}, "provenance": "unverified"}
+{"ref": "chat-009-a", "item": "chat-009", "support": [{"turn": 1, "start": 0, "end": 86}], "maker": {"turn": 1, "start": 0, "end": 5}, "same_as": [{"item": "meeting-05", "span": {"turn": 6, "start": 0, "end": 96}}], "provenance": "unverified"}
+{"ref": "chat-009-b", "item": "chat-009", "support": [{"turn": 3, "start": 0, "end": 87}], "owner": {"turn": 3}, "due": "2026-03-16", "provenance": "unverified"}
+{"ref": "issue-009-a", "item": "issue-009", "support": [{"turn": 1, "start": 0, "end": 93}], "same_as": [{"item": "meeting-05", "span": {"turn": 6, "start": 0, "end": 96}}, {"item": "chat-009", "span": {"turn": 1, "start": 0, "end": 86}}], "provenance": "unverified"}
+{"ref": "issue-009-b", "item": "issue-009", "support": [{"turn": 2, "start": 0, "end": 30}, {"turn": 3, "start": 0, "end": 29}], "owner": {"turn": 2, "start": 24, "end": 29}, "due": "2026-04-10", "provenance": "unverified"}
+{"ref": "issue-009-c", "item": "issue-009", "support": [{"turn": 5, "start": 0, "end": 79}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-009-a", "item": "email-009", "support": [{"turn": 1, "start": 48, "end": 129}], "maker": {"turn": 1, "start": 48, "end": 52}, "same_as": [{"item": "meeting-05", "span": {"turn": 9, "start": 12, "end": 98}}], "provenance": "unverified"}
+{"ref": "email-009-b", "item": "email-009", "support": [{"turn": 1, "start": 130, "end": 186}], "owner": {"turn": 1, "start": 130, "end": 135}, "due": "2026-03-20", "same_as": [{"item": "meeting-05", "span": {"turn": 11, "start": 0, "end": 56}}], "provenance": "unverified"}
+{"ref": "email-009-c", "item": "email-009", "support": [{"turn": 2, "start": 0, "end": 51}], "owner": {"turn": 2}, "due": "2026-03-16", "provenance": "unverified"}
+{"ref": "chat-010-a", "item": "chat-010", "support": [{"turn": 1, "start": 0, "end": 138}], "maker": {"turn": 1, "start": 31, "end": 36}, "same_as": [{"item": "document-05", "span": {"start": 338, "end": 392}}], "provenance": "unverified"}
+{"ref": "chat-010-b", "item": "chat-010", "support": [{"turn": 2, "start": 34, "end": 77}], "owner": {"turn": 2}, "due": "2026-04-01", "provenance": "unverified"}
+{"ref": "issue-010-a", "item": "issue-010", "support": [{"turn": 2, "start": 0, "end": 114}], "maker": {"turn": 2}, "same_as": [{"item": "document-05", "span": {"start": 538, "end": 594}}], "provenance": "unverified"}
+{"ref": "issue-010-b", "item": "issue-010", "support": [{"turn": 3, "start": 0, "end": 54}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-04-17", "provenance": "unverified"}
+{"ref": "email-010-a", "item": "email-010", "support": [{"turn": 3, "start": 12, "end": 83}], "owner": {"turn": 3}, "provenance": "unverified"}
+{"ref": "email-010-b", "item": "email-010", "support": [{"turn": 4, "start": 8, "end": 41}], "maker": {"turn": 4}, "due": "2026-05-29", "provenance": "unverified"}
+{"ref": "document-06-a", "item": "document-06", "support": [{"start": 170, "end": 236}], "maker": {"start": 170, "end": 174}, "provenance": "unverified"}
+{"ref": "document-06-b", "item": "document-06", "support": [{"start": 290, "end": 356}], "provenance": "unverified"}
+{"ref": "document-06-c", "item": "document-06", "support": [{"start": 358, "end": 435}], "owner": {"start": 358, "end": 362}, "due": "2026-04-30", "provenance": "unverified"}
+{"ref": "document-06-d", "item": "document-06", "support": [{"start": 437, "end": 481}], "provenance": "unverified"}
+{"ref": "document-06-e", "item": "document-06", "support": [{"start": 508, "end": 567}], "owner": {"start": 508, "end": 513}, "due": "2026-03-26", "provenance": "unverified"}
+{"ref": "meeting-06-a", "item": "meeting-06", "support": [{"turn": 3, "start": 0, "end": 67}], "maker": {"turn": 3}, "due": "2026-04-06", "provenance": "unverified"}
+{"ref": "meeting-06-e", "item": "meeting-06", "support": [{"turn": 5, "start": 0, "end": 58}, {"turn": 7, "start": 0, "end": 36}], "maker": {"turn": 7}, "provenance": "unverified"}
+{"ref": "meeting-06-b", "item": "meeting-06", "support": [{"turn": 9, "start": 0, "end": 79}], "maker": {"turn": 9, "start": 0, "end": 5}, "provenance": "unverified"}
+{"ref": "meeting-06-c", "item": "meeting-06", "support": [{"turn": 11, "start": 51, "end": 105}], "owner": {"turn": 11, "start": 51, "end": 55}, "due": "2026-03-27", "provenance": "unverified"}
+{"ref": "meeting-06-d", "item": "meeting-06", "support": [{"turn": 13, "start": 0, "end": 62}], "owner": {"turn": 13}, "due": "2026-03-20", "provenance": "unverified"}
+{"ref": "meeting-06-f", "item": "meeting-06", "support": [{"turn": 14, "start": 0, "end": 45}], "owner": {"turn": 14}, "due": "2026-03-19", "provenance": "unverified"}
+{"ref": "chat-011-a", "item": "chat-011", "support": [{"turn": 1, "start": 23, "end": 110}, {"turn": 3, "start": 0, "end": 25}], "maker": {"turn": 1, "start": 91, "end": 95}, "due": "2026-04-06", "same_as": [{"item": "meeting-06", "span": {"turn": 3, "start": 0, "end": 67}}], "provenance": "unverified"}
+{"ref": "chat-011-b", "item": "chat-011", "support": [{"turn": 4, "start": 0, "end": 57}], "owner": {"turn": 4}, "due": "2026-03-20", "provenance": "unverified"}
+{"ref": "issue-011-a", "item": "issue-011", "support": [{"turn": 1, "start": 0, "end": 69}], "due": "2026-04-06", "same_as": [{"item": "meeting-06", "span": {"turn": 3, "start": 0, "end": 67}}, {"item": "chat-011", "span": {"turn": 1, "start": 23, "end": 110}}], "provenance": "unverified"}
+{"ref": "issue-011-b", "item": "issue-011", "support": [{"turn": 2, "start": 0, "end": 49}, {"turn": 3, "start": 0, "end": 29}], "owner": {"turn": 2, "start": 0, "end": 4}, "due": "2026-03-31", "provenance": "unverified"}
+{"ref": "issue-011-c", "item": "issue-011", "support": [{"turn": 5, "start": 0, "end": 80}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "issue-011-d", "item": "issue-011", "support": [{"turn": 6, "start": 0, "end": 39}], "owner": {"turn": 6}, "provenance": "unverified"}
+{"ref": "email-011-a", "item": "email-011", "support": [{"turn": 1, "start": 48, "end": 134}], "maker": {"turn": 1, "start": 48, "end": 53}, "same_as": [{"item": "meeting-06", "span": {"turn": 9, "start": 0, "end": 79}}], "provenance": "unverified"}
+{"ref": "email-011-b", "item": "email-011", "support": [{"turn": 1, "start": 135, "end": 189}], "owner": {"turn": 1, "start": 135, "end": 139}, "due": "2026-03-27", "same_as": [{"item": "meeting-06", "span": {"turn": 11, "start": 51, "end": 105}}], "provenance": "unverified"}
+{"ref": "email-011-c", "item": "email-011", "support": [{"turn": 2, "start": 0, "end": 44}], "owner": {"turn": 2}, "due": "2026-04-03", "provenance": "unverified"}
+{"ref": "chat-012-a", "item": "chat-012", "support": [{"turn": 1, "start": 0, "end": 148}, {"turn": 5, "start": 0, "end": 38}], "maker": {"turn": 1}, "same_as": [{"item": "document-06", "span": {"start": 290, "end": 356}}], "provenance": "unverified"}
+{"ref": "chat-012-b", "item": "chat-012", "support": [{"turn": 2, "start": 0, "end": 59}], "owner": {"turn": 2}, "due": "2026-04-03", "provenance": "unverified"}
+{"ref": "issue-012-a", "item": "issue-012", "support": [{"turn": 2, "start": 0, "end": 136}], "maker": {"turn": 2}, "same_as": [{"item": "document-06", "span": {"start": 437, "end": 481}}], "provenance": "unverified"}
+{"ref": "issue-012-b", "item": "issue-012", "support": [{"turn": 3, "start": 0, "end": 68}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-04-15", "provenance": "unverified"}
+{"ref": "issue-012-c", "item": "issue-012", "support": [{"turn": 5, "start": 11, "end": 37}], "owner": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-012-a", "item": "email-012", "support": [{"turn": 2, "start": 0, "end": 81}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "email-012-b", "item": "email-012", "support": [{"turn": 3, "start": 0, "end": 51}], "owner": {"turn": 3}, "due": "2026-04-10", "provenance": "unverified"}
+{"ref": "document-07-a", "item": "document-07", "support": [{"start": 129, "end": 192}], "maker": {"start": 129, "end": 135}, "provenance": "unverified"}
+{"ref": "document-07-b", "item": "document-07", "support": [{"start": 274, "end": 346}], "due": "2026-05-01", "provenance": "unverified"}
+{"ref": "document-07-c", "item": "document-07", "support": [{"start": 348, "end": 422}], "owner": {"start": 348, "end": 354}, "due": "2026-04-17", "provenance": "unverified"}
+{"ref": "document-07-d", "item": "document-07", "support": [{"start": 424, "end": 457}], "provenance": "unverified"}
+{"ref": "document-07-e", "item": "document-07", "support": [{"start": 507, "end": 556}], "owner": {"start": 507, "end": 512}, "due": "2026-03-30", "provenance": "unverified"}
+{"ref": "meeting-07-a", "item": "meeting-07", "support": [{"turn": 5, "start": 0, "end": 62}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "meeting-07-b", "item": "meeting-07", "support": [{"turn": 7, "start": 11, "end": 67}, {"turn": 8, "start": 0, "end": 38}], "maker": {"turn": 7, "start": 11, "end": 17}, "due": "2026-04-15", "provenance": "unverified"}
+{"ref": "meeting-07-c", "item": "meeting-07", "support": [{"turn": 9, "start": 0, "end": 45}], "owner": {"turn": 9}, "due": "2026-04-10", "provenance": "unverified"}
+{"ref": "meeting-07-d", "item": "meeting-07", "support": [{"turn": 10, "start": 0, "end": 59}], "owner": {"turn": 10}, "due": "2026-03-27", "provenance": "unverified"}
+{"ref": "meeting-07-e", "item": "meeting-07", "support": [{"turn": 11, "start": 0, "end": 38}, {"turn": 13, "start": 0, "end": 69}], "maker": {"turn": 13}, "provenance": "unverified"}
+{"ref": "meeting-07-f", "item": "meeting-07", "support": [{"turn": 16, "start": 0, "end": 75}], "owner": {"turn": 16, "start": 0, "end": 5}, "due": "2026-04-24", "provenance": "unverified"}
+{"ref": "meeting-07-g", "item": "meeting-07", "support": [{"turn": 21, "start": 0, "end": 53}], "maker": {"turn": 21}, "provenance": "unverified"}
+{"ref": "chat-013-a", "item": "chat-013", "support": [{"turn": 1, "start": 14, "end": 82}], "maker": {"turn": 1, "start": 14, "end": 19}, "same_as": [{"item": "meeting-07", "span": {"turn": 5, "start": 0, "end": 62}}], "provenance": "unverified"}
+{"ref": "chat-013-b", "item": "chat-013", "support": [{"turn": 2, "start": 0, "end": 55}], "owner": {"turn": 2}, "due": "2026-03-26", "provenance": "unverified"}
+{"ref": "chat-013-c", "item": "chat-013", "support": [{"turn": 4, "start": 0, "end": 42}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "issue-013-a", "item": "issue-013", "support": [{"turn": 1, "start": 0, "end": 79}], "same_as": [{"item": "meeting-07", "span": {"turn": 5, "start": 0, "end": 62}}, {"item": "chat-013", "span": {"turn": 1, "start": 14, "end": 82}}], "provenance": "unverified"}
+{"ref": "issue-013-b", "item": "issue-013", "support": [{"turn": 2, "start": 0, "end": 58}, {"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 2, "start": 0, "end": 5}, "due": "2026-04-13", "provenance": "unverified"}
+{"ref": "issue-013-c", "item": "issue-013", "support": [{"turn": 5, "start": 0, "end": 61}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-013-a", "item": "email-013", "support": [{"turn": 1, "start": 49, "end": 105}], "maker": {"turn": 1, "start": 49, "end": 55}, "due": "2026-04-15", "same_as": [{"item": "meeting-07", "span": {"turn": 7, "start": 11, "end": 67}}], "provenance": "unverified"}
+{"ref": "email-013-b", "item": "email-013", "support": [{"turn": 1, "start": 106, "end": 151}], "owner": {"turn": 1}, "due": "2026-04-10", "same_as": [{"item": "meeting-07", "span": {"turn": 9, "start": 0, "end": 45}}], "provenance": "unverified"}
+{"ref": "email-013-c", "item": "email-013", "support": [{"turn": 2, "start": 0, "end": 52}], "owner": {"turn": 2}, "due": "2026-04-14", "provenance": "unverified"}
+{"ref": "chat-014-a", "item": "chat-014", "support": [{"turn": 1, "start": 0, "end": 111}], "maker": {"turn": 1, "start": 32, "end": 37}, "due": "2026-05-01", "same_as": [{"item": "document-07", "span": {"start": 274, "end": 346}}], "provenance": "unverified"}
+{"ref": "chat-014-b", "item": "chat-014", "support": [{"turn": 2, "start": 0, "end": 50}], "owner": {"turn": 2}, "due": "2026-04-06", "provenance": "unverified"}
+{"ref": "chat-014-c", "item": "chat-014", "support": [{"turn": 3, "start": 23, "end": 89}, {"turn": 4, "start": 0, "end": 8}], "owner": {"turn": 3, "start": 23, "end": 28}, "due": "2026-04-08", "provenance": "unverified"}
+{"ref": "issue-014-a", "item": "issue-014", "support": [{"turn": 2, "start": 0, "end": 79}], "maker": {"turn": 2}, "same_as": [{"item": "document-07", "span": {"start": 424, "end": 457}}], "provenance": "unverified"}
+{"ref": "issue-014-b", "item": "issue-014", "support": [{"turn": 3, "start": 0, "end": 58}], "owner": {"turn": 3}, "due": "2026-04-14", "provenance": "unverified"}
+{"ref": "email-014-a", "item": "email-014", "support": [{"turn": 4, "start": 0, "end": 92}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "email-014-b", "item": "email-014", "support": [{"turn": 5, "start": 0, "end": 42}], "owner": {"turn": 5}, "due": "2026-04-03", "provenance": "unverified"}
+{"ref": "document-08-a", "item": "document-08", "support": [{"start": 159, "end": 310}], "maker": {"start": 159, "end": 164}, "provenance": "unverified"}
+{"ref": "document-08-b", "item": "document-08", "support": [{"start": 312, "end": 366}], "provenance": "unverified"}
+{"ref": "document-08-c", "item": "document-08", "support": [{"start": 411, "end": 480}], "owner": {"start": 411, "end": 416}, "due": "2026-05-08", "provenance": "unverified"}
+{"ref": "document-08-d", "item": "document-08", "support": [{"start": 482, "end": 573}], "provenance": "unverified"}
+{"ref": "document-08-e", "item": "document-08", "support": [{"start": 575, "end": 649}], "owner": {"start": 575, "end": 579}, "due": "2026-04-16", "provenance": "unverified"}
+{"ref": "meeting-08-a", "item": "meeting-08", "support": [{"turn": 5, "start": 0, "end": 69}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "meeting-08-b", "item": "meeting-08", "support": [{"turn": 7, "start": 6, "end": 84}], "maker": {"turn": 7, "start": 6, "end": 10}, "provenance": "unverified"}
+{"ref": "meeting-08-c", "item": "meeting-08", "support": [{"turn": 9, "start": 0, "end": 79}], "owner": {"turn": 9, "start": 0, "end": 5}, "due": "2026-04-24", "provenance": "unverified"}
+{"ref": "meeting-08-d", "item": "meeting-08", "support": [{"turn": 11, "start": 0, "end": 63}], "owner": {"turn": 11}, "due": "2026-04-13", "provenance": "unverified"}
+{"ref": "meeting-08-e", "item": "meeting-08", "support": [{"turn": 12, "start": 0, "end": 49}, {"turn": 15, "start": 0, "end": 52}], "maker": {"turn": 15}, "due": "2026-05-15", "provenance": "unverified"}
+{"ref": "meeting-08-f", "item": "meeting-08", "support": [{"turn": 14, "start": 0, "end": 63}], "owner": {"turn": 14}, "due": "2026-04-23", "provenance": "unverified"}
+{"ref": "chat-015-a", "item": "chat-015", "support": [{"turn": 1, "start": 0, "end": 90}], "maker": {"turn": 1, "start": 0, "end": 5}, "same_as": [{"item": "meeting-08", "span": {"turn": 5, "start": 0, "end": 69}}], "provenance": "unverified"}
+{"ref": "chat-015-b", "item": "chat-015", "support": [{"turn": 2, "start": 0, "end": 53}], "owner": {"turn": 2}, "due": "2026-04-09", "provenance": "unverified"}
+{"ref": "issue-015-a", "item": "issue-015", "support": [{"turn": 1, "start": 0, "end": 90}], "same_as": [{"item": "meeting-08", "span": {"turn": 5, "start": 0, "end": 69}}, {"item": "chat-015", "span": {"turn": 1, "start": 0, "end": 90}}], "provenance": "unverified"}
+{"ref": "issue-015-b", "item": "issue-015", "support": [{"turn": 2, "start": 0, "end": 88}, {"turn": 3, "start": 0, "end": 29}], "owner": {"turn": 2, "start": 0, "end": 4}, "due": "2026-04-23", "provenance": "unverified"}
+{"ref": "issue-015-c", "item": "issue-015", "support": [{"turn": 5, "start": 0, "end": 37}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-015-a", "item": "email-015", "support": [{"turn": 1, "start": 43, "end": 121}], "maker": {"turn": 1, "start": 43, "end": 47}, "same_as": [{"item": "meeting-08", "span": {"turn": 7, "start": 6, "end": 84}}], "provenance": "unverified"}
+{"ref": "email-015-b", "item": "email-015", "support": [{"turn": 1, "start": 122, "end": 201}], "owner": {"turn": 1, "start": 122, "end": 127}, "due": "2026-04-24", "same_as": [{"item": "meeting-08", "span": {"turn": 9, "start": 0, "end": 79}}], "provenance": "unverified"}
+{"ref": "email-015-c", "item": "email-015", "support": [{"turn": 2, "start": 0, "end": 63}], "owner": {"turn": 2}, "provenance": "unverified"}
+{"ref": "chat-016-a", "item": "chat-016", "support": [{"turn": 1, "start": 0, "end": 127}], "maker": {"turn": 1}, "same_as": [{"item": "document-08", "span": {"start": 312, "end": 366}}], "provenance": "unverified"}
+{"ref": "chat-016-b", "item": "chat-016", "support": [{"turn": 2, "start": 0, "end": 80}], "owner": {"turn": 2}, "due": "2026-04-21", "provenance": "unverified"}
+{"ref": "chat-016-c", "item": "chat-016", "support": [{"turn": 3, "start": 0, "end": 60}], "owner": {"turn": 3}, "due": "2026-04-24", "provenance": "unverified"}
+{"ref": "issue-016-a", "item": "issue-016", "support": [{"turn": 2, "start": 0, "end": 162}], "maker": {"turn": 2}, "same_as": [{"item": "document-08", "span": {"start": 482, "end": 573}}], "provenance": "unverified"}
+{"ref": "issue-016-b", "item": "issue-016", "support": [{"turn": 3, "start": 0, "end": 60}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-04-30", "provenance": "unverified"}
+{"ref": "email-016-a", "item": "email-016", "support": [{"turn": 4, "start": 0, "end": 67}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "email-016-b", "item": "email-016", "support": [{"turn": 5, "start": 0, "end": 64}], "owner": {"turn": 5}, "provenance": "unverified"}
+{"ref": "document-09-a", "item": "document-09", "support": [{"start": 188, "end": 293}], "maker": {"start": 188, "end": 195}, "provenance": "unverified"}
+{"ref": "document-09-b", "item": "document-09", "support": [{"start": 295, "end": 365}], "provenance": "unverified"}
+{"ref": "document-09-c", "item": "document-09", "support": [{"start": 367, "end": 456}], "owner": {"start": 367, "end": 374}, "due": "2026-06-15", "provenance": "unverified"}
+{"ref": "document-09-d", "item": "document-09", "support": [{"start": 458, "end": 525}], "provenance": "unverified"}
+{"ref": "document-09-e", "item": "document-09", "support": [{"start": 527, "end": 592}], "owner": {"start": 527, "end": 532}, "due": "2026-04-20", "provenance": "unverified"}
+{"ref": "meeting-09-a", "item": "meeting-09", "support": [{"turn": 6, "start": 0, "end": 68}], "maker": {"turn": 6}, "provenance": "unverified"}
+{"ref": "meeting-09-b", "item": "meeting-09", "support": [{"turn": 8, "start": 10, "end": 84}], "maker": {"turn": 8, "start": 10, "end": 15}, "provenance": "unverified"}
+{"ref": "meeting-09-c", "item": "meeting-09", "support": [{"turn": 10, "start": 0, "end": 68}], "owner": {"turn": 10, "start": 0, "end": 5}, "due": "2026-04-24", "provenance": "unverified"}
+{"ref": "meeting-09-d", "item": "meeting-09", "support": [{"turn": 12, "start": 0, "end": 59}], "owner": {"turn": 12}, "due": "2026-04-17", "provenance": "unverified"}
+{"ref": "meeting-09-f", "item": "meeting-09", "support": [{"turn": 13, "start": 0, "end": 61}], "owner": {"turn": 13}, "due": "2026-04-20", "provenance": "unverified"}
+{"ref": "meeting-09-e", "item": "meeting-09", "support": [{"turn": 14, "start": 0, "end": 46}, {"turn": 16, "start": 0, "end": 65}], "maker": {"turn": 16}, "provenance": "unverified"}
+{"ref": "chat-017-a", "item": "chat-017", "support": [{"turn": 1, "start": 0, "end": 81}], "maker": {"turn": 1, "start": 0, "end": 4}, "same_as": [{"item": "meeting-09", "span": {"turn": 6, "start": 0, "end": 68}}], "provenance": "unverified"}
+{"ref": "chat-017-b", "item": "chat-017", "support": [{"turn": 2, "start": 0, "end": 53}], "owner": {"turn": 2}, "due": "2026-04-16", "provenance": "unverified"}
+{"ref": "issue-017-a", "item": "issue-017", "support": [{"turn": 1, "start": 0, "end": 75}], "same_as": [{"item": "meeting-09", "span": {"turn": 6, "start": 0, "end": 68}}, {"item": "chat-017", "span": {"turn": 1, "start": 0, "end": 81}}], "provenance": "unverified"}
+{"ref": "issue-017-b", "item": "issue-017", "support": [{"turn": 2, "start": 0, "end": 30}, {"turn": 3, "start": 0, "end": 27}], "owner": {"turn": 2, "start": 24, "end": 29}, "due": "2026-05-22", "provenance": "unverified"}
+{"ref": "issue-017-c", "item": "issue-017", "support": [{"turn": 5, "start": 0, "end": 70}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-017-a", "item": "email-017", "support": [{"turn": 1, "start": 43, "end": 117}], "maker": {"turn": 1, "start": 43, "end": 48}, "same_as": [{"item": "meeting-09", "span": {"turn": 8, "start": 10, "end": 84}}], "provenance": "unverified"}
+{"ref": "email-017-b", "item": "email-017", "support": [{"turn": 1, "start": 118, "end": 186}], "owner": {"turn": 1, "start": 118, "end": 123}, "due": "2026-04-24", "same_as": [{"item": "meeting-09", "span": {"turn": 10, "start": 0, "end": 68}}], "provenance": "unverified"}
+{"ref": "email-017-c", "item": "email-017", "support": [{"turn": 2, "start": 0, "end": 43}], "owner": {"turn": 2}, "provenance": "unverified"}
+{"ref": "email-017-d", "item": "email-017", "support": [{"turn": 3, "start": 0, "end": 46}], "owner": {"turn": 3}, "due": "2026-04-17", "same_as": [{"item": "meeting-09", "span": {"turn": 12, "start": 0, "end": 59}}], "provenance": "unverified"}
+{"ref": "chat-018-a", "item": "chat-018", "support": [{"turn": 1, "start": 0, "end": 167}], "maker": {"turn": 1}, "same_as": [{"item": "document-09", "span": {"start": 295, "end": 365}}], "provenance": "unverified"}
+{"ref": "chat-018-b", "item": "chat-018", "support": [{"turn": 2, "start": 0, "end": 40}], "owner": {"turn": 2}, "due": "2026-04-27", "provenance": "unverified"}
+{"ref": "chat-018-c", "item": "chat-018", "support": [{"turn": 4, "start": 0, "end": 53}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "issue-018-a", "item": "issue-018", "support": [{"turn": 2, "start": 0, "end": 122}], "maker": {"turn": 2}, "same_as": [{"item": "document-09", "span": {"start": 458, "end": 525}}], "provenance": "unverified"}
+{"ref": "issue-018-b", "item": "issue-018", "support": [{"turn": 3, "start": 0, "end": 52}, {"turn": 4, "start": 0, "end": 29}], "owner": {"turn": 3, "start": 0, "end": 4}, "due": "2026-05-01", "provenance": "unverified"}
+{"ref": "email-018-a", "item": "email-018", "support": [{"turn": 2, "start": 0, "end": 80}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "email-018-b", "item": "email-018", "support": [{"turn": 3, "start": 0, "end": 59}], "owner": {"turn": 3}, "due": "2026-04-30", "provenance": "unverified"}
+{"ref": "document-10-a", "item": "document-10", "support": [{"start": 142, "end": 232}], "maker": {"start": 142, "end": 147}, "provenance": "unverified"}
+{"ref": "document-10-b", "item": "document-10", "support": [{"start": 234, "end": 315}], "provenance": "unverified"}
+{"ref": "document-10-c", "item": "document-10", "support": [{"start": 317, "end": 375}], "owner": {"start": 317, "end": 321}, "due": "2026-05-04", "provenance": "unverified"}
+{"ref": "document-10-d", "item": "document-10", "support": [{"start": 377, "end": 454}], "provenance": "unverified"}
+{"ref": "document-10-e", "item": "document-10", "support": [{"start": 456, "end": 521}], "owner": {"start": 456, "end": 460}, "due": "2026-04-30", "provenance": "unverified"}
+{"ref": "meeting-10-a", "item": "meeting-10", "support": [{"turn": 4, "start": 0, "end": 77}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "meeting-10-b", "item": "meeting-10", "support": [{"turn": 6, "start": 13, "end": 87}], "maker": {"turn": 6, "start": 13, "end": 18}, "provenance": "unverified"}
+{"ref": "meeting-10-c", "item": "meeting-10", "support": [{"turn": 8, "start": 0, "end": 60}], "owner": {"turn": 8, "start": 0, "end": 5}, "provenance": "unverified"}
+{"ref": "meeting-10-d", "item": "meeting-10", "support": [{"turn": 12, "start": 0, "end": 48}], "owner": {"turn": 12}, "due": "2026-04-27", "provenance": "unverified"}
+{"ref": "meeting-10-e", "item": "meeting-10", "support": [{"turn": 13, "start": 0, "end": 69}, {"turn": 15, "start": 0, "end": 51}], "maker": {"turn": 15}, "provenance": "unverified"}
+{"ref": "meeting-10-f", "item": "meeting-10", "support": [{"turn": 17, "start": 0, "end": 63}], "owner": {"turn": 17}, "due": "2026-05-01", "provenance": "unverified"}
+{"ref": "chat-019-a", "item": "chat-019", "support": [{"turn": 1, "start": 0, "end": 96}], "maker": {"turn": 1, "start": 0, "end": 4}, "same_as": [{"item": "meeting-10", "span": {"turn": 4, "start": 0, "end": 77}}], "provenance": "unverified"}
+{"ref": "chat-019-b", "item": "chat-019", "support": [{"turn": 2, "start": 6, "end": 59}], "owner": {"turn": 2}, "due": "2026-04-24", "provenance": "unverified"}
+{"ref": "chat-019-c", "item": "chat-019", "support": [{"turn": 3, "start": 0, "end": 62}], "owner": {"turn": 3}, "due": "2026-04-24", "provenance": "unverified"}
+{"ref": "issue-019-a", "item": "issue-019", "support": [{"turn": 1, "start": 0, "end": 75}], "same_as": [{"item": "meeting-10", "span": {"turn": 4, "start": 0, "end": 77}}, {"item": "chat-019", "span": {"turn": 1, "start": 0, "end": 96}}], "provenance": "unverified"}
+{"ref": "issue-019-b", "item": "issue-019", "support": [{"turn": 2, "start": 0, "end": 29}, {"turn": 3, "start": 0, "end": 26}], "owner": {"turn": 2, "start": 24, "end": 28}, "due": "2026-05-04", "provenance": "unverified"}
+{"ref": "issue-019-c", "item": "issue-019", "support": [{"turn": 5, "start": 0, "end": 50}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-019-a", "item": "email-019", "support": [{"turn": 1, "start": 34, "end": 108}], "maker": {"turn": 1, "start": 34, "end": 39}, "same_as": [{"item": "meeting-10", "span": {"turn": 6, "start": 13, "end": 87}}], "provenance": "unverified"}
+{"ref": "email-019-b", "item": "email-019", "support": [{"turn": 1, "start": 109, "end": 169}], "owner": {"turn": 1, "start": 109, "end": 114}, "same_as": [{"item": "meeting-10", "span": {"turn": 8, "start": 0, "end": 60}}], "provenance": "unverified"}
+{"ref": "email-019-c", "item": "email-019", "support": [{"turn": 2, "start": 0, "end": 51}], "owner": {"turn": 2}, "due": "2026-04-27", "same_as": [{"item": "meeting-10", "span": {"turn": 12, "start": 0, "end": 48}}], "provenance": "unverified"}
+{"ref": "chat-020-a", "item": "chat-020", "support": [{"turn": 1, "start": 0, "end": 126}], "maker": {"turn": 1, "start": 27, "end": 31}, "same_as": [{"item": "document-10", "span": {"start": 234, "end": 315}}], "provenance": "unverified"}
+{"ref": "chat-020-b", "item": "chat-020", "support": [{"turn": 2, "start": 28, "end": 71}], "owner": {"turn": 2}, "due": "2026-05-08", "provenance": "unverified"}
+{"ref": "chat-020-c", "item": "chat-020", "support": [{"turn": 4, "start": 0, "end": 47}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "issue-020-a", "item": "issue-020", "support": [{"turn": 2, "start": 0, "end": 100}], "maker": {"turn": 2}, "same_as": [{"item": "document-10", "span": {"start": 377, "end": 454}}], "provenance": "unverified"}
+{"ref": "issue-020-b", "item": "issue-020", "support": [{"turn": 3, "start": 0, "end": 56}], "owner": {"turn": 3}, "due": "2026-05-11", "provenance": "unverified"}
+{"ref": "email-020-a", "item": "email-020", "support": [{"turn": 2, "start": 0, "end": 74}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "email-020-b", "item": "email-020", "support": [{"turn": 4, "start": 0, "end": 39}], "owner": {"turn": 4}, "due": "2026-05-01", "provenance": "unverified"}
+{"ref": "document-11-a", "item": "document-11", "support": [{"start": 179, "end": 245}], "maker": {"start": 179, "end": 184}, "provenance": "unverified"}
+{"ref": "document-11-b", "item": "document-11", "support": [{"start": 297, "end": 392}], "provenance": "unverified"}
+{"ref": "document-11-c", "item": "document-11", "support": [{"start": 394, "end": 485}], "owner": {"start": 394, "end": 398}, "due": "2026-05-22", "provenance": "unverified"}
+{"ref": "document-11-d", "item": "document-11", "support": [{"start": 487, "end": 540}], "provenance": "unverified"}
+{"ref": "document-11-e", "item": "document-11", "support": [{"start": 542, "end": 600}], "owner": {"start": 542, "end": 547}, "due": "2026-05-11", "provenance": "unverified"}
+{"ref": "meeting-11-a", "item": "meeting-11", "support": [{"turn": 5, "start": 0, "end": 54}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "meeting-11-g", "item": "meeting-11", "support": [{"turn": 6, "start": 4, "end": 47}], "owner": {"turn": 6}, "provenance": "unverified"}
+{"ref": "meeting-11-b", "item": "meeting-11", "support": [{"turn": 7, "start": 25, "end": 107}], "maker": {"turn": 7, "start": 25, "end": 29}, "provenance": "unverified"}
+{"ref": "meeting-11-c", "item": "meeting-11", "support": [{"turn": 9, "start": 0, "end": 61}], "owner": {"turn": 9, "start": 0, "end": 5}, "due": "2026-05-15", "provenance": "unverified"}
+{"ref": "meeting-11-d", "item": "meeting-11", "support": [{"turn": 11, "start": 0, "end": 70}], "owner": {"turn": 11}, "due": "2026-05-06", "provenance": "unverified"}
+{"ref": "meeting-11-f", "item": "meeting-11", "support": [{"turn": 12, "start": 0, "end": 83}], "owner": {"turn": 12}, "due": "2026-05-01", "provenance": "unverified"}
+{"ref": "meeting-11-e", "item": "meeting-11", "support": [{"turn": 13, "start": 0, "end": 31}, {"turn": 15, "start": 0, "end": 91}], "maker": {"turn": 15}, "provenance": "unverified"}
+{"ref": "chat-021-a", "item": "chat-021", "support": [{"turn": 1, "start": 0, "end": 59}], "maker": {"turn": 1, "start": 0, "end": 5}, "same_as": [{"item": "meeting-11", "span": {"turn": 5, "start": 0, "end": 54}}], "provenance": "unverified"}
+{"ref": "chat-021-b", "item": "chat-021", "support": [{"turn": 4, "start": 0, "end": 64}], "owner": {"turn": 4}, "due": "2026-05-04", "provenance": "unverified"}
+{"ref": "issue-021-a", "item": "issue-021", "support": [{"turn": 1, "start": 0, "end": 50}], "same_as": [{"item": "meeting-11", "span": {"turn": 5, "start": 0, "end": 54}}, {"item": "chat-021", "span": {"turn": 1, "start": 0, "end": 59}}], "provenance": "unverified"}
+{"ref": "issue-021-b", "item": "issue-021", "support": [{"turn": 2, "start": 0, "end": 67}, {"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 2, "start": 0, "end": 5}, "due": "2026-05-25", "provenance": "unverified"}
+{"ref": "issue-021-c", "item": "issue-021", "support": [{"turn": 5, "start": 0, "end": 44}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-021-a", "item": "email-021", "support": [{"turn": 1, "start": 32, "end": 115}], "maker": {"turn": 1, "start": 32, "end": 36}, "same_as": [{"item": "meeting-11", "span": {"turn": 7, "start": 25, "end": 107}}], "provenance": "unverified"}
+{"ref": "email-021-b", "item": "email-021", "support": [{"turn": 1, "start": 116, "end": 177}], "owner": {"turn": 1, "start": 116, "end": 121}, "due": "2026-05-15", "same_as": [{"item": "meeting-11", "span": {"turn": 9, "start": 0, "end": 61}}], "provenance": "unverified"}
+{"ref": "email-021-c", "item": "email-021", "support": [{"turn": 2, "start": 0, "end": 48}], "owner": {"turn": 2}, "due": "2026-05-06", "provenance": "unverified"}
+{"ref": "chat-022-a", "item": "chat-022", "support": [{"turn": 1, "start": 0, "end": 175}], "maker": {"turn": 1}, "same_as": [{"item": "document-11", "span": {"start": 297, "end": 392}}], "provenance": "unverified"}
+{"ref": "chat-022-b", "item": "chat-022", "support": [{"turn": 2, "start": 26, "end": 60}], "owner": {"turn": 2}, "due": "2026-05-22", "provenance": "unverified"}
+{"ref": "chat-022-c", "item": "chat-022", "support": [{"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 3}, "provenance": "unverified"}
+{"ref": "issue-022-a", "item": "issue-022", "support": [{"turn": 2, "start": 0, "end": 146}], "maker": {"turn": 2}, "same_as": [{"item": "document-11", "span": {"start": 487, "end": 540}}], "provenance": "unverified"}
+{"ref": "issue-022-b", "item": "issue-022", "support": [{"turn": 3, "start": 0, "end": 48}, {"turn": 4, "start": 0, "end": 29}], "owner": {"turn": 3, "start": 0, "end": 4}, "due": "2026-05-26", "provenance": "unverified"}
+{"ref": "email-022-a", "item": "email-022", "support": [{"turn": 4, "start": 0, "end": 63}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "email-022-b", "item": "email-022", "support": [{"turn": 5, "start": 4, "end": 85}], "owner": {"turn": 5}, "due": "2026-05-29", "provenance": "unverified"}
+{"ref": "document-12-a", "item": "document-12", "support": [{"start": 134, "end": 272}], "maker": {"start": 134, "end": 139}, "provenance": "unverified"}
+{"ref": "document-12-b", "item": "document-12", "support": [{"start": 334, "end": 422}], "provenance": "unverified"}
+{"ref": "document-12-c", "item": "document-12", "support": [{"start": 424, "end": 491}], "owner": {"start": 424, "end": 429}, "due": "2026-06-05", "provenance": "unverified"}
+{"ref": "document-12-d", "item": "document-12", "support": [{"start": 493, "end": 532}], "provenance": "unverified"}
+{"ref": "document-12-e", "item": "document-12", "support": [{"start": 534, "end": 586}], "owner": {"start": 534, "end": 538}, "due": "2026-05-14", "provenance": "unverified"}
+{"ref": "meeting-12-a", "item": "meeting-12", "support": [{"turn": 5, "start": 0, "end": 76}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "meeting-12-b", "item": "meeting-12", "support": [{"turn": 7, "start": 12, "end": 78}, {"turn": 8, "start": 0, "end": 20}], "maker": {"turn": 7, "start": 12, "end": 16}, "provenance": "unverified"}
+{"ref": "meeting-12-c", "item": "meeting-12", "support": [{"turn": 9, "start": 0, "end": 70}], "owner": {"turn": 9, "start": 0, "end": 5}, "due": "2026-05-29", "provenance": "unverified"}
+{"ref": "meeting-12-d", "item": "meeting-12", "support": [{"turn": 11, "start": 0, "end": 73}], "owner": {"turn": 11}, "due": "2026-05-13", "provenance": "unverified"}
+{"ref": "meeting-12-e", "item": "meeting-12", "support": [{"turn": 12, "start": 0, "end": 54}, {"turn": 14, "start": 0, "end": 65}], "maker": {"turn": 14}, "provenance": "unverified"}
+{"ref": "meeting-12-f", "item": "meeting-12", "support": [{"turn": 15, "start": 0, "end": 52}], "owner": {"turn": 15}, "due": "2026-05-31", "provenance": "unverified"}
+{"ref": "chat-023-a", "item": "chat-023", "support": [{"turn": 1, "start": 0, "end": 90}], "maker": {"turn": 1, "start": 0, "end": 5}, "same_as": [{"item": "meeting-12", "span": {"turn": 5, "start": 0, "end": 76}}], "provenance": "unverified"}
+{"ref": "chat-023-b", "item": "chat-023", "support": [{"turn": 2, "start": 0, "end": 57}], "owner": {"turn": 2}, "due": "2026-05-12", "provenance": "unverified"}
+{"ref": "issue-023-a", "item": "issue-023", "support": [{"turn": 1, "start": 0, "end": 76}], "same_as": [{"item": "meeting-12", "span": {"turn": 5, "start": 0, "end": 76}}, {"item": "chat-023", "span": {"turn": 1, "start": 0, "end": 90}}], "provenance": "unverified"}
+{"ref": "issue-023-b", "item": "issue-023", "support": [{"turn": 2, "start": 0, "end": 56}, {"turn": 3, "start": 0, "end": 29}], "owner": {"turn": 2, "start": 0, "end": 4}, "due": "2026-05-15", "provenance": "unverified"}
+{"ref": "issue-023-c", "item": "issue-023", "support": [{"turn": 5, "start": 0, "end": 31}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-023-a", "item": "email-023", "support": [{"turn": 1, "start": 41, "end": 107}], "maker": {"turn": 1, "start": 41, "end": 45}, "same_as": [{"item": "meeting-12", "span": {"turn": 7, "start": 12, "end": 78}}], "provenance": "unverified"}
+{"ref": "email-023-b", "item": "email-023", "support": [{"turn": 1, "start": 108, "end": 178}], "owner": {"turn": 1, "start": 108, "end": 113}, "due": "2026-05-29", "same_as": [{"item": "meeting-12", "span": {"turn": 9, "start": 0, "end": 70}}], "provenance": "unverified"}
+{"ref": "email-023-c", "item": "email-023", "support": [{"turn": 2, "start": 0, "end": 85}], "owner": {"turn": 2}, "due": "2026-05-29", "same_as": [{"item": "meeting-12", "span": {"turn": 15, "start": 0, "end": 52}}], "provenance": "unverified"}
+{"ref": "chat-024-a", "item": "chat-024", "support": [{"turn": 1, "start": 0, "end": 124}], "maker": {"turn": 1, "start": 27, "end": 32}, "same_as": [{"item": "document-12", "span": {"start": 334, "end": 422}}], "provenance": "unverified"}
+{"ref": "chat-024-b", "item": "chat-024", "support": [{"turn": 2, "start": 0, "end": 67}], "owner": {"turn": 2}, "due": "2026-05-26", "provenance": "unverified"}
+{"ref": "issue-024-a", "item": "issue-024", "support": [{"turn": 2, "start": 0, "end": 85}], "maker": {"turn": 2}, "same_as": [{"item": "document-12", "span": {"start": 493, "end": 532}}], "provenance": "unverified"}
+{"ref": "issue-024-b", "item": "issue-024", "support": [{"turn": 3, "start": 0, "end": 73}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-05-29", "provenance": "unverified"}
+{"ref": "email-024-a", "item": "email-024", "support": [{"turn": 3, "start": 0, "end": 46}], "owner": {"turn": 3}, "provenance": "unverified"}
+{"ref": "email-024-b", "item": "email-024", "support": [{"turn": 4, "start": 8, "end": 65}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "document-13-a", "item": "document-13", "support": [{"start": 141, "end": 225}], "maker": {"start": 141, "end": 146}, "provenance": "unverified"}
+{"ref": "document-13-b", "item": "document-13", "support": [{"start": 299, "end": 391}], "provenance": "unverified"}
+{"ref": "document-13-c", "item": "document-13", "support": [{"start": 393, "end": 482}], "owner": {"start": 393, "end": 398}, "due": "2026-06-01", "provenance": "unverified"}
+{"ref": "document-13-d", "item": "document-13", "support": [{"start": 484, "end": 552}], "provenance": "unverified"}
+{"ref": "document-13-e", "item": "document-13", "support": [{"start": 554, "end": 610}], "owner": {"start": 554, "end": 559}, "due": "2026-05-25", "provenance": "unverified"}
+{"ref": "meeting-13-a", "item": "meeting-13", "support": [{"turn": 4, "start": 0, "end": 69}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "meeting-13-b", "item": "meeting-13", "support": [{"turn": 6, "start": 17, "end": 98}], "maker": {"turn": 6, "start": 17, "end": 23}, "provenance": "unverified"}
+{"ref": "meeting-13-c", "item": "meeting-13", "support": [{"turn": 8, "start": 0, "end": 56}], "owner": {"turn": 8, "start": 0, "end": 4}, "due": "2026-05-22", "provenance": "unverified"}
+{"ref": "meeting-13-d", "item": "meeting-13", "support": [{"turn": 10, "start": 0, "end": 52}], "owner": {"turn": 10}, "due": "2026-05-19", "provenance": "unverified"}
+{"ref": "meeting-13-e", "item": "meeting-13", "support": [{"turn": 11, "start": 0, "end": 39}, {"turn": 13, "start": 0, "end": 53}], "maker": {"turn": 13}, "provenance": "unverified"}
+{"ref": "meeting-13-f", "item": "meeting-13", "support": [{"turn": 14, "start": 0, "end": 66}], "owner": {"turn": 14}, "provenance": "unverified"}
+{"ref": "chat-025-a", "item": "chat-025", "support": [{"turn": 1, "start": 0, "end": 94}], "maker": {"turn": 1}, "same_as": [{"item": "meeting-13", "span": {"turn": 4, "start": 0, "end": 69}}], "provenance": "unverified"}
+{"ref": "chat-025-b", "item": "chat-025", "support": [{"turn": 2, "start": 0, "end": 59}], "owner": {"turn": 2}, "due": "2026-05-15", "provenance": "unverified"}
+{"ref": "chat-025-c", "item": "chat-025", "support": [{"turn": 3, "start": 0, "end": 52}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "issue-025-a", "item": "issue-025", "support": [{"turn": 1, "start": 0, "end": 56}], "same_as": [{"item": "meeting-13", "span": {"turn": 4, "start": 0, "end": 69}}, {"item": "chat-025", "span": {"turn": 1, "start": 0, "end": 94}}], "provenance": "unverified"}
+{"ref": "issue-025-b", "item": "issue-025", "support": [{"turn": 2, "start": 0, "end": 65}, {"turn": 3, "start": 0, "end": 29}], "owner": {"turn": 2, "start": 0, "end": 4}, "due": "2026-05-21", "provenance": "unverified"}
+{"ref": "issue-025-c", "item": "issue-025", "support": [{"turn": 5, "start": 0, "end": 44}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-025-a", "item": "email-025", "support": [{"turn": 1, "start": 43, "end": 124}], "maker": {"turn": 1, "start": 43, "end": 49}, "same_as": [{"item": "meeting-13", "span": {"turn": 6, "start": 17, "end": 98}}], "provenance": "unverified"}
+{"ref": "email-025-b", "item": "email-025", "support": [{"turn": 1, "start": 125, "end": 181}], "owner": {"turn": 1, "start": 125, "end": 129}, "due": "2026-05-22", "same_as": [{"item": "meeting-13", "span": {"turn": 8, "start": 0, "end": 56}}], "provenance": "unverified"}
+{"ref": "email-025-c", "item": "email-025", "support": [{"turn": 2, "start": 11, "end": 67}], "owner": {"turn": 2}, "due": "2026-05-15", "provenance": "unverified"}
+{"ref": "chat-026-a", "item": "chat-026", "support": [{"turn": 1, "start": 0, "end": 140}], "maker": {"turn": 1, "start": 31, "end": 36}, "same_as": [{"item": "document-13", "span": {"start": 299, "end": 391}}], "provenance": "unverified"}
+{"ref": "chat-026-b", "item": "chat-026", "support": [{"turn": 2, "start": 0, "end": 46}], "owner": {"turn": 2}, "due": "2026-05-29", "provenance": "unverified"}
+{"ref": "chat-026-c", "item": "chat-026", "support": [{"turn": 3, "start": 0, "end": 57}], "owner": {"turn": 3}, "due": "2026-05-28", "provenance": "unverified"}
+{"ref": "issue-026-a", "item": "issue-026", "support": [{"turn": 2, "start": 0, "end": 143}], "maker": {"turn": 2}, "same_as": [{"item": "document-13", "span": {"start": 484, "end": 552}}], "provenance": "unverified"}
+{"ref": "issue-026-b", "item": "issue-026", "support": [{"turn": 3, "start": 0, "end": 61}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-06-03", "provenance": "unverified"}
+{"ref": "email-026-a", "item": "email-026", "support": [{"turn": 2, "start": 21, "end": 92}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "email-026-b", "item": "email-026", "support": [{"turn": 3, "start": 0, "end": 60}], "owner": {"turn": 3}, "due": "2026-05-21", "provenance": "unverified"}
+{"ref": "document-14-a", "item": "document-14", "support": [{"start": 169, "end": 252}], "maker": {"start": 169, "end": 173}, "provenance": "unverified"}
+{"ref": "document-14-b", "item": "document-14", "support": [{"start": 254, "end": 323}], "provenance": "unverified"}
+{"ref": "document-14-c", "item": "document-14", "support": [{"start": 325, "end": 396}], "owner": {"start": 325, "end": 330}, "due": "2026-06-15", "provenance": "unverified"}
+{"ref": "document-14-d", "item": "document-14", "support": [{"start": 398, "end": 482}], "provenance": "unverified"}
+{"ref": "document-14-e", "item": "document-14", "support": [{"start": 484, "end": 556}], "owner": {"start": 484, "end": 489}, "due": "2026-06-01", "provenance": "unverified"}
+{"ref": "meeting-14-a", "item": "meeting-14", "support": [{"turn": 5, "start": 0, "end": 67}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "meeting-14-b", "item": "meeting-14", "support": [{"turn": 7, "start": 9, "end": 66}], "maker": {"turn": 7, "start": 9, "end": 13}, "provenance": "unverified"}
+{"ref": "meeting-14-c", "item": "meeting-14", "support": [{"turn": 9, "start": 0, "end": 53}], "owner": {"turn": 9, "start": 0, "end": 5}, "due": "2026-06-12", "provenance": "unverified"}
+{"ref": "meeting-14-d", "item": "meeting-14", "support": [{"turn": 11, "start": 0, "end": 62}], "owner": {"turn": 11}, "due": "2026-05-28", "provenance": "unverified"}
+{"ref": "meeting-14-e", "item": "meeting-14", "support": [{"turn": 12, "start": 0, "end": 72}, {"turn": 14, "start": 0, "end": 66}], "maker": {"turn": 14}, "provenance": "unverified"}
+{"ref": "meeting-14-f", "item": "meeting-14", "support": [{"turn": 15, "start": 0, "end": 54}], "owner": {"turn": 15}, "due": "2026-06-01", "provenance": "unverified"}
+{"ref": "chat-027-a", "item": "chat-027", "support": [{"turn": 1, "start": 0, "end": 80}], "maker": {"turn": 1, "start": 0, "end": 4}, "same_as": [{"item": "meeting-14", "span": {"turn": 5, "start": 0, "end": 67}}], "provenance": "unverified"}
+{"ref": "chat-027-b", "item": "chat-027", "support": [{"turn": 2, "start": 0, "end": 66}], "owner": {"turn": 2}, "due": "2026-05-25", "provenance": "unverified"}
+{"ref": "chat-027-c", "item": "chat-027", "support": [{"turn": 3, "start": 0, "end": 85}], "owner": {"turn": 3}, "provenance": "unverified"}
+{"ref": "issue-027-a", "item": "issue-027", "support": [{"turn": 1, "start": 0, "end": 67}], "same_as": [{"item": "meeting-14", "span": {"turn": 5, "start": 0, "end": 67}}, {"item": "chat-027", "span": {"turn": 1, "start": 0, "end": 80}}], "provenance": "unverified"}
+{"ref": "issue-027-b", "item": "issue-027", "support": [{"turn": 2, "start": 0, "end": 30}, {"turn": 3, "start": 0, "end": 27}], "owner": {"turn": 2, "start": 24, "end": 29}, "due": "2026-06-05", "provenance": "unverified"}
+{"ref": "issue-027-c", "item": "issue-027", "support": [{"turn": 5, "start": 0, "end": 66}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-027-a", "item": "email-027", "support": [{"turn": 1, "start": 30, "end": 87}], "maker": {"turn": 1, "start": 30, "end": 34}, "same_as": [{"item": "meeting-14", "span": {"turn": 7, "start": 9, "end": 66}}], "provenance": "unverified"}
+{"ref": "email-027-b", "item": "email-027", "support": [{"turn": 1, "start": 88, "end": 141}], "owner": {"turn": 1, "start": 88, "end": 93}, "due": "2026-06-12", "same_as": [{"item": "meeting-14", "span": {"turn": 9, "start": 0, "end": 53}}], "provenance": "unverified"}
+{"ref": "email-027-c", "item": "email-027", "support": [{"turn": 2, "start": 14, "end": 70}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "chat-028-a", "item": "chat-028", "support": [{"turn": 1, "start": 0, "end": 127}], "maker": {"turn": 1, "start": 31, "end": 35}, "same_as": [{"item": "document-14", "span": {"start": 254, "end": 323}}], "provenance": "unverified"}
+{"ref": "chat-028-b", "item": "chat-028", "support": [{"turn": 2, "start": 0, "end": 37}], "owner": {"turn": 2}, "due": "2026-06-03", "provenance": "unverified"}
+{"ref": "chat-028-c", "item": "chat-028", "support": [{"turn": 3, "start": 0, "end": 34}], "owner": {"turn": 3}, "provenance": "unverified"}
+{"ref": "issue-028-a", "item": "issue-028", "support": [{"turn": 2, "start": 0, "end": 114}], "maker": {"turn": 2}, "same_as": [{"item": "document-14", "span": {"start": 398, "end": 482}}], "provenance": "unverified"}
+{"ref": "issue-028-b", "item": "issue-028", "support": [{"turn": 3, "start": 0, "end": 50}], "owner": {"turn": 3}, "due": "2026-06-08", "provenance": "unverified"}
+{"ref": "email-028-a", "item": "email-028", "support": [{"turn": 3, "start": 0, "end": 99}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "email-028-b", "item": "email-028", "support": [{"turn": 4, "start": 0, "end": 43}], "owner": {"turn": 4}, "due": "2026-06-02", "provenance": "unverified"}
+{"ref": "document-15-a", "item": "document-15", "support": [{"start": 89, "end": 157}], "maker": {"start": 89, "end": 94}, "provenance": "unverified"}
+{"ref": "document-15-b", "item": "document-15", "support": [{"start": 233, "end": 310}], "provenance": "unverified"}
+{"ref": "document-15-c", "item": "document-15", "support": [{"start": 312, "end": 374}], "owner": {"start": 312, "end": 316}, "due": "2026-06-12", "provenance": "unverified"}
+{"ref": "document-15-d", "item": "document-15", "support": [{"start": 376, "end": 414}], "provenance": "unverified"}
+{"ref": "document-15-e", "item": "document-15", "support": [{"start": 416, "end": 469}], "owner": {"start": 416, "end": 422}, "due": "2026-05-28", "provenance": "unverified"}
+{"ref": "meeting-15-a", "item": "meeting-15", "support": [{"turn": 3, "start": 0, "end": 84}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "meeting-15-b", "item": "meeting-15", "support": [{"turn": 5, "start": 13, "end": 80}], "maker": {"turn": 5, "start": 13, "end": 19}, "provenance": "unverified"}
+{"ref": "meeting-15-c", "item": "meeting-15", "support": [{"turn": 7, "start": 0, "end": 48}], "owner": {"turn": 7, "start": 0, "end": 5}, "due": "2026-06-05", "provenance": "unverified"}
+{"ref": "meeting-15-d", "item": "meeting-15", "support": [{"turn": 9, "start": 0, "end": 48}], "owner": {"turn": 9}, "due": "2026-05-25", "provenance": "unverified"}
+{"ref": "meeting-15-e", "item": "meeting-15", "support": [{"turn": 10, "start": 0, "end": 45}, {"turn": 13, "start": 0, "end": 60}], "maker": {"turn": 13}, "provenance": "unverified"}
+{"ref": "meeting-15-f", "item": "meeting-15", "support": [{"turn": 14, "start": 0, "end": 54}], "owner": {"turn": 14}, "due": "2026-06-19", "provenance": "unverified"}
+{"ref": "chat-029-a", "item": "chat-029", "support": [{"turn": 1, "start": 0, "end": 84}], "owner": {"turn": 1}, "due": "2026-05-25", "same_as": [{"item": "meeting-15", "span": {"turn": 9, "start": 0, "end": 48}}], "provenance": "unverified"}
+{"ref": "chat-029-c", "item": "chat-029", "support": [{"turn": 5, "start": 0, "end": 55}], "same_as": [{"item": "meeting-15", "span": {"turn": 3, "start": 0, "end": 84}}], "provenance": "unverified"}
+{"ref": "issue-029-a", "item": "issue-029", "support": [{"turn": 1, "start": 0, "end": 39}, {"turn": 2, "start": 0, "end": 31}], "owner": {"turn": 1, "start": 0, "end": 6}, "due": "2026-05-29", "provenance": "unverified"}
+{"ref": "issue-029-b", "item": "issue-029", "support": [{"turn": 4, "start": 0, "end": 26}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "email-029-a", "item": "email-029", "support": [{"turn": 1, "start": 51, "end": 118}], "maker": {"turn": 1, "start": 51, "end": 57}, "same_as": [{"item": "meeting-15", "span": {"turn": 5, "start": 13, "end": 80}}], "provenance": "unverified"}
+{"ref": "email-029-b", "item": "email-029", "support": [{"turn": 1, "start": 119, "end": 167}], "owner": {"turn": 1, "start": 119, "end": 124}, "due": "2026-06-05", "same_as": [{"item": "meeting-15", "span": {"turn": 7, "start": 0, "end": 48}}], "provenance": "unverified"}
+{"ref": "email-029-c", "item": "email-029", "support": [{"turn": 2, "start": 48, "end": 80}], "owner": {"turn": 2}, "provenance": "unverified"}
+{"ref": "chat-030-a", "item": "chat-030", "support": [{"turn": 1, "start": 0, "end": 123}], "maker": {"turn": 1, "start": 65, "end": 70}, "same_as": [{"item": "document-15", "span": {"start": 233, "end": 310}}], "provenance": "unverified"}
+{"ref": "chat-030-b", "item": "chat-030", "support": [{"turn": 2, "start": 0, "end": 36}], "owner": {"turn": 2}, "due": "2026-06-08", "provenance": "unverified"}
+{"ref": "issue-030-a", "item": "issue-030", "support": [{"turn": 2, "start": 0, "end": 115}], "maker": {"turn": 2}, "same_as": [{"item": "document-15", "span": {"start": 376, "end": 414}}], "provenance": "unverified"}
+{"ref": "issue-030-b", "item": "issue-030", "support": [{"turn": 3, "start": 0, "end": 45}], "owner": {"turn": 3}, "due": "2026-06-15", "provenance": "unverified"}
+{"ref": "email-030-a", "item": "email-030", "support": [{"turn": 4, "start": 0, "end": 87}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "email-030-b", "item": "email-030", "support": [{"turn": 4, "start": 88, "end": 113}], "owner": {"turn": 4}, "due": "2026-06-10", "provenance": "unverified"}
+{"ref": "document-16-a", "item": "document-16", "support": [{"start": 157, "end": 250}], "maker": {"start": 157, "end": 162}, "provenance": "unverified"}
+{"ref": "document-16-b", "item": "document-16", "support": [{"start": 252, "end": 330}], "provenance": "unverified"}
+{"ref": "document-16-c", "item": "document-16", "support": [{"start": 332, "end": 418}], "owner": {"start": 332, "end": 336}, "due": "2026-06-26", "provenance": "unverified"}
+{"ref": "document-16-d", "item": "document-16", "support": [{"start": 420, "end": 467}], "provenance": "unverified"}
+{"ref": "document-16-e", "item": "document-16", "support": [{"start": 528, "end": 584}], "owner": {"start": 528, "end": 533}, "due": "2026-06-08", "provenance": "unverified"}
+{"ref": "meeting-16-a", "item": "meeting-16", "support": [{"turn": 6, "start": 0, "end": 66}], "maker": {"turn": 6}, "provenance": "unverified"}
+{"ref": "meeting-16-b", "item": "meeting-16", "support": [{"turn": 8, "start": 12, "end": 103}], "maker": {"turn": 8, "start": 12, "end": 17}, "provenance": "unverified"}
+{"ref": "meeting-16-c", "item": "meeting-16", "support": [{"turn": 10, "start": 0, "end": 68}], "owner": {"turn": 10, "start": 0, "end": 5}, "due": "2026-06-19", "provenance": "unverified"}
+{"ref": "meeting-16-d", "item": "meeting-16", "support": [{"turn": 12, "start": 0, "end": 40}], "owner": {"turn": 12}, "due": "2026-06-05", "provenance": "unverified"}
+{"ref": "meeting-16-e", "item": "meeting-16", "support": [{"turn": 13, "start": 0, "end": 49}, {"turn": 15, "start": 0, "end": 46}], "maker": {"turn": 15}, "provenance": "unverified"}
+{"ref": "meeting-16-f", "item": "meeting-16", "support": [{"turn": 16, "start": 0, "end": 54}], "owner": {"turn": 16}, "due": "2026-06-08", "provenance": "unverified"}
+{"ref": "chat-031-a", "item": "chat-031", "support": [{"turn": 1, "start": 0, "end": 63}], "maker": {"turn": 1, "start": 0, "end": 5}, "same_as": [{"item": "meeting-16", "span": {"turn": 6, "start": 0, "end": 66}}], "provenance": "unverified"}
+{"ref": "chat-031-b", "item": "chat-031", "support": [{"turn": 2, "start": 0, "end": 55}], "owner": {"turn": 2}, "due": "2026-06-08", "provenance": "unverified"}
+{"ref": "chat-031-c", "item": "chat-031", "support": [{"turn": 3, "start": 0, "end": 42}], "owner": {"turn": 3}, "provenance": "unverified"}
+{"ref": "issue-031-a", "item": "issue-031", "support": [{"turn": 1, "start": 0, "end": 49}], "same_as": [{"item": "meeting-16", "span": {"turn": 6, "start": 0, "end": 66}}, {"item": "chat-031", "span": {"turn": 1, "start": 0, "end": 63}}], "provenance": "unverified"}
+{"ref": "issue-031-b", "item": "issue-031", "support": [{"turn": 2, "start": 0, "end": 49}, {"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 2, "start": 0, "end": 5}, "due": "2026-06-09", "provenance": "unverified"}
+{"ref": "issue-031-c", "item": "issue-031", "support": [{"turn": 5, "start": 0, "end": 50}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-031-a", "item": "email-031", "support": [{"turn": 1, "start": 42, "end": 114}], "maker": {"turn": 1, "start": 42, "end": 47}, "same_as": [{"item": "meeting-16", "span": {"turn": 8, "start": 12, "end": 103}}], "provenance": "unverified"}
+{"ref": "email-031-b", "item": "email-031", "support": [{"turn": 1, "start": 115, "end": 183}], "owner": {"turn": 1, "start": 115, "end": 120}, "due": "2026-06-19", "same_as": [{"item": "meeting-16", "span": {"turn": 10, "start": 0, "end": 68}}], "provenance": "unverified"}
+{"ref": "email-031-c", "item": "email-031", "support": [{"turn": 2, "start": 0, "end": 44}], "owner": {"turn": 2}, "due": "2026-06-08", "provenance": "unverified"}
+{"ref": "chat-032-a", "item": "chat-032", "support": [{"turn": 1, "start": 0, "end": 121}], "maker": {"turn": 1, "start": 36, "end": 41}, "same_as": [{"item": "document-16", "span": {"start": 252, "end": 330}}], "provenance": "unverified"}
+{"ref": "chat-032-b", "item": "chat-032", "support": [{"turn": 2, "start": 0, "end": 60}], "owner": {"turn": 2}, "due": "2026-06-17", "provenance": "unverified"}
+{"ref": "issue-032-a", "item": "issue-032", "support": [{"turn": 2, "start": 0, "end": 112}], "maker": {"turn": 2}, "same_as": [{"item": "document-16", "span": {"start": 420, "end": 467}}], "provenance": "unverified"}
+{"ref": "issue-032-b", "item": "issue-032", "support": [{"turn": 3, "start": 0, "end": 37}, {"turn": 4, "start": 0, "end": 29}], "owner": {"turn": 3, "start": 0, "end": 4}, "due": "2026-06-19", "provenance": "unverified"}
+{"ref": "email-032-a", "item": "email-032", "support": [{"turn": 3, "start": 4, "end": 76}], "owner": {"turn": 3}, "provenance": "unverified"}
+{"ref": "email-032-b", "item": "email-032", "support": [{"turn": 4, "start": 0, "end": 46}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "document-17-a", "item": "document-17", "support": [{"start": 204, "end": 288}], "maker": {"start": 204, "end": 209}, "provenance": "unverified"}
+{"ref": "document-17-b", "item": "document-17", "support": [{"start": 290, "end": 352}], "provenance": "unverified"}
+{"ref": "document-17-c", "item": "document-17", "support": [{"start": 354, "end": 431}], "owner": {"start": 354, "end": 359}, "due": "2026-07-03", "provenance": "unverified"}
+{"ref": "document-17-d", "item": "document-17", "support": [{"start": 433, "end": 520}], "provenance": "unverified"}
+{"ref": "document-17-e", "item": "document-17", "support": [{"start": 522, "end": 596}], "owner": {"start": 522, "end": 527}, "due": "2026-06-22", "provenance": "unverified"}
+{"ref": "meeting-17-a", "item": "meeting-17", "support": [{"turn": 4, "start": 0, "end": 71}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "meeting-17-b", "item": "meeting-17", "support": [{"turn": 6, "start": 11, "end": 78}], "maker": {"turn": 6, "start": 11, "end": 15}, "provenance": "unverified"}
+{"ref": "meeting-17-c", "item": "meeting-17", "support": [{"turn": 8, "start": 0, "end": 62}], "owner": {"turn": 8, "start": 0, "end": 5}, "due": "2026-06-24", "provenance": "unverified"}
+{"ref": "meeting-17-d", "item": "meeting-17", "support": [{"turn": 10, "start": 0, "end": 59}], "owner": {"turn": 10}, "due": "2026-06-15", "provenance": "unverified"}
+{"ref": "meeting-17-e", "item": "meeting-17", "support": [{"turn": 11, "start": 0, "end": 60}, {"turn": 13, "start": 0, "end": 73}], "maker": {"turn": 13}, "provenance": "unverified"}
+{"ref": "meeting-17-f", "item": "meeting-17", "support": [{"turn": 14, "start": 0, "end": 61}], "owner": {"turn": 14}, "due": "2026-06-19", "provenance": "unverified"}
+{"ref": "chat-033-a", "item": "chat-033", "support": [{"turn": 1, "start": 0, "end": 83}], "maker": {"turn": 1, "start": 0, "end": 5}, "same_as": [{"item": "meeting-17", "span": {"turn": 4, "start": 0, "end": 71}}], "provenance": "unverified"}
+{"ref": "chat-033-b", "item": "chat-033", "support": [{"turn": 2, "start": 0, "end": 65}], "owner": {"turn": 2}, "due": "2026-06-12", "provenance": "unverified"}
+{"ref": "issue-033-a", "item": "issue-033", "support": [{"turn": 1, "start": 0, "end": 67}], "same_as": [{"item": "meeting-17", "span": {"turn": 4, "start": 0, "end": 71}}, {"item": "chat-033", "span": {"turn": 1, "start": 0, "end": 83}}], "provenance": "unverified"}
+{"ref": "issue-033-b", "item": "issue-033", "support": [{"turn": 2, "start": 0, "end": 30}, {"turn": 3, "start": 0, "end": 28}], "owner": {"turn": 2, "start": 24, "end": 29}, "due": "2026-06-26", "provenance": "unverified"}
+{"ref": "issue-033-c", "item": "issue-033", "support": [{"turn": 5, "start": 0, "end": 45}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-033-a", "item": "email-033", "support": [{"turn": 1, "start": 30, "end": 97}], "maker": {"turn": 1, "start": 30, "end": 34}, "same_as": [{"item": "meeting-17", "span": {"turn": 6, "start": 11, "end": 78}}], "provenance": "unverified"}
+{"ref": "email-033-b", "item": "email-033", "support": [{"turn": 1, "start": 98, "end": 160}], "owner": {"turn": 1, "start": 98, "end": 103}, "due": "2026-06-24", "same_as": [{"item": "meeting-17", "span": {"turn": 8, "start": 0, "end": 62}}], "provenance": "unverified"}
+{"ref": "email-033-c", "item": "email-033", "support": [{"turn": 2, "start": 0, "end": 41}], "owner": {"turn": 2}, "due": "2026-06-16", "provenance": "unverified"}
+{"ref": "chat-034-a", "item": "chat-034", "support": [{"turn": 1, "start": 0, "end": 141}], "maker": {"turn": 1}, "same_as": [{"item": "document-17", "span": {"start": 290, "end": 352}}], "provenance": "unverified"}
+{"ref": "chat-034-b", "item": "chat-034", "support": [{"turn": 2, "start": 0, "end": 58}], "owner": {"turn": 2}, "due": "2026-06-25", "provenance": "unverified"}
+{"ref": "chat-034-c", "item": "chat-034", "support": [{"turn": 3, "start": 0, "end": 43}], "owner": {"turn": 3}, "provenance": "unverified"}
+{"ref": "issue-034-a", "item": "issue-034", "support": [{"turn": 2, "start": 0, "end": 127}], "maker": {"turn": 2}, "same_as": [{"item": "document-17", "span": {"start": 433, "end": 520}}], "provenance": "unverified"}
+{"ref": "issue-034-b", "item": "issue-034", "support": [{"turn": 3, "start": 0, "end": 63}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-06-30", "provenance": "unverified"}
+{"ref": "email-034-a", "item": "email-034", "support": [{"turn": 4, "start": 0, "end": 81}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "email-034-b", "item": "email-034", "support": [{"turn": 5, "start": 0, "end": 47}], "owner": {"turn": 5}, "due": "2026-06-26", "provenance": "unverified"}
+{"ref": "document-18-a", "item": "document-18", "support": [{"start": 146, "end": 235}], "maker": {"start": 146, "end": 150}, "provenance": "unverified"}
+{"ref": "document-18-b", "item": "document-18", "support": [{"start": 237, "end": 318}], "provenance": "unverified"}
+{"ref": "document-18-c", "item": "document-18", "support": [{"start": 320, "end": 387}], "owner": {"start": 320, "end": 324}, "due": "2026-07-01", "provenance": "unverified"}
+{"ref": "document-18-d", "item": "document-18", "support": [{"start": 389, "end": 430}], "provenance": "unverified"}
+{"ref": "document-18-e", "item": "document-18", "support": [{"start": 432, "end": 483}], "owner": {"start": 432, "end": 437}, "due": "2026-06-22", "provenance": "unverified"}
+{"ref": "meeting-18-a", "item": "meeting-18", "support": [{"turn": 4, "start": 0, "end": 61}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "meeting-18-b", "item": "meeting-18", "support": [{"turn": 6, "start": 13, "end": 91}], "maker": {"turn": 6, "start": 13, "end": 19}, "provenance": "unverified"}
+{"ref": "meeting-18-c", "item": "meeting-18", "support": [{"turn": 8, "start": 0, "end": 53}], "owner": {"turn": 8, "start": 0, "end": 5}, "due": "2026-06-26", "provenance": "unverified"}
+{"ref": "meeting-18-d", "item": "meeting-18", "support": [{"turn": 10, "start": 0, "end": 67}], "owner": {"turn": 10}, "due": "2026-06-17", "provenance": "unverified"}
+{"ref": "meeting-18-e", "item": "meeting-18", "support": [{"turn": 11, "start": 0, "end": 54}, {"turn": 13, "start": 0, "end": 95}], "maker": {"turn": 13}, "provenance": "unverified"}
+{"ref": "meeting-18-f", "item": "meeting-18", "support": [{"turn": 14, "start": 0, "end": 51}], "owner": {"turn": 14}, "due": "2026-06-12", "provenance": "unverified"}
+{"ref": "meeting-19-a", "item": "meeting-19", "support": [{"turn": 2, "start": 0, "end": 88}], "maker": {"turn": 2, "start": 3, "end": 7}, "same_as": [{"item": "meeting-18", "span": {"turn": 4, "start": 0, "end": 61}}, {"item": "chat-035", "span": {"turn": 1, "start": 0, "end": 97}}], "provenance": "unverified"}
+{"ref": "meeting-19-b", "item": "meeting-19", "support": [{"turn": 7, "start": 0, "end": 56}], "maker": {"turn": 7}, "provenance": "unverified"}
+{"ref": "meeting-19-c", "item": "meeting-19", "support": [{"turn": 9, "start": 0, "end": 39}], "owner": {"turn": 9}, "due": "2026-06-22", "provenance": "unverified"}
+{"ref": "meeting-19-d", "item": "meeting-19", "support": [{"turn": 11, "start": 0, "end": 74}], "maker": {"turn": 11}, "provenance": "unverified"}
+{"ref": "meeting-19-e", "item": "meeting-19", "support": [{"turn": 14, "start": 0, "end": 65}], "maker": {"turn": 14}, "provenance": "unverified"}
+{"ref": "meeting-19-f", "item": "meeting-19", "support": [{"turn": 17, "start": 0, "end": 12}], "maker": {"turn": 17}, "same_as": [{"item": "issue-035", "span": {"turn": 4, "start": 0, "end": 45}}], "provenance": "unverified"}
+{"ref": "chat-035-a", "item": "chat-035", "support": [{"turn": 1, "start": 0, "end": 97}], "maker": {"turn": 1, "start": 27, "end": 31}, "same_as": [{"item": "meeting-18", "span": {"turn": 4, "start": 0, "end": 61}}], "provenance": "unverified"}
+{"ref": "chat-035-b", "item": "chat-035", "support": [{"turn": 2, "start": 0, "end": 59}], "owner": {"turn": 2}, "due": "2026-06-12", "provenance": "unverified"}
+{"ref": "issue-035-a", "item": "issue-035", "support": [{"turn": 1, "start": 0, "end": 60}, {"turn": 2, "start": 0, "end": 30}, {"turn": 3, "start": 0, "end": 28}], "owner": {"turn": 2, "start": 24, "end": 29}, "due": "2026-06-22", "same_as": [{"item": "document-18", "span": {"start": 432, "end": 483}}], "provenance": "unverified"}
+{"ref": "issue-035-b", "item": "issue-035", "support": [{"turn": 4, "start": 0, "end": 45}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "email-035-a", "item": "email-035", "support": [{"turn": 1, "start": 30, "end": 108}], "maker": {"turn": 1, "start": 30, "end": 36}, "same_as": [{"item": "meeting-18", "span": {"turn": 6, "start": 13, "end": 91}}], "provenance": "unverified"}
+{"ref": "email-035-b", "item": "email-035", "support": [{"turn": 1, "start": 109, "end": 162}], "owner": {"turn": 1, "start": 109, "end": 114}, "due": "2026-06-26", "same_as": [{"item": "meeting-18", "span": {"turn": 8, "start": 0, "end": 53}}], "provenance": "unverified"}
+{"ref": "email-035-c", "item": "email-035", "support": [{"turn": 2, "start": 0, "end": 65}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "chat-036-a", "item": "chat-036", "support": [{"turn": 1, "start": 0, "end": 109}], "maker": {"turn": 1, "start": 32, "end": 37}, "same_as": [{"item": "document-18", "span": {"start": 237, "end": 318}}], "provenance": "unverified"}
+{"ref": "chat-036-b", "item": "chat-036", "support": [{"turn": 2, "start": 0, "end": 52}], "owner": {"turn": 2}, "due": "2026-06-24", "provenance": "unverified"}
+{"ref": "chat-036-c", "item": "chat-036", "support": [{"turn": 3, "start": 0, "end": 45}], "owner": {"turn": 3}, "due": "2026-06-26", "provenance": "unverified"}
+{"ref": "issue-036-a", "item": "issue-036", "support": [{"turn": 2, "start": 0, "end": 100}], "maker": {"turn": 2}, "same_as": [{"item": "document-18", "span": {"start": 389, "end": 430}}], "provenance": "unverified"}
+{"ref": "issue-036-b", "item": "issue-036", "support": [{"turn": 3, "start": 0, "end": 65}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-07-02", "provenance": "unverified"}
+{"ref": "document-19-a", "item": "document-19", "support": [{"start": 197, "end": 302}], "maker": {"start": 197, "end": 203}, "provenance": "unverified"}
+{"ref": "document-19-b", "item": "document-19", "support": [{"start": 304, "end": 385}], "provenance": "unverified"}
+{"ref": "document-19-c", "item": "document-19", "support": [{"start": 387, "end": 470}], "owner": {"start": 387, "end": 392}, "due": "2026-07-03", "provenance": "unverified"}
+{"ref": "document-19-d", "item": "document-19", "support": [{"start": 472, "end": 541}], "provenance": "unverified"}
+{"ref": "document-19-e", "item": "document-19", "support": [{"start": 543, "end": 598}], "owner": {"start": 543, "end": 549}, "due": "2026-06-25", "provenance": "unverified"}
+{"ref": "meeting-20-a", "item": "meeting-20", "support": [{"turn": 4, "start": 0, "end": 60}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "meeting-20-b", "item": "meeting-20", "support": [{"turn": 6, "start": 10, "end": 77}], "maker": {"turn": 6, "start": 10, "end": 15}, "provenance": "unverified"}
+{"ref": "meeting-20-c", "item": "meeting-20", "support": [{"turn": 8, "start": 0, "end": 46}], "owner": {"turn": 8, "start": 0, "end": 5}, "due": "2026-07-10", "provenance": "unverified"}
+{"ref": "meeting-20-d", "item": "meeting-20", "support": [{"turn": 10, "start": 0, "end": 67}], "owner": {"turn": 10}, "due": "2026-06-23", "provenance": "unverified"}
+{"ref": "meeting-20-e", "item": "meeting-20", "support": [{"turn": 11, "start": 0, "end": 38}, {"turn": 13, "start": 0, "end": 38}], "maker": {"turn": 13}, "provenance": "unverified"}
+{"ref": "meeting-20-f", "item": "meeting-20", "support": [{"turn": 14, "start": 0, "end": 58}], "owner": {"turn": 14}, "due": "2026-06-19", "provenance": "unverified"}
+{"ref": "meeting-20-g", "item": "meeting-20", "support": [{"turn": 22, "start": 0, "end": 57}], "maker": {"turn": 22}, "provenance": "unverified"}
+{"ref": "chat-037-a", "item": "chat-037", "support": [{"turn": 1, "start": 0, "end": 75}], "maker": {"turn": 1, "start": 0, "end": 4}, "same_as": [{"item": "meeting-20", "span": {"turn": 4, "start": 0, "end": 60}}], "provenance": "unverified"}
+{"ref": "chat-037-b", "item": "chat-037", "support": [{"turn": 2, "start": 0, "end": 48}], "owner": {"turn": 2}, "due": "2026-06-22", "provenance": "unverified"}
+{"ref": "issue-037-a", "item": "issue-037", "support": [{"turn": 1, "start": 0, "end": 54}], "same_as": [{"item": "meeting-20", "span": {"turn": 4, "start": 0, "end": 60}}, {"item": "chat-037", "span": {"turn": 1, "start": 0, "end": 75}}], "provenance": "unverified"}
+{"ref": "issue-037-b", "item": "issue-037", "support": [{"turn": 2, "start": 0, "end": 53}, {"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 2, "start": 0, "end": 5}, "due": "2026-07-08", "provenance": "unverified"}
+{"ref": "issue-037-c", "item": "issue-037", "support": [{"turn": 5, "start": 0, "end": 52}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-037-a", "item": "email-037", "support": [{"turn": 1, "start": 44, "end": 111}], "maker": {"turn": 1, "start": 44, "end": 49}, "same_as": [{"item": "meeting-20", "span": {"turn": 6, "start": 10, "end": 77}}], "provenance": "unverified"}
+{"ref": "email-037-b", "item": "email-037", "support": [{"turn": 1, "start": 112, "end": 158}], "owner": {"turn": 1, "start": 112, "end": 117}, "due": "2026-07-10", "same_as": [{"item": "meeting-20", "span": {"turn": 8, "start": 0, "end": 46}}], "provenance": "unverified"}
+{"ref": "email-037-c", "item": "email-037", "support": [{"turn": 2, "start": 43, "end": 76}], "owner": {"turn": 2}, "provenance": "unverified"}
+{"ref": "chat-038-a", "item": "chat-038", "support": [{"turn": 1, "start": 0, "end": 119}], "maker": {"turn": 1, "start": 31, "end": 36}, "same_as": [{"item": "document-19", "span": {"start": 304, "end": 385}}], "provenance": "unverified"}
+{"ref": "chat-038-b", "item": "chat-038", "support": [{"turn": 2, "start": 0, "end": 60}], "owner": {"turn": 2}, "due": "2026-07-03", "provenance": "unverified"}
+{"ref": "chat-038-c", "item": "chat-038", "support": [{"turn": 3, "start": 0, "end": 37}], "owner": {"turn": 3}, "due": "2026-06-30", "provenance": "unverified"}
+{"ref": "issue-038-a", "item": "issue-038", "support": [{"turn": 2, "start": 0, "end": 119}], "maker": {"turn": 2}, "same_as": [{"item": "document-19", "span": {"start": 472, "end": 541}}], "provenance": "unverified"}
+{"ref": "issue-038-b", "item": "issue-038", "support": [{"turn": 3, "start": 0, "end": 63}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-07-03", "provenance": "unverified"}
+{"ref": "email-038-a", "item": "email-038", "support": [{"turn": 2, "start": 0, "end": 65}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "email-038-b", "item": "email-038", "support": [{"turn": 3, "start": 0, "end": 36}], "owner": {"turn": 3}, "due": "2026-06-26", "provenance": "unverified"}
+{"ref": "document-20-a", "item": "document-20", "support": [{"start": 144, "end": 221}], "maker": {"start": 144, "end": 148}, "due": "2026-09-30", "provenance": "unverified"}
+{"ref": "document-20-b", "item": "document-20", "support": [{"start": 223, "end": 278}], "provenance": "unverified"}
+{"ref": "document-20-c", "item": "document-20", "support": [{"start": 280, "end": 349}], "owner": {"start": 280, "end": 285}, "due": "2026-07-06", "provenance": "unverified"}
+{"ref": "document-20-d", "item": "document-20", "support": [{"start": 351, "end": 400}], "provenance": "unverified"}
+{"ref": "document-20-e", "item": "document-20", "support": [{"start": 402, "end": 456}], "owner": {"start": 402, "end": 409}, "due": "2026-06-22", "provenance": "unverified"}
+{"ref": "meeting-21-a", "item": "meeting-21", "support": [{"turn": 7, "start": 0, "end": 53}], "maker": {"turn": 7}, "provenance": "unverified"}
+{"ref": "meeting-21-b", "item": "meeting-21", "support": [{"turn": 9, "start": 16, "end": 81}], "maker": {"turn": 9, "start": 16, "end": 22}, "provenance": "unverified"}
+{"ref": "meeting-21-e", "item": "meeting-21", "support": [{"turn": 11, "start": 18, "end": 76}, {"turn": 13, "start": 0, "end": 72}], "maker": {"turn": 13}, "provenance": "unverified"}
+{"ref": "meeting-21-c", "item": "meeting-21", "support": [{"turn": 15, "start": 0, "end": 56}], "owner": {"turn": 15, "start": 0, "end": 7}, "due": "2026-07-15", "provenance": "unverified"}
+{"ref": "meeting-21-d", "item": "meeting-21", "support": [{"turn": 17, "start": 0, "end": 46}], "owner": {"turn": 17}, "due": "2026-06-19", "provenance": "unverified"}
+{"ref": "meeting-21-f", "item": "meeting-21", "support": [{"turn": 18, "start": 0, "end": 80}], "owner": {"turn": 18}, "due": "2026-06-22", "provenance": "unverified"}
+{"ref": "meeting-21-g", "item": "meeting-21", "support": [{"turn": 20, "start": 0, "end": 55}], "maker": {"turn": 20}, "provenance": "unverified"}
+{"ref": "meeting-21-h", "item": "meeting-21", "support": [{"turn": 23, "start": 0, "end": 54}], "owner": {"turn": 23}, "due": "2026-06-19", "provenance": "unverified"}
+{"ref": "meeting-21-i", "item": "meeting-21", "support": [{"turn": 32, "start": 0, "end": 54}], "same_as": [{"item": "document-20", "span": {"start": 351, "end": 400}}], "provenance": "unverified"}
+{"ref": "chat-039-a", "item": "chat-039", "support": [{"turn": 1, "start": 0, "end": 64}], "maker": {"turn": 1, "start": 0, "end": 4}, "same_as": [{"item": "meeting-21", "span": {"turn": 7, "start": 0, "end": 53}}], "provenance": "unverified"}
+{"ref": "chat-039-b", "item": "chat-039", "support": [{"turn": 2, "start": 0, "end": 72}], "owner": {"turn": 2}, "due": "2026-06-24", "provenance": "unverified"}
+{"ref": "issue-039-a", "item": "issue-039", "support": [{"turn": 1, "start": 0, "end": 51}], "same_as": [{"item": "meeting-21", "span": {"turn": 7, "start": 0, "end": 53}}, {"item": "chat-039", "span": {"turn": 1, "start": 0, "end": 64}}], "provenance": "unverified"}
+{"ref": "issue-039-b", "item": "issue-039", "support": [{"turn": 2, "start": 0, "end": 44}, {"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 2, "start": 0, "end": 5}, "due": "2026-07-10", "provenance": "unverified"}
+{"ref": "issue-039-c", "item": "issue-039", "support": [{"turn": 5, "start": 0, "end": 53}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "email-039-a", "item": "email-039", "support": [{"turn": 1, "start": 44, "end": 109}], "maker": {"turn": 1, "start": 44, "end": 50}, "same_as": [{"item": "meeting-21", "span": {"turn": 9, "start": 16, "end": 81}}], "provenance": "unverified"}
+{"ref": "email-039-b", "item": "email-039", "support": [{"turn": 1, "start": 110, "end": 166}], "owner": {"turn": 1, "start": 110, "end": 117}, "due": "2026-07-15", "same_as": [{"item": "meeting-21", "span": {"turn": 15, "start": 0, "end": 56}}], "provenance": "unverified"}
+{"ref": "email-039-c", "item": "email-039", "support": [{"turn": 2, "start": 22, "end": 80}], "owner": {"turn": 2}, "due": "2026-06-30", "provenance": "unverified"}
+{"ref": "chat-040-a", "item": "chat-040", "support": [{"turn": 1, "start": 0, "end": 115}], "maker": {"turn": 1, "start": 25, "end": 29}, "same_as": [{"item": "document-20", "span": {"start": 223, "end": 278}}], "provenance": "unverified"}
+{"ref": "chat-040-b", "item": "chat-040", "support": [{"turn": 2, "start": 0, "end": 39}], "owner": {"turn": 2}, "due": "2026-06-29", "provenance": "unverified"}
+{"ref": "chat-040-c", "item": "chat-040", "support": [{"turn": 3, "start": 0, "end": 47}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "issue-040-a", "item": "issue-040", "support": [{"turn": 2, "start": 0, "end": 89}], "maker": {"turn": 2}, "same_as": [{"item": "document-20", "span": {"start": 351, "end": 400}}, {"item": "meeting-21", "span": {"turn": 32, "start": 0, "end": 54}}], "provenance": "unverified"}
+{"ref": "issue-040-b", "item": "issue-040", "support": [{"turn": 3, "start": 0, "end": 45}], "owner": {"turn": 3}, "due": "2026-07-02", "provenance": "unverified"}
+{"ref": "email-040-a", "item": "email-040", "support": [{"turn": 3, "start": 65, "end": 144}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "email-040-b", "item": "email-040", "support": [{"turn": 4, "start": 0, "end": 31}], "owner": {"turn": 4}, "due": "2026-07-01", "provenance": "unverified"}
+{"ref": "chat-041-a", "item": "chat-041", "support": [{"turn": 4, "start": 0, "end": 111}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "chat-041-b", "item": "chat-041", "support": [{"turn": 5, "start": 0, "end": 50}], "owner": {"turn": 5}, "provenance": "unverified"}
+{"ref": "chat-042-a", "item": "chat-042", "support": [{"turn": 2, "start": 9, "end": 67}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "chat-042-b", "item": "chat-042", "support": [{"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 3}, "due": "2026-04-17", "provenance": "unverified"}
+{"ref": "chat-044-a", "item": "chat-044", "support": [{"turn": 3, "start": 0, "end": 92}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "chat-044-b", "item": "chat-044", "support": [{"turn": 4, "start": 0, "end": 37}], "owner": {"turn": 4}, "due": "2026-05-07", "provenance": "unverified"}
+{"ref": "chat-046-a", "item": "chat-046", "support": [{"turn": 4, "start": 0, "end": 64}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "chat-046-b", "item": "chat-046", "support": [{"turn": 5, "start": 0, "end": 34}], "owner": {"turn": 5}, "due": "2026-03-03", "provenance": "unverified"}
+{"ref": "chat-048-a", "item": "chat-048", "support": [{"turn": 1, "start": 0, "end": 92}], "maker": {"turn": 1, "start": 0, "end": 5}, "provenance": "unverified"}
+{"ref": "chat-048-b", "item": "chat-048", "support": [{"turn": 3, "start": 0, "end": 44}], "owner": {"turn": 3}, "due": "2026-03-20", "provenance": "unverified"}
+{"ref": "chat-049-a", "item": "chat-049", "support": [{"turn": 3, "start": 0, "end": 51}], "maker": {"turn": 3}, "due": "2026-05-04", "provenance": "unverified"}
+{"ref": "chat-049-b", "item": "chat-049", "support": [{"turn": 4, "start": 0, "end": 43}], "owner": {"turn": 4}, "due": "2026-05-03", "provenance": "unverified"}
+{"ref": "chat-051-a", "item": "chat-051", "support": [{"turn": 2, "start": 0, "end": 90}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "chat-051-b", "item": "chat-051", "support": [{"turn": 3, "start": 0, "end": 49}], "owner": {"turn": 3}, "due": "2026-04-03", "provenance": "unverified"}
+{"ref": "chat-051-c", "item": "chat-051", "support": [{"turn": 5, "start": 0, "end": 54}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "chat-052-a", "item": "chat-052", "support": [{"turn": 3, "start": 0, "end": 98}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "chat-052-b", "item": "chat-052", "support": [{"turn": 4, "start": 0, "end": 45}], "owner": {"turn": 4}, "due": "2026-05-07", "provenance": "unverified"}
+{"ref": "chat-054-a", "item": "chat-054", "support": [{"turn": 1, "start": 0, "end": 105}, {"turn": 4, "start": 0, "end": 15}], "maker": {"turn": 1, "start": 0, "end": 5}, "provenance": "unverified"}
+{"ref": "chat-054-b", "item": "chat-054", "support": [{"turn": 2, "start": 0, "end": 36}], "owner": {"turn": 2}, "due": "2026-06-10", "provenance": "unverified"}
+{"ref": "chat-055-a", "item": "chat-055", "support": [{"turn": 2, "start": 0, "end": 51}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "chat-055-b", "item": "chat-055", "support": [{"turn": 3, "start": 0, "end": 25}], "owner": {"turn": 3}, "due": "2026-04-20", "provenance": "unverified"}
+{"ref": "email-041-a", "item": "email-041", "support": [{"turn": 2, "start": 0, "end": 51}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "email-041-b", "item": "email-041", "support": [{"turn": 3, "start": 0, "end": 34}], "owner": {"turn": 3}, "due": "2026-03-31", "provenance": "unverified"}
+{"ref": "email-043-a", "item": "email-043", "support": [{"turn": 2, "start": 0, "end": 56}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "email-043-b", "item": "email-043", "support": [{"turn": 3, "start": 0, "end": 62}], "owner": {"turn": 3}, "due": "2026-04-17", "provenance": "unverified"}
+{"ref": "email-045-a", "item": "email-045", "support": [{"turn": 3, "start": 0, "end": 90}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "email-045-b", "item": "email-045", "support": [{"turn": 4, "start": 7, "end": 54}, {"turn": 5, "start": 0, "end": 8}], "owner": {"turn": 4, "start": 7, "end": 12}, "due": "2026-05-15", "provenance": "unverified"}
+{"ref": "email-046-a", "item": "email-046", "support": [{"turn": 1, "start": 13, "end": 100}, {"turn": 4, "start": 0, "end": 26}], "maker": {"turn": 1}, "provenance": "unverified"}
+{"ref": "email-046-b", "item": "email-046", "support": [{"turn": 2, "start": 0, "end": 44}], "owner": {"turn": 2}, "due": "2026-05-29", "provenance": "unverified"}
+{"ref": "email-047-a", "item": "email-047", "support": [{"turn": 1, "start": 77, "end": 145}], "maker": {"turn": 1}, "provenance": "unverified"}
+{"ref": "email-047-b", "item": "email-047", "support": [{"turn": 2, "start": 9, "end": 41}], "owner": {"turn": 2}, "due": "2026-05-15", "provenance": "unverified"}
+{"ref": "email-047-c", "item": "email-047", "support": [{"turn": 3, "start": 0, "end": 41}], "owner": {"turn": 3}, "provenance": "unverified"}
+{"ref": "email-049-a", "item": "email-049", "support": [{"turn": 1, "start": 49, "end": 142}], "maker": {"turn": 1}, "provenance": "unverified"}
+{"ref": "email-049-b", "item": "email-049", "support": [{"turn": 1, "start": 143, "end": 195}], "owner": {"turn": 1, "start": 143, "end": 149}, "due": "2026-06-03", "provenance": "unverified"}
+{"ref": "email-049-c", "item": "email-049", "support": [{"turn": 3, "start": 0, "end": 39}], "owner": {"turn": 3}, "due": "2026-06-04", "provenance": "unverified"}
+{"ref": "email-051-a", "item": "email-051", "support": [{"turn": 2, "start": 0, "end": 74}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "email-051-b", "item": "email-051", "support": [{"turn": 3, "start": 0, "end": 29}], "owner": {"turn": 3}, "due": "2026-06-03", "provenance": "unverified"}
+{"ref": "issue-041-a", "item": "issue-041", "support": [{"turn": 3, "start": 0, "end": 71}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "issue-041-b", "item": "issue-041", "support": [{"turn": 4, "start": 0, "end": 30}, {"turn": 5, "start": 0, "end": 29}], "owner": {"turn": 4, "start": 24, "end": 29}, "due": "2026-03-27", "provenance": "unverified"}
+{"ref": "issue-043-a", "item": "issue-043", "support": [{"turn": 2, "start": 0, "end": 55}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "issue-043-b", "item": "issue-043", "support": [{"turn": 3, "start": 0, "end": 60}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-04-21", "provenance": "unverified"}
+{"ref": "issue-044-a", "item": "issue-044", "support": [{"turn": 5, "start": 0, "end": 87}], "maker": {"turn": 5}, "provenance": "unverified"}
+{"ref": "issue-044-b", "item": "issue-044", "support": [{"turn": 6, "start": 0, "end": 77}], "owner": {"turn": 6, "start": 0, "end": 5}, "provenance": "unverified"}
+{"ref": "issue-046-a", "item": "issue-046", "support": [{"turn": 2, "start": 0, "end": 76}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "issue-046-b", "item": "issue-046", "support": [{"turn": 3, "start": 0, "end": 30}, {"turn": 4, "start": 0, "end": 27}], "owner": {"turn": 3, "start": 24, "end": 29}, "due": "2026-05-29", "provenance": "unverified"}
+{"ref": "issue-046-c", "item": "issue-046", "support": [{"turn": 6, "start": 0, "end": 37}], "maker": {"turn": 6}, "provenance": "unverified"}
+{"ref": "issue-047-a", "item": "issue-047", "support": [{"turn": 2, "start": 0, "end": 59}], "maker": {"turn": 2}, "due": "2026-06-06", "provenance": "unverified"}
+{"ref": "issue-047-b", "item": "issue-047", "support": [{"turn": 3, "start": 0, "end": 63}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-06-05", "provenance": "unverified"}
+{"ref": "issue-047-c", "item": "issue-047", "support": [{"turn": 6, "start": 0, "end": 74}], "maker": {"turn": 6}, "provenance": "unverified"}
+{"ref": "issue-049-a", "item": "issue-049", "support": [{"turn": 2, "start": 0, "end": 46}, {"turn": 6, "start": 0, "end": 19}], "maker": {"turn": 2}, "due": "2026-07-31", "provenance": "unverified"}
+{"ref": "issue-049-b", "item": "issue-049", "support": [{"turn": 3, "start": 0, "end": 43}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-06-30", "provenance": "unverified"}
+{"ref": "issue-050-a", "item": "issue-050", "support": [{"turn": 2, "start": 0, "end": 89}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "issue-050-b", "item": "issue-050", "support": [{"turn": 3, "start": 0, "end": 29}, {"turn": 4, "start": 0, "end": 28}], "owner": {"turn": 3, "start": 24, "end": 28}, "due": "2026-06-24", "provenance": "unverified"}
+{"ref": "issue-051-a", "item": "issue-051", "support": [{"turn": 2, "start": 0, "end": 49}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "issue-051-b", "item": "issue-051", "support": [{"turn": 3, "start": 0, "end": 57}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-06-25", "provenance": "unverified"}
+{"ref": "document-21-a", "item": "document-21", "support": [{"start": 95, "end": 204}], "maker": {"start": 95, "end": 101}, "provenance": "unverified"}
+{"ref": "document-21-b", "item": "document-21", "support": [{"start": 206, "end": 283}], "provenance": "unverified"}
+{"ref": "document-21-c", "item": "document-21", "support": [{"start": 285, "end": 378}], "provenance": "unverified"}
+{"ref": "document-21-d", "item": "document-21", "support": [{"start": 380, "end": 445}], "owner": {"start": 380, "end": 386}, "due": "2026-12-01", "provenance": "unverified"}
+{"ref": "document-21-e", "item": "document-21", "support": [{"start": 447, "end": 520}], "provenance": "unverified"}
+{"ref": "document-22-a", "item": "document-22", "support": [{"start": 70, "end": 179}], "maker": {"start": 70, "end": 74}, "provenance": "unverified"}
+{"ref": "document-22-b", "item": "document-22", "support": [{"start": 181, "end": 288}], "provenance": "unverified"}
+{"ref": "document-22-c", "item": "document-22", "support": [{"start": 290, "end": 385}], "provenance": "unverified"}
+{"ref": "document-22-d", "item": "document-22", "support": [{"start": 387, "end": 465}], "owner": {"start": 387, "end": 392}, "due": "2026-03-24", "provenance": "unverified"}
+{"ref": "document-23-a", "item": "document-23", "support": [{"start": 116, "end": 227}], "maker": {"start": 116, "end": 121}, "provenance": "unverified"}
+{"ref": "document-23-b", "item": "document-23", "support": [{"start": 229, "end": 328}], "provenance": "unverified"}
+{"ref": "document-23-c", "item": "document-23", "support": [{"start": 330, "end": 409}], "maker": {"start": 330, "end": 335}, "provenance": "unverified"}
+{"ref": "document-23-d", "item": "document-23", "support": [{"start": 411, "end": 494}], "owner": {"start": 411, "end": 415}, "due": "2026-01-30", "provenance": "unverified"}
+{"ref": "document-23-e", "item": "document-23", "support": [{"start": 496, "end": 562}], "owner": {"start": 496, "end": 502}, "due": "2026-02-06", "provenance": "unverified"}
+{"ref": "document-24-a", "item": "document-24", "support": [{"start": 99, "end": 186}], "maker": {"start": 99, "end": 104}, "provenance": "unverified"}
+{"ref": "document-24-b", "item": "document-24", "support": [{"start": 188, "end": 263}], "provenance": "unverified"}
+{"ref": "document-24-c", "item": "document-24", "support": [{"start": 265, "end": 350}], "provenance": "unverified"}
+{"ref": "document-24-d", "item": "document-24", "support": [{"start": 352, "end": 424}], "owner": {"start": 352, "end": 357}, "due": "2026-04-17", "provenance": "unverified"}
+{"ref": "meeting-22-a", "item": "meeting-22", "support": [{"turn": 21, "start": 26, "end": 103}], "maker": {"turn": 21}, "owner": {"turn": 21}, "provenance": "unverified"}
+{"ref": "meeting-22-b", "item": "meeting-22", "support": [{"turn": 23, "start": 0, "end": 52}], "maker": {"turn": 23}, "due": "2026-05-29", "provenance": "unverified"}
+{"ref": "meeting-23-a", "item": "meeting-23", "support": [{"turn": 13, "start": 0, "end": 61}], "maker": {"turn": 13}, "provenance": "unverified"}
+{"ref": "meeting-23-b", "item": "meeting-23", "support": [{"turn": 14, "start": 0, "end": 26}], "owner": {"turn": 14}, "due": "2026-03-11", "provenance": "unverified"}
+{"ref": "meeting-23-c", "item": "meeting-23", "support": [{"turn": 19, "start": 16, "end": 87}, {"turn": 21, "start": 0, "end": 64}], "maker": {"turn": 21}, "provenance": "unverified"}
+{"ref": "chat-057-a", "item": "chat-057", "support": [{"turn": 2, "start": 0, "end": 63}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "chat-057-b", "item": "chat-057", "support": [{"turn": 3, "start": 0, "end": 38}], "owner": {"turn": 3}, "due": "2026-03-06", "provenance": "unverified"}
+{"ref": "chat-059-a", "item": "chat-059", "support": [{"turn": 5, "start": 0, "end": 32}], "owner": {"turn": 5}, "provenance": "unverified"}
+{"ref": "chat-060-a", "item": "chat-060", "support": [{"turn": 3, "start": 0, "end": 79}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "chat-062-a", "item": "chat-062", "support": [{"turn": 4, "start": 0, "end": 80}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "chat-062-b", "item": "chat-062", "support": [{"turn": 5, "start": 0, "end": 24}], "owner": {"turn": 5}, "due": "2026-05-21", "provenance": "unverified"}
+{"ref": "chat-063-a", "item": "chat-063", "support": [{"turn": 5, "start": 11, "end": 48}], "owner": {"turn": 5}, "provenance": "unverified"}
+{"ref": "chat-064-a", "item": "chat-064", "support": [{"turn": 4, "start": 0, "end": 63}], "maker": {"turn": 4}, "provenance": "unverified"}
+{"ref": "chat-064-b", "item": "chat-064", "support": [{"turn": 5, "start": 0, "end": 26}], "owner": {"turn": 5}, "due": "2026-06-19", "provenance": "unverified"}
+{"ref": "issue-053-a", "item": "issue-053", "support": [{"turn": 2, "start": 0, "end": 57}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "issue-053-b", "item": "issue-053", "support": [{"turn": 3, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 24, "end": 29}, "provenance": "unverified"}
+{"ref": "issue-055-a", "item": "issue-055", "support": [{"turn": 3, "start": 0, "end": 46}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "issue-055-b", "item": "issue-055", "support": [{"turn": 4, "start": 0, "end": 35}, {"turn": 5, "start": 0, "end": 30}], "owner": {"turn": 4, "start": 0, "end": 5}, "due": "2026-05-01", "provenance": "unverified"}
+{"ref": "issue-057-a", "item": "issue-057", "support": [{"turn": 2, "start": 0, "end": 30}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "issue-057-b", "item": "issue-057", "support": [{"turn": 3, "start": 0, "end": 42}, {"turn": 4, "start": 0, "end": 30}], "owner": {"turn": 3, "start": 0, "end": 5}, "due": "2026-06-05", "provenance": "unverified"}
+{"ref": "issue-059-a", "item": "issue-059", "support": [{"turn": 3, "start": 0, "end": 63}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "issue-059-b", "item": "issue-059", "support": [{"turn": 4, "start": 0, "end": 43}, {"turn": 5, "start": 0, "end": 30}], "owner": {"turn": 4, "start": 0, "end": 5}, "due": "2026-07-10", "provenance": "unverified"}
+{"ref": "email-053-a", "item": "email-053", "support": [{"turn": 2, "start": 5, "end": 43}], "owner": {"turn": 2}, "due": "2026-03-19", "provenance": "unverified"}
+{"ref": "email-053-b", "item": "email-053", "support": [{"turn": 3, "start": 0, "end": 48}], "owner": {"turn": 3}, "due": "2026-03-09", "provenance": "unverified"}
+{"ref": "email-055-a", "item": "email-055", "support": [{"turn": 3, "start": 0, "end": 22}], "maker": {"turn": 3}, "provenance": "unverified"}
+{"ref": "email-055-b", "item": "email-055", "support": [{"turn": 3, "start": 23, "end": 45}], "owner": {"turn": 3}, "due": "2026-05-09", "provenance": "unverified"}
+{"ref": "email-057-a", "item": "email-057", "support": [{"turn": 2, "start": 0, "end": 30}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "email-057-b", "item": "email-057", "support": [{"turn": 3, "start": 0, "end": 44}], "owner": {"turn": 3}, "provenance": "unverified"}

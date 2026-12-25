@@ -22,7 +22,7 @@ from server.knowledge.domain.decision_strata import Span
 from server.knowledge.domain.transcripts import layout_transcript, parse_vtt
 from tests.unit.clock_fake import ManualClock
 
-FIXTURE = b.DATASET
+FIXTURE = b.ROOT / "bench" / "fixtures" / "decision_strata"
 SERVED = json.loads((FIXTURE / "served.json").read_text())
 RUN = tuple(b.LOADERS)  # the origins a run loads
 
@@ -68,7 +68,7 @@ def _rewrite_gold(dataset: Path, edit: Any) -> None:
 def test_check_passes_on_the_example_set_and_prints_nothing(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert b.main(["check"]) == 0
+    assert b.main(["check", "--dataset", str(FIXTURE)]) == 0
     assert capsys.readouterr().out == ""
 
 
@@ -393,7 +393,16 @@ class Refusing:
 
 
 def _run(out: Path, *extra: str) -> list[str]:
-    return ["run", "--base-url", "http://loom.example", "--out", str(out), *extra]
+    return [
+        "run",
+        "--base-url",
+        "http://loom.example",
+        "--out",
+        str(out),
+        "--dataset",
+        str(FIXTURE),
+        *extra,
+    ]
 
 
 def test_a_run_without_paid_prints_the_plan_and_calls_nothing(
@@ -993,16 +1002,18 @@ def test_release_check_holds_the_committed_result_to_the_dataset_and_the_tuple(
     tmp_path: Path, data: b.Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
     paths = _paths(tmp_path)
-    assert b.main(["release-check"], paths=paths) == 1  # nothing has run on this gold
+    check = ["release-check", "--dataset", str(FIXTURE)]
+    committed = json.loads(paths.result.read_text())["gold_version"] or "none"
+    assert b.main(check, paths=paths) == 1  # nothing has run on this gold
     assert capsys.readouterr().out.splitlines() == [
-        f"gold version none is not the dataset's {data.version}"
+        f"gold version {committed} is not the dataset's {data.version}"
     ]
     results = _results(tmp_path, data, meeting="pass")
     assert b.main(["gate", "--results", str(results), "--write"], paths=paths) == 0
-    assert b.main(["release-check"], paths=paths) == 0
+    assert b.main(check, paths=paths) == 0
     paths.origins.write_text(paths.origins.read_text().replace('("meeting",)', "()"))
     capsys.readouterr()
-    assert b.main(["release-check"], paths=paths) == 1
+    assert b.main(check, paths=paths) == 1
     assert capsys.readouterr().out.splitlines() == [
         "passing ['meeting'] is not the released default origins []"
     ]

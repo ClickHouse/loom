@@ -42,6 +42,7 @@ Each harness keeps its source's category labels, so a result reads per category.
 | Labelled by use                 | `relied_on_set.py` → `bench/datasets/relied_on/`                                                     | A search whose returned keys an agent later relied on (`used` / `used_cited` events) inside a short window                         | Joined by time, not id; favours what the current ranking already surfaced      |
 | Mined from merged PRs           | `bench/fixtures/code_intel_mined_*.jsonl`, `code_intel_history.jsonl`, `code_plane_ablation.py mine` | Query = issue or PR title; gold = changed `src/` files. Rows whose text names a gold path stem are dropped, and the share reported | The index contains every fix: absolutes are an upper bound, read paired deltas |
 | Model-authored, model-verified  | `bench/fixtures/code_intel_oss.jsonl`                                                                | A third-party corpus whose queries and paths a model wrote and a model judge checked                                               | A miss may be the label's; `secondary` paths are never credited                |
+| Quote-position decision gold    | `bench/datasets/decision_strata/`                                                                    | Synthetic items and their decisions written together; a gold decision is spans of its item, counted only once a person verifies it | Invented text; an origin scores nothing until people verify its rows           |
 
 Structural code gold (`symbol_def`, `callers`) is exact but was written from knowledge of
 the upstream repository. After every fresh backfill, run once without gates, read the
@@ -1426,6 +1427,20 @@ document items; the server mines a chat, email or issue thread under its origin 
 source of that kind reads it from its upstream, so those origins read `not_run`.
 `gate --write` writes the origins that passed into `server/core/decision_origins.py` as the
 released default origins, and a unit test keeps that list equal to the committed result.
+
+**The public stratum.** `bench/datasets/decision_strata/` holds synthetic meetings, chat,
+email and issue threads, and documents of an invented company, written for the stratum,
+with more than 110 gold decisions per origin. Each gold decision names its decision maker,
+owner and due date where the item states them. Same-decision groups join linked items: a
+meeting with the chat thread and issue that restate it, a meeting with its follow-up email
+thread, and a design document with the chat thread or issue that changes it. Every row
+reads `unverified` until a person reads it against its item, so no origin passes before
+people verify at least 100 of its rows; the dataset's
+[README](../../bench/datasets/decision_strata/README.md) holds its people, how the gold was
+written and how to verify it. `tests/unit/test_decision_strata_gold.py` checks the set on
+every change: its schema, at least 100 gold decisions, 30 that name an owner and 30
+same-decision item pairs per origin, and that every item reference and `same_as` pointer
+resolves.
 
 **Gold holds references only.** A gold decision names its item and up to eight support
 spans, where the item states or confirms the decision. A span counts in the item's own
