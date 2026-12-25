@@ -132,6 +132,14 @@ function titleOf(entry) {
   return { t: chars.length > TITLE_CHARS ? `${chars.slice(0, TITLE_CHARS).join("")}…` : chars.join(""), scope };
 }
 
+/** How many rows a write's answer `body` says were kept in the person's own
+ *  memories alone (`withheld.kept_in`), on its written rows or on the answer. */
+export function asideOf(body) {
+  const rows = Array.isArray(body?.written) ? body.written : [];
+  const n = rows.filter((row) => row?.withheld?.kept_in).length;
+  return n || (body?.withheld?.kept_in ? 1 : 0);
+}
+
 /** A done event's fields for the memory.list `entries` of a save's rows:
  *  the rows kept and those held for review (`status: "proposed"`), and the
  *  first kept rows' titles and keys. */
@@ -186,14 +194,29 @@ export const failedLine = (reason) =>
 // A 401 or 403 fails again, so no retry is promised.
 const deniedLine = (reason) => `Loom: the save failed (${reason}); this token cannot save here, so nothing was kept.`;
 
+/** The rows saves kept in the person's own memories alone (`aside`), counted from
+ *  the write's answer: a list that reads no per-item rows does not return them. */
+export function asideLine(n) {
+  return n === 1
+    ? "Loom kept 1 memory from your save in your own memories only: it drew on content not every reader here may see."
+    : `Loom kept ${n} memories from your save in your own memories only: they drew on content not every reader here may see.`;
+}
+
 /** The sentences for the saves whose outcome is `done`, and the keys they kept. */
 function doneSentences(done) {
+  const aside = done.reduce((n, d) => n + d.aside, 0);
+  const { sentences, keys } = listedSentences(done, aside);
+  return { sentences: aside ? [...sentences, asideLine(aside)] : sentences, keys };
+}
+
+/** doneSentences' for what the saves' lists returned; `aside` rows are no empty save. */
+function listedSentences(done, aside) {
   if (done.length === 1) {
     const [d] = done;
     const sentences = [];
     if (d.n) sentences.push(keptLine(d));
     if (d.proposed) sentences.push(reviewLine(d.proposed));
-    if (!d.n && !d.proposed) sentences.push(NONE_LINE);
+    if (!d.n && !d.proposed && !aside) sentences.push(NONE_LINE);
     return { sentences, keys: d.keys.slice(0, KEYS_MAX) };
   }
   const kept = done.reduce((n, d) => n + d.n, 0);
@@ -204,7 +227,7 @@ function doneSentences(done) {
   );
   const parts = [
     kept ? `kept ${kept} ${kept === 1 ? "memory" : "memories"}: ${titles}` : "",
-    done.some((d) => !d.n && !d.proposed) ? "nothing new to keep" : "",
+    done.some((d) => !d.n && !d.proposed && !d.aside) ? "nothing new to keep" : "",
   ].filter(Boolean);
   // Two saves held by review alone say so once, with no empty sentence before it.
   const sentences = parts.length ? [`Loom, from your last ${done.length} saves: ${parts.join("; ")}.`] : [];
@@ -216,6 +239,7 @@ function doneSentences(done) {
 const doneOf = (ev) => ({
   n: Math.max(0, Number(ev.n) || 0),
   proposed: Math.max(0, Number(ev.proposed) || 0),
+  aside: Math.max(0, Number(ev.aside) || 0),
   titles: Array.isArray(ev.titles) ? ev.titles : [],
   keys: Array.isArray(ev.keys) ? ev.keys : [],
 });

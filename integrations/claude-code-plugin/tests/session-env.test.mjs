@@ -14,7 +14,7 @@ import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { writeRunBegun } from "../lib/run-hook.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { appendEnvLine } from "../lib/env-file.mjs";
-import { exportRunId, runIdEnvLine } from "../lib/session-env.mjs";
+import { exportProtection, exportRunId, runIdEnvLine } from "../lib/session-env.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 
@@ -50,6 +50,29 @@ function sourced(envFile) {
     child.on("close", (code) => resolve({ code, out: out.trim() }));
   });
 }
+
+test("the session rule's root is named once in the shell, for the children started there", (t) => {
+  const tmp = folder(t);
+  const envFile = path.join(tmp, "session-env.sh");
+  const root = { base: tmp, id: "0b5f0a2e-6c1d-4e8f-9a3b-7c2d1e0f4a5b" };
+  const opts = { env: { CLAUDE_ENV_FILE: envFile }, platform: "linux", client: "claude-code" };
+  assert.equal(exportProtection(root, opts), true);
+  assert.equal(exportProtection(root, opts), true);
+  assert.equal(
+    fs.readFileSync(envFile, "utf8"),
+    `export LOOM_SESSION_PROTECTION='${root.id}'  # loom: session protection root\n`,
+  );
+  // Nothing under Codex, on Windows, with no file or for no root.
+  for (const other of [
+    { ...opts, client: "codex" },
+    { ...opts, platform: "win32" },
+    { ...opts, env: {} },
+  ]) {
+    assert.equal(exportProtection(root, other), false);
+  }
+  assert.equal(exportProtection(null, opts), false);
+  assert.equal(exportProtection({ base: tmp, id: "x'; rm -rf ~; '" }, opts), false);
+});
 
 test("the run id line quotes the id and is marked as Loom's", () => {
   assert.equal(runIdEnvLine("cc-1234"), "export LOOM_RUN_ID='cc-1234'  # loom: session run id");
@@ -197,5 +220,7 @@ test("a session that starts off the record sets no run id", { skip: WINDOWS }, a
   });
   const r = await startSession(box);
   assert.match(r.stdout, /still off the record/);
-  assert.equal(fs.existsSync(box.envFile), false);
+  // The session rule's root still goes to the shell, for the children started there.
+  const text = fs.existsSync(box.envFile) ? fs.readFileSync(box.envFile, "utf8") : "";
+  assert.doesNotMatch(text, /LOOM_RUN_ID/);
 });

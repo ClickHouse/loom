@@ -60,6 +60,7 @@ import {
   envNumber,
   envSwitch,
   gitToplevel,
+  hostRunsThisProcess,
   loomConfigPath,
   planeEnabled,
   readConfigFile,
@@ -251,6 +252,8 @@ export async function connectionHeaders(token, project, { fixed = entryIsFixed()
 }
 
 async function main() {
+  // Claude Code runs the helper for the MCP connection: its lookups are the plugin's own reads.
+  hostRunsThisProcess();
   let token = "";
   let out = {};
   try {

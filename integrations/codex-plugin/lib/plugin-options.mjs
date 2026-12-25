@@ -16,6 +16,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { automaticPerItemSetting } from "./automatic-reads.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 
 import { hookClient } from "./hook-client.mjs";
@@ -171,6 +172,23 @@ export function endpointModeNotice(env = process.env) {
   return (
     `Loom: LOOM_MODE=${asked} does not change this Claude Code install, whose MCP endpoint selects ${mode}; ` +
     "set the mode in server_url instead (`schema_profile=plugin&mode=memory` or `mode=code`, no mode for both)."
+  );
+}
+
+/** The line of a Claude Code install whose MCP endpoint asks other per-item
+ *  content than its `automatic_per_item` setting: the plugin cannot change the
+ *  URL the client connects to, so the person sets it there. A URL that names
+ *  none asks `own`. "" where they agree, for an invalid endpoint and for any
+ *  other entry. */
+export function endpointPerItemNotice(env = process.env, config = loomConfig()) {
+  if (!claudeEntryInUse(env)) return "";
+  const endpoint = claudeEndpointOrNull(env);
+  if (!endpoint) return "";
+  const { value } = automaticPerItemSetting(env, config);
+  if ((endpoint.includePerItem ?? "own") === value) return "";
+  return (
+    `Loom: automatic_per_item is ${value}, but this install's MCP endpoint asks ${endpoint.includePerItem ?? "own"}; ` +
+    `add include_per_item=${value} to server_url so the MCP connection asks the same.`
   );
 }
 

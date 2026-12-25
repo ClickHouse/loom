@@ -335,6 +335,7 @@ test("with consent the question is asked once more with the edited files, and th
     namespace: "code-x",
     working_files: { "b.py": "refresh()\n" },
     working_deleted: ["a.py"],
+    include_per_item: "own",
   });
   assert.equal(headers["x-loom-repo"], `repo:${repoIdentity("https://github.com/x/y").id}`);
 });
@@ -418,6 +419,7 @@ for (const [client, server, args] of [
             namespace: "code-x",
             working_files: { "a.py": "a = 2\n" },
             working_deleted: [],
+            include_per_item: "own",
           },
         },
       ],

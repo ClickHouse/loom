@@ -389,6 +389,56 @@ be written ([Cline hooks](../../cline/README.md#off-the-record)).
   record cannot keep, binds nothing; an off session sends nothing; Cline
   answers that workstreams are not available.
 
+## Per-item content in automatic reads
+
+Every request a hook process sends goes through `requestJson`, which marks a
+read the plugin makes on its own (`lib/automatic-reads.mjs`): a process
+started under `hooks/`, or one that reads a hook payload. A read op whose body
+names no `include_per_item` gets the value `automatic_per_item` says
+(`LOOM_AUTOMATIC_PER_ITEM`, then `automatic_per_item` in `~/.loom/config.json`,
+then the install option, else `own`), and every read gets
+`X-Loom-Read: automatic`. `decision.pr_block` and `memory.instructions_plan`
+render a block and get the header alone. The run ledger's marks and the
+captures that answer no content (`run.*`, `observe.crystallize`,
+`conversation.append`, `working_memory.*`, `cost.record_turns`, `code.outcome`,
+`code.hook_events` and the like) get neither. A script under `bin/` that the
+agent runs sends neither; the MCP headers helper, which Claude Code runs,
+marks its checkout lookup as the hooks do (`hostRunsThisProcess`).
+
+- **The session rule.** An answer with `mirrored: true` served per-item
+  content. When one reaches an automatic read, `requestJson` flags the
+  session (`flagSession` in `lib/session-protection.mjs`) and sets
+  `LOOM_GATE_OFF=protected` in its process, so every later request leaves as
+  it does off the record, the run's mark alone; any other request answers
+  `SESSION_PROTECTED` without a send. A PostToolUse payload whose Loom tool
+  answer is mirrored flags the session the same way, in `attributeHook`.
+- **State.** A session's flag lives on a root under
+  `~/.loom/session-protection/v1`, private to the user: one alias per
+  `(host, session)` names the root. SessionStart binds the session's alias to
+  its own root, else the root in `LOOM_SESSION_PROTECTION`, else its parent's
+  (a fork), else a new one, and under Claude Code writes
+  `LOOM_SESSION_PROTECTION` to `CLAUDE_ENV_FILE`, so a `claude -p` started
+  from the session's shell shares its root. Every hook reads the alias, then
+  that variable; an alias or root that cannot be read is flagged. A flag that
+  cannot be kept (on Windows, or a state directory that cannot be written)
+  withholds the answer that set it, `PROTECTION_UNKEPT`, and holds the process
+  it reached. SessionStart removes, at most once a day, the aliases and roots
+  of sessions never flagged once 90 days old.
+- **What the person sees.** A flagged session starts, and its next prompt
+  answers, with one line, once: "Loom keeps nothing from this session
+  automatically. Ask the agent to save a note or decision to your own
+  memories." `loom: on-record`, `loom: save` and `loom: work` answer with that
+  line and change nothing; `loom: off-record` still works. `loom-tool-hold`
+  does not deny the agent's Loom tools in a flagged session.
+- **Forks.** A forked session's first `run.begin` names the run of the session
+  it was made from as `parent_run` (`parentRunOf` in `lib/run-hook.mjs`); a
+  404, `parent_is_self` or `parent_chain_too_long` sends it again without the
+  link.
+- **The MCP endpoint.** When `server_url` names another `include_per_item`
+  than `automatic_per_item`, or none while the option is not `own`, the
+  SessionStart primer says so (`endpointPerItemNotice`): the plugin cannot
+  change the URL Claude Code connects to.
+
 ## Events, in firing order
 
 Timeouts are the host's default unless noted. "Output" is what the host
@@ -4205,7 +4255,8 @@ reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url`, `token`,
 (**loom-pr-offer**, above), `working_tree` (**loom-code-note**, above), `native_memory`
 (**loom-session-start, native memory**, above), `record_sessions`,
 `capture_review`, `user_corrections`, `run_presence` (**loom-run, live
-state**) and `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Choose the listing and mode in the complete
+state**), `automatic_per_item` ([per-item content in automatic
+reads](#per-item-content-in-automatic-reads)) and `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Choose the listing and mode in the complete
 `server_url` query, for example `?toolset=coding+tracker&schema_profile=plugin`.
 
 Claude Code's hooks and header helper derive their control-plane base from the

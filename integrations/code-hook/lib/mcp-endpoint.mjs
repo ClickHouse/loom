@@ -1,4 +1,5 @@
 // Claude Code's single endpoint also determines where its hooks call HTTP ops.
+import { perItemValue } from "./automatic-reads.mjs";
 import { withoutTrailing } from "./end-strip.mjs";
 
 const CURATED = new Set(["core", "coding", "atomic", "tasks", "tracker", "context"]);
@@ -41,7 +42,10 @@ export function parseToolset(value) {
 }
 
 /** A complete endpoint, its control-plane base and the explicitly requested roster.
- *  Missing/unknown toolsets use the server's setting, which the client cannot infer. */
+ *  Missing/unknown toolsets use the server's setting, which the client cannot infer.
+ *  `includePerItem` is what the connection's automatic reads ask of per-item
+ *  content (`?include_per_item=`, beside `toolset`): true, false or "own", null
+ *  where the URL names none or another value. */
 export function parseEndpoint(value) {
   try {
     const text = String(value || "").trim();
@@ -66,6 +70,9 @@ export function parseEndpoint(value) {
       toolset: parseToolset(url.searchParams.get("toolset")),
       schemaProfile,
       mode,
+      includePerItem: url.searchParams.has("include_per_item")
+        ? perItemValue(url.searchParams.get("include_per_item"))
+        : null,
     };
   } catch {
     // Never echo the supplied value: query parameters and userinfo may hold secrets.

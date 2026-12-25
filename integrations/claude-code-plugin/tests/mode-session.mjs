@@ -47,7 +47,7 @@ export const LISTED = {
 /** The stub server. Its code.repos lists `listed`, a row or null for none;
  *  its code.index_status names `indexed.head` as the indexed commit; its
  *  token endpoint gives an agent the session's token. */
-async function stub(listed) {
+async function stub(listed, mirrored = []) {
   const indexed = { head: "" };
   const ops = [];
   const requests = [];
@@ -57,7 +57,13 @@ async function stub(listed) {
     req.on("end", () => {
       const op = (req.url || "").replace(/^\/v1\//, "");
       ops.push(op);
-      requests.push({ op, raw, method: req.method, auth: req.headers.authorization || "" });
+      requests.push({
+        op,
+        raw,
+        method: req.method,
+        auth: req.headers.authorization || "",
+        read: req.headers["x-loom-read"] || "",
+      });
       let body = {};
       try {
         body = JSON.parse(raw || "{}");
@@ -71,6 +77,8 @@ async function stub(listed) {
         answer = { repo: "example/app", git_head: indexed.head, branch: "main", path_prefixes: [], indexed_files: 2 };
       } else if (op === "run.begin") answer = { run_id: body.run_id };
       else if (op === "/oauth/token") answer = { access_token: AGENT_TOKEN, token_type: "Bearer", expires_in: 3600 };
+      // An answer that served per-item content leads with the flag, as the server's does.
+      if (mirrored.includes(op)) answer = { mirrored: true, ...answer };
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(answer));
     });
@@ -208,11 +216,13 @@ function unseal(dir) {
  * "last" runs the Codex switch writer (loom-session-switch) before or after
  * the prompt's other hooks, instead of beside them; `transcript` false names
  * no transcript, so the hooks read the turn journal; `seed({home, tmp, sid})`
- * runs before the first hook, to set up the session's client state.
+ * runs before the first hook, to set up the session's client state;
+ * `mirrored` names the ops whose answers carry the per-item flag.
  * Resolves to {ops, requests, rounds, startText, promptContext,
  * promptContexts, outputs}: the distinct ops the stub received, sorted,
- * without the health probe; every request as {op, raw, method, auth}, its
- * body as sent; the requests of each prompt, from the prompt to its settled
+ * without the health probe; every request as {op, raw, method, auth, read}, its
+ * body as sent and its X-Loom-Read header; the requests of each prompt, from the
+ * prompt to its settled
  * stop; the SessionStart text; the first prompt's additional context, and
  * each prompt's; and the scripts that printed, per event.
  */
@@ -234,11 +244,12 @@ export async function runSession({
   writer,
   transcript = true,
   seed = () => {},
+  mirrored = [],
 } = {}) {
   if (codex) plugin = path.join(PLUGIN, "..", "codex-plugin");
   const read = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
   const manifest = codex ? codexManifest(read) : read;
-  const server = await stub(indexed ? listed : null);
+  const server = await stub(indexed ? listed : null, mirrored);
   // What setup leaves for the setting in this checkout.
   const setting = promptPointersSetting({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers });
   const box = sandbox(promptsGetPointers(setting, { indexed, own }), origin, offerState);

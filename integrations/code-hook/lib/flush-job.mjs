@@ -57,6 +57,7 @@ import {
   REPORT_REQUEST_MS,
   STATUS_POLL_MS,
   appendNotice,
+  asideOf,
   keptOf,
   queuedSince,
   readNoticeFile,
@@ -177,10 +178,10 @@ export async function appendCited(appends, post, derivation, startBy = Infinity)
 
 /** Failure codes of a request that never reached the server: a connect that
  *  failed (refused, or a host or network unreachable or down), a failed name
- *  lookup, a send the off-record gate held, no token, a post that threw
- *  before sending (an invalid endpoint), or a server URL or header Node
- *  refused before opening a connection (a base URL with no scheme, a header
- *  value with a newline or none). */
+ *  lookup, a send the off-record gate or the session rule held, no token, a
+ *  post that threw before sending (an invalid endpoint), or a server URL or
+ *  header Node refused before opening a connection (a base URL with no scheme,
+ *  a header value with a newline or none). */
 export const UNREACHED_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
@@ -190,6 +191,7 @@ export const UNREACHED_CODES = new Set([
   "ENETDOWN",
   "EHOSTDOWN",
   "OFF_RECORD",
+  "SESSION_PROTECTED",
   "NO_TOKEN",
   "CLIENT_ERROR",
   "ERR_INVALID_URL",
@@ -245,6 +247,7 @@ export function reasonOf(res) {
   const code = String(res?.code ?? "");
   if (code === "NO_TOKEN") return "no Loom token";
   if (code === "OFF_RECORD") return "off the record";
+  if (code === "SESSION_PROTECTED") return "this session keeps nothing automatically";
   if (outcomeOf(res) === "unreached") return "could not reach the server";
   const status = Number(res?.status) || 0;
   if (status === 429) return "too many requests";
@@ -435,5 +438,8 @@ export async function runReport(job, result, { post, now = Date.now, sleep = del
       }));
     if (status === "done") listed = await listSaved(post, report, headers);
   } else listed = await listSaved(post, report, headers);
-  write(listed ? { e: "done", ...listed } : { e: "unknown" });
+  // Rows kept in the person's own memories alone are counted from the write's
+  // answer: the list reads per-item rows as the setting says, maybe none.
+  const aside = o === "ok" ? asideOf(result.body) : 0;
+  write(listed ? { e: "done", ...listed, ...(aside && { aside }) } : { e: "unknown" });
 }

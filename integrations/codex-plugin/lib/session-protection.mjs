@@ -6,7 +6,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { readPrivateFile } from "./tmp-state.mjs";
+import { hookClient } from "./hook-client.mjs";
+import { OFF_RECORD_KEEP_MS, readPrivateFile } from "./tmp-state.mjs";
 
 const ROOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const VERSION = 1;
@@ -215,4 +216,219 @@ export function protectionForAlias(host, identity, options) {
   const root = findProtectionAlias(host, identity, options);
   if (!root) throw new SessionProtectionUnavailable();
   return root;
+}
+
+// --- the session rule -----------------------------------------------------------
+// A session that saw a mirrored answer (`mirrored: true`) sends nothing more on its
+// own: its hooks send only the run ledger's mark (lib/off-record-gate.mjs), while the
+// calls the agent makes go on. The flag lives in the root its sessions share: a
+// subagent's hooks name the session's own id, a resume or a compaction keeps it, a
+// fork binds the root of the session it was forked from, and a child started from
+// the session's shell (`claude -p`) binds the root PROTECTION_ENV names, which the
+// start hook exports to that shell. A platform that keeps no root (Windows) flags
+// nothing: a mirrored answer to a hook is then withheld instead.
+
+/** The variable naming a session's root to the processes its hooks start and to
+ *  the children started from its shell. */
+export const PROTECTION_ENV = "LOOM_SESSION_PROTECTION";
+
+/** What a flagged session says once. */
+export const PROTECTED_LINE =
+  "Loom keeps nothing from this session automatically. Ask the agent to save a note or decision to your own memories.";
+
+/** The notice that says PROTECTED_LINE once for `session` (lib/attention.mjs). */
+export const protectedNotice = (session) => ({
+  priority: 2,
+  key: `session-protected:${identityOf(session)}`,
+  text: PROTECTED_LINE,
+  once: true,
+  machine: true,
+});
+
+const HOST = /^[a-z][a-z0-9-]{0,63}$/;
+
+/** The host whose session a hook payload names: the code hook's client, else the hook's. */
+export const protectionHost = (payload) => (HOST.test(String(payload?.client ?? "")) ? payload.client : hookClient());
+
+/** sessionProtection of the session a hook payload names. */
+export const payloadProtection = (payload, options) =>
+  sessionProtection(protectionHost(payload), String(payload?.session_id ?? ""), options);
+
+/** Whether this platform keeps a root (POSIX mode bits and owners). */
+export const protectionKept = (platform = process.platform) =>
+  platform !== "win32" && typeof process.getuid === "function";
+
+const identityOf = (session) => String(session ?? "").toLowerCase();
+
+/** The root `env` names, or null; a value that is no root reads as damaged state. */
+function envRoot(env, base) {
+  const id = String(env?.[PROTECTION_ENV] ?? "").trim();
+  return id ? Object.freeze({ base, id }) : null;
+}
+
+/** The protection of `session` under `host`: {root, protected}. The root is its
+ *  alias's, else the one the environment names (a child of a session's shell); a
+ *  session with neither has no state, since its start kept none, and is not
+ *  flagged. A damaged alias or root reads flagged. */
+export function sessionProtection(host, session, { env = process.env, base = defaultBase() } = {}) {
+  if (!protectionKept()) return { root: null, protected: false };
+  let root;
+  try {
+    root = session ? findProtectionAlias(host, identityOf(session), { base }) : undefined;
+  } catch {
+    return { root: null, protected: true };
+  }
+  root ??= envRoot(env, base);
+  return root ? { root, protected: sessionIsProtected(root) } : { root: null, protected: false };
+}
+
+/** At a session's start, bind its alias before any read: to its own root where it
+ *  has one (a resume, a compaction), else to the root the environment names (a
+ *  child of a session's shell), else to the root of the first of `parents` that has
+ *  one (the session a fork was made from, then its lineage), else to a new root.
+ *  {root, protected}; root null where none is kept, and flagged when the state
+ *  could not be confirmed. */
+export function startProtection(host, session, { parents = [], env = process.env, base = defaultBase() } = {}) {
+  if (!protectionKept() || !session) return { root: null, protected: false };
+  try {
+    const own = findProtectionAlias(host, identityOf(session), { base });
+    if (own) return { root: own, protected: sessionIsProtected(own) };
+    let root = envRoot(env, base);
+    for (const parent of parents) {
+      if (root) break;
+      if (parent && identityOf(parent) !== identityOf(session))
+        root = findProtectionAlias(host, identityOf(parent), { base });
+    }
+    root ??= createProtectionRoot({ base });
+    bindProtectionAlias(root, host, identityOf(session));
+    return { root, protected: sessionIsProtected(root) };
+  } catch {
+    return { root: null, protected: true };
+  }
+}
+
+/** Flag `session` under `host`: its root (sessionProtection's), else a new root
+ *  bound to it. The root, durably flagged before the caller shows a mirrored
+ *  answer; null when it could not be kept. */
+export function flagSession(host, session, { env = process.env, base = defaultBase() } = {}) {
+  if (!protectionKept()) return null;
+  try {
+    let { root } = sessionProtection(host, session, { env, base });
+    if (!root) {
+      if (!session) return null;
+      root = createProtectionRoot({ base });
+      bindProtectionAlias(root, host, identityOf(session));
+    }
+    if (!sessionIsProtected(root)) protectSession(root);
+    return root;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the root `env` names is flagged; false where it names none. */
+export function envProtected(env = process.env, { base = defaultBase() } = {}) {
+  const root = envRoot(env, base);
+  return Boolean(root) && sessionIsProtected(root);
+}
+
+/** Whether a Loom tool's answer as a hook payload holds it (`tool_response`: text,
+ *  content blocks or an object) carries the flag: the server puts `mirrored: true`
+ *  first in a flagged answer, and before its text as a block of its own. */
+export function mirroredAnswer(response, depth = 0) {
+  if (response === null || response === undefined || depth > 4) return false;
+  if (typeof response === "string") return /^\s*\{\s*"mirrored"\s*:\s*true\b/.test(response);
+  if (Array.isArray(response)) return response.some((block) => mirroredAnswer(block?.text ?? block, depth + 1));
+  if (typeof response !== "object") return false;
+  if (response.mirrored === true) return true;
+  return [response.structuredContent, response.content, response.result, response.text].some((part) =>
+    mirroredAnswer(part, depth + 1),
+  );
+}
+
+const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;
+
+/** Remove the state of sessions never flagged, once a day at most: an alias older
+ *  than `keepMs` whose root reads unflagged, then an unflagged root as old that no
+ *  alias names. A flagged or damaged root, and every alias that names one, is
+ *  kept whatever its age; while any alias cannot be read, no root is removed. A
+ *  session resumed after its state went reads as one with no state: unflagged.
+ *  The number of entries removed. */
+export function sweepProtection({ base = defaultBase(), now = Date.now(), keepMs = OFF_RECORD_KEEP_MS } = {}) {
+  if (!protectionKept()) return 0;
+  const marker = path.join(base, "swept");
+  try {
+    privateDirectory(base);
+    if (now - fs.lstatSync(marker).mtimeMs < SWEEP_EVERY_MS) return 0;
+  } catch (error) {
+    if (error?.code !== "ENOENT") return 0;
+  }
+  try {
+    fs.writeFileSync(marker, "", { mode: 0o600 });
+    fs.utimesSync(marker, new Date(now), new Date(now));
+  } catch {
+    return 0;
+  }
+  const old = (file) => {
+    try {
+      return now - fs.lstatSync(file).mtimeMs > keepMs;
+    } catch {
+      return false;
+    }
+  };
+  const unflagged = (id) => {
+    try {
+      return privateText(path.join(location(Object.freeze({ base, id })), "state")) === "0\n";
+    } catch {
+      return false;
+    }
+  };
+  let removed = 0;
+  let unread = false;
+  const named = new Set();
+  let directory = "";
+  let names = [];
+  try {
+    directory = aliasDirectory(base);
+    names = fs.readdirSync(directory);
+  } catch {
+    names = [];
+  }
+  for (const name of names) {
+    const file = path.join(directory, name);
+    let id;
+    try {
+      id = readAlias(file, name.replace(/\.json$/, ""));
+    } catch {
+      unread = true;
+      continue;
+    }
+    if (old(file) && unflagged(id)) {
+      try {
+        fs.unlinkSync(file);
+        removed += 1;
+        continue;
+      } catch {
+        /* still there: it names its root */
+      }
+    }
+    named.add(id);
+  }
+  if (unread) return removed;
+  let roots = [];
+  try {
+    roots = fs.readdirSync(base).filter((id) => ROOT_ID.test(id) && !named.has(id));
+  } catch {
+    roots = [];
+  }
+  for (const id of roots) {
+    if (!old(path.join(base, id, "state")) || !unflagged(id)) continue;
+    try {
+      fs.rmSync(path.join(base, id), { recursive: true });
+      removed += 1;
+    } catch {
+      /* kept: the next sweep tries again */
+    }
+  }
+  return removed;
 }

@@ -1,5 +1,6 @@
 import "./temp-home.mjs";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,12 +8,18 @@ import { spawnSync } from "node:child_process";
 import { afterEach, test } from "node:test";
 
 import {
+  PROTECTION_ENV,
   bindProtectionAlias,
   createProtectionRoot,
+  flagSession,
+  mirroredAnswer,
   protectionForAlias,
   protectSession,
   sessionIsProtected,
+  sessionProtection,
   SessionProtectionUnavailable,
+  startProtection,
+  sweepProtection,
 } from "../lib/session-protection.mjs";
 
 const owned = new Set();
@@ -190,5 +197,126 @@ if (process.platform === "win32") {
     fs.writeFileSync(file, saved);
     fs.unlinkSync(path.join(base, root.id, "state"));
     assert.equal(sessionIsProtected(protectionForAlias("codex", "session", { base })), true);
+  });
+
+  test("a start binds its own root again, a child its shell's, a fork its parent's, any other a new one", () => {
+    const base = directory();
+    const first = startProtection("claude-code", "S1", { base, env: {} });
+    assert.equal(first.protected, false);
+    // A resume or a compaction, whatever the id's case.
+    assert.equal(startProtection("claude-code", "s1", { base, env: {} }).root.id, first.root.id);
+    const fork = startProtection("claude-code", "F1", { parents: ["", "s1"], base, env: {} });
+    assert.equal(fork.root.id, first.root.id);
+    const child = startProtection("claude-code", "C1", { base, env: { [PROTECTION_ENV]: first.root.id } });
+    assert.equal(child.root.id, first.root.id);
+    const other = startProtection("claude-code", "O1", { base, env: {} });
+    assert.notEqual(other.root.id, first.root.id);
+    // The same id under another host is another session.
+    assert.notEqual(startProtection("codex", "S1", { base, env: {} }).root.id, first.root.id);
+    // The child flags the root it shares: the session and its fork read it too.
+    assert.equal(flagSession("claude-code", "C1", { base, env: {} }).id, first.root.id);
+    for (const session of ["S1", "F1", "C1"]) {
+      assert.equal(sessionProtection("claude-code", session, { base, env: {} }).protected, true, session);
+    }
+    assert.equal(sessionProtection("claude-code", "O1", { base, env: {} }).protected, false);
+    assert.equal(sessionProtection("codex", "S1", { base, env: {} }).protected, false);
+    // A later start of a flagged session stays flagged.
+    assert.equal(startProtection("claude-code", "S1", { base, env: {} }).protected, true);
+  });
+
+  test("a session with no state reads unflagged; the root its environment names decides", () => {
+    const { base, root } = fixture();
+    assert.deepEqual(sessionProtection("claude-code", "none", { base, env: {} }), { root: null, protected: false });
+    const named = { [PROTECTION_ENV]: root.id };
+    assert.deepEqual(sessionProtection("claude-code", "none", { base, env: named }), { root, protected: false });
+    protectSession(root);
+    assert.equal(sessionProtection("claude-code", "none", { base, env: named }).protected, true);
+    // A value that names no root it can read is damaged state: flagged.
+    const damaged = { [PROTECTION_ENV]: "not-a-root" };
+    assert.equal(sessionProtection("claude-code", "none", { base, env: damaged }).protected, true);
+    assert.deepEqual(startProtection("claude-code", "kid", { base, env: damaged }), { root: null, protected: true });
+  });
+
+  test("a damaged alias reads flagged, and a start keeps nothing new for it", () => {
+    const base = directory();
+    startProtection("codex", "thread", { base, env: {} });
+    const aliases = path.join(base, "aliases");
+    const [name] = fs.readdirSync(aliases);
+    fs.writeFileSync(path.join(aliases, name), "{");
+    assert.deepEqual(sessionProtection("codex", "thread", { base, env: {} }), { root: null, protected: true });
+    assert.deepEqual(startProtection("codex", "thread", { base, env: {} }), { root: null, protected: true });
+    assert.equal(flagSession("codex", "thread", { base, env: {} }), null);
+  });
+
+  test("a session with no state is flagged through a root bound to it then", () => {
+    const base = directory();
+    const root = flagSession("claude-code", "late", { base, env: {} });
+    assert.equal(sessionIsProtected(root), true);
+    assert.equal(sessionProtection("claude-code", "late", { base, env: {} }).root.id, root.id);
+    assert.equal(flagSession("claude-code", "", { base, env: {} }), null);
+  });
+
+  test("a Loom answer carries the flag in the lead the server gives it", () => {
+    for (const response of [
+      '{"mirrored": true, "entries": []}',
+      ' {"mirrored":true}',
+      [
+        { type: "text", text: '{"mirrored": true}' },
+        { type: "text", text: "Found 2" },
+      ],
+      { content: [{ type: "text", text: "x" }], structuredContent: { mirrored: true } },
+      { mirrored: true },
+      { result: { content: [{ type: "text", text: '{"mirrored": true}' }] } },
+    ]) {
+      assert.equal(mirroredAnswer(response), true, JSON.stringify(response));
+    }
+    for (const response of [
+      undefined,
+      null,
+      "",
+      '{"entries": [{"value": "{\\"mirrored\\": true}"}]}',
+      'Found: {"mirrored": true}',
+      [{ type: "text", text: "{}" }],
+      { mirrored: "true" },
+      { structuredContent: { entries: [{ mirrored: true }] } },
+    ]) {
+      assert.equal(mirroredAnswer(response), false, JSON.stringify(response));
+    }
+  });
+
+  test("the sweep removes old state of sessions never flagged, once a day, and keeps flagged state", () => {
+    const base = directory();
+    const day = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const age = (file, ms) => fs.utimesSync(file, new Date(now - ms), new Date(now - ms));
+    const aliasFile = (session) =>
+      `${crypto
+        .createHash("sha256")
+        .update(JSON.stringify(["claude-code", session]))
+        .digest("hex")}.json`;
+    const old = startProtection("claude-code", "old", { base, env: {} }).root;
+    const flagged = startProtection("claude-code", "flagged", { base, env: {} }).root;
+    protectSession(flagged);
+    const young = startProtection("claude-code", "young", { base, env: {} }).root;
+    // A root an old alias and a young one share stays while the young one names it.
+    const shared = startProtection("claude-code", "shared-old", { base, env: {} }).root;
+    startProtection("claude-code", "shared-young", { base, env: { [PROTECTION_ENV]: shared.id } });
+    const aliases = path.join(base, "aliases");
+    for (const session of ["old", "flagged", "shared-old"]) age(path.join(aliases, aliasFile(session)), 100 * day);
+    for (const root of [old, flagged, shared]) age(path.join(base, root.id, "state"), 100 * day);
+    assert.equal(sweepProtection({ base, now, keepMs: 90 * day }), 3);
+    assert.deepEqual(
+      fs
+        .readdirSync(base)
+        .filter((n) => n.length === 36)
+        .sort(),
+      [flagged.id, young.id, shared.id].sort(),
+    );
+    assert.equal(sessionProtection("claude-code", "old", { base, env: {} }).root, null);
+    assert.equal(sessionProtection("claude-code", "flagged", { base, env: {} }).protected, true);
+    assert.equal(sessionProtection("claude-code", "shared-young", { base, env: {} }).root.id, shared.id);
+    // Not again within the day.
+    fs.rmSync(path.join(base, young.id), { recursive: true });
+    assert.equal(sweepProtection({ base, now: now + day - 1, keepMs: 0 }), 0);
   });
 }

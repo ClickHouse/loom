@@ -1,13 +1,16 @@
 // The session's run id in its shell: LOOM_RUN_ID, which the
 // `prepare-commit-msg` block that `loom git-hook install` adds writes into a
 // commit message as a `Loom-Run:` trailer, so a merged pull request names the
-// run that made it. The line goes to the file the client names for the
-// session's shell (lib/env-file.mjs). Nothing here sends a request.
+// run that made it. And the root of the session rule (lib/session-protection.mjs),
+// which a `claude -p` started from that shell binds at its start. The lines go
+// to the file the client names for the session's shell (lib/env-file.mjs).
+// Nothing here sends a request.
 
 import { appendEnvLine } from "./env-file.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { planeEnabled } from "./loom-client.mjs";
 import { RUN_ID_RE, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
+import { PROTECTION_ENV } from "./session-protection.mjs";
 
 // Ends every line this module writes: the last one is the id the shell holds.
 const RUN_ID_MARKER = "# loom: session run id";
@@ -38,4 +41,22 @@ export function exportRunId(
   const inherited = env.LOOM_RUN_ID || "";
   const runId = RUN_ID_RE.test(inherited) ? inherited : sessionRunId(payload?.session_id, { client });
   return RUN_ID_RE.test(runId) && appendEnvLine(env.CLAUDE_ENV_FILE, runIdEnvLine(runId), { marker: RUN_ID_MARKER });
+}
+
+// Ends every line exportProtection writes.
+const PROTECTION_MARKER = "# loom: session protection root";
+const ROOT_ID_RE = /^[0-9a-f-]{36}$/;
+export const protectionEnvLine = (id) => `export ${PROTECTION_ENV}='${id}'  ${PROTECTION_MARKER}`;
+
+/** Name the session's protection root (startProtection's `root`) in its shell,
+ *  so a child started there (`claude -p`) shares the session's flag. Only under
+ *  Claude Code, which names the file, and not on Windows, where no root is kept.
+ *  True when the file's last such line names it. */
+export function exportProtection(
+  root,
+  { env = process.env, platform = process.platform, client = hookClient(process.argv, env) } = {},
+) {
+  if (!env.CLAUDE_ENV_FILE || platform === "win32" || client !== "claude-code" || !ROOT_ID_RE.test(root?.id ?? ""))
+    return false;
+  return appendEnvLine(env.CLAUDE_ENV_FILE, protectionEnvLine(root.id), { marker: PROTECTION_MARKER });
 }

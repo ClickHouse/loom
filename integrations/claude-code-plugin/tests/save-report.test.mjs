@@ -11,6 +11,8 @@ import {
   NOTICE_LINE_MAX,
   UNCONFIRMED_GRACE_MS,
   appendNotice,
+  asideLine,
+  asideOf,
   dueNotices,
   keptLine,
   keptOf,
@@ -146,6 +148,22 @@ test("a failed and a kept save give two sentences on one line", () => {
   assert.equal(
     person([save("a"), done("a", 1), save("b", T0 + 5), failed]),
     `${KEPT_A} Loom: the save failed (HTTP 500). Loom tries those turns again at this session's next capture; type loom: save to retry now.`,
+  );
+});
+
+test("rows kept in the person's own memories are counted from the write's answer, not the list", () => {
+  const kept = { withheld: { reason: "derived_from_mirror", kept_in: { namespace: "me", user_id: "u" } } };
+  assert.equal(asideOf(kept), 1);
+  assert.equal(asideOf({ written: [kept, {}, kept], ...kept }), 2);
+  assert.equal(asideOf({ written: [{}] }), 0);
+  assert.equal(asideOf({ withheld: { reason: "x" } }), 0);
+  assert.equal(asideOf(null), 0);
+  // The list returned none of them: the save is no empty one.
+  assert.equal(person([save("a"), { ...done("a", 0), aside: 2 }]), asideLine(2));
+  assert.equal(person([save("a"), { ...done("a", 1), aside: 1 }]), `${KEPT_A} ${asideLine(1)}`);
+  assert.equal(
+    person([save("a"), { ...done("a", 0), aside: 1 }, save("b", T0 + 5), done("b", 0)]),
+    `Loom, from your last 2 saves: nothing new to keep. ${asideLine(1)}`,
   );
 });
 

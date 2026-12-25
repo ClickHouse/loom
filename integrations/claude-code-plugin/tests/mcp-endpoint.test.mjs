@@ -73,8 +73,18 @@ test("the endpoint trims encoded toolset part boundaries like the server", () =>
       toolset: expected,
       schemaProfile: null,
       mode: "both",
+      includePerItem: null,
     });
   }
+});
+
+test("the endpoint names what its automatic reads ask of per-item content", () => {
+  const asked = (query) => parseEndpoint(`https://loom.example/mcp?toolset=coding${query}`).includePerItem;
+  assert.equal(asked(""), null);
+  assert.equal(asked("&include_per_item=own"), "own");
+  assert.equal(asked("&include_per_item=false"), false);
+  assert.equal(asked("&include_per_item=TRUE"), true);
+  assert.equal(asked("&include_per_item=some"), null);
 });
 
 test("invalid endpoints yield an actionable notice without their credentials", () => {

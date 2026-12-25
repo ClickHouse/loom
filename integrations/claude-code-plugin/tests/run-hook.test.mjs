@@ -7,6 +7,7 @@ import {
   completeBody,
   lastAssistantText,
   markedBegin,
+  parentRunOf,
   readRecalledStash,
   readRunState,
   relayContext,
@@ -16,12 +17,17 @@ import {
   statusFor,
   writeRunBegun,
 } from "../lib/run-hook.mjs";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
 import { pluginVersion } from "../lib/server-version.mjs";
-import { withEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 
@@ -207,6 +213,85 @@ const wasOff = {
     [3, 4],
   ],
 };
+
+test("a fork's begin continues the run of the session it was made from; a resume its own", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-parent-run-"));
+  const env = { HOME: os.homedir() };
+  const put = (sid, parent) =>
+    writeDurable(durablePath("sessions", sid, { env }), {
+      ...newRecord({ session_id: sid }, 1, "claude-code"),
+      parent,
+    });
+  put("fork-1", "reader-1");
+  put("plain-1", "");
+  put("self-1", "self-1");
+  const opts = { tmp, client: "claude-code", env };
+  assert.equal(parentRunOf("fork-1", opts), "cc-reader-1");
+  // The id the parent's begin answered wins over the derived one.
+  writeRunBegun("reader-1", "run-from-server", { tmp });
+  assert.equal(parentRunOf("fork-1", opts), "run-from-server");
+  assert.equal(parentRunOf("plain-1", opts), "");
+  assert.equal(parentRunOf("self-1", opts), "");
+  assert.equal(parentRunOf("no-record", opts), "");
+  // A parent run is no checkout fact: the mark of a session off the record keeps it.
+  assert.ok(
+    offAllows("run.begin", {
+      ...markedBegin(beginBody(scope, { session_id: "fork-1" }, "x", offNow), offNow),
+      parent_run: "cc-reader-1",
+    }),
+  );
+});
+
+const claims = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["dev"], sub: "dev" })}.sig`;
+const CODEX_RUN = fileURLToPath(new URL("../../codex-plugin/hooks/loom-run.mjs", import.meta.url));
+
+test("a fork's begin names its parent's run, and goes again without it when the server refuses the link", async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-parent-begin-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeDurable(durablePath("sessions", "fork-2", { env: { HOME: dir } }), {
+    ...newRecord({ session_id: "fork-2" }, 1, "codex"),
+    parent: "reader-2",
+  });
+  const begins = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const body = JSON.parse(raw || "{}");
+      if (req.url === "/v1/run.begin") begins.push(body);
+      const refused = req.url === "/v1/run.begin" && body.parent_run;
+      res.writeHead(refused ? 404 : 200, { "content-type": "application/json" });
+      res.end(JSON.stringify(refused ? { detail: { code: "NO_RUN" } } : { run_id: body.run_id }));
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const env = hostEnv({
+    PATH: process.env.PATH,
+    HOME: dir,
+    TMPDIR: dir,
+    LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    LOOM_API_KEY: TOKEN,
+  });
+  await new Promise((resolve) => {
+    const child = spawn(process.execPath, [CODEX_RUN, "UserPromptSubmit", "codex"], { cwd: dir, env });
+    child.on("close", resolve);
+    child.stdin.end(
+      JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "fork-2", prompt: "fix the bug", cwd: dir }),
+    );
+  });
+  assert.deepEqual(
+    begins.map((b) => [b.run_id, b.parent_run]),
+    [
+      ["cx-fork-2", "cx-reader-2"],
+      ["cx-fork-2", undefined],
+    ],
+  );
+});
 
 test("withheld begin and marked complete", () => {
   const begin = beginBody(scope, { session_id: "s1", cwd: "/repo" }, "loom: off-record\nfix the secret parser", offNow);

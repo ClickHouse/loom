@@ -104,7 +104,9 @@ test("the shared HTTP transport carries only the event's explicit prompt context
   assert.equal(b.headers["x-loom-prompt-id"], "b");
   assert.equal(absent.headers["x-loom-prompt-id"], undefined);
   assert.equal(secret.headers["x-loom-prompt-id"], undefined);
-  assert.deepEqual(JSON.parse(a.body), { memory_key: "example" });
+  // A process that read a hook payload reads on its own: the read asks own rows.
+  assert.deepEqual(JSON.parse(a.body), { memory_key: "example", include_per_item: "own" });
+  assert.equal(a.headers["x-loom-read"], "automatic");
   assert.equal(JSON.stringify(a).includes("private prompt"), false);
 });
 

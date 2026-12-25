@@ -26,6 +26,7 @@ import { OFF_GOAL } from "./off-record-gate.mjs";
 import { recallLabels } from "./recall-labels.mjs";
 import { readNamespaceState, readRecording } from "./recording.mjs";
 import { presenceFor } from "./run-presence.mjs";
+import { sessionParent } from "./session-lineage.mjs";
 import { applyPromptSwitch, stripSwitch } from "./session-switches.mjs";
 import { readPrivateFile, readSessionState, sessionStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
 
@@ -75,6 +76,16 @@ export function sessionRunId(sessionId, { tmp = os.tmpdir(), client = hookClient
   if (!String(sessionId || "").trim()) return "";
   const stored = readRunState(sessionId, tmp).run_id;
   return typeof stored === "string" && RUN_ID_RE.test(stored) ? stored : runIdFor(sessionId, client);
+}
+
+/** The run a fork's begin continues (`parent_run`): the run of the session it was
+ *  made from, as its record names it, by the id that session's begin answered,
+ *  else the one derived from it; "" for a session that is no fork, and where
+ *  that run is the session's own (a resume or a compaction keeps its run). */
+export function parentRunOf(sessionId, { tmp = os.tmpdir(), client = hookClient(), env = process.env } = {}) {
+  const parent = sessionParent(sessionId, { env });
+  const run = parent ? sessionRunId(parent, { tmp, client }) : "";
+  return run && run !== runIdFor(sessionId, client) ? run : "";
 }
 
 /** The subagent that made a call, as a run's report names it: its id whole,

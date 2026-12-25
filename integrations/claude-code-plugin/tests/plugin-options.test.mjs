@@ -14,6 +14,7 @@ import {
   captureReviewEnv,
   helperEnvHidden,
   endpointModeNotice,
+  endpointPerItemNotice,
   useHooksServer,
   hooksServerUrl,
   installContext,
@@ -880,6 +881,42 @@ test("the primer says when LOOM_MODE does not change a Claude Code install's pla
       CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test",
       LOOM_MODE: "code",
     }),
+    "",
+  );
+});
+
+test("the primer says when the MCP endpoint asks other per-item content than automatic_per_item", () => {
+  const at = (query, env = {}, config = {}) =>
+    endpointPerItemNotice(
+      {
+        CLAUDE_PLUGIN_ROOT: "/plugin",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: `https://loom.test/mcp?toolset=coding&schema_profile=plugin${query}`,
+        ...env,
+      },
+      config,
+    );
+  // A URL that names none asks own, the default.
+  assert.equal(at(""), "");
+  assert.equal(at("&include_per_item=false", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_PER_ITEM: "false" }), "");
+  assert.equal(
+    at("", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_PER_ITEM: "false" }),
+    "Loom: automatic_per_item is false, but this install's MCP endpoint asks own; add include_per_item=false to server_url so the MCP connection asks the same.",
+  );
+  assert.match(
+    at("&include_per_item=true", {}, { automatic_per_item: "own" }),
+    /is own, but .* asks true; add include_per_item=own/,
+  );
+  // Not the plugin's entry, or an invalid endpoint: nothing.
+  assert.equal(endpointPerItemNotice({ LOOM_AUTOMATIC_PER_ITEM: "false" }, {}), "");
+  assert.equal(
+    endpointPerItemNotice(
+      {
+        CLAUDE_PLUGIN_ROOT: "/plugin",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test",
+        LOOM_AUTOMATIC_PER_ITEM: "false",
+      },
+      {},
+    ),
     "",
   );
 });

@@ -23,6 +23,7 @@ import {
   noRecallNow,
   noteLineSpans,
   offAt,
+  offStartAnswer,
   offView,
   parseSwitch,
   promptKey,
@@ -31,6 +32,12 @@ import {
   stripSwitch,
   VERBATIM_MAX,
 } from "../lib/session-switches.mjs";
+import {
+  PROTECTED_LINE,
+  bindProtectionAlias,
+  createProtectionRoot,
+  protectSession,
+} from "../lib/session-protection.mjs";
 import { withTmpdir } from "./host-env.mjs";
 
 const WINDOWS = process.platform === "win32";
@@ -60,6 +67,42 @@ function box(t) {
   const read = (sid = "s1") => readDurable(durablePath("sessions", sid, { env }));
   return { dir, env, tmp, sessions, run, apply, view, read };
 }
+
+// --- the session rule -------------------------------------------------------------
+
+test("a session the session rule flags reads off; nothing typed lifts it, and its start says so once", {
+  skip: WINDOWS,
+}, (t) => {
+  const b = box(t);
+  const root = createProtectionRoot({ base: path.join(os.homedir(), ".loom", "session-protection", "v1") });
+  bindProtectionAlias(root, "claude-code", "kept-1");
+  const view = (opts = {}) => b.run(() => offView({ session_id: "kept-1" }, { env: b.env, ...opts }));
+  assert.equal(view().off, false);
+  protectSession(root);
+  const flagged = view();
+  assert.deepEqual(
+    [flagged.off, flagged.protected, flagged.offRecord, flagged.spans],
+    [true, true, false, [[0, null]]],
+  );
+  // The tool hold reads the person's switch alone.
+  assert.equal(view({ protection: false }).off, false);
+  for (const prompt of ["loom: on-record", "loom: save", 'loom: save "keep this"', "loom: work api"]) {
+    const answer = b.apply(prompt, { sid: "kept-1" });
+    assert.equal(answer.person, PROTECTED_LINE, prompt);
+    assert.equal(answer.action, undefined, prompt);
+    assert.equal(answer.view.protected, true, prompt);
+  }
+  assert.equal(b.read("kept-1").state, "missing");
+  assert.match(b.apply("loom: help", { sid: "kept-1" }).person, /This session: keeping nothing automatically\./);
+  const first = offStartAnswer(flagged, { systemMessage: true });
+  assert.deepEqual([first.section, first.notice], ["", PROTECTED_LINE]);
+  assert.equal(offStartAnswer(flagged, { systemMessage: true }).notice, "");
+  // Off the record as well: the off-record start, whose agent line holds the tools.
+  b.apply("loom: off-record", { sid: "kept-1" });
+  const both = view();
+  assert.deepEqual([both.protected, both.offRecord], [true, true]);
+  assert.match(offStartAnswer(both, { systemMessage: true }).section, /Do not call Loom tools/);
+});
 
 // --- the grammar ---------------------------------------------------------------
 

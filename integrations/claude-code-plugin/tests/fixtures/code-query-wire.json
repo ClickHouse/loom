@@ -12,7 +12,8 @@
       "include_examples": false,
       "uses": false,
       "uses_brief": false,
-      "lead": false
+      "lead": false,
+      "include_per_item": "own"
     },
     "code.callers": {
       "org": "o",
@@ -22,7 +23,8 @@
       "consumer": "claude-code-prompt-pack",
       "depth": 1,
       "max_nodes": 3,
-      "include_ambiguous": false
+      "include_ambiguous": false,
+      "include_per_item": "own"
     },
     "code.impact": {
       "org": "o",
@@ -31,7 +33,8 @@
       "include_lessons": false,
       "consumer": "claude-code-prompt-pack",
       "depth": 1,
-      "per_hop_limit": 3
+      "per_hop_limit": 3,
+      "include_per_item": "own"
     }
   },
   "responses": {
@@ -136,7 +139,8 @@
       "include_examples": false,
       "uses": false,
       "uses_brief": false,
-      "lead": false
+      "lead": false,
+      "include_per_item": "own"
     },
     "response": {
       "definitions": [
@@ -162,7 +166,8 @@
         "prefix": "",
         "token_budget": 2000,
         "consumer": "claude-code-session-start",
-        "count_only": true
+        "count_only": true,
+        "include_per_item": "own"
       },
       "response": {
         "results": [],
@@ -189,7 +194,8 @@
         "namespace": "code-x",
         "prefix": "",
         "token_budget": 2000,
-        "consumer": "claude-code-session-start"
+        "consumer": "claude-code-session-start",
+        "include_per_item": "own"
       },
       "response": {
         "results": [],

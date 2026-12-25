@@ -6,6 +6,8 @@
 // says nothing was sent and how to keep something: the agent's own save or
 // search would otherwise carry the session's text to Loom. Any other tool,
 // and any call of a session on the record, gets no answer. Sends nothing.
+// A session the session rule flags (lib/session-protection.mjs) is not held:
+// the calls the agent makes go on there.
 // Cline's PreToolUse hook (integrations/cline) runs it too and cancels a
 // denied call.
 
@@ -17,7 +19,7 @@ async function main() {
   scheduleExit(0);
   if (!planeEnabled("ledger")) return undefined;
   const payload = await readStdinJson();
-  if (!isLoomTool(payload.tool_name) || !offView(payload).off) return undefined;
+  if (!isLoomTool(payload.tool_name) || !offView(payload, { protection: false }).off) return undefined;
   return {
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: T_HOLD },
   };

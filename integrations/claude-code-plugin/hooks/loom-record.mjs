@@ -94,8 +94,10 @@
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { codeCall } from "../lib/code-answer.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
+import { onceNotice } from "../lib/attention.mjs";
 import {
   agentMode,
+  applySessionRule,
   envSwitch,
   errorRecallMode,
   gateHoldsStop,
@@ -120,6 +122,7 @@ import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.m
 import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
 import { withDueNotices } from "../lib/save-report.mjs";
+import { protectedNotice } from "../lib/session-protection.mjs";
 import { actionFailedLine, applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";
 import { commandText, readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
@@ -409,6 +412,16 @@ function withRefusalNotice(sessionId, lines) {
   return notice ? { ...lines, person: join(lines.person), agent: join(lines.agent) } : lines;
 }
 
+/** A prompt's `lines` with the session rule's line after each, once per session:
+ *  at the prompt whose recall flagged it, or the first after a Loom tool's answer
+ *  did. The agent reads it too: the person may ask it to save something. */
+function withProtectionNotice(payload, lines) {
+  if (!offView(payload).protected) return lines;
+  const notice = onceNotice(protectedNotice(payload.session_id), { systemMessage: true })?.systemMessage;
+  const join = (line) => [line, notice].filter(Boolean).join(" ");
+  return notice ? { ...lines, person: join(lines.person), agent: join(lines.agent) } : lines;
+}
+
 /** The run's begin goes to the session's run state before the copy that asks
  *  it is started (loom-run has the rules): a SessionEnd that comes before
  *  that copy has run finds the begin, asks it and closes the run, and the
@@ -429,6 +442,9 @@ async function hook(script, event, client) {
   // Parsed once: the hook reads the switch, the tool's name and the run's begin
   // from it, and the scripts it runs read it too.
   const payload = parsePayload(raw);
+  // A Loom tool's answer that served per-item content flags the session before
+  // the view below is read (lib/session-protection.mjs).
+  applySessionRule(payload);
   // A prompt's `loom:` switch is applied before anything else reads the
   // session; the scripts get the prompt without it, and the job of an off
   // session says so (`loom_off_record`). Under Claude Code the argv names no
@@ -562,7 +578,10 @@ async function hook(script, event, client) {
   // A workstream brief must reach the agent inline: the context stays within
   // what the host shows whole.
   const maxBytes = lines.briefs?.length ? (await import("../lib/session-start.mjs")).PRIMER_TEXT_MAX : Infinity;
-  const answer = mergedAnswer(event, waited ? await waited : [], lines, { maxBytes });
+  const results = waited ? await waited : [];
+  // After the scripts: the recall this prompt ran may have flagged the session.
+  const shown = prompt ? withProtectionNotice(payload, lines) : lines;
+  const answer = mergedAnswer(event, results, shown, { maxBytes });
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));
   else process.exit(0);

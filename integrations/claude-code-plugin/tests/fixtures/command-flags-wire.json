@@ -5,7 +5,8 @@
       "namespace": "coding",
       "agent": "claude-code",
       "memory_key": "repo:315f533aed/command-flags/shell",
-      "fields": ["value", "content_sha256", "agent"]
+      "fields": ["value", "content_sha256", "agent"],
+      "include_per_item": "own"
     },
     "memory.set": {
       "org": "default",
@@ -18,7 +19,8 @@
       "entities": ["mypy"],
       "source_class": "external",
       "labels": [],
-      "if_match_sha256": "absent"
+      "if_match_sha256": "absent",
+      "include_per_item": "own"
     }
   },
   "responses": {

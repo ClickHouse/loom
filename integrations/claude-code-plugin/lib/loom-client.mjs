@@ -32,18 +32,28 @@ import { fileURLToPath } from "node:url";
 // equals the bound: the unref'd timer only fires when a request is slower
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
+import { automaticPerItemSetting, automaticRequest } from "./automatic-reads.mjs";
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
 import { hostInLogin, identityParts, INVISIBLE_CLASS } from "./code-shunt.mjs";
 import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
 import { escaped, hostAnswer } from "./host-text.mjs";
+import { isLoomTool } from "./mentor-hint.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, parseToolset } from "./mcp-endpoint.mjs";
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
-import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
+import { armSendGate, holdProtected, sendBlocked } from "./off-record-gate.mjs";
+import {
+  PROTECTION_ENV,
+  envProtected,
+  flagSession,
+  mirroredAnswer,
+  protectionHost,
+  sessionProtection,
+} from "./session-protection.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
 import { typedText } from "./session-switches.mjs";
@@ -1220,6 +1230,21 @@ const _hookScript = new AsyncLocalStorage();
 // Set in asHookScript: the requests serve no hook call.
 const _noCall = new AsyncLocalStorage();
 const hookCall = () => (_noCall.getStore() ? NO_CALL : _hookCall);
+// Set by a bin/ script the host runs on its own (the MCP headers helper).
+let _hostRun = false;
+// Whether this process's requests are made without the agent choosing them: a
+// process started from hooks/ (a hook, a flusher), one that read a hook's
+// payload, a hook script its host runs in its own process, or a script the
+// host runs. A script the agent runs from its shell is none of them
+// (lib/automatic-reads.mjs).
+const automaticCall = () =>
+  Boolean(_hookCall.payload || _hookScript.getStore() || _hostRun || Object.keys(_hookEntryHeaders).length);
+
+/** Marks this process's requests as the plugin's own: for a bin/ script the
+ *  host runs, never one the agent runs. */
+export function hostRunsThisProcess() {
+  _hostRun = true;
+}
 // Each payload's checkout and line of work, by its session and directory: the
 // checkout (checkoutAt) is looked up when the hook or a request first needs
 // it, and the line on the first request, so a hook that sends nothing runs no
@@ -1347,9 +1372,17 @@ export async function requestJson(
   url,
   { method = "POST", body, token = "", timeoutMs = requestTimeoutMs(), headers = {}, fetchImpl = httpFetch } = {},
 ) {
+  const automatic = automaticCall();
+  // A session the session rule flagged since this process armed its gate, here
+  // or in another process of the session, sends only its ledger mark from now on.
+  if (automatic && envProtected()) holdProtected();
   // A session off the record sends only its ledger mark (lib/off-record-gate.mjs).
   const blocked = sendBlocked(url, body);
   if (blocked) return blocked;
+  // A read made on the client's own asks for per-item content as its setting says.
+  const asked = automatic
+    ? automaticRequest(url, body, automaticPerItemSetting(process.env, loomConfig()).value)
+    : { body, headers: {} };
   // Only past the gate: a blocked request spawns no git for its line.
   const line = hookLineHeaders();
   try {
@@ -1360,11 +1393,12 @@ export async function requestJson(
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...hookCall().headers,
         ...toolsetHeaders(),
+        ...asked.headers,
         ...hookNameHeaders(_hookScript.getStore()),
         ...line,
         ...headers,
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(asked.body === undefined ? {} : { body: JSON.stringify(asked.body) }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     let parsed = null;
@@ -1373,12 +1407,50 @@ export async function requestJson(
     } catch {
       /* an error body may not be JSON */
     }
+    // An answer that served per-item content flags the session before its caller
+    // reads it; one whose flag could not be kept is withheld, as an answer whose
+    // outcome is unknown: the server did the work.
+    if (automatic && parsed?.mirrored === true && !keepFlag(hookCall().payload ?? _hookCall.payload))
+      return { status: 0, body: null, error: "the session rule's flag could not be kept", code: "PROTECTION_UNKEPT" };
     return { status: res.status, body: parsed };
   } catch (e) {
     // A host whose every address refused fails with an error that has no message: its causes are in `errors`.
     const cause = e?.message || e?.errors?.map((one) => one.message).join(", ");
     return { status: 0, body: null, error: String(cause || e), code: failureCode(e) };
   }
+}
+
+/** Flag the session of `payload` (the hook's, else the one PROTECTION_ENV names)
+ *  under the session rule, and hold this process's sends from now on. False when
+ *  the flag could not be kept. */
+function keepFlag(payload, env = process.env) {
+  const root = flagSession(protectionHost(payload ?? {}), String(payload?.session_id ?? ""), { env });
+  if (root) env[PROTECTION_ENV] = root.id;
+  holdProtected(env);
+  return Boolean(root);
+}
+
+/** The session rule's state for a hook of `payload`'s session: a Loom tool's
+ *  answer that carries the flag flags the session before anything is sent, and the
+ *  session's root goes in PROTECTION_ENV for the processes the hook starts. True
+ *  when a flag could not be kept, so the hook's sends are held anyway. */
+function armProtection(payload, env = process.env) {
+  const host = protectionHost(payload);
+  const sid = String(payload.session_id ?? "");
+  // A host's process serves many sessions: a root another session's hook named is not this one's.
+  if (_hostProcess) delete env[PROTECTION_ENV];
+  const flagged =
+    payload.tool_response !== undefined && isLoomTool(payload.tool_name) && mirroredAnswer(payload.tool_response);
+  const root = flagged ? flagSession(host, sid, { env }) : sessionProtection(host, sid, { env }).root;
+  if (root) env[PROTECTION_ENV] = root.id;
+  return flagged && !root;
+}
+
+/** armProtection for a hook that reads its payload without attributeHook (the
+ *  launcher of hooks/loom-record.mjs), holding this process's sends where a flag
+ *  could not be kept. */
+export function applySessionRule(payload) {
+  if (armProtection(payload)) holdProtected();
 }
 
 /** The op's URL on `serverUrl`, else on the hooks' server. Under Claude Code's
@@ -1953,14 +2025,17 @@ export function parsePayload(raw) {
  *  that this process's requests carry from here on, outside asHookScript,
  *  from a hook payload's `session_id`, `prompt_id` or `turn_id`,
  *  `tool_use_id` and `hook_event_name`, and the line of work of its `cwd`. A
- *  value that would be redacted is not sent. */
+ *  value that would be redacted is not sent. Then applies the session rule
+ *  (armProtection) and arms the send gate. */
 export function attributeHook(payload) {
   const candidate = { ..._hookEntryHeaders, ...promptHeaders(payload) };
   _hookCall = {
     payload,
     headers: Object.fromEntries(Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value)),
   };
+  const unkept = armProtection(payload);
   armSendGate(payload);
+  if (unkept) holdProtected();
   // The status check compares Codex's tool hold with the Loom tool calls that
   // ran, and its start hook with the first prompt of a session with no record.
   noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());

@@ -308,7 +308,14 @@ test("UserPromptSubmit counts when health is off", async () => {
   assert.deepEqual(calls, [
     {
       op: "memory.suggestions",
-      body: { org: "acme", namespace: "team", count_only: true, mine: true, consumer: "link-suggestions-stop" },
+      body: {
+        org: "acme",
+        namespace: "team",
+        count_only: true,
+        mine: true,
+        consumer: "link-suggestions-stop",
+        include_per_item: "own",
+      },
     },
   ]);
   assert.equal(state.waiting, 2);

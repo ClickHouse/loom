@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.751",
+  "version": "1.2.752",
   "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -145,6 +145,12 @@
       "title": "Code index repository",
       "description": "Optional. A repository (owner/name such as ClickHouse/loom, or just its name when one readable repository has it) whose Loom code index the session uses when it is outside any git checkout, or when the checkout's own repository has no index. Inside an indexed checkout that checkout's index still wins; pass a namespace to a loom_code_* call to search another repository. LOOM_CODE_REPO does the same.",
       "default": ""
+    },
+    "automatic_per_item": {
+      "type": "string",
+      "title": "Per-item content in automatic reads",
+      "description": "What the reads the plugin makes on its own (the primer, prompt recall, file lookups, the lists of what a save kept) ask of per-item content, the documents Loom reads through their own access lists: `own` (default) only the rows you wrote from them; `false` none; `true` every item your token may read. The cost of `true`: the first answer that serves such an item makes the session send nothing more on its own, no recall, capture or transcript, for the rest of the session, its subagents, a `claude -p` started from its shell and the sessions resumed or forked from it; what you ask the agent to save still goes, to your own memories. Set the same value as include_per_item in server_url. LOOM_AUTOMATIC_PER_ITEM does the same for one session.",
+      "default": "own"
     }
   }
 }
