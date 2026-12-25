@@ -2794,10 +2794,10 @@ class MemoryClient:
         request), `pinned`, `memory_protected`, `locked`, `rejected` (close to
         a pinned row; `pinned_blocker_id` names the row that refused the entry for
         `pinned`, `memory_protected` and `rejected`), `checks_required` or
-        `review_required`. Where the namespace requires independent review, a
-        service account's batch also answers `proposed` (the keys stored as a
-        proposal an admin accepts) and `skipped_review_required` (the keys that
-        hold a fact, not written).
+        `review_required`. When independent review or writer proposals
+        require this caller to submit proposals, the batch also answers
+        `proposed` (keys stored for an admin to review) and
+        `skipped_review_required` (keys already holding an accepted fact).
         Each `written` entry carries the `ontology_notes` of its `relations`,
         as `set()` answers them. A note never means the write failed; nothing
         needs retrying.

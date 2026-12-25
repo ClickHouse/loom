@@ -645,6 +645,8 @@ class NamespaceGetOutput(AudienceEcho):
     review_policy: str | None = None
     # Writers submit new shared memories for review when this is `required`.
     writer_proposals: str | None = None
+    # Whether the caller is an admin making a direct call, exempt from writer proposals.
+    writer_proposals_exempt: bool = False
     writer_proposals_ready: bool = False
     # Whether only a person may change a memory a person pinned or verified: `off` for a
     # row that never set the rule, else the stored word (`people`).

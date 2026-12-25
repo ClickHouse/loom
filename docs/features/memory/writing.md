@@ -192,6 +192,9 @@ client or a delegated agent acting for the admin submits proposals. This setting
 off and leaves user and session scopes and skill publishing alone. Turning it off leaves
 pending proposals in the queue.
 
+With this setting on, only an admin signed in directly can edit or restore the guide.
+`namespace.get` reports `writer_proposals_exempt` for that caller.
+
 A namespace whose `review_policy` is `independent`
 ([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) serves
 new shared memory only once a person wrote or accepted it. The rule is off by default,

@@ -1822,6 +1822,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         writer_proposals=review_policy.served(row.get("writer_proposals")),
         memory_protection=review_policy.served(row.get("memory_protection")),
         clean_up_auto=clean_up_auto_of(row.get("clean_up_auto")),
+        writer_proposals_exempt=admin and reviewers.own_call(),
         writer_proposals_ready=await machines.fleet_at_cached(WRITER_PROPOSALS_MIGRATION),
         memory_protection_ready=await machines.fleet_at_cached(
             protection.MEMORY_PROTECTION_MIGRATION
@@ -1874,9 +1875,8 @@ async def _label_settings_read(org: str, namespace: str) -> LabelSettingsOut | N
 
 
 async def _caller_administers(org: str, namespace: str) -> bool:
-    """Whether the caller administers the namespace, which shows them its attribution
-    opt-out list; False when that cannot be read. A refusal decides only that field, so
-    it never marks the answer unverified."""
+    """Admin-only settings and the exemption from writer proposals require a verified
+    grant. Return False if it cannot be read."""
     from server.auth.context import current_auth
 
     try:

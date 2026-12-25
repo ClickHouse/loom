@@ -40141,6 +40141,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     curator_mode: NotRequired[Optional[str]]
     review_policy: NotRequired[Optional[str]]
     writer_proposals: NotRequired[Optional[str]]
+    writer_proposals_exempt: NotRequired[bool]
     writer_proposals_ready: NotRequired[bool]
     memory_protection: NotRequired[Optional[str]]
     clean_up_auto: NotRequired[Optional[Literal["", "misleading", "misleading_and_unused"]]]

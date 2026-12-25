@@ -1355,6 +1355,8 @@ def test_writer_proposals_protect_a_shared_guide_and_memory_by_id(
         org=space.org, namespaces=[NS], subject="member@loom.test", is_service_account=False
     )
     assert space.register(writer_proposals="required").status_code == 200
+    assert space.call("namespace.get", {}, "alice")["writer_proposals_exempt"]
+    assert not space.call("namespace.get", {}, "member")["writer_proposals_exempt"]
     key, original = "facts/route", "Take the blue line."
     assert space.set(key, original, "alice").status_code == 200
     row = space.serves(key, original)
@@ -1364,6 +1366,8 @@ def test_writer_proposals_protect_a_shared_guide_and_memory_by_id(
         refused = space.post(op, body, "member")
         assert refused.status_code == 403, refused.text
         assert refused.json()["detail"]["reason"] == "review_required"
+        if op == "namespace.guide_set":
+            assert review_policy.GUIDE_ADMIN_REQUIRED in refused.text
     assert _guide(space)["revision"] == 0
     assert space.get(key)["value"] == original
     assert space.call("namespace.guide_set", guide, "alice")["written"]
@@ -1403,6 +1407,7 @@ async def test_writer_proposals_never_count_a_pending_add_as_a_published_correct
             owner_email=team.name("bob"),
             writer_proposals="required",
         )
+        assert not (await team.call(client, "namespace.get"))["writer_proposals_exempt"]
         attempt = await _accept(team, client, cid, sha)
         assert attempt.status_code == 200, attempt.text
         result = attempt.json()

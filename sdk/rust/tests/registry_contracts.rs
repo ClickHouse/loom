@@ -12997,6 +12997,11 @@ fn namespace_get() {
         "namespace.get:writer_proposals"
     );
     assert_eq!(
+        encoded["writer_proposals_exempt"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.get:writer_proposals_exempt"
+    );
+    assert_eq!(
         encoded["writer_proposals_ready"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "namespace.get:writer_proposals_ready"

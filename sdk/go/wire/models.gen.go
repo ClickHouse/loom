@@ -21221,6 +21221,7 @@ type NamespaceGetOutput struct {
 	CuratorMode                         Optional[string]                       `json:"curator_mode,omitempty"`
 	ReviewPolicy                        Optional[string]                       `json:"review_policy,omitempty"`
 	WriterProposals                     Optional[string]                       `json:"writer_proposals,omitempty"`
+	WriterProposalsExempt               *bool                                  `json:"writer_proposals_exempt,omitempty"`
 	WriterProposalsReady                *bool                                  `json:"writer_proposals_ready,omitempty"`
 	MemoryProtection                    Optional[string]                       `json:"memory_protection,omitempty"`
 	CleanUpAuto                         Optional[string]                       `json:"clean_up_auto,omitempty"`

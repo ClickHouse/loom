@@ -1900,8 +1900,8 @@ async def _bulk_review(
     ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState
 ) -> review_policy.ReadRules:
     """Phase 0, once a pass: whether the batch lands as proposals, and the namespace's
-    review rule read for it ({} for a batch the rule does not cover: a person's, one to a
-    user's or a session's scope, a strict append, which is never split). With the rule
+    review rule read for it ({} for a batch outside the shared scope or a strict
+    append, which is never split). With the rule
     on, or for a capture its writer reviews (`_propose`), `state.review` is set and
     `state.fact_keys` holds the batch's keys that hold an accepted fact. A failed rule
     read refuses the batch with 503.

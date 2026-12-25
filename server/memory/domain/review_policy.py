@@ -74,6 +74,7 @@ HELD_APART = (
     "whose review rule does not hold it."
 )
 # The refusal of a guide save by a writer who is not a person.
+GUIDE_ADMIN_REQUIRED = "Only an admin signed in directly can edit or restore this guide."
 GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
 
 # What `memory.set` answers a covered write it stores as a proposal: a line of

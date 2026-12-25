@@ -118261,6 +118261,8 @@ pub struct NamespaceGetOutput {
     pub review_policy: Option<String>,
     #[serde(default = "default_namespace_get_output_writer_proposals")]
     pub writer_proposals: Option<String>,
+    #[serde(default = "default_namespace_get_output_writer_proposals_exempt")]
+    pub writer_proposals_exempt: bool,
     #[serde(default = "default_namespace_get_output_writer_proposals_ready")]
     pub writer_proposals_ready: bool,
     #[serde(default = "default_namespace_get_output_memory_protection")]
@@ -172639,6 +172641,9 @@ fn default_namespace_get_output_review_policy() -> Option<String> {
 }
 fn default_namespace_get_output_writer_proposals() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_writer_proposals_exempt() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_namespace_get_output_writer_proposals_ready() -> bool {
     serde_json::from_str("false").expect("schema default")

@@ -25,12 +25,16 @@ async def rule_on(org: str, namespace: str) -> bool:
 
 
 async def refuse_non_person(
-    org: str, namespace: str, *, text: str = review_policy.REVIEW_REQUIRED
+    org: str,
+    namespace: str,
+    *,
+    text: str = review_policy.REVIEW_REQUIRED,
+    writer_text: str = review_policy.MEMBER_REQUIRED,
 ) -> None:
     """Check operations that can serve shared content outside a memory commit."""
     actor = writer_actor()
     rules = await review_gate.rule_of(get_client(), org, namespace)
     rule = await review_gate.rule_for(org, namespace, actor, rules[(org, namespace)])
     if rule:
-        message = review_policy.MEMBER_REQUIRED if rule == review_policy.WRITER_PROPOSALS else text
+        message = writer_text if rule == review_policy.WRITER_PROPOSALS else text
         raise AuthInsufficientError(message, reason="review_required")

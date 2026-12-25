@@ -307,6 +307,7 @@ export interface NamespaceInfo {
   /** Whether new shared memories from writers and agents wait for an admin. */
   writer_proposals?: string | null;
   writer_proposals_ready?: boolean;
+  writer_proposals_exempt?: boolean;
   /** Whether only a person may change a memory a person pinned or verified: `off` when never
    *  set, else the stored word (`people`), which can be one a newer server stored. A server
    *  that does not serve the rule sends no field. */

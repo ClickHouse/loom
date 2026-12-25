@@ -22693,6 +22693,7 @@ export interface NamespaceGetOutput {
   curator_mode?: string | null;
   review_policy?: string | null;
   writer_proposals?: string | null;
+  writer_proposals_exempt?: boolean;
   writer_proposals_ready?: boolean;
   memory_protection?: string | null;
   clean_up_auto?: "" | "misleading" | "misleading_and_unused" | null;

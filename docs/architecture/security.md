@@ -1910,10 +1910,10 @@ is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
   `review_policy.judging()`: it is judged as the write of the person who will accept
   the plan, whoever submits it. Only a dry run honours the permit, and nothing else
   enters it.
-- **A write that replaces a row.** `memory.move` retires its old key for the row it
-  writes under the new one, so that write runs inside `review_policy.replacing()` and
-  is never stored as a proposal: the check refuses a covered move with 403 and the old
-  key stays served.
+- **Writes that must publish.** A move and an accepted correction run inside
+  `review_policy.require_publication()`. Where the rule would create a proposal,
+  the check refuses the write. A refused move returns 403 and keeps the old key.
+  A correction that could not publish stays open for review.
 - **Fail closed.** The commit function reads the rule before its commit section
   (`server/memory/store/review_gate.py`), with sequential consistency and no cache. A
   read that fails, and a row whose namespace the read did not answer, refuse the write

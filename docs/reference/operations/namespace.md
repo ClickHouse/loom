@@ -218,6 +218,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `curator_mode` | `str \| None` | Whether the curator's scheduled pass reads the namespace: `off` for a row that never set a mode, else the stored word (`findings`, `assist`, or a mode a newer build stored, served as it is). |
 | `review_policy` | `str \| None` | Whether new shared memory from a writer who is not a person is refused: `off` for a row that never set the rule, else the stored word (`independent`). |
 | `writer_proposals` | `str \| None` | Writers submit new shared memories for review when this is `required`. |
+| `writer_proposals_exempt` | `bool` | Whether the caller is an admin making a direct call, exempt from writer proposals. |
 | `writer_proposals_ready` | `bool` |  |
 | `memory_protection` | `str \| None` | Whether only a person may change a memory a person pinned or verified: `off` for a row that never set the rule, else the stored word (`people`). |
 | `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused'] \| None` | What the automatic clean-up expires here; '' is off. |
