@@ -19905,7 +19905,7 @@ in ClickHouse as before.
      `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's
      side; the mixed-version gate does not check this rule.
 
-822. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+824. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new

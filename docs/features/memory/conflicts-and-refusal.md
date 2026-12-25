@@ -257,7 +257,7 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
 
 - **An agent's change is refused** with 423 `LOCKED`, `reason: "memory_protected"`: another
   text, a delete, a retirement, a rename, an unpin, a lower confidence, an earlier expiry
-  and the sensitivity `high`, which takes it out of search.
+  or `valid_to`, and the sensitivity `high`, which takes it out of search.
   Saying the same text again, a use, a tag and a conflict mark pass. The refusal carries
   the call that [asks a person for the change](#asking-for-a-change).
 - **A call over many memories goes on.** It leaves each protected memory it would change in

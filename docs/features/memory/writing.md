@@ -512,6 +512,12 @@ span that is empty, where the resulting `valid_to` is not after the resulting `v
 the message names both instants and nothing is written. A call that sends none of the
 three fields keeps both bounds as they are.
 
+On a [protected memory](./conflicts-and-refusal.md#protected-memories) an agent's call
+that ends it sooner than it ends now, or ends one that had no end, is refused with 423
+`LOCKED`, `reason: "memory_protected"`; a person sets that end with their own call. A later end and
+`clear_valid_to` are allowed. Protection judges the end only, as for `memory.set`, so an
+agent's call may still move `valid_at`.
+
 ## Tags, entities and files
 
 - `tags` filter recall: any one of them, or every one with `tags_every`; `exclude_tags`
