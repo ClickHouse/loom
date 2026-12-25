@@ -59,5 +59,6 @@ async def table_share(table: str, *, ch: _CHClient | None = None) -> TableShare:
     DERIVED_TABLES, before any statement is sent."""
     sql = _STATEMENTS[table]
     with statement_timeout(STATEMENT_S):
+        # An aggregate with no GROUP BY answers one row; `or {}` only narrows the type.
         row = await (ch or _default_client()).query_one(sql) or {}
-    return TableShare(table, int(row.get("row_count") or 0), int(row.get("deleted_rows") or 0))
+    return TableShare(table, int(row["row_count"]), int(row["deleted_rows"]))
