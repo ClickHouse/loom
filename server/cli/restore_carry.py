@@ -3261,8 +3261,9 @@ def _paired_bound(
     (`_derived_held`); a later head keeps its own (`retire_headless`). Its record and runs
     are the key's, under the target, and the summaries built from it are judged under both
     names: the entry's own carry retires those. None for a live head below the delete's
-    version, which `_other_name` tombstones, for an apply's tombstone, which retired them,
-    and when the record's own delete of that key carries them (`_carries_own`)."""
+    version, which `_other_name` tombstones, for an apply's tombstone, which `_other_name`
+    finishes when it is this entry's and the other key's own entry carries otherwise, and
+    when the record's own delete of that key carries them (`_carries_own`)."""
     from server.memory.domain.delete_marks import restore_carry_copied
     from server.memory.store.rows import identity_key
 
@@ -4025,13 +4026,14 @@ async def _other_name(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
     delete of its own key, and what was derived from it retired strictly, as the carry of a
     delete retires it (`carry_tombstone`), the summaries built from the key judged here
     only when the entry's own carry judges none (`_judges_summaries`). One an earlier apply
-    of the record tombstoned is finished while the entry's carry is not. When the copy
-    holds no row there, or the store's tombstone, the rows derived from that version a
-    backup that copied them before the delete holds are retired within its bound, as the
-    delete retired them (`_paired_bound`, `retire_headless`). The other key is left to its
-    own carry once this run tombstoned it, or when the record proves a delete of it that
-    removes the copy's head there (`_carries_own`). Returns what it removed, for the
-    entry's line, or in the dry run would, or ''."""
+    of the record tombstoned for the entry is finished while the entry's carry is not. When
+    the copy holds no row there, the store's tombstone, or a later write's live head, the
+    rows derived from that version a backup that copied them before the delete holds are
+    retired within its bound, as the delete retired them, a later head keeping its own
+    (`_paired_bound`, `retire_headless`). The other key is left to its own carry once this
+    run tombstoned it, or when the record proves a delete of it as late as this one, or one
+    that removes a live head there below it (`_carries_own`). Returns what it removed, for
+    the entry's line, or in the dry run would, or ''."""
     import server.memory.store as memory_repo
     from server.memory.app import handlers
     from server.memory.domain.delete_marks import restore_carry_copied
@@ -4047,7 +4049,8 @@ async def _other_name(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
     live = other is not None and other.tombstoned_at is None
     also = "" if other is None else str(other.memory_id)
     if (derived := held.other_derived) is not None:
-        async with _removing(run, e, also=also):
+        # The store's delete named the version it removed: a later head beside it stays.
+        async with _removing(run, e, also="" if live else also):
             found = await handlers.retire_headless(
                 paired,
                 {},

@@ -2979,7 +2979,9 @@ def test_a_memory_delete_retires_the_rows_of_its_version_under_the_other_name(
     assert kwargs["head"] is (other if held == "a later head" else None)
     assert copy.names() == ["memory.delete"]  # the key's own head, tombstoned
     assert f"v10 at {_iso(AFTER)}: issued, and {restore_carry._OTHER_ROWS}\n" in out
-    assert bodies[0] == {"ids": ["m-k1"] if other is None else ["m-k1", "m-s1"]}
+    # The store's tombstone names the version it removed; a later head beside it stays.
+    removed = held != "a later head" and other is not None
+    assert bodies[0] == {"ids": ["m-k1", "m-s1"] if removed else ["m-k1"]}
 
 
 def test_a_stale_summary_of_the_key_alone_retires_nothing_under_the_other_name(
