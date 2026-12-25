@@ -344,6 +344,14 @@ describe("the namespaces an ask sends", () => {
     expect(await asked()).not.toHaveProperty("loom");
   });
 
+  it("sends no set for an ask made where no Reads chip shows, whatever is chosen", async () => {
+    setChosen("team", ["docs-public"]);
+    ask("What is new?", "team", undefined, null, { defaultSet: true });
+    await vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
+    expect(bodies.at(-1)).not.toHaveProperty("loom");
+    expect(useChat.getState().chosen).toEqual({ home: "team", names: ["docs-public"] });
+  });
+
   it("keeps how many namespaces of its set the answer left out, and none when it read them all", async () => {
     setChosen("team", ["docs-public", "docs-restricted"]);
     echo = { namespaces_read: ["team", "docs-public"], namespaces_unread_count: 1 };

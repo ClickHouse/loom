@@ -16,6 +16,8 @@ import {
   ANSWER_SET_READ_FAILED,
   ANSWER_SET_USE_DEFAULT,
 } from "../../lib/answerSetWords";
+import { useDock } from "../../lib/assistantDock";
+import { onSettingsSaved } from "../../lib/settingsSaved";
 import { sharedMine } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { sendsChosen, setChosen, useChat } from "./chatStore";
@@ -27,7 +29,8 @@ import { useScopedRead } from "./useScopedRead";
  * an answer reads besides `home`. It lists only what the asker reads (the store's
  * `namespace.list_mine` rows) and starts from the home's default set within that
  * (`namespace.get`, which serves a reader only the members it reads; a home it does not find
- * has none), bounded by the server's limit. A change is remembered per person and home in
+ * has none), bounded by the server's limit; both are read again as the panel opens and after
+ * a save of the home's settings here. A change is remembered per person and home in
  * this browser, and "Use default" forgets it. Until both reads answer, or after one failed,
  * nothing is chosen: an ask then sends no set, and the server reads the home's default set.
  * Against a server a release behind, which reads the home alone, the popover offers the home
@@ -52,15 +55,28 @@ export function AnswerSetPicker({ home }: { home: string }) {
     setRememberedFor({ key, names: remembered });
   }
 
-  // The home's settings once the list is in: the preselection needs both whole.
+  // The home's settings once the list is in, since the preselection needs both whole; then
+  // again each time the panel opens (its body stays mounted once it first opened) and each
+  // time this tab saves them, so the next ask follows a default set or limit changed meanwhile.
   const readSettings = useCallback(
     () => run(async (signal) => ({ info: await getNamespace({ org, namespace: home }, { signal }) })),
     [run, org, home],
   );
   const listIn = mine !== null;
   useEffect(() => {
-    if (listIn) readSettings();
-  }, [listIn, readSettings]);
+    if (!listIn) return;
+    readSettings();
+    const offOpen = useDock.subscribe((s, prev) => {
+      if (s.open && !prev.open) readSettings();
+    });
+    const offSaved = onSettingsSaved((savedOrg, namespace) => {
+      if (savedOrg === org && namespace === home) readSettings();
+    });
+    return () => {
+      offOpen();
+      offSaved();
+    };
+  }, [listIn, readSettings, org, home]);
 
   // A home namespace.get does not find (`info` null) has no settings, so no default set.
   const info = data?.info ?? null;

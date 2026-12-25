@@ -18,6 +18,7 @@ import { commaEntries } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
 import { requireApplied } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { settingsSaved } from "../../lib/settingsSaved";
 import type { SettingsSubject, SettingsTab } from "./tabs";
 
 /** How a row is set: a date, a list of names typed or a checklist of the namespaces the
@@ -138,7 +139,8 @@ export interface Preview {
  * `collection.settings_set`. `dryRun` asks for the preview; `previewSha256` confirms the
  * dry run that answered it. Answers the dry run's preview, null for a change it applied. A
  * field the server named in `ignored_args` throws a NotAppliedError in the row's words, a
- * failure for a governance row.
+ * failure for a governance row. A write the server answered tells `onSettingsSaved`'s
+ * listeners, which read the subject again.
  */
 export async function saveFields(
   subject: SettingsSubject,
@@ -164,9 +166,11 @@ export async function saveFields(
     const info = await getNamespace(subject);
     if (!info) throw new Error(`Namespace ${subject.namespace} was not found.`);
     const registered = await reregisterNamespace(subject, info, body);
+    if (!opts.dryRun) settingsSaved(subject.org, subject.namespace);
     answer = requireApplied("namespace.register", registered, Object.keys(body), applied);
   } else {
     const set = await setCollectionSettings(subject.org, subject.address, body);
+    if (!opts.dryRun) settingsSaved(subject.org, subject.address);
     answer = requireApplied("collection.settings_set", set, Object.keys(body), applied);
   }
   return previewCounts(answer);

@@ -3218,14 +3218,16 @@ later question on that namespace, and is remembered in this browser for that per
 namespace until **Use default** forgets it; signing out forgets it too, as does another
 person signing in here. Until the namespace's settings and the person's namespaces are
 read, the chip says "Reads: default set" and a question sends no set, so the server reads
-the default one; when either read fails the popover says so and offers **Try again**.
+the default one; when either read fails the popover says so and offers **Try again**. The
+settings are read again each time the panel opens and after a save of them in this tab, so
+a default set or limit an admin changed meanwhile is the one the next question follows.
 Against a server a release behind, which reads the namespace alone, the popover offers only
-that namespace; so does it after an answer comes back without the set it read, which the
-answer then says, until a later answer names what it read. An answer that left some of its
-set unread, as namespaces the person cannot read or that do not exist, says so under it. A
-set longer than the server's limit is refused with the limit, and a stored default longer
-than it with Loom's words that an admin must shorten it. The chip is absent while the panel
-cannot ask on the conversation's namespace.
+that namespace, and it does so after an answer comes back without the set it read, which
+the answer then says, until a later answer names what it read. An answer that left some of
+its set unread, as namespaces the person cannot read or that do not exist, says so under
+it. A set longer than the server's limit is refused with the limit, and a stored default
+longer than it with Loom's words that an admin must shorten it. The chip is absent while
+the panel cannot ask on the conversation's namespace.
 
 **Each question says which page it is asked from**, and shows it: a chip above the field,
 "Includes: Memories", sends one leading line with the question (`Context: Memories page`),
@@ -3331,13 +3333,15 @@ anywhere. Typing never asks: choosing the option (a click, or Enter while it is 
 asks the question through the assistant as the panel's **Ask** does, in the conversation
 shown when it is about the header's namespace and otherwise in a new one, with the page's
 line (none once the panel's page chip is removed) but without an item **Ask about this** set
-for the panel's field; what is typed in the panel's field stays. A card headed **Ask AI**
+for the panel's field; what is typed in the panel's field stays. It reads the namespace's
+default answer set, never the set the panel's Reads chip picked. A card headed **Ask AI**
 then sits on top of the results, which stay listed under it: the answer's first lines as
 they stream, each citation in them drawn as its number that, once checked, links to its row
 under the card, its working line, and once checked the label and sources the panel shows (on
-a phone, 44 px rows with their text centred); its end is said once in the assistant's live
-region. Its one action, **Continue in chat**, the first option under it, opens the panel on
-that conversation, the question and answer its last turn. A question the card could not ask
+a phone, 44 px rows with their text centred), with the panel's note when some of the set
+went unread; its end is said once in the assistant's live region. Its one action,
+**Continue in chat**, the first option under it, opens the panel on that conversation, the
+question and answer its last turn. A question the card could not ask
 (another answer coming in, or another tab holding the conversation) waits in the panel's
 empty field. Closing the search while it answers leaves it answering: Ask AI shows the
 answer coming in, then ready. Where the chat is not set up, a reason keeps the assistant

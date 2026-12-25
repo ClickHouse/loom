@@ -8,7 +8,7 @@
  */
 import { useEffect, useState } from "react";
 import { listCollections, type CollectionEntry, type CollectionListPage, type MyNamespaceEntry } from "../api";
-import { collectionTitle, looksRepeated, repeatedLooks } from "./collections";
+import { collectionTitle, looksRepeated, repeatedLooks, rowTitle } from "./collections";
 import { isCollectionName, isPersonalCollection, type LandingTarget } from "./namespace";
 import { offersCollection } from "./tokenScope";
 import { invalidateShared, shared } from "./sharedReads";
@@ -86,7 +86,8 @@ export function collectionTitleOf(
 ): string {
   const row = rows?.find((c) => c.namespace === namespace);
   if (row) return collectionTitle(row);
-  return mine?.find((m) => m.namespace === namespace)?.title?.trim() || namespace;
+  const listed = mine?.find((m) => m.namespace === namespace);
+  return listed ? rowTitle(listed) : namespace;
 }
 
 /** Where a collection sits, its own title left out: the steps above it from the top of the

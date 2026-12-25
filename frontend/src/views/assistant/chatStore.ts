@@ -446,6 +446,9 @@ export interface AskOptions {
   /** Asked from outside the panel (the search): a refusal gives the question back to the
    *  panel's field without changing its chip. */
   keepChip?: boolean;
+  /** Asked where no Reads chip shows (the search): it sends no set, so the server reads the
+   *  home's default set, whatever the panel's picker chose. */
+  defaultSet?: boolean;
 }
 
 /** Ask `question`, with what the panel's chip says about the page (`asked`): in the
@@ -544,7 +547,7 @@ async function answer(
   // What another tab finished in this conversation goes with the question.
   useChat.setState({ id, namespace, refused: null });
   // The namespaces the picker chose for this home; none sent reads the home's default set.
-  const chosen = useChat.getState().chosen;
+  const chosen = opts.defaultSet ? null : useChat.getState().chosen;
   const namespaces = chosen?.home === namespace ? chosen.names : undefined;
   mergeStored(held ? "stopped" : "omit");
   const before = useChat.getState().turns;

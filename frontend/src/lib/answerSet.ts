@@ -3,7 +3,7 @@
 // collections apart from the other kinds, each named as the Library names it. Pure.
 import type { MyNamespaceEntry } from "../api";
 import { ANSWER_SET_READS, ANSWER_SET_READS_DEFAULT, type HomeKind } from "./answerSetWords";
-import { looksRepeated } from "./collections";
+import { looksRepeated, rowTitle } from "./collections";
 import { ApiError } from "./errors";
 import { isCollectionName } from "./namespace";
 
@@ -21,11 +21,11 @@ export interface PickerListing {
 /** Whether `home` is a collection or a namespace, for the lines that name it. */
 export const homeKind = (home: string): HomeKind => (isCollectionName(home) ? "collection" : "namespace");
 
-/** Each namespace `mine` lists by the title the Library shows for it: its row's title,
- *  else its name; the first row of a name decides. One map serves every label of a list. */
+/** Each namespace `mine` lists by the title the Library shows for it (`rowTitle`); the
+ *  first row of a name decides. One map serves every label of a list. */
 export function titlesOf(mine: readonly MyNamespaceEntry[] | null): Map<string, string> {
   const titles = new Map<string, string>();
-  for (const m of mine ?? []) if (!titles.has(m.namespace)) titles.set(m.namespace, m.title?.trim() || m.namespace);
+  for (const m of mine ?? []) if (!titles.has(m.namespace)) titles.set(m.namespace, rowTitle(m));
   return titles;
 }
 

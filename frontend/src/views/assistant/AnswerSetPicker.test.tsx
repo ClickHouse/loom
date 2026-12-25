@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "../../api";
 import { useDock } from "../../lib/assistantDock";
+import { settingsSaved } from "../../lib/settingsSaved";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { AssistantChat } from "./Chat";
@@ -245,6 +246,28 @@ describe("the Reads chip", () => {
     expect(chip()).toHaveTextContent("Reads: Team docs +1");
     await user.keyboard("{Escape}");
     expect((await ask(user)).loom).toEqual({ namespaces: ["col-ab12"] });
+  });
+
+  it("reads the home's settings again as the panel opens and after a save of them here", async () => {
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    expect(settingsReads).toBe(1);
+
+    // An admin elsewhere added a member; the panel, kept mounted, closes and opens again.
+    settings = { assistant_default_namespaces: ["docs-public", "col-ab12"], assistant_max_namespaces: 16 };
+    act(() => useDock.setState({ open: false }));
+    expect(settingsReads).toBe(1);
+    act(() => useDock.setState({ open: true }));
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +2"));
+    expect((await ask()).loom).toEqual({ namespaces: ["docs-public", "col-ab12"] });
+
+    // A save of another namespace's settings reads nothing; a save of the home's does.
+    settings = { assistant_default_namespaces: [], assistant_max_namespaces: 16 };
+    act(() => settingsSaved("acme", "docs-public"));
+    expect(settingsReads).toBe(2);
+    act(() => settingsSaved("acme", "docs"));
+    await waitFor(() => expect(chip()).toHaveTextContent(/^Reads: docs$/));
+    expect((await ask()).loom).toEqual({ namespaces: [] });
   });
 
   it("filters a long list by name or title", async () => {
