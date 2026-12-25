@@ -2838,9 +2838,10 @@ release that adds them.
   ([find an operation](live-queries.md#find-an-operation)). `description` is the first
   sentence of the card's or the item's; an item a namespace admin sees by name alone
   carries no description and no mode. An operation's hit also holds `probe_state`, what
-  its last golden-parameter probe found, and its `next` calls it through `live.query`. A
-  card, an item or an operation the reader is not shown is no hit, and is counted
-  nowhere. `ref` (`card:` and 24 hex digits) is the same for the card on every search,
+  its last golden-parameter probe found, and its `next` calls it through `live.query`,
+  for the `audience` the search named when it named one. A card, an item or an
+  operation the reader is not shown is no hit, and is counted nowhere. `ref` (`card:`
+  and 24 hex digits) is the same for the card on every search,
   and `exclude` takes it. `matched_by` is `key` for a card the question names exactly,
   else `meaning`, with `words` when its line holds a word of the question. `evidence` is
   `discovery`: a hit says where to look, not what is true.
@@ -3046,8 +3047,9 @@ names the field.
 
 Each approved composite read is a catalogue card of type `composite`, at
 `catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call
-that runs it, and a line of the catalogue index, so a `loom_search` for its name finds
-it. Each text is linted again at every read with the phrases and operation names in
+that runs it, which names the `audience` the read of the card named, and a line of the
+catalogue index, so a `loom_search` for its name finds it. Each text is linted again at
+every read with the phrases and operation names in
 force: a description or a parameter's description that a refusing finding holds is left
 out, and so is a parameter's default that holds one. The card and the line serve only to
 readers of its namespace; a card whose namespace grant cannot be verified is left out,

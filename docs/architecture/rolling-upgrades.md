@@ -20188,6 +20188,21 @@ in ClickHouse as before.
      `tests/unit/test_live_query_budget.py`, `tests/unit/test_live_query_reduce.py` and
      `tests/unit/test_live_search_ops.py` check N's side; the mixed-version gate does not
      check this rule.
+835. **A catalogue card's call of a live operation names the audience its read named** (no
+     migration; no wire field added or removed; no stored form). On a live source's card,
+     N gives each operation's example call the `audience` the request named
+     (`knowledge.catalog`, and `knowledge.get` of the card's `catalog://` address), and so
+     does the call a composite read's card renders. N's search under an audience that
+     narrows the read serves the hit of each operation the card lists, those the audience
+     may call, with that call as its `next`. N-1 names no audience in either call and
+     serves no operation hit under such an audience. While both builds serve, the same
+     search under an audience lists operation hits from N and none from N-1, and a call
+     taken from a card N-1 served reads for the caller alone. A page of such a search that
+     N parked with an operation hit is read on N-1 with that hit counted in
+     `withheld.changed_since_page`, as a card no longer shown. Nothing is stored in
+     another form, so a rollback needs no step. `tests/unit/test_live_cards.py`,
+     `tests/unit/test_catalog_section.py` and `tests/unit/test_composite_cards.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
