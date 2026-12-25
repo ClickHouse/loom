@@ -781,6 +781,31 @@ def _selected(plan: Row, report: Row) -> list[Row]:
     return choices
 
 
+async def _merge_content_matches(agent: Any, name: str, head: Row, member: Row) -> bool:
+    if not isinstance(head.get("value"), (dict, list)):
+        return bool(head["content_sha256"] == member["content_sha256"])
+    # A read can omit null fields. A merge uses the stored hash, which memory.list
+    # returns even when the rendered object has a different hash.
+    rows = await _pages(
+        agent,
+        "memory.list",
+        "entries",
+        **{
+            **SHARED,
+            "agent": name,
+            "prefix": member["memory_key"],
+            "include_duplicates": True,
+            "fields": ["memory_id", "version", "content_sha256"],
+        },
+    )
+    return any(
+        row["memory_id"] == member["memory_id"]
+        and row["version"] == head["version"]
+        and row["content_sha256"] == member["content_sha256"]
+        for row in rows
+    )
+
+
 async def _check_merge_members(agent: Any, item: Row) -> None:
     for member in item["cluster"]["members"]:
         key = member["memory_key"]
@@ -803,7 +828,7 @@ async def _check_merge_members(agent: Any, item: Row) -> None:
             problem = "could not be verified"
         elif head.get("namespace") and head["namespace"] != agent.namespace:
             problem = "is no longer available here"
-        elif any(head[k] != member[k] for k in ("memory_id", "content_sha256")):
+        elif head["memory_id"] != member["memory_id"]:
             problem = "changed since the preview"
         elif head["expires_at"]:
             problem = "has an expiry"
@@ -815,8 +840,12 @@ async def _check_merge_members(agent: Any, item: Row) -> None:
             problem = "is external"
         elif head.get("sensitivity") == "high":
             problem = "has high sensitivity"
+        elif head.get("fact_scope", "everywhere") != "everywhere":
+            problem = f"has {head['fact_scope']} scope"
         elif head["status"] not in ("active", "duplicate", "conflicted"):
             problem = "is no longer eligible"
+        elif not await _merge_content_matches(agent, item["agent"], head, member):
+            problem = "changed since the preview"
         else:
             continue
         raise ValueError(
@@ -834,6 +863,10 @@ async def _merge(agent: Any, item: Row) -> None:
     saved = result["clusters"][0]
     status, reason = saved["status"], saved["reason"]
     if status == "skipped":
+        if reason == "not_reached":
+            raise ValueError(
+                "Time ran out before this group. Retry only this group from the reviewed plan."
+            )
         why = {
             "changed": "The group changed or a source is no longer eligible.",
             "checks_required": "A source needs regression checks.",

@@ -701,9 +701,12 @@ your role, review policy and required tests. No pass accepts a proposal on its o
 
 A saved merge preview names any original whose text or ID changed, whose key is
 missing or whose current state blocks a merge. Check for a pin, a lock, an expiry,
-high sensitivity or an external source. The server checks the whole group on apply.
-Run `--weekly` again and review the new group. If a receipt says the summary was saved but originals remain, compare the
-summary with the active originals. The receipt lists the keys retired in that call.
+high sensitivity, an external source or a change in scope. The server checks the
+whole group on apply. If a source changed, run `--weekly` again and review the new
+group. If time ran out before a group, select just that group in the saved plan
+and retry with `--plan`. If a receipt says the summary was saved but originals
+remain, compare the summary with the active originals. The receipt lists the keys
+retired in that call.
 
 A recovery preview checks the saved version of each rejected or expiring memory.
 A changed version or an expiry set for a different reason shows as `check`.

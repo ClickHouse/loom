@@ -351,6 +351,9 @@ def _merge_head(member: dict[str, Any]) -> dict[str, Any]:
         ({"lock_mode": "no_delete"}, "is locked"),
         ({"lock_mode": "read_only"}, "is locked"),
         ({"source_class": "external"}, "is external"),
+        ({"fact_scope": "branch"}, "has branch scope"),
+        ({"fact_scope": "session"}, "has session scope"),
+        ({"fact_scope": "person"}, "has person scope"),
         ({"sensitivity": "high"}, "has high sensitivity"),
         ({"status": "proposed"}, "is no longer eligible"),
     ],
@@ -405,12 +408,48 @@ async def test_a_saved_merge_identifies_a_source_that_became_ineligible(
     assert all(c.args[0] != "memory.consolidate_apply" for c in call.await_args_list)
 
 
+@pytest.mark.parametrize("value", [{"topic": "tide tables"}, [{"topic": "tide tables"}]])
+@pytest.mark.parametrize("change", ["", "version", "memory_id", "content_sha256", "absent"])
+async def test_merge_compares_the_stored_hash_at_the_current_version(
+    value: Any, change: str
+) -> None:
+    member = {"memory_key": "chart", "memory_id": "a", "content_sha256": "a" * 64}
+    head = {
+        **_merge_head(member),
+        "version": 7,
+        "value": value,
+        "status": "duplicate",
+        # Objects can lose a null field on read. The served and stored hashes can differ
+        # in either direction, even with the same ID and version.
+        "content_sha256": member["content_sha256"] if change else "b" * 64,
+    }
+    stored = {**member, "version": 7}
+    if change == "version":
+        stored["version"] = 8
+    elif change in ("memory_id", "content_sha256"):
+        stored[change] = "c" * 64
+    sibling = {**member, "memory_key": "charts", "memory_id": "b", "version": 7}
+    rows = [sibling] if change == "absent" else [sibling, stored]
+    call = AsyncMock(side_effect=[head, {"entries": rows}])
+    item = {"action": "merge", "cluster": {"members": [member]}, "agent": "bot"}
+    agent = SimpleNamespace(call=call)
+    if change:
+        with pytest.raises(ValueError, match='"chart" changed'):
+            await review._check_merge_members(agent, item)
+    else:
+        await review._check_merge_members(agent, item)
+    op, args = call.await_args_list[-1].args
+    assert op == "memory.list" and args["include_duplicates"]
+    assert args["prefix"] == "chart" and args["agent"] == "bot"
+
+
 @pytest.mark.parametrize(
     ("status", "reason", "detail"),
     [
         ("skipped", "changed", "Merge skipped"),
         ("skipped", "checks_required", "regression checks"),
         ("skipped", "unsafe_merge", "safety checks"),
+        ("skipped", "not_reached", "Retry only this group"),
         ("applied", "members_left_live", "Summary saved"),
         ("failed", "unknown", "Merge incomplete"),
     ],
@@ -432,6 +471,8 @@ async def test_a_merge_receipt_distinguishes_skipped_from_partly_applied(
     item: dict[str, Any] = {"action": "merge", "cluster": {"members": members}, "agent": "bot"}
     await review._apply(SimpleNamespace(call=call), {"guide_revision": 1}, [item])
     assert item["result"] == "check" and detail in item["detail"]
+    if reason == "not_reached":
+        assert "--weekly" not in item["detail"]
     if reason == "members_left_live":
         assert item["memory_key"] == "summary" and item["retired_keys"] == ["a"]
 
