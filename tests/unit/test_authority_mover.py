@@ -1927,7 +1927,7 @@ async def test_a_command_beside_another_on_the_postgres_refuses(
     # A long place: the command's own short sessions still open under a cap of 1.
     assert classes == ["long", "long"]
     held[0] = True
-    with pytest.raises(mover.Refused, match="another `loom authority migrate` command"):
+    with pytest.raises(mover.Refused, match=mover._PASS_HELD):
         async with mover.pass_lock():
             raise AssertionError("ran beside another command")
 
