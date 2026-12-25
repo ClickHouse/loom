@@ -324,6 +324,22 @@ def removal_key(entry: str) -> tuple[str, int, RemovalRule] | None:
 
 
 @dataclass(frozen=True, slots=True)
+class TargetGrants:
+    """What the grants and label settings hold now for one target over some namespaces,
+    which a write's removals read: the target's default label, whether the public reaches
+    it, the namespaces granted to the public and to everyone in the org (org-readable code
+    included), and those of the latter that are org-readable code, the rule a write
+    records for them. `GrantFacts` adds the incarnations a lapse reads."""
+
+    target: str
+    default_label: frozenset[str] = frozenset()
+    public_reachable: bool = False
+    granted_public: frozenset[str] = frozenset()
+    granted_everyone: frozenset[str] = frozenset()
+    org_readable: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
 class GrantFacts:
     """What holds now for one target's removals: its default label, whether the public
     reaches it, each removed namespace's incarnation (absent: 0), the removed namespaces
@@ -417,14 +433,14 @@ def _public(p: Primitives) -> frozenset[str]:
     return p.public_direct | p.audience_public
 
 
-def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
-    """What holds now for `target`'s removals of `names` under `p`. A collection is granted
-    to everyone when it or an ancestor holds the grant; org-readable code counts as
-    granted to everyone too. The public reaches the target by a grant of its own, or as a
-    working namespace whose whole default label the public reaches."""
-    wanted = sorted(set(names))
+def target_grants(target: str, names: Iterable[str], p: Primitives) -> TargetGrants:
+    """What holds now for `target` over `names` under `p`. A collection is granted to
+    everyone when it or an ancestor holds the grant; org-readable code counts as granted
+    to everyone too. The public reaches the target by a grant of its own, or as a working
+    namespace whose whole default label the public reaches."""
+    wanted = set(names)
     public = _public(p)
-    org_readable = p.org_readable.intersection(wanted)
+    org_readable = p.org_readable & wanted
     everyone = {
         n
         for n in wanted
@@ -434,14 +450,29 @@ def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
     reachable = target in public or (
         target in p.working_for and bool(label) and public.issuperset(label)
     )
-    return GrantFacts(
+    return TargetGrants(
         target=target,
         default_label=frozenset(label),
         public_reachable=reachable,
-        incarnations=MappingProxyType({n: p.incarnations.get(n, 0) for n in wanted}),
-        granted_public=public.intersection(wanted),
+        granted_public=public & wanted,
         granted_everyone=frozenset(everyone | org_readable),
         org_readable=org_readable,
+    )
+
+
+def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
+    """What the lapse rule reads for `target`'s removals of `names` under `p`: their
+    `target_grants`, and each one's incarnation."""
+    wanted = set(names)
+    g = target_grants(target, wanted, p)
+    return GrantFacts(
+        target=target,
+        default_label=g.default_label,
+        public_reachable=g.public_reachable,
+        incarnations=MappingProxyType({n: p.incarnations.get(n, 0) for n in sorted(wanted)}),
+        granted_public=g.granted_public,
+        granted_everyone=g.granted_everyone,
+        org_readable=g.org_readable,
     )
 
 

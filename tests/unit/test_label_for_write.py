@@ -34,7 +34,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.label_scope import GrantFacts
+from server.core.label_scope import TargetGrants
 from server.core.principals import personal_name
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutInput
@@ -73,7 +73,7 @@ INGEST = SimpleNamespace(
 MIRROR = "acl-0123456789abcdef01234567"
 # The real reads of the grant facts and of a cited document's head, kept before the fixture
 # replaces them.
-GRANT_FACTS = namespace_labels.grant_facts
+TARGET_GRANTS = namespace_labels.target_grants
 READABLE_HEADS = document_reads.readable_heads
 
 
@@ -147,11 +147,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def label_person_writes(org: str, namespace: str) -> bool:
         return namespace in w.person_writes
 
-    async def grant_facts(org: str, target: str, names: Any) -> GrantFacts:
+    async def target_grants(org: str, target: str, names: Any) -> TargetGrants:
         if w.fail_state:
             raise LabelStateUnavailable()
         asked = set(names)
-        return GrantFacts(
+        return TargetGrants(
             target=target,
             default_label=frozenset(w.default_label),
             granted_everyone=frozenset(asked & (w.everyone | w.org_readable)),
@@ -187,7 +187,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(labels.namespace_labels, "facts", facts)
     monkeypatch.setattr(labels.namespace_labels, "default_label", default_label)
     monkeypatch.setattr(labels.namespace_labels, "label_person_writes", label_person_writes)
-    monkeypatch.setattr(labels.namespace_labels, "grant_facts", grant_facts)
+    monkeypatch.setattr(labels.namespace_labels, "target_grants", target_grants)
 
     async def labels_ready() -> bool:
         return w.labels_ready
@@ -261,8 +261,8 @@ async def test_an_unread_grant_is_derivation_pending(
     async def down(org: str, names: Any, **_: Any) -> Any:
         raise TimeoutError("down")
 
-    monkeypatch.setattr(labels.namespace_labels, "grant_facts", GRANT_FACTS)
-    monkeypatch.setattr(labels.namespace_labels, "primitives", down)
+    monkeypatch.setattr(labels.namespace_labels, "target_grants", TARGET_GRANTS)
+    monkeypatch.setattr(labels.namespace_labels, "_grant_primitives", down)
     world.records["tok:jti-x::"] = _reads("col-a")
     with pytest.raises(DerivationPendingError) as e:
         await _label()

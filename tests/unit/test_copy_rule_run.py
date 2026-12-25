@@ -515,7 +515,7 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         audits=[],
         checked=[],
         head_reads=[],
-        label=LabelSet((), (), "bot", "workload"),
+        label=LabelSet((), (), "person", "person"),
     )
 
     async def get_by_key(identity: Any, key: str, **named: Any) -> Any:
@@ -534,8 +534,9 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         held = zip(keys, (state.head, state.other), strict=True)
         return {key: row for key, row in held if row is not None}
 
-    async def label_for_copy(org: str, src: Any, target: str) -> LabelSet:
-        assert (org, src.memory_key, target) == (ORG, "a", TEAM)
+    async def label_for_copy(org: str, src: Any, target: str, *, owner: str) -> LabelSet:
+        # The copy is the rule owner's, whoever asked for the run.
+        assert (org, src.memory_key, target, owner) == (ORG, "a", TEAM, "alice")
         return state.label
 
     async def insert(rows: list[Any], read: list[Any], **named: Any) -> int:
@@ -632,9 +633,9 @@ async def test_a_new_match_is_written_as_the_owners_proposal(one: Any) -> None:
         "trigger": "request",
         "executed_as": "copy_rule:runbooks@3",
         "authorized_by": "alice",
-        # The copy's label, as a write's audit row carries it: a workload's write.
-        "writer_rule": "bot",
-        "writer_kind": "workload",
+        # The copy's label, as a write's audit row carries it: the owner's copy.
+        "writer_rule": "person",
+        "writer_kind": "person",
         "label_checked": True,
         "label_unchecked_reason": "",
         "declaration": "",
@@ -715,7 +716,7 @@ async def test_a_labelled_copy_supersedes_the_version_under_the_other_name(
 
     monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
     monkeypatch.setattr(labels, "record_write", record_write)
-    one.label = LabelSet(("k#0",), (), "bot", "workload")
+    one.label = LabelSet(("k#0",), (), "person", "person")
     one.other = _held(status="rejected", content_sha256=H2)
     out = await one.copy()
     [(row, _, _)] = one.inserts

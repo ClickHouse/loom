@@ -355,23 +355,21 @@ async def test_the_facts_are_read_from_the_grants_the_tree_and_the_label_state(
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(directory, "_directory", _Directory())
     try:
+        written = await namespace_labels.target_grants(ORG, "t", ["col-b", "code-x", "code-r"])
+        # A write's facts read no incarnation: its label takes them from its evidence.
+        assert asked == []
         p = await namespace_labels.primitives(ORG, ["w", "code-y-1", "code-z", "code-r", "t"])
-        written = await namespace_labels.grant_facts(ORG, "t", ["col-b", "code-x", "code-r"])
     finally:
         grant_cache.clear()
-    # A write's facts read no incarnation: its label takes them from its evidence.
-    assert (written.granted_everyone, dict(written.incarnations)) == (
-        {"col-b", "code-x"},
-        {"code-r": 0, "code-x": 0, "col-b": 0},
-    )
+    assert (written.granted_everyone, written.org_readable) == ({"col-b", "code-x"}, {"code-x"})
     assert (p.everyone_direct, p.public_direct, dict(p.parent)) == ({"col-a"}, {"col-c"}, tree)
     assert (p.code, p.org_readable) == ({"code-x", "code-y-1", "code-z", "code-r"}, {"code-x"})
     assert (dict(p.default_label), p.working_for) == ({"w": ("code-x",)}, {"w"})
     # The public reads `code-y-1` through its trunk's audience grants, and not `code-z`,
     # whose grants name a group.
     assert (dict(p.incarnations), p.audience_public) == ({"code-r": 2}, {"code-y-1"})
-    # The incarnations are read by key, of the names asked and those a default label holds.
-    assert asked == [["code-r", "code-x", "code-y-1", "code-z", "t", "w"]]
+    # The incarnations are read by key, of the names asked alone.
+    assert asked == [["code-r", "code-y-1", "code-z", "t", "w"]]
 
 
 async def test_the_audience_grants_are_read_only_for_code_and_refuse_unread(

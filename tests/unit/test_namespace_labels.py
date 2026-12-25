@@ -750,7 +750,7 @@ async def test_the_grant_facts_tell_org_readable_code_from_collections(
     told apart from a collection granted to everyone: an `org_readable` removal and an
     `everyone` one are recorded under different rules."""
 
-    async def primitives(org: str, names: Any, **_: Any) -> Primitives:
+    async def grant_primitives(org: str, names: Any) -> Primitives:
         return Primitives(
             everyone_direct=frozenset({"col-all"}),
             parent={"col-all": "", "col-other": ""},
@@ -758,18 +758,18 @@ async def test_the_grant_facts_tell_org_readable_code_from_collections(
             org_readable=frozenset({"code-a"}),
         )
 
-    monkeypatch.setattr(namespace_labels, "primitives", primitives)
-    got = await namespace_labels.grant_facts(ORG, "t", ["col-all", "code-a", "r1"])
+    monkeypatch.setattr(namespace_labels, "_grant_primitives", grant_primitives)
+    got = await namespace_labels.target_grants(ORG, "t", ["col-all", "code-a", "r1"])
     assert (got.granted_everyone, got.org_readable) == ({"col-all", "code-a"}, {"code-a"})
 
 
 async def test_grant_facts_that_cannot_be_read_say_the_label_state_is_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def primitives(org: str, names: Any, **_: Any) -> Primitives:
+    async def grant_primitives(org: str, names: Any) -> Primitives:
         raise TimeoutError("grants down")
 
-    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(namespace_labels, "_grant_primitives", grant_primitives)
     with pytest.raises(namespace_labels.LabelStateUnavailable) as e:
-        await namespace_labels.grant_facts(ORG, "t", ["col-all", "r1"])
+        await namespace_labels.target_grants(ORG, "t", ["col-all", "r1"])
     assert isinstance(e.value.__cause__, TimeoutError)

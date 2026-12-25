@@ -10,7 +10,9 @@ row, while a reader who holds `n` is still served it; the row stays where it is 
 removal, and no vector is written again. Narrowing a default label lapses the removals of
 the namespaces it no longer names the same way, and so does a grant to the public on `t`,
 seeded in the store since no op writes one, or, where `t` is a repository, audience grants
-that name the public, whose dry run lists `t`. A revoke dry run lists `t`, leaves no trace
+that name the public, whose dry run lists `t`. Where the source is a repository whose
+audience grants name the public, the write stores a `public` removal of it, and dropping
+`public` there lapses it the same way. A revoke dry run lists `t`, leaves no trace
 of a place its caller does not read and changes nothing. A revision, a copy and a merge
 with an unlabelled row keep the removal, so the change hides them too, and a copy carries
 the source's default label.
@@ -159,6 +161,25 @@ def _world(
         ok(base, owner, "collection.create", {"org": org, "namespace": t})
         ok(base, owner, "grants.create", {**grant, "namespace": t, "role": "writer"})
     acl_change_adopted()
+    return _written(base, mint, ch_client, org, tag, n, t, owner_subject, owner, warm=warm)
+
+
+def _written(
+    base: str,
+    mint: Any,
+    ch_client: Any,
+    org: str,
+    tag: str,
+    n: str,
+    t: str,
+    owner_subject: str,
+    owner: str,
+    *,
+    rule: str = "everyone",
+    warm: tuple[str, ...] = (),
+) -> World:
+    """The owner's memory of `n`, and a bot's memory in `t` derived from it, which stores a
+    removal of `n` under `rule`; each process of `warm` reads `t` before the bot's write."""
     source = {**_at(org, n), "memory_key": "src", "value": _TEXT, "labels": []}
     ok(base, owner, "memory.set", source)
     writer = mint(org=org, namespaces=[t, n], roles=["writer"], subject=f"bot-{tag}")
@@ -169,7 +190,7 @@ def _world(
     derived = {**_at(org, t), "memory_key": _KEY, "value": _TEXT}
     written = ok(base, writer, "memory.set", {**derived, "derived_from": [f"memory:{n}/src"]})
     [entry] = _stored(ch_client, org, t)
-    assert entry.startswith(f"{n}#") and entry.endswith(":everyone"), entry
+    assert entry.startswith(f"{n}#") and entry.endswith(f":{rule}"), entry
     return World(
         base=base,
         org=org,
@@ -184,6 +205,21 @@ def _world(
         entry=entry,
         memory_id=str(written["memory_id"]),
     )
+
+
+def _audience_world(base: str, mint: Any, ch_client: Any) -> World:
+    """`n` is a repository's trunk whose audience grants name the public, so a bot's
+    write into `t` from a memory of `n` stores a removal of `n` under `public`; the owner
+    and the bot hold grants on `n`, and `lacking` reads `t` alone."""
+    needs_sign_in(base)
+    _skip_under_postgres(base)
+    org, tag = unique_org("label-lapse-audience"), uuid.uuid4().hex[:6]
+    n, t, owner_subject = f"code-n-{tag}", f"t-{tag}", f"owner-{tag}"
+    _repository(org, n, {owner_subject: "admin", f"bot-{tag}": "writer"})
+    owner = mint(org=org, namespaces=["*"], roles=["admin", "org_admin"], subject=owner_subject)
+    _set_audience(base, owner, org, n, ["public"])
+    acl_change_adopted()
+    return _written(base, mint, ch_client, org, tag, n, t, owner_subject, owner, rule="public")
 
 
 def _repository(org: str, namespace: str, roles: dict[str, str]) -> None:
@@ -235,6 +271,19 @@ def _grant_public(ch_client: Any, org: str, namespace: str) -> None:
         [[org, namespace, "public", "viewer", "seed", time.time_ns()]],
         column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
+
+
+def _set_audience(
+    base: str, owner: str, org: str, namespace: str, grants: list[str]
+) -> dict[str, Any]:
+    """Set the audience grants of the repository at `namespace` to `grants` through a dry
+    run and its confirm; the dry run's preview."""
+    change = {"org": org, "namespace": namespace, "audience_grants": grants}
+    shown = ok(base, owner, "code.repo.set_access", {**change, "dry_run": True})
+    preview = dict(shown["audience_preview"])
+    confirm = {**change, "preview_sha256": preview["preview_sha256"]}
+    assert ok(base, owner, "code.repo.set_access", confirm)["audience_grants"] == grants
+    return preview
 
 
 def _revoke(w: World, *, base: str = "") -> None:
@@ -341,14 +390,17 @@ def _clear_label(w: World, ch_client: Any) -> None:
 
 
 # The changes an op makes that lapse a removal: a revoke of `everyone` on `n`, a detach of
-# `n` from the parent granted to everyone, a cleared default label on `t`.
-LAPSES = ("revoke", "detach", "narrowed_label")
+# `n` from the parent granted to everyone, a cleared default label on `t`, and `public`
+# dropped from the audience grants of the repository `n`.
+LAPSES = ("revoke", "detach", "narrowed_label", "audience_dropped")
 
 
 def lapsed_world(change: str, base: str, mint: Any, ch_client: Any) -> World:
     """The world `change` starts from (`LAPSES`), before the change."""
     if change == "narrowed_label":
         return _labelled_world(base, mint, ch_client)
+    if change == "audience_dropped":
+        return _audience_world(base, mint, ch_client)
     return _world(base, mint, ch_client, parent=change == "detach")
 
 
@@ -360,6 +412,10 @@ def lapse(change: str, w: World, ch_client: Any) -> float:
     if change == "detach":
         moved = ok(w.base, w.owner, "collection.move", {"org": w.org, "namespace": w.n})
         assert moved["moved"] is True
+        return _POLL_S
+    if change == "audience_dropped":
+        preview = _set_audience(w.base, w.owner, w.org, w.n, [])
+        assert [p["namespace"] for p in preview["withheld"]] == [w.t], preview
         return _POLL_S
     _clear_label(w, ch_client)
     return _ADOPTED_S
@@ -410,6 +466,20 @@ def test_a_public_audience_on_the_repository_hides_the_rows_written_from_a_colle
     confirm = {**change, "preview_sha256": preview["preview_sha256"]}
     assert ok(w.base, w.owner, "code.repo.set_access", confirm)["audience_grants"] == ["public"]
     _hidden_in_place(w, ch_client)
+
+
+def test_dropping_the_public_audience_of_the_source_repository_hides_the_rows(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`n` is a repository's trunk whose audience grants name the public, and a bot's row
+    in `t` written from `n` carries a removal of `n` under `public`. Once `public` is
+    dropped there, the public no longer stands for every reader of `n`, so the removal
+    lapses. Fails when the change's dry run does not list `t`, or when the confirmed
+    change leaves the row served to a reader of `t` who cannot read `n`, hides it from one
+    who can, or moves it."""
+    w = _audience_world(control_plane_url, mint_test_token, ch_client)
+    assert w.listed(w.lacking) and w.listed(w.holding)
+    _hidden_in_place(w, ch_client, within=lapse("audience_dropped", w, ch_client))
 
 
 def test_every_replica_hides_the_rows_within_a_poll(

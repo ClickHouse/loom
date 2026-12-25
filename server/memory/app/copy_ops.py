@@ -45,6 +45,7 @@ from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import CLEAN_UP, PRIVATE_TO
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import ROW_SIGNALS, next_version, search_document_row, version_over
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.identity.domain.read_scope import ReadFilters
@@ -241,14 +242,14 @@ async def copy_one(
     The source is read again in that scope: one that is gone, is another row than the
     one evaluated (another id, or the same id in another namespace), holds another text,
     is excluded or that `selects` no longer selects is `refused: changed`. The copy's
-    label is computed from the source (`labels.label_for_copy`): a copy that names a
-    namespace is stored in the destination's derived shadow, its label entries first. The
-    heads at the copy's identity under both names are read with sequential consistency
-    and judged again (`destination_outcome`), and the insert holds the key to the head
-    under the name it is stored in, so two runs at once write one copy; a live version
-    under the other name is superseded. The destination's blacklist, a label that cannot
-    be stored, a lock on a row the copy would replace and the fences of the insert funnel
-    refuse by raising."""
+    label is computed from the source as the owner's copy (`labels.label_for_copy`): a copy
+    that names a namespace is stored in the destination's derived shadow, its label
+    entries first. The heads at the copy's identity under both names are read with
+    sequential consistency and judged again (`destination_outcome`), and the insert holds
+    the key to the head under the name it is stored in, so two runs at once write one
+    copy; a live version under the other name is superseded. The destination's blacklist,
+    a label that cannot be stored, a lock on a row the copy would replace and the fences
+    of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -273,7 +274,7 @@ async def copy_one(
         or not selects(src)
     ):
         return Outcome("refused", "changed", "")
-    label = await labels.label_for_copy(src.org, src, namespace)
+    label = await labels.label_for_copy(src.org, src, namespace, owner=trust.subject_of(actor))
     store = labels.store_namespace(namespace, label)
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
     keys = [(src.org, n, "-", "-", "-", src.memory_key) for n in (store, other_name)]
@@ -606,9 +607,9 @@ async def _shared_label(
     filed (`labels.person_user`), '-' otherwise. None and '-' with auth off, where no write
     is labelled. Raises the label's refusal (422 `label_too_wide`, `derived_from_mirror`;
     503 `derivation_pending`, `rollout_incomplete`) before anything is written."""
-    ctx = labels.WriteContext.current(org, namespace, op)
-    if ctx.principal is None:
+    if not settings.auth_actually_required():
         return None, "-"
+    ctx = labels.WriteContext.current(org, namespace, op)
     label = await labels.label_for_copy(org, src, namespace, shared_by=ctx)
     return label, await labels.person_user(ctx, label, "-") or "-"
 

@@ -23114,21 +23114,36 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("change", ["revoke", "detach", "narrowed_label"])
+@pytest.mark.parametrize("change", ["revoke", "detach", "narrowed_label", "audience_dropped"])
 def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, change: str
 ) -> None:
     """A bot's row in `t` written from `n` carries a removal of `n`, and each change here
     lapses it: a revoke of `everyone` on `n`, a detach of `n` from the parent granted to
-    everyone, a cleared default label on `t`. Fails when a reader of `t` who cannot read
-    `n` then finds the row by key, by id, by search or in the list's count, or its text in
-    any reply; when a reader who holds `n` loses it; or, for the revoke, when its dry run
-    names `t` to an admin of `n` who does not read `t`, or leaves it out for one who does
-    (tests/integration/test_label_lapse.py)."""
+    everyone, a cleared default label on `t`, and `public` dropped from the audience
+    grants of the repository `n`. Fails when, before the change, a reader of `t` who
+    cannot read `n` is not served the row by key, by id, by search and in the list's
+    count as a reader who holds `n` is (but under the default label, which refuses `t` to
+    that reader); when that reader then finds the row any of those ways, or its text in
+    any reply; when the reader who holds `n` loses it; or, for the revoke, when its dry
+    run names `t` to an admin of `n` who does not read `t`, or leaves it out for one who
+    does (tests/integration/test_label_lapse.py)."""
     from tests.integration import test_label_lapse as lapse
 
     w = lapse.lapsed_world(change, control_plane_url, mint_test_token, ch_client)
     wait_until(lambda: w.searched(w.holding), max_wait=60.0, description="searchable")
+    at = {"org": w.org, "namespace": w.t, "agent": "bot"}
+
+    def served(token: str) -> tuple[bool, bool, bool, int]:
+        """Whether `token` is served the row by key, by id and by search, and the list's
+        total."""
+        listed = _post(control_plane_url, token, "memory.list", at)
+        assert listed.status_code == 200, listed.text[:300]
+        by_id = '"found":true' in w.by_id(token, w.memory_id).replace(" ", "")
+        return w.found(token), by_id, w.searched(token), int(listed.json()["total"])
+
+    if change != "narrowed_label":
+        assert served(w.lacking) == served(w.holding) == (True, True, True, 1)
     if change == "revoke":
         body = {"org": w.org, "namespace": w.n, "subject": "everyone", "dry_run": True}
         for namespaces, named in (([w.n], []), ([w.n, w.t], [w.t])):
@@ -23142,7 +23157,6 @@ def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_rea
 
     within = lapse.lapse(change, w, ch_client)
     wait_until(lambda: not w.listed(w.lacking), max_wait=within, description="the row withheld")
-    at = {"org": w.org, "namespace": w.t, "agent": "bot"}
     bodies = {
         "memory.get": {**at, "memory_key": lapse._KEY},
         "memory.search": {**at, "query": "quarterly plan goals"},
@@ -23152,10 +23166,6 @@ def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_rea
     for op, r in replies.items():
         assert r.status_code == 200, (op, r.text[:300])
         assert lapse._TEXT not in r.text and w.memory_id not in r.text, (op, r.text[:300])
-    assert replies["memory.list"].json()["total"] == 0, replies["memory.list"].text[:300]
-    assert not w.found(w.lacking) and not w.searched(w.lacking)
+    assert served(w.lacking) == (False, False, False, 0)
     assert w.by_id(w.lacking, w.memory_id) == w.by_id(w.lacking, str(uuid.uuid4()))
-
-    held = _post(control_plane_url, w.holding, "memory.list", at)
-    assert held.status_code == 200 and held.json()["total"] == 1, held.text[:300]
-    assert w.found(w.holding) and w.searched(w.holding)
+    assert served(w.holding) == (True, True, True, 1)

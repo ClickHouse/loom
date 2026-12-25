@@ -1,10 +1,11 @@
 """The label of a copy (`labels.label_for_copy`, `copy_ops`): a copy never carries its
 source's label columns as stored, and computes its own from what the source row passes
 on, so a removal the source carries stays in the copy's label or in its removals. A copy
-a caller asks for (`memory.copy_to`, `memory.cross_promote`) is labelled as the caller's
-write: a person's leaves the source namespace itself out where the target does not label
-people's writes, as its `memory.set` would, and every other copy names it. It is stored
-as a labelled write is: a copy whose label holds a person's entry is that person's row.
+is labelled as its writer's write: a caller's (`memory.copy_to`, `memory.cross_promote`),
+or a copy rule's owner's. A person's leaves the source namespace itself out where the
+target does not label people's writes, as its `memory.set` would, and every other copy
+names it. It is stored as a labelled write is: a copy whose label holds a person's entry
+is that person's row.
 
 The world: `t`'s default label is `k`; a row of `t` is copied into `u`; `n` is granted to
 everyone in the org."""
@@ -20,7 +21,7 @@ from server.auth import namespace_labels, personal_namespace
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import ch, label_scope, request_work
 from server.core.errors import LabelTooWideError
-from server.core.label_scope import GrantFacts
+from server.core.label_scope import TargetGrants
 from server.core.naming import shadow_of
 from server.core.principals import PERSONAL_PREFIX
 from server.memory.app import copy_ops, copy_rules, labels, run_reads
@@ -50,9 +51,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         assert namespace == "u"
         return bool(u["label_person_writes"])
 
-    async def grant_facts(org: str, target: str, names: Any) -> GrantFacts:
+    async def target_grants(org: str, target: str, names: Any) -> TargetGrants:
         assert target == "u"
-        return GrantFacts(
+        return TargetGrants(
             target,
             default_label=u["default_label"],
             granted_everyone=frozenset({"n"}) & set(names),
@@ -63,7 +64,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(run_reads, "label_state", label_state)
     monkeypatch.setattr(namespace_labels, "label_person_writes", person_writes)
-    monkeypatch.setattr(namespace_labels, "grant_facts", grant_facts)
+    monkeypatch.setattr(namespace_labels, "target_grants", target_grants)
     monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
     monkeypatch.setattr(namespace_labels, "removals_ready", ready)
     return u
@@ -116,20 +117,20 @@ def test_evidence_of_passes_on_the_holder_of_every_removal() -> None:
 async def test_a_default_label_entry_stays_in_the_copys_label(world: Any) -> None:
     """Fails when a copy of a row of `t` into `u` drops `k`, which `t`'s default label
     names and `u`'s does not: `u`'s readers outside `k` would be served it."""
-    label = await labels.label_for_copy(ORG, _row(), "u")
-    assert (label.entries, label.reach_removed) == (("k#0", "t#0"), ())
+    label = await labels.label_for_copy(ORG, _row(), "u", owner="carol")
+    assert (label.entries, label.reach_removed) == (("k#0",), ())
 
 
 async def test_a_default_label_entry_the_destination_names_is_a_removal(world: Any) -> None:
     world["default_label"] = frozenset({"k"})
-    label = await labels.label_for_copy(ORG, _row(), "u")
-    assert (label.entries, label.reach_removed) == (("t#0",), ("k#0:default_label",))
+    label = await labels.label_for_copy(ORG, _row(), "u", owner="carol")
+    assert (label.entries, label.reach_removed) == ((), ("k#0:default_label",))
 
 
 async def test_a_removal_the_source_carries_stays_a_removal(world: Any) -> None:
     row = _row(reach_removed=["n#0:everyone"])
-    label = await labels.label_for_copy(ORG, row, "u")
-    assert (label.entries, label.reach_removed) == (("k#0", "t#0"), ("n#0:everyone",))
+    label = await labels.label_for_copy(ORG, row, "u", owner="carol")
+    assert (label.entries, label.reach_removed) == (("k#0",), ("n#0:everyone",))
 
 
 _PERSON = Principal("carol", "", "", "person", "person", "", "tok", "")
@@ -157,8 +158,8 @@ async def test_a_persons_copy_leaves_the_source_namespace_out(world: Any) -> Non
 async def test_a_bot_copy_names_the_source_namespace(world: Any) -> None:
     """Fails when a bot's copy of a row of `t` into `u` leaves `t` out: `u`'s readers who
     cannot read `t` would be served what the same bot's `memory.set` after reading the
-    row, and a copy rule's copy of it, label `t`; or when the call's ledger row does not
-    name the bot rule, which a rollback check reads."""
+    row labels `t`; or when the call's ledger row does not name the bot rule, which a
+    rollback check reads."""
     bag = request_work.RequestWork()
     with request_work.bind(bag):
         label = await labels.label_for_copy(ORG, _row(), "u", shared_by=_caller(_BOT))
@@ -168,7 +169,6 @@ async def test_a_bot_copy_names_the_source_namespace(world: Any) -> None:
         "bot",
         "registered_bot",
     )
-    assert label.entries == (await labels.label_for_copy(ORG, _row(), "u")).entries
 
 
 async def test_a_persons_copy_into_a_target_that_labels_peoples_writes_names_the_source(
@@ -190,6 +190,48 @@ async def test_a_persons_copy_into_a_target_that_labels_peoples_writes_names_the
     monkeypatch.setattr(ch, "get_client", lambda: None)
     label = await labels.label_for_copy(ORG, _row(namespace=mine), "u", shared_by=_caller(_PERSON))
     assert label.entries == ("k#0",)
+
+
+async def test_a_copy_rules_copy_is_labelled_as_its_owners(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy rule runs on its owner's standing, so its copy is labelled as the owner's
+    `memory.copy_to` would be. Fails when its copy of a row of `t` into `u`, which does not
+    label people's writes, names `t`, hiding it from the readers of `u` the rule copies for
+    and from the reviewers who decide it; when its copy into `u` once `u` labels people's
+    writes leaves `t` out, or names the owner's own personal collection; or when the
+    call's ledger row names another rule than the person's."""
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        label = await labels.label_for_copy(ORG, _row(), "u", owner="carol")
+    assert (bag.writer_rule, bag.writer_kind) == ("person", "person")
+    assert (label.entries, label.writer_rule, label.writer_kind) == (("k#0",), "person", "person")
+    world["label_person_writes"] = True
+    label = await labels.label_for_copy(ORG, _row(), "u", owner="carol")
+    assert label.entries == ("k#0", "t#0")
+
+    async def owner(client: Any, org: str, namespace: str) -> str:
+        return "carol"
+
+    monkeypatch.setattr(personal_namespace, "namespace_owner", owner)
+    monkeypatch.setattr(ch, "get_client", lambda: None)
+    mine = _row(namespace=f"{PERSONAL_PREFIX}carol")
+    assert (await labels.label_for_copy(ORG, mine, "u", owner="Carol")).entries == ("k#0",)
+    label = await labels.label_for_copy(ORG, mine, "u", owner="dave")
+    assert label.entries == tuple(sorted(("k#0", f"{mine.namespace}#0")))
+
+
+async def test_a_callers_copy_with_no_writer_bound_is_labelled_as_a_bots(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy a caller asked for, on a server that requires sign-in, is stored
+    unlabelled because no writer is bound to the request: it would serve what the source
+    row names to every reader of the destination. It is labelled as a bot's copy is."""
+    bare = labels.WriteContext(ORG, "u", OPERATIONS_BY_NAME["memory.copy_to"], None, None, "")
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_: bare))
+    label, user = await copy_ops._shared_label(ORG, _row(), "u", "memory.copy_to")
+    assert label is not None and user == "-"
+    assert (label.entries, label.writer_rule) == (("k#0", "t#0"), "bot")
 
 
 @pytest.fixture

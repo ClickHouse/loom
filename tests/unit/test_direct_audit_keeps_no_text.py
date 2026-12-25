@@ -146,8 +146,8 @@ async def test_a_copy_a_rule_proposed_audits_the_rule_and_no_text(
     async def _inserted(rows: Any, read: Any, **kw: Any) -> int:
         return 0
 
-    async def _unlabelled(*_: Any) -> LabelSet:
-        return LabelSet((), (), "bot", "workload")
+    async def _unlabelled(*_: Any, **__: Any) -> LabelSet:
+        return LabelSet((), (), "person", "person")
 
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", _no_head)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", _inserted)

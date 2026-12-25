@@ -62,11 +62,11 @@ from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.label_scope import (
     AdmitContext,
     GrantChange,
-    GrantFacts,
     LabelScope,
     Primitives,
     Removal,
     SummaryEntry,
+    TargetGrants,
 )
 from server.core.listed_names import quoted_scope
 from server.core.logging_config import log_value
@@ -1028,33 +1028,41 @@ async def _reader_handle(org: str, address: str) -> str:
     return memo[key]
 
 
-async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts:
-    """What holds now for `target`'s removals of `names` (`label_scope.grant_facts` over
-    the org's `primitives`), which a write's label removes under `public`, `everyone` and
-    `org_readable`. No incarnation is read, so each is 0: a write's label takes them from
-    its evidence. Raises `LabelStateUnavailable` when the label state, the collection
-    tree or a grant cannot be read."""
+async def target_grants(org: str, target: str, names: Iterable[str]) -> TargetGrants:
+    """What the grants and label settings hold now for `target` over `names`
+    (`label_scope.target_grants`), which a write's label removes under `public`,
+    `everyone` and `org_readable`. No incarnation is read: a write's label takes them from
+    its evidence. Raises `LabelStateUnavailable` when the label state, the collection tree
+    or a grant cannot be read."""
     wanted = set(names)
     try:
-        p = await primitives(org, {target, *wanted}, incarnations=False)
+        p = await _grant_primitives(org, {target, *wanted})
     except LabelStateUnavailable:
         raise
     except Exception as e:  # an unread grant refuses the write (503), never decides a removal
         raise LabelStateUnavailable(
             "A grant of a namespace the write read could not be read."
         ) from e
-    return label_scope.grant_facts(target, wanted, p)
+    return label_scope.target_grants(target, wanted, p)
 
 
-async def primitives(org: str, names: Iterable[str], *, incarnations: bool = True) -> Primitives:
-    """The org facts the lapse rule reads for `names`, from values cached until a change
-    moves their watermark: the label state (default labels, working namespaces), the
-    collection tree, the grants to everyone and to the public and, when a name is code,
-    the repositories' audience grants, beside the incarnations of the names, read by key
-    unless `incarnations` is false (none is then read, and each is 0). A collection's
-    grant counts once it is in the tree. Raises `LabelStateUnavailable` when the label
-    state or the audience grants cannot be read, and the grant cache's error when a grant
-    cannot."""
+async def primitives(org: str, names: Iterable[str]) -> Primitives:
+    """The org facts the lapse rule reads for `names`: what the grants and label settings
+    hold (`_grant_primitives`), and the incarnation of each of `names`, read by key.
+    Raises as `_grant_primitives` does, and `LabelStateUnavailable` when the incarnations
+    cannot be read."""
+    wanted = sorted(set(names))
+    p = await _grant_primitives(org, wanted)
+    return replace(p, incarnations=MappingProxyType(await _incarnations(org, wanted)))
+
+
+async def _grant_primitives(org: str, names: Iterable[str]) -> Primitives:
+    """The org facts a removal rule reads for `names` but the incarnations, from values
+    cached until a change moves their watermark: the label state (default labels, working
+    namespaces), the collection tree, the grants to everyone and to the public and, when
+    a name is code, the repositories' audience grants. A collection's grant counts once it
+    is in the tree. Raises `LabelStateUnavailable` when the label state or the audience
+    grants cannot be read, and the grant cache's error when a grant cannot."""
     from server.auth import authz, sharing
     from server.auth.directory import directory
 
@@ -1067,9 +1075,6 @@ async def primitives(org: str, names: Iterable[str], *, incarnations: bool = Tru
     public = await grant_cache.grant_map(org, PUBLIC)
     code = frozenset(n for n in wanted if directory().code_entry(org, n) is not None)
     return Primitives(
-        incarnations=MappingProxyType(
-            await _incarnations(org, sorted(wanted)) if incarnations else {}
-        ),
         everyone_direct=_granted(everyone, tree.parent),
         public_direct=_granted(public, tree.parent),
         parent=MappingProxyType(tree.parent),

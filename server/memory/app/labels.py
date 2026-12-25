@@ -808,60 +808,72 @@ async def target_facts(
     ctx: WriteContext, names: Collection[str], *, person_reads: bool = False
 ) -> TargetFacts:
     """What holds now for the write's target over the namespaces its evidence names: what
-    the grants and label settings hold (`_grant_target_facts`), a person writer's own
-    personal collection, and whether the target labels people's writes (`person_reads`,
-    as the caller read it)."""
+    the grants and label settings hold (`namespace_labels.target_grants`), a person
+    writer's own personal collection, and whether the target labels people's writes
+    (`person_reads`, as the caller read it)."""
+    return await _target_facts(
+        ctx.org, ctx.target, names, _person_writer(ctx), person_reads=person_reads
+    )
+
+
+def _person_writer(ctx: WriteContext) -> str:
+    """The person the write's credential acts as when its writer follows the person rules
+    (`own_namespace.person_behind`); '' for any other writer."""
+    p = ctx.principal
+    return own_namespace.person_behind(ctx.auth) if p is not None and p.rule == "person" else ""
+
+
+async def _target_facts(
+    org: str, target: str, names: Collection[str], person: str, *, person_reads: bool
+) -> TargetFacts:
+    """`target_facts` for a write into `target` by `person` ('' for a writer who is no
+    person)."""
     if not names:
-        return TargetFacts(ctx.target, label_person_writes=person_reads)
-    return dataclasses.replace(
-        await _grant_target_facts(ctx.org, ctx.target, names),
-        personal_collection=await _personal_collection(ctx, names),
+        return TargetFacts(target, label_person_writes=person_reads)
+    g = await namespace_labels.target_grants(org, target, names)
+    everyone: dict[str, RemovalRule] = {n: "everyone" for n in g.granted_everyone}
+    everyone.update(dict.fromkeys(g.org_readable, "org_readable"))
+    return TargetFacts(
+        namespace=target,
+        default_label=g.default_label,
+        public_reachable=g.public_reachable,
+        granted_public=g.granted_public,
+        granted_everyone=everyone,
+        mirrors=frozenset(n for n in names if naming.is_mirror_name(n)),
+        personal_collection=await _personal_collection(org, person, names),
         label_person_writes=person_reads,
     )
 
 
-async def _grant_target_facts(org: str, target: str, names: Collection[str]) -> TargetFacts:
-    """What the grants and label settings hold now for `target` over `names`: its default
-    label, whether the public reaches it, those of `names` granted to the public and to
-    everyone in the org (with the removal rule each takes), and the access mirrors among
-    them."""
-    gf = await namespace_labels.grant_facts(org, target, names)
-    everyone: dict[str, RemovalRule] = {n: "everyone" for n in gf.granted_everyone}
-    everyone.update(dict.fromkeys(gf.org_readable, "org_readable"))
-    return TargetFacts(
-        namespace=target,
-        default_label=gf.default_label,
-        public_reachable=gf.public_reachable,
-        granted_public=gf.granted_public,
-        granted_everyone=everyone,
-        mirrors=frozenset(n for n in names if naming.is_mirror_name(n)),
-    )
-
-
 async def label_for_copy(
-    org: str, src: Any, target: str, *, shared_by: WriteContext | None = None
+    org: str, src: Any, target: str, *, shared_by: WriteContext | None = None, owner: str = ""
 ) -> LabelSet:
     """The label of a copy of the stored row `src` into `target`, under the removal rules
     that hold for `target` now: a removal `src` carries, lapsed or not, stays in the
     copy's label or in its removals.
 
-    A copy rule's copy (no `shared_by`) is labelled as a workload's write citing `src`:
-    from the entries of `src`'s namespace with its default label's, and everything `src`
-    carries (`evidence_of`). A copy a caller asked for (`memory.copy_to`,
-    `memory.cross_promote`) is labelled as that caller's write into `target` citing `src`
-    alone (`shared_by`), under its writer rules and the target's facts as its `memory.set`
-    reads them. A person's own reach stands in for what it reads where the target does not
-    label people's writes, so the source namespace itself stays out of a person's copy
-    there; every other copy passes it on as a read of it does (`run_reads.served_entries`).
-    What a reader of the row needs beside it always travels: the source's default label
-    and everything `src` carries. Raises 422 `label_too_wide` or `derived_from_mirror` for a
-    label that cannot be stored, 503 `derivation_pending` when the label state cannot be
-    read, and 503 `rollout_incomplete` until every build stores what the label needs. The
-    writer rule and kind go on the call's ledger row, as `label_for_write` puts them. With
-    auth off the one user reads every namespace, so no copy is labelled, as no write is."""
+    A copy is labelled as its writer's write into `target` citing `src` alone. A copy a
+    caller asked for (`memory.copy_to`, `memory.cross_promote`) is the caller's
+    (`shared_by`), under its writer rules. A copy rule's copy is its owner's, the person
+    on whose standing the rule runs (`owner`, their subject): it is labelled as that
+    person's `memory.copy_to` would be. Either way the target's facts are read as the
+    writer's `memory.set` reads them. A person's own reach stands in for what it reads
+    where the target does not label people's writes, so the source namespace itself stays
+    out of a person's copy there; every other copy passes it on as a read of it does
+    (`run_reads.served_entries`). What a reader of the row needs beside it always travels:
+    the source's default label and everything `src` carries (`evidence_of`). Raises 422
+    `label_too_wide` or `derived_from_mirror` for a label that cannot be stored, 503
+    `derivation_pending` when the label state cannot be read, and 503
+    `rollout_incomplete` until every build stores what the label needs. The writer rule
+    and kind go on the call's ledger row, as `label_for_write` puts them. With auth off
+    the one user reads every namespace, so no copy is labelled, as no write is."""
     if not settings.auth_actually_required():
         return LabelSet((), (), "person", "person")
-    p = shared_by.principal if shared_by is not None else None
+    p: Principal | None
+    if shared_by is None:
+        p, person = Principal(owner, "", "", "person", "person", "", "", ""), owner
+    else:
+        p, person = shared_by.principal, _person_writer(shared_by)
     by_person = p is not None and p.rule == "person"
     source = naming.target_of(str(src.namespace))
     try:
@@ -872,10 +884,7 @@ async def label_for_copy(
         passed = {entry_text(e) for e in served if not (shares and e.namespace == source)}
         items = tuple(sorted({*evidence_of(src), *passed}))
         names = {entry_namespace(e) for e in items if not is_person_entry(e)}
-        if shared_by is None:
-            facts = await _grant_target_facts(org, target, names)
-        else:
-            facts = await target_facts(shared_by, names, person_reads=person_reads)
+        facts = await _target_facts(org, target, names, person, person_reads=person_reads)
     except LabelStateUnavailable as e:
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     limit = int(settings.write_label_max_namespaces)
@@ -897,22 +906,20 @@ async def label_for_copy(
     return out
 
 
-async def _personal_collection(ctx: WriteContext, names: Collection[str]) -> str:
-    """The person writer's own personal collection among `names`; '' for any other."""
+async def _personal_collection(org: str, person: str, names: Collection[str]) -> str:
+    """`person`'s own personal collection among `names`; '' for none, and for no person."""
     from server.auth import sharing
     from server.auth.personal_namespace import namespace_owner
     from server.core.ch import get_client
 
-    if ctx.principal is None or ctx.principal.rule != "person":
-        return ""
-    person = own_namespace.person_behind(ctx.auth).lower()
+    person = person.lower()
     if not person:
         return ""
     for n in sorted(names):
         if not sharing.is_personal(n):
             continue
         try:
-            owner = await namespace_owner(get_client(), ctx.org, n)
+            owner = await namespace_owner(get_client(), org, n)
         except Exception as e:  # an unread owner refuses the write (503), never decides a removal
             raise LabelStateUnavailable("A personal collection's owner could not be read.") from e
         if owner and owner.lower() == person:

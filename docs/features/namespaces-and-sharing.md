@@ -462,7 +462,7 @@ document, in front of more agents:
 | Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                                                                                                                                   |
 | Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted.                                                                                                        |
 | Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. A copy of a memory written from reads of other namespaces, or of a namespace with a default label, carries a label of its own ([labels](../architecture/labels.md#lapsed-removals)). From a terminal: `loom memory copy <key> --namespace <source> --to <target>`. |
-| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above, and carries a label of its own as a `memory.copy_to` copy does.                                                                                                                                                                           |
+| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above, and carries the label its owner's `memory.copy_to` of the memory would.                                                                                                                                                                   |
 | Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                                                                                                                              |
 
 **Propose to namespace…** lists the memory namespaces you can write, other than the
@@ -696,10 +696,12 @@ the number of the rule's proposals nobody has decided yet.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
 `-`), a memory outside the caller's read scope, or a labelled memory the caller is not
-served. None of them is counted. A labelled memory the caller is served is copied with a
-label of its own: the copy is stored in the destination's derived shadow and served only
-to readers of the destination who read every namespace of that label ([the copy's
-label](../architecture/copy-rules.md#the-copys-label)).
+served. None of them is counted. Each copy is labelled as the rule owner's `memory.copy_to`
+of the memory would be ([the copy's label](../architecture/copy-rules.md#the-copys-label)).
+A labelled memory, or a memory of a namespace with a default label, is copied with a label
+of its own: the copy is stored in the destination's derived shadow and served only to
+readers of the destination who read every namespace of that label. Where the destination
+labels people's writes, every copy's label names the source namespace too.
 
 ```console
 $ loom copy-rule run runbooks --namespace team-support

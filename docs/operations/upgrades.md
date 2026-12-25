@@ -3745,8 +3745,7 @@ Follow its lines:
   It reads the newest 100 writers of each of the request ledger and the audit rows of the
   window, waiting up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` (default 600 seconds) for
   each read; a count past what it read says "at least". Stop the named bots' writing jobs,
-  wait, and run the check again. A copy rule's copy is labelled as a workload's write, so
-  the line also names whoever ran a copy rule: save its rules with `enabled: false` too.
+  wait, and run the check again.
 - `rollback_registered_writers` warns with every registered bot that can write (a
   platform admin, or a bot with `writer` or `admin` on a namespace that is neither
   read-only nor grants-only), read from Postgres under the Postgres authority, and both

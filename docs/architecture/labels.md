@@ -658,13 +658,13 @@ and the repositories whose audience grants name the public, with each branch tha
 the readers of one. Each comes from its own cache and moves with its own watermark, so
 every replica applies a change within `acl_watermark_poll_seconds`, or
 `grant_cache_ttl_seconds` where no watermark is written. A collection is granted to
-everyone when it or an ancestor holds the grant (`label_scope.grant_facts`), walked up the
-tree as the gate walks it (`collection_tree.lineage`), while a public grant reaches only
-the collection it names. The audience grants are read only when a name the rule asks
+everyone when it or an ancestor holds the grant (`label_scope.target_grants`), walked up
+the tree as the gate walks it (`collection_tree.lineage`), while a public grant reaches
+only the collection it names. The audience grants are read only when a name the rule asks
 about is code, and grants that cannot be read refuse 503 rather than decide a removal. A
-labelled write reads the same facts to decide its removals (`namespace_labels.grant_facts`)
-but no incarnation, which its label takes from its evidence, so it adds no statement to
-the cached reads. An entry lapses when:
+labelled write reads the same facts to decide its removals
+(`namespace_labels.target_grants`) but no incarnation, which its label takes from its
+evidence, so it adds no statement to the cached reads. An entry lapses when:
 
 | Change                                                                           | Entries that lapse                                                               |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
@@ -703,19 +703,20 @@ applies both settings it changes, the default label and `working_for`, before it
 
 A copy carries no label column as stored: it computes its own from what the source row
 passes on (`labels.label_for_copy`), so a removal the source carries, lapsed or not, stays
-in the copy's label or in its removals. A copy rule's copy is labelled as a workload's
-write citing the source: the source namespace's entries, its default label's, every entry
-of its label and the holder of every removal it carries. `memory.copy_to` and
-`memory.cross_promote` label their copy the same way as the caller's write into the
-destination, under its writer rules and the destination's facts as its `memory.set` reads
-them. A person's own reach stands in for what it reads where the destination does not
-label people's writes, so a person's copy there leaves the source namespace itself out;
-every other copy, a bot's among them, names it. A copy whose label holds a person's entry
-is that person's row, filed under the person as any such write is. A labelled copy is
-stored in the destination's shadow after its label set and removal entries are written,
-and supersedes the key's live version under the other name; a copy whose label cannot be
-stored is refused with the label rule's reason (`label_too_wide`, `derived_from_mirror`),
-the copy rule's refused item for a run.
+in the copy's label or in its removals. A copy is labelled as its writer's write into the
+destination citing the source row, under the writer's rules and the destination's facts
+as its `memory.set` reads them: the caller's for `memory.copy_to` and
+`memory.cross_promote`, and for a copy rule's copy its owner's, the person on whose
+standing the rule runs. The evidence is the source namespace's entries, its default
+label's, every entry of the row's label and the holder of every removal it carries. A
+person's own reach stands in for what it reads where the destination does not label
+people's writes, so a person's copy there, a copy rule's among them, leaves the source
+namespace itself out; every other copy, a bot's among them, names it. A copy whose label
+holds a person's entry is that person's row, filed under the person as any such write is.
+A labelled copy is stored in the destination's shadow after its label set and removal
+entries are written, and supersedes the key's live version under the other name; a copy
+whose label cannot be stored is refused with the label rule's reason (`label_too_wide`,
+`derived_from_mirror`), the copy rule's refused item for a run.
 
 ### The removal summary
 
