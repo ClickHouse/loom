@@ -220,6 +220,22 @@ async def test_a_budgeted_edit_continues_at_the_files_revision(code_env, monkeyp
     result = await read.handle_code_read(follow)
     left, right = result.results
     assert left.windows[0].text + unit.body + right.windows[0].text == body
+
+    by_clue = await handle_code_edit_context(
+        CodeEditContextInput(
+            org=org,
+            namespace=ns,
+            name=path,
+            clues=["x += 78"],
+            token_budget=400,
+            include_lessons=False,
+            include_related_source=False,
+        )
+    )
+    (matched,) = by_clue.definitions
+    assert by_clue.edit_budget["match_line"] == 80
+    assert matched.granularity == "window" and matched.start_line <= 80 <= matched.end_line
+    assert "x += 78" in matched.body
     reads.clear()
     with pytest.raises(ValidationError, match="file revision"):
         await read.handle_code_read(follow.model_copy(update={"expected_commit": "a" * 40}))

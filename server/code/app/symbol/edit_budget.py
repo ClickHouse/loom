@@ -212,7 +212,12 @@ def pack_edit(answer: CodeSymbolOutput, name: str, budget: int) -> CodeSymbolOut
     answer.edit_budget["omitted"] = omitted
     answer.lessons_left_out += omitted.get("lessons", 0)
     if lines:
+        # Omitted ranges can cost more than the lines they replace.
+        whole = _price(answer)
         _window(answer, source, lines, focus, 0)
+        if whole <= _price(answer):
+            _window(answer, source, lines, focus, len(lines))
+            lines = []
     if (needed := _price(answer)) > budget:
         raise _too_small(min(full, needed))
     if lines:

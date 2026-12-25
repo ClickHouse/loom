@@ -322,3 +322,26 @@ async def test_verified_blob_shorter_than_the_definition_is_a_mismatch(monkeypat
     monkeypatch.setattr("server.code.app.read.fill_verified_ranges", short_file)
     with pytest.raises(ValidationError, match="retained definition differ"):
         await pin_source(_answer(), EditRepo([]), "o", "n")
+
+
+def test_a_short_definition_costs_less_than_its_omitted_ranges():
+    unit = CodeUnit(
+        path="src/calc.py",
+        symbol="f",
+        start_line=1,
+        end_line=2,
+        body="def f():\n    pass\n",
+        examples=[{"path": "src/test.py", "line": 23, "context": {"text": "x" * 2000}}],
+    )
+    answer = CodeSymbolOutput(definitions=[unit], edit_budget={"indexed_commit": SHA})
+    expected = answer.model_copy(deep=True)
+    expected.definitions[0].examples = []
+    expected.edit_budget["omitted"] = {"examples": 1}
+    expected.tokens_returned = estimate_json_tokens(expected.model_dump(mode="json"))
+    budget = estimate_json_tokens(expected.model_dump(mode="json"))
+    with pytest.raises(ValidationError, match=f"token_budget={budget}\\."):
+        pack_edit(answer.model_copy(deep=True), "src/calc.py:1", budget - 1)
+    actual = pack_edit(answer, "src/calc.py:1", budget)
+    assert actual.tokens_returned == budget
+    assert actual.definitions[0].body == unit.body
+    assert actual.edit_budget == expected.edit_budget
