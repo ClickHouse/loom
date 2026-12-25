@@ -964,8 +964,11 @@ def mirror_sources(m: Mapping[str, Any]) -> tuple[list[str], list[str]]:
 
 def _mirror_line(block: Mapping[str, Any], m: Mapping[str, Any]) -> str:
     kept, retiring = mirror_sources(m)
-    count = m.get("count")
-    there = "" if count is None else f" ({_plural(int(count), 'document', 'documents')} of theirs)"
+    count, derived = m.get("count"), m.get("derived")
+    figures = [] if count is None else [f"{_plural(int(count), 'document', 'documents')} of theirs"]
+    if derived is not None:
+        figures.append(_plural(int(derived), "derived row", "derived rows"))
+    there = f" ({', '.join(figures)})" if figures else ""
     said: list[str] = []
     if kept:
         said.append(
