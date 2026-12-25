@@ -1,5 +1,6 @@
 """Closure comes from links: no statement reads the ledger's `linked_issues` column, and no
-row builder takes its numbers, so a row written now holds the column's default `[]`."""
+row builder takes its numbers, so a row `pr_history_row` builds holds the column's default
+`[]`. A copied row (`_mirror_row`, the assignees backfill) keeps its stored value."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import ast
 import functools
 import inspect
 from pathlib import Path
+from typing import NamedTuple
 
 from server.code.store.index.rows import pr_history_row
 
@@ -43,10 +45,14 @@ def _writes_column(node: ast.AST) -> bool:
     return name in _BUILDERS and any(k.arg == "linked_issues" for k in node.keywords)
 
 
+class _Uses(NamedTuple):
+    readers: tuple[str, ...]  # the files under `server/` with a statement that reads the column
+    writers: tuple[str, ...]  # the calls there that write it, as `file:line`
+
+
 @functools.cache
-def _uses() -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """(the files under `server/` with a statement that reads the column, the calls there
-    that write it), from one parse of each file."""
+def _uses() -> _Uses:
+    """The column's readers and writers under `server/`, from one parse of each file."""
     readers: list[str] = []
     writers: list[str] = []
     for path in sorted((ROOT / "server").rglob("*.py")):
@@ -55,13 +61,13 @@ def _uses() -> tuple[tuple[str, ...], tuple[str, ...]]:
         if any("linked_issues" in s for s in _statements(tree)):
             readers.append(name)
         writers += [f"{name}:{n.lineno}" for n in ast.walk(tree) if _writes_column(n)]
-    return tuple(readers), tuple(writers)
+    return _Uses(tuple(readers), tuple(writers))
 
 
 def test_no_statement_reads_the_linked_issues_column() -> None:
-    assert _uses()[0] == ()
+    assert _uses().readers == ()
 
 
 def test_no_row_builder_writes_the_linked_issues_column() -> None:
     assert {"linked", "linked_issues"}.isdisjoint(inspect.signature(pr_history_row).parameters)
-    assert _uses()[1] == ()
+    assert _uses().writers == ()

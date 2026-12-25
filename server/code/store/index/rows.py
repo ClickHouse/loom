@@ -176,7 +176,8 @@ CODE_PR_COLS: dict[str, Any] = {
     "opened_at": datetime(1970, 1, 1),
     # App-tokenized title + description + the titles of the issues the description closes.
     "lexemes": "",
-    # Read by nothing, and [] on every row built here: closure comes from `fixes` links.
+    # Read by nothing: closure comes from `fixes` links. [] on every row `pr_history_row`
+    # builds; a copied row (`_mirror_row`, the assignees backfill) keeps its stored value.
     # The column stays, as migrations are additive; a test checks this map against schema.sql.
     "linked_issues": [],
     # The branch the PR merged into (GitHub's base.ref);

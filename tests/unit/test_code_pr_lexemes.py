@@ -193,8 +193,8 @@ async def test_category_ignores_the_block() -> None:
 
 
 async def test_closing_references_ignore_the_block() -> None:
-    """AC 8: a closing reference inside the block, even one a person typed into it, closes
-    no issue whose title joins the lexemes, and the block adds no lexeme."""
+    """A closing reference inside the block, even one a person typed into it, closes no
+    issue whose title joins the lexemes, and the block adds no lexeme."""
     block = _decisions_block("Close the export bug, fixes #12")
     typed = block.replace("**Loom key:**", "fixes #13\n**Loom key:**")
     row = await _row(f"fixes #3\n\n{typed}\n")

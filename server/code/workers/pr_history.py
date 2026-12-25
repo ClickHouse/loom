@@ -420,11 +420,12 @@ async def pr_rows(
     repo: Any, org: str, ns: str, prs: list[Any], *, repository: str
 ) -> tuple[list[dict[str, Any]], dict[int, str]]:
     """Full code_pr_history rows for fetched PRs of `repository` (the entry's
-    `owner/name`; `repo` is the store), lexemes included: title + description with the
-    template stripped + the titles the items sync already holds of the issues the full
-    description closes in `repository` (`pr_links.closing_numbers`), not the capped
-    excerpt's; and each PR's full description without its Loom block, by number, which
-    the closing links read. The title lookup is one read, and a missing title leaves
+    `owner/name`; `repo` is the store), with lexemes from the title, the description with
+    its template stripped and the stored titles of the issues the full description closes
+    in `repository` (`pr_links.closing_numbers`, not the capped excerpt).
+
+    The second value is each PR's full description without its Loom block, by number,
+    which the closing links read. The title lookup is one read; a missing title leaves
     its words out."""
     from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
     from server.code.domain.pr_links import closing_numbers
