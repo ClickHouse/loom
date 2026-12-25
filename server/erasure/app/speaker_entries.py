@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from server.erasure.domain.speaker_match import HashedPerson, SuppressionEntry
@@ -98,6 +99,12 @@ async def erased_whole_among(
     if len(rows) > cap:
         raise _past(cap)
     return tuple(decode(org, r) for r in rows)
+
+
+async def created_at_of(org: str, namespace: str, entry_ids: Sequence[str]) -> dict[str, datetime]:
+    """When each active entry of `entry_ids` of `namespace` was created, by id; an entry
+    removed since is absent."""
+    return await store.created_at_of(org, namespace, entry_ids)
 
 
 async def entry(org: str, namespace: str, entry_id: str) -> SuppressionEntry | None:

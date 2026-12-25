@@ -1352,7 +1352,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # erased speaker stays.
     # And the source cards: an admin's description and tags of a source and its items,
     # the contract choices and note on the terms an admin set, and who wrote them; no
-    # memory content.
+    # memory content. And what each source's full listing did not read: addresses (chat
+    # channel and thread ids, issue and page addresses), reasons and rule ids, no content
+    # and no person; deleted with the namespace, never counted, and gone after 30 days.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
@@ -1360,6 +1362,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
         "loom.knowledge_source_kept_items",
         "loom.knowledge_source_rules",
         "loom.knowledge_source_cards",
+        "loom.knowledge_source_unread",
     ),
     # The requester of a source removal and the admins who wrote, confirmed or removed a
     # source's rules and changes, on the namespace-axis tables `knowledge_sources.retire`

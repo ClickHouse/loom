@@ -54142,11 +54142,20 @@
                 "server_url",
                 "token",
                 "profile",
-                "progress"
+                "progress",
+                "unread"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "progress",
+                "unread"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -54253,6 +54262,21 @@
                "type": null,
                "required": false,
                "help": "Print a table of each source's first and last complete listing, listing progress, write rate and last good pass instead",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--unread"
+               ],
+               "dest": "unread",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print a table of what each source's last complete full listing did not read, by reason, instead; an admin of the namespace is shown the counts",
                "metavar": null
               }
              ]
