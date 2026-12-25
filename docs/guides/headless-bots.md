@@ -812,8 +812,8 @@ from elsewhere, the write says so:
   `memory.bulk_set` or `knowledge.bulk_add`, is stored with `label_checked: false`.
 - `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
 - `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
-  read-only companion bot's. A run of that bot that recorded no read is refused 422
-  `derivation_unknown`.
+  read-only companion bot's. A run of that bot is refused 422 `derivation_unknown` when
+  neither it nor a run it continues recorded a read.
 - `derived_from: ["memory:<namespace>/<key>", "knowledge:<namespace>/<source_uri>", ...]`
   for the memories and documents a memory write was built from (`knowledge.upsert` takes
   its source documents in its own `derived_from`).

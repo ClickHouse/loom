@@ -305,7 +305,7 @@ def one_call() -> Iterator[None]:
     """Label a call's entries from one read of its run evidence: inside, every
     `label_for_write` shares the request run's record, the token run's, a cited run's,
     each `derived_from` item and whether the target labels people's writes, each read
-    once. A failed read is not kept."""
+    once. A failed read or a refused citation is not kept."""
     token = _call_reads.set({})
     try:
         yield
