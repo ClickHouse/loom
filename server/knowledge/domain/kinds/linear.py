@@ -666,25 +666,29 @@ def reads_team(src: KnowledgeSource, team: Any) -> bool:
     return not team_private(team.get("visibility")) or bool(private_reads(src))
 
 
-def reads_set_team(src: KnowledgeSource, data_set: str, team_id: str, *, private: bool) -> bool:
-    """Whether a turn of `src` reads `data_set`, a data set other than issues, through a
-    team it sees (`team_id`, `private` its visibility): one whose item names the set, or
-    any on a workspace item that names it; a private one only on a source that reads
-    private teams (`private_reads`) and is not in the mirror, where the set's copies would
-    admit anyone."""
+def team_data_sets(src: KnowledgeSource, team_id: str) -> tuple[str, ...]:
+    """The data sets a tracker source's items name for a team: the workspace item's, which
+    covers every team, else those of the team's own item; none for a team no item names."""
     workspace = next((i for i in src.items if i.get("type") == "workspace"), None)
     if workspace is not None:
-        named = item_data_sets(workspace)
-    else:
-        named = next(
-            (
-                item_data_sets(i)
-                for i in src.items
-                if i.get("type") == "team" and str(i.get("id") or "") == team_id
-            ),
-            (),
-        )
-    if data_set not in named:
+        return item_data_sets(workspace)
+    return next(
+        (
+            item_data_sets(i)
+            for i in src.items
+            if i.get("type") == "team" and i.get("id") and str(i["id"]) == team_id
+        ),
+        (),
+    )
+
+
+def reads_set_team(src: KnowledgeSource, data_set: str, team_id: str, *, private: bool) -> bool:
+    """Whether a turn of `src` reads `data_set`, a data set other than issues, through a
+    team it sees (`team_id`, `private` its visibility): one whose items name the set
+    (`team_data_sets`); a private one only on a source that reads private teams
+    (`private_reads`) and is not in the mirror, where the set's copies would admit
+    anyone."""
+    if data_set not in team_data_sets(src, team_id):
         return False
     return not private or (bool(private_reads(src)) and src.access != MIRRORED_ACCESS)
 
@@ -825,6 +829,7 @@ __all__ = [
     "revision_of",
     "set_filter",
     "synced_at",
+    "team_data_sets",
     "team_held",
     "team_ids",
     "team_private",

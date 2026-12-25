@@ -34,7 +34,7 @@ from server.knowledge.domain.sources import (
     GDRIVE_MIME_TYPES,
     KnowledgeSource,
     mirror_synced,
-    reads_issues,
+    names_teams,
 )
 from server.settings import settings
 
@@ -189,10 +189,10 @@ async def linear_document_item(
     as its turn does (`reads_project`): a project item's own; on a team or workspace
     source, those of a project that a team it reads documents through reaches. A
     document moved to a project out of that reach reads `moved`, and its sync judges its
-    retirement; one whose project has more teams than the request reads, none of them
-    such a team, reads `unknown`. An archived document reads as its turn treats the
-    copy: `gone` on a source of project items, which retires it, and on a team or
-    workspace source, which keeps it marked archived, `present` with status
+    retirement. If its project has more teams than the request reads, it reads `unknown`
+    when none of those read is such a team. An archived document reads as its turn
+    treats the copy: `gone` on a source of project items, which retires it, and on a team
+    or workspace source, which keeps it marked archived, `present` with status
     `archived`."""
     document_id, key = opts.upstream_id, opts.credential
     if not linear.valid_id(document_id):
@@ -200,7 +200,7 @@ async def linear_document_item(
     if not key:
         return _CREDENTIAL
     try:
-        state = await linear.document_state(key, document_id)
+        state = await linear.document_reach(key, document_id)
     except linear.NotFound:
         return _GONE
     except linear.RateLimited:
@@ -212,7 +212,7 @@ async def linear_document_item(
     if state.get("trashed"):
         return _GONE
     archived = bool(state.get("archivedAt"))
-    if archived and not reads_issues(src):
+    if archived and not names_teams(src.items):
         return ItemRead(state="gone", status="archived")
     reached = linear_kind.reads_project(src, state.get("project"))
     if reached is None:

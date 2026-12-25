@@ -2488,7 +2488,7 @@ def test_a_fresh_read_of_a_document_the_turn_wrote_reads_its_project_as_the_turn
     got = _read_fresh(world, link)
     assert isinstance(got, Fresh)
     assert (got.state, got.changed, got.revision, got.permalink) == ("present", False, at(10), link)
-    assert [r["op"] for r in tracker.requests] == ["DocumentState"]
+    assert [r["op"] for r in tracker.requests] == ["DocumentReach"]
     assert fresh_asked == []
     other = tracker.team(2, "OPS", visibility=visibility)
     tracker.sets["documents"][doc]["teams"] = [other]

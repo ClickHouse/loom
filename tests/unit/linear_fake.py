@@ -226,11 +226,14 @@ class FakeTracker:
             return self._data({"document": {**node, "content": f"# {node['title']}\n\nBody."}})
         if op == "DocumentState":
             node = self.sets["documents"].get(variables["id"])
-            return _not_found() if node is None else self._data({"document": self._state(node)})
+            return _not_found() if node is None else self._data({"document": node})
+        if op == "DocumentReach":
+            node = self.sets["documents"].get(variables["id"])
+            return _not_found() if node is None else self._data({"document": self._reach(node)})
         return httpx.Response(400)
 
-    def _state(self, node: dict[str, Any]) -> dict[str, Any]:
-        """A document as its state read answers it: its project, when it has one, with the
+    def _reach(self, node: dict[str, Any]) -> dict[str, Any]:
+        """A document as its reach read answers it: its project, when it has one, with the
         teams that reach it (every team when its node names none), each with its
         visibility as the team now has it."""
         project = node.get("project")

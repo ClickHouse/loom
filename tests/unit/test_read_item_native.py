@@ -4,6 +4,7 @@ others with their client functions replaced. No network."""
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -236,7 +237,7 @@ def _linear(
 ) -> list[str]:
     calls: list[str] = []
 
-    async def document_state(key: Any, document_id: str) -> dict[str, Any]:
+    async def document_reach(key: Any, document_id: str) -> dict[str, Any]:
         calls.append("state")
         if isinstance(state, Exception):
             raise state
@@ -248,7 +249,7 @@ def _linear(
             raise doc
         return doc or {}
 
-    monkeypatch.setattr(linear, "document_state", document_state)
+    monkeypatch.setattr(linear, "document_reach", document_reach)
     monkeypatch.setattr(linear, "document", document)
     return calls
 
@@ -628,12 +629,22 @@ DOC_UPDATED = "2026-02-01T10:00:00.000Z"
 DOC_LINK = "https://linear.example.com/acme/document/plan"
 
 
-def _document_state(*teams: tuple[str, str], more: bool = False) -> dict[str, Any]:
-    """A document as its state read answers it, its project reached by `teams` (each an id
-    and a visibility), `more` when the project has teams past those."""
+def _document_state(
+    *teams: tuple[str, str], more: bool = False, paged: bool = True
+) -> dict[str, Any]:
+    """A document as its reach read answers it, its project reached by `teams` (each an id
+    and a visibility), `more` when the project has teams past those; without the teams'
+    page info unless `paged`."""
     nodes = [{"id": team_id, "visibility": visibility} for team_id, visibility in teams]
-    project = {"id": PROJECT, "teams": {"nodes": nodes, "pageInfo": {"hasNextPage": more}}}
+    page: dict[str, Any] = {"nodes": nodes}
+    if paged:
+        page["pageInfo"] = {"hasNextPage": more}
+    project = {"id": PROJECT, "teams": page}
     return {"project": project, "updatedAt": DOC_UPDATED, "url": DOC_LINK}
+
+
+# A reach read whose project names no teams.
+UNTEAMED = {"project": {"id": PROJECT}, "updatedAt": DOC_UPDATED, "url": DOC_LINK}
 
 
 @pytest.mark.parametrize(
@@ -652,8 +663,10 @@ def _document_state(*teams: tuple[str, str], more: bool = False) -> dict[str, An
         (_document_state(ELSEWHERE), _team_source(items=[{"type": "workspace"}]), "present"),
         # A private team, on a source whose namespace readers a person attested.
         (_document_state(PRIVATE), _team_source(kind_options=ATTESTED), "present"),
-        # The first page of teams names one the source reads: the rest cannot undo it.
+        # The first page of teams names one the source reads: the rest cannot undo it, nor
+        # an answer without page info.
         (_document_state(PUBLIC, more=True), _team_source(), "present"),
+        (_document_state(PUBLIC, paged=False), _team_source(), "present"),
         # Moved to a project out of the source's teams, or one no team reaches.
         (_document_state(ELSEWHERE), _team_source(), "moved"),
         (_document_state(), _team_source(), "moved"),
@@ -680,8 +693,12 @@ def _document_state(*teams: tuple[str, str], more: bool = False) -> dict[str, An
             ),
             "moved",
         ),
-        # More teams than were read, none of them one the source reads: no evidence.
+        # More teams than were read, none of them one the source reads, or an answer that
+        # does not say whether more follow or names no teams: no evidence.
         (_document_state(ELSEWHERE, more=True), _team_source(), "unknown"),
+        (_document_state(ELSEWHERE, paged=False), _team_source(), "unknown"),
+        (UNTEAMED, _team_source(), "unknown"),
+        (UNTEAMED, _team_source(items=[{"type": "workspace"}]), "unknown"),
     ],
 )
 async def test_a_linear_document_is_in_reach_while_a_team_the_source_reads_reaches_it(
@@ -718,9 +735,17 @@ ARCHIVED_PRESENT = ItemRead(
 @pytest.mark.parametrize(
     ("teams", "src", "expected"),
     [
-        # A team or workspace source's turn keeps the copy, marked archived.
+        # A team or workspace source's turn keeps the copy, marked archived: on a team item
+        # that reads documents and no issues too, and on a source that retires archived
+        # issues, since that option applies to issues alone.
         ((PUBLIC,), _team_source(), ARCHIVED_PRESENT),
         ((ELSEWHERE,), _team_source(items=[{"type": "workspace"}]), ARCHIVED_PRESENT),
+        (
+            (PUBLIC,),
+            _team_source(items=[{"type": "team", "id": TEAM_ID, "include": ["documents"]}]),
+            ARCHIVED_PRESENT,
+        ),
+        ((PUBLIC,), _team_source(kind_options={"archived": "retire"}), ARCHIVED_PRESENT),
         # Out of its reach, it is moved first.
         ((ELSEWHERE,), _team_source(), ItemRead(state="moved")),
         # A project item's turn retires it.
@@ -737,6 +762,32 @@ async def test_an_archived_linear_document_reads_as_its_turn_keeps_it(
     got = await native.linear_document_item(src, DOC_LINK, _opts(upstream_id=DOC_ID))
     assert got == expected
     assert calls == ["state"]
+
+
+async def test_the_reach_read_asks_for_the_projects_teams_archived_ones_too(
+    monkeypatch: pytest.MonkeyPatch, draw_scope: DrawScope
+) -> None:
+    """The fresh read's own query asks for the project's first 50 teams, archived ones too,
+    as a turn lists teams; the state read the turn's lookup and the live search's
+    revalidation send asks for no teams. Each sends the document's id alone."""
+    sent: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": {"document": {"id": DOC_ID}}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(linear, "get_client", lambda: client)
+    await linear.document_reach("key-acme", DOC_ID)
+    await linear.document_state("key-acme", DOC_ID)
+    reach, state = (" ".join(body["query"].split()) for body in sent)
+    assert reach.startswith("query DocumentReach(")
+    assert (
+        "project { id teams(first: 50, includeArchived: true) "
+        "{ nodes { id visibility } pageInfo { hasNextPage } } }"
+    ) in reach
+    assert state.startswith("query DocumentState(") and "teams" not in state
+    assert [body["variables"] for body in sent] == [{"id": DOC_ID}, {"id": DOC_ID}]
 
 
 # --- notion ------------------------------------------------------------------------------

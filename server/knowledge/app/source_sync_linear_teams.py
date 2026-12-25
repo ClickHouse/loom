@@ -150,7 +150,6 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     data_sets,
     home,
-    item_data_sets,
     json_object,
     mirror_uri_suffix,
 )
@@ -444,17 +443,6 @@ def _issue_teams(src: KnowledgeSource, teams: Mapping[str, dict[str, str]]) -> l
     """The source's teams whose items name issues, in the source's order."""
     named = kind.issue_teams(src)
     return list(teams) if named is None else [i for i in named if i in teams]
-
-
-def _sets_of(src: KnowledgeSource) -> dict[str, tuple[str, ...]]:
-    """{team id: the data sets its item names}; the workspace item's under '*'."""
-    found: dict[str, tuple[str, ...]] = {}
-    for item in src.items:
-        if item.get("type") == "workspace":
-            found["*"] = item_data_sets(item)
-        elif item.get("type") == "team" and item.get("id"):
-            found[str(item["id"])] = item_data_sets(item)
-    return found
 
 
 def _set_teams(t: _Turn, data_set: str) -> list[str]:
@@ -1579,8 +1567,7 @@ async def _rescope(t: _Turn) -> bool:
     marked = [i for i, entry in t.teams.items() if entry.get(_RESCOPE)]
     if not marked:
         return True
-    sets = _sets_of(t.src)
-    named = {d for i in marked for d in sets.get("*", sets.get(i, ()))}
+    named = {d for i in marked for d in kind.team_data_sets(t.src, i)}
     left = False
     for data_set in kind.OTHER_SETS:
         if data_set not in named or not t.counts.get(data_set):

@@ -5773,12 +5773,12 @@ projects only. The turn is `source_sync_linear_teams`.
   documents stream and the full listing scope them (`kinds.linear.reads_set_team`): a
   team item that names documents, or any team on a workspace item that does, a private
   one only on a source that reads private teams outside the mirror. Otherwise it reads
-  `moved`, and the full listing judges the copy; a project with more teams than that
-  request reads, none of those read such a team, reads `unknown`. An archived document
-  in reach reads `present` with status `archived`, as the turn keeps its copy marked
-  archived. A shared source's copy in the mirror reads `no_binding`, since the reader
-  reads no access list ([fresh reads](live-broker.md#fresh-reads)). Nothing is written.
-  A build with no issue reader answers `no_binding`.
+  `moved`, and the full listing judges the copy; if its project has more teams than that
+  request reads, it reads `unknown` when none of those read is such a team. An archived
+  document in reach reads `present` with status `archived`, as the turn keeps its copy
+  marked archived. A shared source's copy in the mirror reads `no_binding`, since the
+  reader reads no access list ([fresh reads](live-broker.md#fresh-reads)). Nothing is
+  written. A build with no issue reader answers `no_binding`.
 - **Private teams.** By default a team whose visibility is anything but public is
   withheld. The add-only `private_teams` option reads them instead: `access: "members"`
   keeps each private team's copies in the namespace's mirror for the team's members, and
