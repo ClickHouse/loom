@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, machines, reach, sharing
-from server.core import grant_cache
+from server.auth import aliases, reach, sharing
+from server.core import grant_cache, instances
 from server.core.errors import AudienceRequestError, AuthInsufficientError, ValidationError
 from server.core.grant_cache import GrantMap
 from server.core.principals import EVERYONE, PUBLIC
@@ -217,7 +217,7 @@ def members(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(sharing, "groups_with_members", _groups)
     monkeypatch.setattr(aliases, "verified_owner", _owner)
     monkeypatch.setattr(aliases, "canonical_subject", _canonical)
-    monkeypatch.setattr(machines, "fleet_at_cached", _fleet)
+    monkeypatch.setattr(instances, "fleet_at_cached", _fleet)
     return state
 
 

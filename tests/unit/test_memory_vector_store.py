@@ -6,8 +6,11 @@ search does not serve, a stub, another model or width, or an older version under
 deleted head; a fill that copies a row twice; a walk whose cursor skips or repeats a
 key; a dead row (a superseded version, the version under a tombstone, a key the source
 no longer holds) counted live, or a live head counted dead; a recall check that compares
-the vector's own key or reads across the scopes' partitions; and partition rows not
-told apart by scope.
+the vector's own key or reads across the scopes' partitions; partition rows not
+told apart by scope; a key row for a head whose key vector has another width, a key row
+that carries the value vector, a recall check that mixes the legs, a spread that leaves
+the smaller leg out, and a search's candidates that read another scope or return a key
+once per row.
 """
 
 from __future__ import annotations
@@ -29,16 +32,19 @@ SPAN = {"org": "o", "ns": "n", "model": "m", "dim": WIDTH}
 
 # One search document version: its identity, its version, what the row predicate reads,
 # and its vector, the unit vector along `axis` turned by `turn` towards the next axis. A
-# stub has `embedding_dim` 0 and the codec's placeholder width.
+# stub has `embedding_dim` 0 and the codec's placeholder width. Its key vector is built
+# the same way from `kaxis` and `kturn`, at the codec's width whatever `kdim` says.
 _ROW = (
     "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, scope, "
     "memory_key, memory_type, embedding_model, embedding_dim, embedding, version, status, "
-    "tombstoned_at, created_at, memory_key_embedding) SELECT 'o', {ns:String}, {agent:String}, 'u', 's', "
+    "tombstoned_at, created_at, memory_key_embedding_dim, memory_key_embedding) "
+    "SELECT 'o', {ns:String}, {agent:String}, 'u', 's', "
     "{scope:String}, {key:String}, {type:String}, {model:String}, {dim:UInt16}, "
     "arrayMap(i -> toFloat32(multiIf(i = {axis:UInt32}, 1, "
     "i = {axis:UInt32} + 1, {turn:Float32}, 0)), range(3072)), {v:UInt64}, {status:String}, "
-    "if({tomb:Bool}, now(), NULL), toDateTime('2026-01-01 00:00:00'), "
-    "arrayMap(i -> toFloat32(0), range(3072))"
+    "if({tomb:Bool}, now(), NULL), toDateTime('2026-01-01 00:00:00'), {kdim:UInt16}, "
+    "arrayMap(i -> toFloat32(({kdim:UInt16} > 0) * multiIf(i = {kaxis:UInt32}, 1, "
+    "i = {kaxis:UInt32} + 1, {kturn:Float32}, 0)), range(3072))"
 )
 
 
@@ -72,6 +78,10 @@ class _Local:
             "v": v,
             "status": "active",
             "tomb": False,
+            # No key vector: the head takes its value row alone.
+            "kdim": 0,
+            "kaxis": 0,
+            "kturn": 0.0,
         }
         self.run(_ROW, **{**values, **over})
 
@@ -178,28 +188,111 @@ def test_the_recall_check_reads_one_scope_without_the_vectors_own_key(tmp_path: 
     ch.run(
         "INSERT INTO loom.memory_vectors_staging SELECT * FROM loom.memory_vectors_staging "
         "WHERE memory_key = 'own' SETTINGS materialize_skip_indexes_on_insert = 0"
-    )  # a dead row of the own key beside its head
-    of = repo._stored_params("o", "n", "m", ("private", "a", "u", "s", "own", 2))
+    )  # the own key's head, which the staging table now holds twice
+    of = repo._stored_params("o", "n", "m", ("private", "a", "u", "s", "own", 2, "value"))
     rows = ch.run(repo.NEAREST_KEYS_STAGING, **of, c=160, k=20)
     assert [(r["memory_key"], int(r["version"])) for r in rows] == [("near", 1), ("far", 1)]
     # The staged keys the exact scan keeps are those of the vector's scope alone: three
     # in the private partition, the shared one's left unread.
     one_scope = " SETTINGS max_rows_in_set = 3, set_overflow_mode = 'throw'"
-    exact = ch.run(repo.EXACT_NEIGHBOURS_STAGING + one_scope, **of, dim=WIDTH, k=10)
+    exact = ch.run(repo.EXACT_NEIGHBOURS_STAGING["value"] + one_scope, **of, dim=WIDTH, k=10)
     assert [(r["memory_key"], int(r["version"])) for r in exact] == [("near", 1), ("far", 1)]
     # The warm-up reads the graphs of both partitions on the one server, which answers
     # once with its clock's time.
     warmed = ch.run(warm.WARM_SQL.replace("{replicas}", f"({repo.WARM_EACH})"), **of, c=160)
     assert len(warmed) == 1 and float(warmed[0]["at"]) > 0
+    # The sample draws each staged key once, the own key, which the staging table holds
+    # twice, too.
     sampled = ch.run(repo.SAMPLE_STAGING, org="o", ns="n", model="m", n=30)
-    assert len(sampled) == 5 and {r["scope_name"] for r in sampled} == {"private", "shared"}
+    keys = [(r["scope_name"], r["memory_key"]) for r in sampled]
+    assert sorted(keys) == [
+        ("private", "far"),
+        ("private", "near"),
+        ("private", "own"),
+        ("shared", "promoted"),
+    ]
     held = ch.run(
         repo.HELD_KEYS_STAGING,
         org="o",
         ns="n",
         model="m",
-        keys=[("private", "a", "u", "s", "near", 1), ("private", "a", "u", "s", "gone", 1)],
+        keys=[
+            ("private", "a", "u", "s", "near", 1, "value"),
+            ("private", "a", "u", "s", "near", 1, "key"),  # a leg it does not hold
+            ("private", "a", "u", "s", "gone", 1, "value"),
+        ],
     )
     assert int(held[0]["n"]) == 1
     ids = ch.run(repo.PARTITION_IDS, org="o", ns="n", model="m")
     assert sorted(r["scope"] for r in ids) == ["private", "shared"]
+
+
+_LEGS = (
+    "SELECT memory_key, toString(leg) AS leg, embedding[1] AS first, embedding[3] AS third "
+    "FROM loom.memory_vectors ORDER BY memory_key, leg"
+)
+
+
+@needs_clickhouse
+def test_a_head_with_a_key_vector_of_the_width_takes_a_key_row(tmp_path: Path) -> None:
+    """The fill copies a key row, the key vector in `embedding`, beside the value row of
+    a head whose key vector has the build's width; the walk counts it apart."""
+    ch = _Local(tmp_path)
+    ch.row("keyed", 1, kdim=WIDTH, kaxis=2)
+    ch.row("narrow", 1, kdim=3, kaxis=2)  # a key vector of another width
+    ch.row("plain", 1)
+    params = _params("", _all()["upto"])
+    assert int(ch.run(repo.MISSING, **params)[0]["n"]) == 4
+    assert int(ch.run(repo._VALUE_READS[False].missing, **params)[0]["n"]) == 3
+    ch.run(repo.FILL, **params, rows=9)
+    rows = ch.run(_LEGS)
+    assert [(r["memory_key"], r["leg"], r["first"], r["third"]) for r in rows] == [
+        ("keyed", "key", 0.0, 1.0),
+        ("keyed", "value", 1.0, 0.0),
+        ("narrow", "value", 1.0, 0.0),
+        ("plain", "value", 1.0, 0.0),
+    ]
+    assert int(ch.run(repo.MISSING, **params)[0]["n"]) == 0
+    counted = ch.run(repo.COUNTS, **params)[0]
+    assert {k: int(counted[k]) for k in ("n", "keys", "dead")} == {"n": 4, "keys": 4, "dead": 0}
+
+
+@needs_clickhouse
+def test_the_recall_check_scores_each_leg_on_its_own_rows(tmp_path: Path) -> None:
+    """A key vector's neighbours are the key rows nearest to it, by the graph and by the
+    exact scan of the source's key vectors; the value rows are not among them."""
+    ch = _Local(tmp_path)
+    ch.row("own", 1, kdim=WIDTH, kaxis=4)
+    ch.row("near", 1, axis=4, kdim=WIDTH, kaxis=4, kturn=0.1)  # its value near own's key
+    # The key column's codec keeps no full-precision copy: the vectors lie far apart.
+    ch.row("far", 1, kdim=WIDTH, kaxis=6)
+    ch.run(repo.FILL_STAGING, **_params("", _all()["upto"]), rows=9)
+    of = repo._stored_params("o", "n", "m", ("private", "a", "u", "s", "own", 1, "key"))
+    rows = ch.run(repo.NEAREST_KEYS_STAGING, **of, c=160, k=20)
+    assert [(r["memory_key"], r["leg_name"]) for r in rows] == [("near", "key"), ("far", "key")]
+    exact = ch.run(repo.EXACT_NEIGHBOURS_STAGING["key"], **of, dim=WIDTH, k=10)
+    assert [(r["memory_key"], r["leg_name"]) for r in exact] == [("near", "key"), ("far", "key")]
+
+
+@needs_clickhouse
+def test_the_spread_holds_rows_of_the_smaller_leg(tmp_path: Path) -> None:
+    ch = _Local(tmp_path)
+    for i in range(12):
+        ch.row(f"k{i:02}", 1, axis=i, kdim=WIDTH if i == 0 else 0)
+    ch.run(repo.FILL_STAGING, **_params("", _all()["upto"]), rows=99)
+    sampled = ch.run(repo.SAMPLE_STAGING, org="o", ns="n", model="m", n=repo.SAMPLE_PER_LEG + 1)
+    assert sorted(r["leg_name"] for r in sampled).count("key") == 1
+
+
+@needs_clickhouse
+def test_a_searchs_candidates_are_one_scopes_keys_once_each(tmp_path: Path) -> None:
+    """The candidates of a query fold a key's value and key rows into one, at the nearer
+    distance, with how many rows the graph gave of it, and read one scope's partition."""
+    ch = _Local(tmp_path)
+    ch.row("both", 1, axis=1, kdim=WIDTH, kaxis=0, kturn=0.2)
+    ch.row("value", 1, turn=0.5)
+    ch.row("shared", 1, agent="_shared", scope="shared")
+    ch.run(repo.FILL, **_params("", _all()["upto"]), rows=9)
+    query = [1.0] + [0.0] * (WIDTH - 1)
+    rows = ch.run(repo.CANDIDATES, org="o", ns="n", model="m", scope="private", q=query, c=10)
+    assert [(r["memory_key"], int(r["n"])) for r in rows] == [("both", 2), ("value", 1)]

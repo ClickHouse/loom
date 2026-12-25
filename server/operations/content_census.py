@@ -1023,6 +1023,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_suites:_SuiteHead.written_by": "id",
     "server.knowledge.api.models_vector_search:ReplicaWarmth.replica": "address",
     "server.knowledge.api.models_vector_search:VectorClassDefault.exact_tables": "config",
+    "server.knowledge.api.models_vector_search:VectorSearchReportEntry.scope": "id",
     "server.knowledge.api.models_vector_search:VectorSearchStatusOutput.budget_limit": "config",
     "server.knowledge.api.models_vector_search:VectorSearchStatusOutput.detail": "server_text",
     "server.knowledge.api.models_vector_search:VectorSearchStatusOutput.refusal": "server_text",

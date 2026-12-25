@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
+from server.core import instances
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput
@@ -109,7 +110,6 @@ def test_scope_tags_follow_the_label_and_the_line() -> None:
 
 
 async def test_scoped_dropped_until_fleet_at_migration(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.auth import machines
     from server.memory.app import drops
 
     asked: list[int] = []
@@ -120,9 +120,9 @@ async def test_scoped_dropped_until_fleet_at_migration(monkeypatch: pytest.Monke
         return ready["now"]
 
     recorded: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     monkeypatch.setattr(drops, "record_drop", lambda *a, **kw: recorded.append((*a, kw)))
-    machines._fleet.clear()
+    instances._fleet.clear()
 
     def facts() -> list[dict[str, Any]]:
         return [
@@ -137,13 +137,13 @@ async def test_scoped_dropped_until_fleet_at_migration(monkeypatch: pytest.Monke
     assert recorded == [("o", "n", "extract.scope", "fleet_not_ready", {"n": 2})]
     assert asked == [fact_scope.SCOPE_MIGRATION]
     # Once every replica runs the migration (read again after the cache's 30 s), stamped.
-    machines._fleet.clear()
+    instances._fleet.clear()
     ready["now"] = True
     state = _state(extracted_facts=facts())
     await line_isolation.hold_scoped_until_fleet(state)
     assert [f["key"] for f in state.extracted_facts] == ["a", "b", "c"]
     # A capture with no scoped fact reads no fleet.
-    machines._fleet.clear()
+    instances._fleet.clear()
     asked.clear()
     await line_isolation.hold_scoped_until_fleet(_state(extracted_facts=facts()[:1]))
     assert asked == []

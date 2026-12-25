@@ -34,8 +34,9 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     import httpx
     from fastapi import FastAPI
 
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
+    from server.core import instances
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
@@ -46,7 +47,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     async with _in_process.stores():
         await revocation.refresh()
         app = FastAPI()

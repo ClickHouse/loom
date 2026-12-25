@@ -396,10 +396,10 @@ def flags_out(flags: BotFlags, *, row: bool) -> dict[str, Any]:
 async def state() -> Literal["pending", "enforced"]:
     """`enforced` once every live replica runs `BOT_FLAGS_MIGRATION` or later, so each
     enforces the flags this build sets; `pending` before, and when the fleet cannot be
-    read. Kept `machines.FLEET_CACHE_S` in this process, a failed read for no later call."""
-    from server.auth import machines
+    read. Kept `instances.FLEET_CACHE_S` in this process, a failed read for no later call."""
+    from server.core import instances
 
-    return "enforced" if await machines.fleet_at_cached(BOT_FLAGS_MIGRATION) else "pending"
+    return "enforced" if await instances.fleet_at_cached(BOT_FLAGS_MIGRATION) else "pending"
 
 
 async def for_subject(org: str, name: str) -> BotFlags:

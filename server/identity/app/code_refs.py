@@ -32,6 +32,7 @@ from server.code.domain.index.remote import (
     written_ref,
 )
 from server.code.domain.index.repos import RegistryUnread, configured_repos
+from server.core import instances
 from server.core.errors import OverloadedError, ValidationError
 from server.core.listed_names import quoted_name, quoted_names
 from server.identity.domain.code_refs import (
@@ -119,10 +120,10 @@ class ResolvedRef:
 async def code_refs_writable() -> bool:
     """Whether a code ref may be stored: every live replica runs the vocabulary columns'
     migration and the refs table's (`CODE_REFS_MIGRATION`), so no build writes an entry's
-    refs without the rows that follow them; read at most once per `machines.FLEET_CACHE_S`
+    refs without the rows that follow them; read at most once per `instances.FLEET_CACHE_S`
     per process. Every writer of refs asks this gate, so the migrations refs need are
     listed in one place."""
-    return await machines.fleet_at_cached(max(VOCABULARY_MIGRATION, CODE_REFS_MIGRATION))
+    return await instances.fleet_at_cached(max(VOCABULARY_MIGRATION, CODE_REFS_MIGRATION))
 
 
 async def require_code_refs_writable() -> None:

@@ -63,13 +63,15 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import vector_index_read
+from server.knowledge.app import vector_index_read, vector_search_report
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.vector_index import INDEX_SPECS
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -83,6 +85,18 @@ async def _read[T](what: str, reading: Awaitable[T]) -> T | None:
     except Exception as e:  # noqa: BLE001 — an unreadable fact refuses the index, never fails the status
         log.warning("vector search option: %s unreadable: %s", what, error_summary(e))
         return None
+
+
+async def _threshold_fields(org: str, namespace: str) -> dict[str, Any]:
+    """The threshold fields of the namespace's whole document scope, from the watch's
+    slots; none, and `degraded` names `threshold_unread`, when they cannot be read."""
+    try:
+        slots = await watch_store.scope_slots(org, namespace, "documents", "")
+    except Exception as e:  # noqa: BLE001 — unread slots leave the fields null, never fail the status
+        log.warning("vector search option: threshold slots unreadable: %s", error_summary(e))
+        degradations.partial("knowledge", "threshold_unread")
+        return {}
+    return vector_search_report.status_fields({r.slot.partition("/")[0]: r for r in slots})
 
 
 async def _facts(
@@ -258,6 +272,7 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
         "refusal": refusal,
         "class_defaults": _class_defaults(),
     }
+    status.update(await _threshold_fields(org, namespace))
     if indexed:
         status.update(
             await _index(

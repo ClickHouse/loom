@@ -252,17 +252,17 @@ async def _caller_reads(auth: AuthorizationClaims, org: str, namespace: str) -> 
 async def label_writes_ready() -> bool:
     """Whether every live build stores a labelled write and serves it only through the
     label predicate: each runs the label-write migration (`label_scope.LABEL_MIGRATION`)."""
-    from server.auth import machines
+    from server.core import instances
 
-    return await machines.fleet_at_cached(label_scope.LABEL_MIGRATION)
+    return await instances.fleet_at_cached(label_scope.LABEL_MIGRATION)
 
 
 async def removals_ready() -> bool:
     """Whether every live build applies a row's removals: each runs the migration that adds
     the label columns (`label_scope.LABEL_READER_MIGRATION`)."""
-    from server.auth import machines
+    from server.core import instances
 
-    return await machines.fleet_at_cached(label_scope.LABEL_READER_MIGRATION)
+    return await instances.fleet_at_cached(label_scope.LABEL_READER_MIGRATION)
 
 
 async def capability() -> Literal["pending", "enforced"]:

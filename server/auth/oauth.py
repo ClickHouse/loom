@@ -59,7 +59,7 @@ from server.auth.oauth_store import (
     SessionRetired,
     token_id,
 )
-from server.core import admission, pg, shielded, write_deadline
+from server.core import admission, instances, pg, shielded, write_deadline
 from server.core.errors import (
     BackendUnavailableError,
     GrantBusyError,
@@ -2473,7 +2473,7 @@ async def _delegation_admitted() -> None:
     from server.auth import consent
     from server.observability.metrics import record_delegation
 
-    if not await machines.fleet_at_cached(consent.DELEGATION_MIGRATION):
+    if not await instances.fleet_at_cached(consent.DELEGATION_MIGRATION):
         raise OAuthError(
             "temporarily_unavailable",
             503,

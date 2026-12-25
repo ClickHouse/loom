@@ -12746,6 +12746,12 @@ type KnowledgeUpsertOutput struct {
 	DecisionWarnings     *[]DecisionWarningOut     `json:"decision_warnings,omitempty"`
 }
 
+// KnowledgeVectorSearchReportInput is the request to knowledge.vector_search_report.
+type KnowledgeVectorSearchReportInput = VectorSearchReportInput
+
+// KnowledgeVectorSearchReportOutput is the response from knowledge.vector_search_report.
+type KnowledgeVectorSearchReportOutput = VectorSearchReportOutput
+
 // KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.
 type KnowledgeVectorSearchSetInput = VectorSearchSetInput
 
@@ -25520,6 +25526,54 @@ type VectorSearchReference struct {
 	P95BruteForceMs  float64 `json:"p95_brute_force_ms"`
 }
 
+// VectorSearchReportEntry is a model used by Loom operations.
+type VectorSearchReportEntry struct {
+	Org            string                         `json:"org"`
+	Namespace      string                         `json:"namespace"`
+	Label          *string                        `json:"label,omitempty"`
+	VectorClass    string                         `json:"vector_class"`
+	Scope          string                         `json:"scope"`
+	ScopeKind      string                         `json:"scope_kind"`
+	Configured     string                         `json:"configured"`
+	Serving        string                         `json:"serving"`
+	PendingBuild   Optional[string]               `json:"pending_build,omitempty"`
+	GraphRefused   Optional[string]               `json:"graph_refused,omitempty"`
+	ThresholdState string                         `json:"threshold_state"`
+	NotHelping     bool                           `json:"not_helping"`
+	Share          float64                        `json:"share"`
+	Binding        string                         `json:"binding"`
+	ScanCPUShare   float64                        `json:"scan_cpu_share"`
+	ScopeVectors   int64                          `json:"scope_vectors"`
+	ProjectedP95Ms float64                        `json:"projected_p95_ms"`
+	CPUMsPerSearch float64                        `json:"cpu_ms_per_search"`
+	FilteredShare  Optional[float64]              `json:"filtered_share,omitempty"`
+	RateSource     string                         `json:"rate_source"`
+	Recommended    *[]string                      `json:"recommended,omitempty"`
+	Cost           Optional[VectorSearchEstimate] `json:"cost,omitempty"`
+	Flags          *[]string                      `json:"flags,omitempty"`
+	EvaluatedAt    string                         `json:"evaluated_at"`
+}
+
+// VectorSearchReportInput is a model used by Loom operations.
+type VectorSearchReportInput struct {
+	Org         Optional[string] `json:"org,omitempty"`
+	VectorClass Optional[string] `json:"vector_class,omitempty"`
+	Cursor      Optional[string] `json:"cursor,omitempty"`
+	PageSize    *int64           `json:"page_size,omitempty"`
+}
+
+// VectorSearchReportOutput is a model used by Loom operations.
+type VectorSearchReportOutput struct {
+	IgnoredArgs *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                      `json:"mirrored,omitempty"`
+	Degraded    *[]string                  `json:"degraded,omitempty"`
+	Entries     *[]VectorSearchReportEntry `json:"entries,omitempty"`
+	NextCursor  Optional[string]           `json:"next_cursor,omitempty"`
+	LastPassAt  Optional[string]           `json:"last_pass_at,omitempty"`
+	ReportShare float64                    `json:"report_share"`
+}
+
 // VectorSearchSetInput is a model used by Loom operations.
 type VectorSearchSetInput struct {
 	Org       string `json:"org"`
@@ -25558,6 +25612,21 @@ type VectorSearchSetOutput struct {
 	Eligible        bool                            `json:"eligible"`
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	ThresholdState  Optional[string]                `json:"threshold_state,omitempty"`
+	EvaluatedMethod Optional[string]                `json:"evaluated_method,omitempty"`
+	PendingBuild    Optional[string]                `json:"pending_build,omitempty"`
+	GraphRefused    Optional[string]                `json:"graph_refused,omitempty"`
+	Share           Optional[float64]               `json:"share,omitempty"`
+	Binding         Optional[string]                `json:"binding,omitempty"`
+	Recommended     *[]string                       `json:"recommended,omitempty"`
+	ScopeVectors    Optional[int64]                 `json:"scope_vectors,omitempty"`
+	ProjectedP95Ms  Optional[float64]               `json:"projected_p95_ms,omitempty"`
+	CPUMsPerSearch  Optional[float64]               `json:"cpu_ms_per_search,omitempty"`
+	FilteredShare   Optional[float64]               `json:"filtered_share,omitempty"`
+	ScanCPUShare    Optional[float64]               `json:"scan_cpu_share,omitempty"`
+	RateSource      Optional[string]                `json:"rate_source,omitempty"`
+	Flags           *[]string                       `json:"flags,omitempty"`
+	EvaluatedAt     Optional[string]                `json:"evaluated_at,omitempty"`
 	Changed         *bool                           `json:"changed,omitempty"`
 }
 
@@ -25598,6 +25667,21 @@ type VectorSearchStatusOutput struct {
 	Eligible        bool                            `json:"eligible"`
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	ThresholdState  Optional[string]                `json:"threshold_state,omitempty"`
+	EvaluatedMethod Optional[string]                `json:"evaluated_method,omitempty"`
+	PendingBuild    Optional[string]                `json:"pending_build,omitempty"`
+	GraphRefused    Optional[string]                `json:"graph_refused,omitempty"`
+	Share           Optional[float64]               `json:"share,omitempty"`
+	Binding         Optional[string]                `json:"binding,omitempty"`
+	Recommended     *[]string                       `json:"recommended,omitempty"`
+	ScopeVectors    Optional[int64]                 `json:"scope_vectors,omitempty"`
+	ProjectedP95Ms  Optional[float64]               `json:"projected_p95_ms,omitempty"`
+	CPUMsPerSearch  Optional[float64]               `json:"cpu_ms_per_search,omitempty"`
+	FilteredShare   Optional[float64]               `json:"filtered_share,omitempty"`
+	ScanCPUShare    Optional[float64]               `json:"scan_cpu_share,omitempty"`
+	RateSource      Optional[string]                `json:"rate_source,omitempty"`
+	Flags           *[]string                       `json:"flags,omitempty"`
+	EvaluatedAt     Optional[string]                `json:"evaluated_at,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

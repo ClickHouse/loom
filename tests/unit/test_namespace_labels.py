@@ -13,7 +13,7 @@ import pytest
 from server.auth import authz, context, namespace_labels
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, AuthorizationClaims
-from server.core import grant_cache, label_scope
+from server.core import grant_cache, instances, label_scope
 from server.core.errors import BackendUnavailableError
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
@@ -187,15 +187,13 @@ async def test_an_incarnation_is_its_rows_version(monkeypatch: pytest.MonkeyPatc
 async def test_writes_are_labelled_once_every_build_stores_labels(
     monkeypatch: pytest.MonkeyPatch, fleet: bool, said: str
 ) -> None:
-    from server.auth import machines
-
     asked: list[int] = []
 
     async def fleet_at(migration: int) -> bool:
         asked.append(migration)
         return fleet
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
     assert await namespace_labels.capability() == said
     assert asked == [label_scope.LABEL_MIGRATION]
 

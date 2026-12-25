@@ -73,8 +73,6 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import dataclasses
-import hashlib
-import json
 import logging
 import math
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -92,7 +90,7 @@ from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import budget, methods, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import Method
+from server.core.vectors.index.classes import Method, VectorClass
 from server.core.vectors.index.methods import MethodState
 from server.core.vectors.search_settings import codes_read
 from server.knowledge.app import copy_freshness, search
@@ -111,9 +109,6 @@ log = logging.getLogger(__name__)
 
 # The method word the answer's `vector_methods` names a scan by.
 _LEGACY_METHODS: Final[Mapping[str, str]] = {"exact": vi.BRUTE_FORCE, "codes_first": vi.BRUTE_FORCE}
-# How long a filter count of a namespace plans the searches that send the same filters.
-# not a setting: a stale count costs a filtered read its refill or its scan, never a row.
-_SHARE_SECONDS: Final = 60.0
 
 
 @dataclass
@@ -180,6 +175,13 @@ class LegPlan:
     rows: int = 0
     # The rows a read of `CANDIDATE_COUNT` candidates rescores, as the build recorded them.
     rescored: int = 0
+    # Why a graph could not serve this read whatever the namespace's method: its filters
+    # or label removals (`filtered`, `permission`) or a past record time
+    # (`version_resolved`). None on a read its graph serves, post-filtered or not, on one
+    # the plan took from a serving graph for any other reason, and when nothing would
+    # keep the read from a graph. A scan runs no share count, so on a namespace a scan
+    # serves any filter or removal counts.
+    would_skip: str | None = None
 
 
 @dataclass(frozen=True)
@@ -224,9 +226,28 @@ def _scan_method() -> Method:
     return "exact"
 
 
+# The skips that say a filter, label removals or a past record time keep the read from a
+# graph, whatever the namespace's method.
+FILTER_SKIPS: Final = frozenset({vi.SKIP_FILTERED, vi.SKIP_PERMISSION, vi.SKIP_VERSION_RESOLVED})
+
+
 def _scanned(leg: LegPlan, reason: str) -> LegPlan:
-    """`leg` sent to its scan for `reason`."""
-    return LegPlan(leg.namespace, _scan_method(), reason)
+    """`leg`, planned on its graph, sent to its scan for `reason`: a page its filters left
+    short is a read the graph does not serve, a failed read one it would."""
+    would = reason if reason in FILTER_SKIPS else None
+    return LegPlan(leg.namespace, _scan_method(), reason, would_skip=would)
+
+
+def with_would_skip(leg: LegPlan, would: str) -> LegPlan:
+    """`leg` with why a graph could not serve it: nothing on a leg its graph reads; on a
+    scan, the filter that sent it there, else `would`. A caller passes the request's own
+    reason as `would` for a namespace that serves a scan, and '' for one whose graph
+    serves: a graph read the plan took to the scan for another reason (a failed or
+    unverified graph, a page past the ceiling) is one the graph would serve."""
+    why = None
+    if leg.method != "hnsw":
+        why = (leg.skipped if leg.skipped in FILTER_SKIPS else None) or would or None
+    return leg if why == leg.would_skip else dataclasses.replace(leg, would_skip=why)
 
 
 # The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`, each
@@ -237,7 +258,7 @@ _skips: TtlCache[tuple[str, str], str] = TtlCache(
 # The share of a namespace's index rows the request's filters, or the label removals it
 # does not hold, keep, by (org, namespace, model, digest of the terms and their values).
 _shares: TtlCache[tuple[str, str, str, str], float] = TtlCache(
-    _SHARE_SECONDS, name="knowledge.index_filter_shares", maxsize=10_000
+    vi.FILTER_SHARE_SECONDS, name="knowledge.index_filter_shares", maxsize=10_000
 )
 
 
@@ -277,13 +298,6 @@ def _graph_count(q: search.HybridSearchQuery) -> int | None:
     return None if count > settings.vector_index_candidate_ceiling else count
 
 
-def _postfilter_count(base: int) -> int:
-    """The candidates of a graph read under filters, or under removals that hide rows:
-    `vector_filter_fetch_multiplier` times `base`, at most the ceiling."""
-    want = math.ceil(base * settings.vector_filter_fetch_multiplier)
-    return min(want, settings.vector_index_candidate_ceiling)
-
-
 def _rescored(legs: Iterable[LegPlan], count: int = 0) -> float:
     """The rows reads of `legs` rescore at full precision, each at its own count, or at
     `count` when one is given. The builds recorded their estimates for their own count."""
@@ -308,10 +322,11 @@ def _readable(scope: label_scope.LabelScope, namespace: str, params: dict[str, A
 
 
 async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: bool = True) -> Plan:
-    """How the vector leg ranks each of the request's namespaces, and why a namespace
-    whose method is `hnsw` is not read through its graph. An unreadable state serves
-    every namespace's scan. `removals=False` plans for a caller who holds every label
-    entry: what a namespace serves whoever asks."""
+    """How the vector leg ranks each of the request's namespaces, why a namespace whose
+    method is `hnsw` is not read through its graph, and why a graph could not serve each
+    read (`LegPlan.would_skip`). An unreadable state serves every namespace's scan.
+    `removals=False` plans for a caller who holds every label entry: what a namespace
+    serves whoever asks."""
     names = tuple(dict.fromkeys(q.namespaces))
     reason = _request_reason(q)
     off = budget.switched_off()
@@ -321,8 +336,11 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: b
     values = await index_state.slot_values(DOCUMENT_INDEX, q.org)
     legs: dict[str, LegPlan] = {}
     graph: list[str] = []
+    scans: list[str] = []  # the namespaces a scan serves, whatever the request
     for ns in names:
         state = methods.method_from(values, ns, "documents")
+        if off or state.serving != "hnsw":
+            scans.append(ns)
         if q.brute_force:
             legs[ns] = LegPlan(ns, "exact", vi.SKIP_REQUESTED)
         elif off or "hnsw" not in (state.configured, state.serving):
@@ -338,7 +356,28 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: b
     if graph:
         served = await _graph_legs(q, graph, ch, scan=scan, removals=removals)
         legs.update((leg.namespace, leg) for leg in served)
-    return Plan(tuple(legs[ns] for ns in names))
+    would = await _scan_would_skips(q, scans, removals=removals)
+    return Plan(tuple(with_would_skip(legs[ns], would.get(ns, "")) for ns in names))
+
+
+async def _scan_would_skips(
+    q: search.HybridSearchQuery, scans: Sequence[str], *, removals: bool
+) -> dict[str, str]:
+    """Why a graph could not serve the request's read of each namespace a scan serves: a
+    past record time, hidden chunks or its filters, else the label removals of the
+    namespace it does not hold; none when nothing would. A scan runs no share count, so
+    any filter or removal counts. The label scope is the request's over its namespaces,
+    as `_graph_legs` reads it."""
+    if not scans:
+        return {}
+    if q.record_ns is not None:
+        return dict.fromkeys(scans, vi.SKIP_VERSION_RESOLVED)
+    if q.include_hidden or search._filters(q)[0]:
+        return dict.fromkeys(scans, vi.SKIP_FILTERED)
+    if not removals:
+        return {}
+    scope = await label_scope.scope(q.org, q.namespaces)
+    return {ns: vi.SKIP_PERMISSION for ns in scans if scope.unheld.get(ns)}
 
 
 async def _graph_legs(
@@ -371,7 +410,7 @@ async def _graph_legs(
     out += [leg for leg in legs if leg.method != "hnsw"]
     if _rescored(read) >= vi.RESCORING_BOUND_ROWS:
         return [*out, *(LegPlan(leg.namespace, scan, vi.SKIP_MERGING) for leg in read)]
-    post_count = _postfilter_count(base)
+    post_count = vi.postfilter_count(base)
     cut_reads = sum(leg.count == post_count for leg in read if leg.fallback)
     if cut_reads and post_count == settings.vector_index_candidate_ceiling:
         log.debug(
@@ -465,7 +504,7 @@ async def _leg(
     return LegPlan(
         namespace,
         "hnsw",
-        count=_postfilter_count(base) if filters or share < 1.0 else base,
+        count=vi.postfilter_count(base) if filters or share < 1.0 else base,
         fallback=vi.SKIP_FILTERED if filters else vi.SKIP_PERMISSION,
         share=share,
         rows=rows,
@@ -488,11 +527,8 @@ async def _kept_share(
         return None
     # `since` is counted back from now, a new value at every request: the key takes the
     # request's `since_seconds` in its place.
-    values = sorted(
-        (name, q.since_seconds if name == "since" else value) for name, value in params.items()
-    )
-    text = json.dumps([terms, values], default=str)
-    key = (q.org, namespace, q.embedding_model, hashlib.sha256(text.encode()).hexdigest())
+    values = {name: q.since_seconds if name == "since" else v for name, v in params.items()}
+    key = (q.org, namespace, q.embedding_model, vi.filter_digest(terms, values))
     share = _shares.get(key)
     if share is not None:
         return share
@@ -537,14 +573,24 @@ async def default_search_skip(
     return leg.skipped or vi.SKIP_BUILDING
 
 
-def record(plan: Plan) -> None:
+def record(
+    plan: Plan, *, op: str = "knowledge", cls: VectorClass = "documents", scope: str = ""
+) -> None:
     """Record how a vector leg was ranked, in the request's report: the path of each
     namespace and the reason of each ranked otherwise than by its method. A skip that is
-    no part of how the method works is named in `degraded`, without counting against a
-    provider: one namespace's index does not mark the deployment. A namespace that read
-    cold is noted for the request's ledger row. Nothing outside `reporting()`."""
+    no part of how the method works is named in `degraded` under `op`, without counting
+    against a provider: one namespace's index does not mark the deployment. Nothing
+    outside `reporting()`. Memory search's fact leg records here too, as the memory
+    class's `scope` (`memory_vector_leg.record`): no request runs a document leg and a
+    memory leg under one report. Each leg is also noted for the ledger
+    (`request_work.note_vector_leg`), which the threshold watch counts reads from, and a
+    namespace that read cold is noted for the request's ledger row."""
     if any(leg.skipped == vi.SKIP_COLD for leg in plan.legs):
         request_work.note_vector_fallback(vi.SKIP_COLD)
+    for leg in plan.legs:
+        request_work.note_vector_leg(
+            leg.namespace, cls, scope, leg.method, leg.skipped, leg.would_skip
+        )
     report = _report.get()
     if report is None:
         return
@@ -556,7 +602,7 @@ def record(plan: Plan) -> None:
             report.skipped.pop(leg.namespace, None)
     skipped = {leg.skipped for leg in plan.legs}
     for reason in sorted(vi.NOTED_SKIPS.intersection(skipped)):
-        degradations.partial("knowledge", "vector_index_fallback", reason)
+        degradations.partial(op, "vector_index_fallback", reason)
 
 
 class GraphPage(NamedTuple):

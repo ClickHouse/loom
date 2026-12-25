@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -53,6 +53,9 @@ import { NamespaceHealthPanel } from "./NamespaceHealth";
 import { ProjectionFailuresPanel } from "./ProjectionFailures";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
+
+// Its own chunk, so the Health chunk stays within its budget.
+const HealthIndexMethods = lazy(() => import("./HealthIndexMethods"));
 
 // The worker whose counts are drawn in its row (`counts`, `counts_28d`).
 const RETIRE_WORKER = "knowledge_source_retire";
@@ -224,8 +227,9 @@ function parseWorkersStatus(d: unknown): { rows: WorkerRow[]; store: WorkersStor
 }
 
 // Health answers two questions, one tab each: is Loom working right now, and is what it
-// stores any good. One name per tab, for its trigger and the document title.
-const HEALTH_TABS = { working: "Is it working", good: "Is it good" } as const;
+// stores any good; an org admin also gets the vector scopes past their method's threshold.
+// One name per tab, for its trigger and the document title.
+const HEALTH_TABS = { working: "Is it working", good: "Is it good", indexmethods: "Index methods" } as const;
 type HealthTab = keyof typeof HEALTH_TABS;
 const TAB_IDS = Object.keys(HEALTH_TABS) as HealthTab[];
 
@@ -277,7 +281,8 @@ export function Health() {
   useEffect(() => {
     if (urlParam("tab") !== null && asked(urlParam("tab")).tab === null) setViewParam("tab", null);
   }, []);
-  const open = at.tab ?? home;
+  // The index methods are ORG_ADMIN's (knowledge.vector_search_report), as the operation mix.
+  const open = at.tab === "indexmethods" && !seesOrg ? home : (at.tab ?? home);
   const selectTab = (tab: HealthTab) => {
     setAt({ tab, section: null });
     setViewParam("tab", tab === home ? null : tab);
@@ -302,6 +307,11 @@ export function Health() {
           <TabTrigger value="good" icon="check-in-circle">
             {HEALTH_TABS.good}
           </TabTrigger>
+          {seesOrg && (
+            <TabTrigger value="indexmethods" icon="table">
+              {HEALTH_TABS.indexmethods}
+            </TabTrigger>
+          )}
         </Tabs.TriggersList>
         <Tabs.Content value="working">
           <div className="space-y-8">
@@ -363,6 +373,20 @@ export function Health() {
             <ConsolidationsSection arrived={arrived("consolidations")} />
           </div>
         </Tabs.Content>
+        {seesOrg && (
+          <Tabs.Content value="indexmethods">
+            <p className="m-0 mb-3 text-sm text-text-muted">
+              The vector scopes whose search method is near or past the size it keeps its latency target at, or whose
+              graph serves few of their searches, ranked by their share of the scan CPU. Nothing changes on its own: an
+              admin of a namespace sets a recommended method for its documents on the Vector search tab of its settings,
+              where brute force sets the class's scan. Every other scope follows its stored method or its class's
+              default.
+            </p>
+            <Suspense fallback={<TableSkeleton label="Loading the index methods" />}>
+              <HealthIndexMethods />
+            </Suspense>
+          </Tabs.Content>
+        )}
       </Tabs>
     </PageContainer>
   );

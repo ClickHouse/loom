@@ -32,7 +32,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import get_client
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
@@ -327,6 +327,10 @@ async def nearest_peer_rows(
     write's scope key before it counts them."""
     params = {**params, **fact_scope.peer_params(write_scope)}
     in_scope = scope_and(scope, params) + not_renamed_key(params)
+    if pinned:
+        # The conflict gate's read is the write's `conflict` stage, apart from what the
+        # write did before it, so the threshold watch reads its time alone.
+        request_work.mark_stage("prepare")
     method = await _serving_method(params["org"], params["ns"])
     label = await label_scope.scope(params["org"], [params["ns"]])
     k = settings.memory_conflict_candidates_max
@@ -343,6 +347,11 @@ async def nearest_peer_rows(
     out = fact_scope.peers_for(out, write_scope)
     if pinned and len(out) < limit and len(inside) == k:
         out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside})
+    if pinned:
+        request_work.mark_stage("conflict")
+        request_work.note_vector_leg(
+            params["ns"], "memory", "private", method, None, None, stage="conflict"
+        )
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]
 
