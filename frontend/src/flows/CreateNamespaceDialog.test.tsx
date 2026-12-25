@@ -68,6 +68,31 @@ describe("CreateNamespaceDialog", () => {
     expect(toast).toHaveBeenCalledWith("Created fresh-ns", "ok");
   });
 
+  it("says a name registered before the call had its settings changed, and a created one was created", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: false,
+      namespace: "fresh-ns",
+      updated_at: "",
+    });
+    render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
+    expect(await create()).toHaveLength(1);
+    expect(toast).toHaveBeenCalledWith("Changed the settings of fresh-ns, which was already registered", "ok");
+    cleanup();
+
+    vi.mocked(toast).mockClear();
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: true,
+      namespace: "fresh-ns",
+      updated_at: "",
+    });
+    useStore.setState({ identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+    render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
+    await create();
+    expect(toast).toHaveBeenCalledWith("Created fresh-ns", "ok");
+  });
+
   it("registers once with a server that ignores the rule, and says it is not on", async () => {
     vi.mocked(registerNamespace).mockResolvedValueOnce({
       registered: true,

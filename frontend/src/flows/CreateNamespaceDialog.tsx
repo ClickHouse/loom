@@ -80,8 +80,11 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
         visibility,
         requires_approval: visibility === "public" ? requiresApproval : false,
       };
-      if (await createNamespace(place, fields, person && protect)) toast(`Created ${trimmed}`, "ok");
-      else toast(CREATED_UNPROTECTED, "info", { stays: true });
+      const made = await createNamespace(place, fields, person && protect);
+      if (!made.ruleKept) toast(CREATED_UNPROTECTED, "info", { stays: true });
+      // The Audit log words the same call as a change of the namespace's settings.
+      else if (made.existed) toast(`Changed the settings of ${trimmed}, which was already registered`, "ok");
+      else toast(`Created ${trimmed}`, "ok");
       // Switch to the freshly-created namespace, and read list_mine afresh wherever it is
       // shown next (the picker, Namespaces in your org): it holds a new name's admin grant.
       setIdentity({ ...identity, namespace: trimmed });
