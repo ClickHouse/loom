@@ -160,6 +160,15 @@ async def test_a_skipped_document_is_stale_until_a_delta_applies_it(ch_client: A
     many = await repo.all_state_many([(org, ns)])
     assert not any(k.startswith("scip_stale:") for k in many[(org, ns)])
 
+    # the files a build deleted, one row each for as long as the namespace lives
+    dropped = {f"scip_dropped:clang:src/{i}.cpp": "b" * 40 for i in range(3)}
+    await repo.set_states(org, ns, dropped)
+    timed, now_ns = await repo.state_with_clock(org, [ns])
+    assert now_ns > 0
+    one, many = await repo.all_state(org, ns), await repo.all_state_many([(org, ns)])
+    own = {"scip_commit", "scip_ctor_calls"}  # the namespace's state, no file's
+    assert set(timed[ns]) == set(one) == set(many[(org, ns)]) == own
+
     await apply_delta(
         repo, org, ns, ScipDelta(commit="c" * 40, files=[ScipFile(path=BAD)]), tier="clang"
     )

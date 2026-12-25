@@ -420,13 +420,15 @@ class CodeRepoBase:
                    toUnixTimestamp64Nano(now64(9)) AS now_ns
             FROM loom.code_index_state FINAL
             WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
-              AND NOT startsWith(state_key, {{stale:String}}){_frozen_sync_rows()}
+              AND NOT startsWith(state_key, {{stale:String}})
+              AND NOT startsWith(state_key, {{dropped:String}}){_frozen_sync_rows()}
             ORDER BY namespace, state_key
             """,
             {
                 "org": org,
                 "nss": list(namespaces),
                 "stale": SCIP_STALE_PREFIX,
+                "dropped": SCIP_DROPPED_PREFIX,
                 **_frozen_sync_params(),
             },
         )
