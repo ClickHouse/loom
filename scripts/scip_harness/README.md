@@ -97,9 +97,12 @@ If the source is missing or cannot be aligned, the converter skips the file.
 The server keeps its rows and marks it stale. Files without a binding to
 check can still supply symbols and relationships.
 
-An explicit `--source-root ''` disables checkout reads. Without embedded
-text this writes symbol and relationship rows only, even for a file with
-references. Applying that file removes any calls it held. The delta's
+An explicit `--source-root ''` disables checkout reads. For a file the
+converter can still map, missing embedded text then leaves only symbols
+and relationships. Applying that file removes any calls it held.
+JavaScript and TypeScript workspace definitions still need a package
+mapping. The converter skips unmapped definitions and affected callers.
+The delta's
 `stats` count documents without source, unmapped reference occurrences and
 conflicting bindings as `documents_without_source`, `unmapped_references` and
 `binding_conflicts`. These counts describe the converter's inputs. They

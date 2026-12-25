@@ -2392,8 +2392,9 @@ def main() -> int:
         "module's scip-java index converted with --path-prefix, the module directory; for "
         "an index semanticdb_to_scip.py --prefix merged, the repository checkout. Default: "
         "the index's project_root. Missing source skips Python, JS/TS, Go and JVM "
-        "documents with references to bind. An empty value disables checkout reads "
-        "and replaces calls with an empty list when embedded text is absent",
+        "documents with references to bind. An empty value disables checkout reads. "
+        "Mapped files without embedded text then lose their calls. JS/TS workspace "
+        "definitions still require a package mapping",
     )
     ap.add_argument(
         "--source-root-is-checkout",
