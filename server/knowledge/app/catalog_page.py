@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from server.code.domain import units
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
+from server.core.read_envelope import ReplyBudget
 from server.knowledge.api.models_catalog import CatalogCard, PushedSet
 from server.knowledge.domain.catalog_fill import (
     TYPE_RANK,
@@ -137,22 +138,33 @@ def entries(
     return [e for e in out if resumable(e)]
 
 
-def _measured(shown: Callable[[Entry], str | BaseModel]) -> Measure:
-    """The characters what `shown` makes of an entry adds to a reply, as
-    `units.reply_chars` measures the MCP text block. A fill asks once for each entry and
-    each card's header at most, so nothing is kept."""
+def _measured(shown: Callable[[Entry], Any]) -> Measure:
+    """The characters what `shown` makes of an entry, a model or what it dumps to, adds
+    to a reply, as `units.reply_chars` measures the MCP text block. A fill asks once for
+    each entry and each card's header at most, so nothing is kept."""
 
     def chars(entry: Entry) -> int:
         value = shown(entry)
-        dumped = value if isinstance(value, str) else value.model_dump(mode="json")
+        dumped = value.model_dump(mode="json") if isinstance(value, BaseModel) else value
         return entry_cost(units.reply_chars(dumped))
 
     return chars
 
 
-def measure() -> Measure:
-    """The characters an entry adds to a reply."""
-    return _measured(lambda e: e.value)
+def measure(budget: ReplyBudget) -> Measure:
+    """The characters an entry adds to a reply sent under `budget`: a card's as dumped,
+    with each live operation's `example` as the reply names it
+    (`ReplyBudget.part_as_sent`), which over MCP through `loom_op` is 34 characters longer
+    than its dump. No other entry holds a continuation."""
+
+    def sent(entry: Entry) -> Any:
+        value = entry.value
+        if not isinstance(value, CatalogCard):
+            return value
+        key = "repository_sets" if value.type == "repository_set" else "sources"
+        return budget.part_as_sent(key, [value.model_dump(mode="json")])[0]
+
+    return _measured(sent)
 
 
 def measure_header() -> Measure:

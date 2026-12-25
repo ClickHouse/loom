@@ -306,9 +306,11 @@ async def test_a_long_handle_life_is_clamped_before_the_envelope_is_measured(
     seen: list[list[Applied]] = []
     measure = query._envelope_chars
 
-    def envelope(request_id: str, ids: Any, calls: Any, applied: list[Applied]) -> int:
+    def envelope(
+        request_id: str, ids: Any, calls: Any, applied: list[Applied], budget: ReplyBudget
+    ) -> int:
         seen.append(list(applied))
-        return measure(request_id, ids, calls, applied)
+        return measure(request_id, ids, calls, applied, budget)
 
     async def router(*_: Any) -> LiveCallResult:
         return LiveCallResult(id="", op="team/composite/rr", status="ok")
@@ -448,3 +450,93 @@ async def test_fence_sizes_keep_the_unfenced_size_of_a_row_no_reply_can_hold() -
             assert d.prefix[k] == unfenced[k] + sum(fences[:k]), (chars, k)
         for k in range(reach, len(rows) + 1):
             assert d.prefix[k] - d.prefix[reach] == unfenced[k] - unfenced[reach], (chars, k)
+
+
+def _over_mcp(calls: list[dict[str, Any]], chars: int) -> ReplyBudget:
+    """The budget of an MCP call of `calls` that sends `explain`, so its reply is sent
+    whole with every value its dump holds, on a connection that lists no `loom_query`, so
+    each `next` is named through `loom_op`."""
+    from types import SimpleNamespace
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_outcome
+    from server.transport.lean_results import sent_form
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing
+    from server.transport.reply_budget import reply_budget
+
+    arguments = {"calls": calls, "reply_chars": chars, "explain": True}
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+    call = SimpleNamespace(
+        op=OPERATIONS_BY_NAME["live.query"],
+        arguments=arguments,
+        listing=lambda: listing,
+        source=None,
+    )
+    return reply_budget(
+        chars,
+        None,
+        mcp=True,
+        sent_form=sent_form(LiveQueryOutput, arguments),
+        sent_adds=mcp_outcome.reply_adds(call),
+    )
+
+
+def _text_chars(out: LiveQueryOutput, budget: ReplyBudget) -> int:
+    """The text block MCP writes for `out`, the transport's measure of the reply
+    (`lean_results.tool_text`): its coverage sentence on a line before the JSON, and the
+    JSON as sent, fenced where it holds copied text."""
+    from server.transport.lean_results import tool_text
+
+    return len(tool_text(LiveQueryOutput, budget.as_sent(out.model_dump(mode="json"))))
+
+
+async def test_over_mcp_each_cut_calls_next_is_measured_as_loom_op_names_it(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """Fails when a cut call's `next` is measured as dumped: a connection that lists no
+    `loom_query` names it through `loom_op`, which writes it 34 characters longer, and a
+    reply sent whole, as for a call with `explain`, keeps every value its dump holds, so
+    16 cut calls pass the budget by some 500 characters and the transport drops a call
+    with no `next`. Every call keeps its `next`, and the text MCP writes fits beside the
+    room a page keeps for the mentor's hint."""
+    from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+
+    _serve(monkeypatch, engine, large=_rows(1000, 40))
+    calls = [_call("large", id=f"c{i}") for i in range(16)]
+    budget = _over_mcp(calls, 30_000)
+    request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+    with read_envelope.bind_budget(budget):
+        out = await query.handle_live_query(request)
+    for c in out.calls:
+        _previewed(c, held)
+    sent = budget.as_sent(out.model_dump(mode="json"))
+    assert sent["calls"][0]["cut"]["next"]["tool"] == LOOM_OP_TOOL_NAME
+    assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= 30_000
+
+
+async def test_over_mcp_the_coverage_line_before_the_json_is_measured(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """Fails when the reply is measured without the coverage sentence MCP writes on a line
+    before the JSON (`lean_results.tool_text`), which names the live source each call
+    read: one call of small table rows from a source with a long name fills its share to
+    within that line of the budget, and the transport cuts the reply again, dropping the
+    call with no `next`. The call keeps its `next`, and the text MCP writes fits beside
+    the room a page keeps for the mentor's hint."""
+    from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+
+    source = "warehouse_orders_by_region_and_day_for_the_finance_team"
+    engine.results["large"] = [[1000 + i, "x"] for i in range(5000)]
+    serve(monkeypatch, engine, [_op("large")], source=source)
+    calls = [{"op": f"team/{source}/large", "params": {}, "format": "table"}]
+    chars = 12_000
+    budget = _over_mcp(calls, chars)
+    request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+    with read_envelope.bind_budget(budget):
+        out = await query.handle_live_query(request)
+    [c] = out.calls
+    _previewed(c, held)
+    assert out.coverage is not None and source in (out.coverage.summary or "")
+    assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= chars
