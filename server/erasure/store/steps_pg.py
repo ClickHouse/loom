@@ -134,7 +134,7 @@ from server.erasure.domain.scopes import (
     WRITER,
     parse_session_scope,
 )
-from server.erasure.store import memory_names
+from server.erasure.store import memory_names, pg_spellings
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import (
     ERASED_RELEASED,
@@ -1121,7 +1121,7 @@ async def held_unpublished_heads(
     if not names:
         return []
     args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
-    mine, theirs, wrote = "true", "false", "lower(h.user_id) = ANY($6::text[])"
+    mine, theirs, wrote = "true", "false", f"{pg_registry.folded('h.user_id')} = ANY($6::text[])"
     users_delivery = "false"
     if spellings:
         # A head that names nobody compares NULL, which is not the user's.
@@ -1131,9 +1131,10 @@ async def held_unpublished_heads(
         users_delivery = (
             "EXISTS (SELECT 1 FROM loom.knowledge_deliveries u WHERE u.org = h.org "
             "AND u.namespace = h.namespace AND u.source_uri = h.source_uri AND NOT u.settled "
-            f"AND (lower(u.user_id) = ANY($6::text[]) OR {named}))"
+            f"AND ({pg_registry.folded('u.user_id')} = ANY($6::text[]) OR {named}))"
         )
-        args.append([s for s in spellings if not pg.unstorable(s)])
+        storable = [s for s in spellings if not pg.unstorable(s)]
+        args.append(await _widened(pg, storable, pg_spellings.DOCUMENT_PEOPLE, org, names))
     if before is not None:
         # In the column, not a condition on the rows: a head the erasure did not cover is
         # answered as none of the scope's, and the originals it names stay kept.
@@ -2456,6 +2457,25 @@ async def forget_pg_knowledge_mirrors_by_namespace(org: str, namespace: str | Se
     return int(status.split()[-1])
 
 
+async def _widened(
+    conn: Any,
+    names: list[str],
+    values: Mapping[str, Sequence[str]],
+    org: str,
+    namespaces: list[str] | None = None,
+) -> list[str]:
+    """`names`, storable spellings of the user, as a statement over the org's rows of the
+    tables of `values` binds them, in `namespaces` when given (`pg_spellings`)."""
+    if not names:
+        return names
+    where = "org = $1"
+    args: list[Any] = [org]
+    if namespaces is not None:
+        where += " AND namespace = ANY($2::text[])"
+        args.append(namespaces)
+    return pg_spellings.widened(names, await pg_spellings.wide_values(conn, values, where, *args))
+
+
 def _pg_names_user(key: str, param: str, row: str = "row") -> str:
     """A stored row (`row`, a document's or a memory's) whose `key` (`kind:subject`) names
     the user under one of their spellings (`param`, lower-cased)."""
@@ -2580,10 +2600,11 @@ async def scrub_pg_document_people(
     names = [s for s in spellings if not pg.unstorable(s)]
     if not pg.enabled() or pg.unstorable(org) or not names:
         return ScrubbedHeads(0, [])
-    rewrite = _PeopleRewrite(org, names, before, current_doc_filter())
     limit = settings.pg_erasure_page_rows
     # A user's documents span the org: its own connection, with no statement timeout.
     async with pg.dedicated(session_class="long") as conn:
+        names = await _widened(conn, names, pg_spellings.DOCUMENT_PEOPLE, org)
+        rewrite = _PeopleRewrite(org, names, before, current_doc_filter())
         earlier = await _earlier_fences(conn, org, "loom.knowledge_deliveries")
         rewritten = await _pages_waited_out(earlier, lambda: rewrite.page(conn, limit))
     return ScrubbedHeads(rewritten, rewrite.addresses)
@@ -2706,7 +2727,7 @@ async def count_pg_document_people(org: str, spellings: Sequence[str], *, before
             f"SELECT (SELECT count(*) FROM loom.knowledge_heads {where})"
             f" + (SELECT count(*) FROM loom.knowledge_deliveries {where})",
             org,
-            names,
+            await _widened(conn, names, pg_spellings.DOCUMENT_PEOPLE, org),
             to_naive_utc(before),
             *held_args,
         )
@@ -2774,6 +2795,16 @@ def pg_people_args(names: list[str], named: memory_names.Named) -> dict[str, lis
     pattern = resolver_pattern(names) if names else None
     own = named.own
     return {"memory_current": [pattern, [ns for ns, _ in own], [mid for _, mid in own]]}
+
+
+async def pg_people_spellings(conn: Any, org: str, names: list[str]) -> list[str]:
+    """`names`, the user's storable spellings, as the `pg_people` predicates bind them over
+    the rows on `conn`, a pre-copy's (`pg_spellings`)."""
+    values = {
+        "loom.knowledge_heads": pg_spellings.DOCUMENT_PEOPLE["loom.knowledge_heads"],
+        "loom.memory_current": pg_spellings.MEMORY_PEOPLE["loom.memory_current"],
+    }
+    return await _widened(conn, names, values, org)
 
 
 def pg_encoded_people() -> dict[str, str]:
@@ -2931,6 +2962,7 @@ async def scrub_pg_principals(
     # The rows of any writer across the org: its own connection, with no statement timeout.
     async with pg.dedicated(session_class="long") as conn:
         named = await memory_names.named_memories(org, spellings, before=before, conn=conn)
+        names = await _widened(conn, names, pg_spellings.MEMORY_PEOPLE, org)
         args = [org, *_named_args(names, named, before)]
         earlier = await _earlier_fences(conn, org, "loom.memory_deliveries")
         rewrite = await _PrincipalRewrite.scan(conn, args, "" if before is None else "<")
@@ -3053,6 +3085,7 @@ async def _count_principals(
     out = dict.fromkeys(PG_PRINCIPAL_CENSUS, 0)
     if not names:
         return out
+    names = await _widened(conn, names, pg_spellings.MEMORY_PEOPLE, org)
     args = [org, *_named_args(names, named, after)]
     made = "" if after is None else ">"
     for table in _PG_MEMORY_ROWS:
@@ -5702,7 +5735,7 @@ async def pg_residue(
                     f" AND ({pred} OR {pg_document_person('$3')})" + (_not_held(4) if kept else ""),
                     org,
                     arg,
-                    names,
+                    await _widened(conn, names, {table: pg_spellings.DOCUMENT_PEOPLE[table]}, org),
                     *pairs,
                 )
             else:

@@ -341,6 +341,8 @@ class _ScrubConn:
         return self.fenced
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "octet_length(v)" in sql:
+            return []  # no stored name longer in bytes than in characters (`pg_spellings`)
         flat = self._record(sql, args)
         if sql == steps_pg._ORG_GENERATIONS:
             self.generation += 1

@@ -2074,6 +2074,7 @@ jobs:
           tests/integration/test_signing_keys_pg.py
           tests/integration/test_audit_keys_pg.py
           tests/integration/test_service_accounts_pg.py
+          tests/integration/test_erasure_person_fold_pg.py
           tests/integration/test_bot_flags.py
           tests/integration/test_run_reads_pg.py
           tests/integration/test_run_read_items_pg.py

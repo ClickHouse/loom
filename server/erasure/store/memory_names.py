@@ -34,7 +34,9 @@ from server.core import pg
 from server.core.ch import class_timeout_s, statement_timeout
 from server.core.ch_params import one_of
 from server.core.datetimes import to_naive_utc
+from server.core.pg_registry import folded
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.store import pg_spellings
 from server.erasure.store.predicates import (
     RESOLVED_BY_USER,
     names_user,
@@ -72,11 +74,13 @@ _HISTORY = (
 # journal's memories naming them as a writer or in a marker (`$3`), with the earliest such
 # revision; the first revision the journal holds of each memory of `$3`, and whether the
 # user or a token they made (`$4`) wrote it; and the heads of the memories `$2` a token the
-# user made (`$3`) wrote.
+# user made (`$3`) wrote. Each writer is folded under "C", the spellings and tokens bound
+# as `pg_spellings` widens them.
 _PG_WROTE = pg_names_user("actor", "$2")
 _PG_RESOLVED = "(payload->'row'->>'source_trace') ~ $3"
 _PG_AT = "(payload->'row'->>'updated_at')::timestamp"
-_PG_HEAD_WROTE = pg_names_user("row->>'actor'", "$2")
+_PG_HEAD_ACTOR = "row->>'actor'"
+_PG_HEAD_WROTE = pg_names_user(_PG_HEAD_ACTOR, "$2")
 _PG_HEADS = (
     "SELECT namespace, memory_id::text AS memory_id FROM loom.memory_current "
     f"WHERE org = $1 AND {_PG_HEAD_WROTE}"
@@ -90,13 +94,14 @@ _PG_JOURNAL = (
 )
 _PG_FIRST = (
     "SELECT DISTINCT ON (namespace, memory_id) namespace, memory_id::text AS memory_id, "
-    f"version, ({_PG_WROTE} OR lower(actor) = ANY($4::text[])) AS by_first "
+    f"version, ({_PG_WROTE} OR {folded('actor')} = ANY($4::text[])) AS by_first "
     "FROM loom.memory_journal WHERE org = $1 AND memory_id = ANY($3::uuid[]) "
     "ORDER BY namespace, memory_id, version"
 )
 _PG_TOKEN_HEADS = (
     "SELECT namespace, memory_id::text AS memory_id FROM loom.memory_current "
-    "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND lower(row->>'actor') = ANY($3::text[])"
+    "WHERE org = $1 AND memory_id = ANY($2::uuid[]) "
+    f"AND {folded(_PG_HEAD_ACTOR)} = ANY($3::text[])"
 )
 
 type Pair = tuple[str, str]
@@ -193,15 +198,18 @@ async def _pg_named(
     and of each memory whose head names the user. The memories whose head the user or a
     token they made wrote."""
     tokens = await tokens_made(org, names, conn=conn)
-    heads = {(r["namespace"], r["memory_id"]) for r in await conn.fetch(_PG_HEADS, org, names)}
-    for r in await conn.fetch(_PG_JOURNAL, org, names, resolver_pattern(names)):
+    # Postgres's statements match a writer folded under "C": `pg_spellings`.
+    wide = await pg_spellings.wide_values(conn, pg_spellings.MEMORY_WRITERS, "org = $1", org)
+    by_name, by_token = pg_spellings.widened(names, wide), pg_spellings.widened(tokens, wide)
+    heads = {(r["namespace"], r["memory_id"]) for r in await conn.fetch(_PG_HEADS, org, by_name)}
+    for r in await conn.fetch(_PG_JOURNAL, org, by_name, resolver_pattern(by_name)):
         memories.setdefault((r["namespace"], r["memory_id"]), _Memory()).named(
             r["wrote_at"], r["resolved_at"]
         )
     # A head a token of the user's wrote names no spelling: the journal's memories, which
     # such a head can make the user's own, are read by id too.
     ids = sorted({mid for _, mid in heads} | {mid for _, mid in memories})
-    for r in await conn.fetch(_PG_FIRST, org, names, ids, tokens):
+    for r in await conn.fetch(_PG_FIRST, org, by_name, ids, by_token):
         pair = (r["namespace"], r["memory_id"])
         memories.setdefault(pair, _Memory()).held(int(r["version"]), bool(r["by_first"]))
     await _history(org, spellings, tokens, ids, memories, ch)
@@ -209,7 +217,7 @@ async def _pg_named(
     # is theirs when a token they made wrote that head.
     unnamed = sorted({p[1] for p, m in memories.items() if m.by_first and p not in heads})
     if tokens and unnamed:
-        rows = await conn.fetch(_PG_TOKEN_HEADS, org, unnamed, tokens)
+        rows = await conn.fetch(_PG_TOKEN_HEADS, org, unnamed, by_token)
         heads |= {(r["namespace"], r["memory_id"]) for r in rows}
     return heads
 
