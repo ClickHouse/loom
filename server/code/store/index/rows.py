@@ -113,6 +113,7 @@ CODE_EDGE_COLS: dict[str, Any] = {
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
+    "site_ranges": [],
 }
 
 
@@ -131,6 +132,7 @@ CODE_CALL_MISS_COLS: dict[str, Any] = {
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
+    "site_ranges": [],
 }
 
 

@@ -23,7 +23,10 @@ the TTL finds that read's entry instead of waiting for one; no entry is served
 past the TTL. A failed re-read serves the old entry while it is younger than
 `jwt_revocation_max_stale_seconds`, the bound a token check already lives with,
 and refuses (503) past it; an entry a watermark move has since superseded is
-never served so, whoever that write was for.
+never served so, whoever that write was for. A grant's expiry writes nothing, so
+no watermark move announces it: an entry past the earliest expiry among the
+grants it counted is read again before it is served, and never stands in for a
+failed read.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
@@ -49,6 +52,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core import readiness
+from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
@@ -96,18 +100,24 @@ class GrantMap:
     handle or email that is the address in any case: ASCII letters folded, and the Kelvin
     sign (U+212A), the one character beyond ASCII that `str.lower()` lowers into ASCII,
     read as the `k` it lowers to. At most `_alias_limit()` aliases a read, in person and
-    address order."""
+    address order. `expires_at` is the earliest expiry among the live grants it counted,
+    aware UTC (None when none expires): past it, a rank may be one that has ended."""
 
     ranks: dict[str, int]
     spellings: frozenset[str] = frozenset()
     held: tuple[str, ...] = ()
     classes: dict[str, frozenset[str]] = field(default_factory=dict)
+    expires_at: datetime | None = None
 
     def rank(self, namespace: str) -> int | None:
         return self.ranks.get(namespace)
 
     def classes_on(self, namespace: str) -> frozenset[str]:
         return self.classes.get(namespace, frozenset())
+
+    def ended(self) -> bool:
+        """Whether a grant it counted may have expired since it was read."""
+        return self.expires_at is not None and self.expires_at <= datetime.now(UTC)
 
 
 _Key = tuple[str, str]
@@ -173,6 +183,8 @@ async def grant_map(org: str, subject: str) -> GrantMap:
     key: _Key = (org, subject.lower())
     writes = _writes(org, GRANTS)
     hit = _entries.get(key)
+    if hit is not None and hit[2].ended():
+        hit = None  # a grant it counted may have expired: read again, with no stand-in
     if hit is not None and _served(hit, writes):
         _read_ahead(_entries, _loading, key, writes, hit, lambda: _load(key, hit, writes))
         served: GrantMap = hit[2]
@@ -724,6 +736,7 @@ async def _load(key: _Key, hit: _Entry | None, writes: int | None) -> GrantMap:
         if (
             hit is not None
             and time.monotonic() - hit[0] < settings.jwt_revocation_max_stale_seconds
+            and not hit[2].ended()
         ):
             stale: GrantMap = hit[2]
             return stale
@@ -778,6 +791,7 @@ async def _read(org: str, subject: str) -> GrantMap:
         spellings=frozenset(str(s) for s in row.get("spellings") or [subject]),
         held=_held([str(s) for s in row.get("held") or [subject]]),
         classes={str(ns): frozenset(map(str, c)) for ns, _, c in grants if c},
+        expires_at=as_aware_utc(row.get("expires_at")),
     )
 
 
@@ -809,6 +823,7 @@ async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
             for ns, c in zip(namespaces, row["classes"] or [], strict=True)
             if c
         },
+        expires_at=as_aware_utc(row["expires_at"]),
     )
 
 
@@ -873,15 +888,16 @@ def _pg_read_sql() -> str:
                                  WHEN holds THEN '{{}}'
                                  ELSE ARRAY[owner, contact] END) FROM ties) AS capping
 )
-SELECT t.held, t.capping, g.namespaces, g.ranks, g.classes
+SELECT t.held, t.capping, g.namespaces, g.ranks, g.classes, g.expires_at
 FROM tied AS t, LATERAL (
     SELECT array_agg(namespace) AS namespaces, array_agg(rank) AS ranks,
-        array_agg(classes) AS classes
+        array_agg(classes) AS classes, min(ends) AS expires_at
     FROM (
         SELECT namespace,
             max(CASE WHEN {held} THEN {pg_grants.RANK} ELSE 0 END) AS rank,
             coalesce(string_agg(array_to_string(field_classes, ','), ',')
-                FILTER (WHERE {held} AND cardinality(field_classes) > 0), '') AS classes
+                FILTER (WHERE {held} AND cardinality(field_classes) > 0), '') AS classes,
+            min(expires_at) FILTER (WHERE {held}) AS ends
         FROM loom.namespace_grants
         WHERE org = $1 AND lower(subject) = ANY(t.held || t.capping)
         GROUP BY namespace
@@ -951,13 +967,15 @@ _TIES_AND_RANKS = (
         _TIES
         + """            SELECT groupArray((namespace, rank, classes)) AS grants,
                    arrayConcat(held, capping) AS spellings,
-                   held
+                   held,
+                   min(ends) AS expires_at
             FROM (
                 SELECT namespace,
                        max(if(admits, {rank}, 0)) AS rank,
-                       arraySort(groupUniqArrayArrayIf(field_classes, admits)) AS classes
+                       arraySort(groupUniqArrayArrayIf(field_classes, admits)) AS classes,
+                       minIf(expires_at, admits) AS ends
                 FROM (
-                    SELECT namespace, role, field_classes,
+                    SELECT namespace, role, field_classes, expires_at,
                            {live} AND has(held, lower(subject))
                                AND (lower(subject) != {public:String}
                                     OR {sub:String} = {public:String}) AS admits

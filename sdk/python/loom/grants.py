@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
@@ -37,6 +38,8 @@ class GrantsClient:
         granted_by: str = "admin",
         replace: bool = False,
         field_classes: Sequence[str] | None = None,
+        expires_at: datetime | None = None,
+        reason: str = "",
     ) -> dict[str, Any]:
         """Grant `subject` `role` on this client's bound namespace.
 
@@ -48,6 +51,11 @@ class GrantsClient:
         `granted_by` is honoured only with auth off; under auth the server
         stamps the caller. `field_classes` lists the field classes the subject
         reads unmasked (``[]`` clears them); None keeps those of its live grant.
+
+        `expires_at` (in the future and before 2100; a naive time is UTC) ends the grant
+        then, and `reason` (at most 500 characters) says why it is given. Over a live grant
+        a create that sends no expiry or no reason keeps the grant's, so a rerun never makes
+        a grant that ends last for good; ``replace=True`` writes them as sent.
         """
         body: dict[str, Any] = {
             "org": self._agent.org,
@@ -59,6 +67,10 @@ class GrantsClient:
         }
         if field_classes is not None:
             body["field_classes"] = list(field_classes)
+        if expires_at is not None:
+            body["expires_at"] = expires_at.isoformat()
+        if reason:
+            body["reason"] = reason
         return await self._agent.transport.post("/v1/grants.create", body)
 
     async def list(self, *, limit: int = 100, max_pages: int = 100) -> list[dict[str, Any]]:

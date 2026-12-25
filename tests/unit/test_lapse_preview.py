@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import math
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -471,6 +472,7 @@ class _Grants:
             {"role": role, "status": "active", "granted_by": "ops", "pending_role": None}
         )
         self.admins = admins
+        self.lasting_admins = admins
         self.inserted: list[dict[str, Any]] = []
         self.cascaded: list[Any] = []
 
@@ -478,8 +480,8 @@ class _Grants:
         async def live_rows(org: str, namespace: str, subject: str) -> Any:
             return [(subject, self.row)], False
 
-        async def count_active_admins(org: str, namespace: str) -> int:
-            return self.admins
+        async def count_active_admins(org: str, namespace: str, *, lasting: bool = False) -> int:
+            return self.lasting_admins if lasting else self.admins
 
         async def insert_row(row: dict[str, Any], **_: Any) -> None:
             self.inserted.append(row)
@@ -511,7 +513,8 @@ async def test_a_revoke_dry_run_refuses_where_the_revoke_does(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a dry run answers a revoke the caller may not make: one `may_take`
-    refuses, or one that takes the namespace's last admin."""
+    refuses, one that takes the namespace's last admin, or one that takes its last admin
+    whose grant does not expire."""
     store = _Grants()
     store.install(monkeypatch)
 
@@ -524,7 +527,11 @@ async def test_a_revoke_dry_run_refuses_where_the_revoke_does(
     store.row = GrantState.from_row(
         {"role": "admin", "status": "active", "granted_by": "ops", "pending_role": None}
     )
+    store.admins, store.lasting_admins = 2, 1  # the other admin's grant expires
+    with pytest.raises(PreconditionFailedError, match="whose grant does not expire"):
+        await grants.revoke_grant(asked)
+    store.row = replace(store.row, expires_at=datetime(2099, 1, 1))
     store.admins = 1
-    with pytest.raises(PreconditionFailedError):
+    with pytest.raises(PreconditionFailedError, match="is the only admin"):
         await grants.revoke_grant(asked)
     assert (store.inserted, store.cascaded) == ([], [])

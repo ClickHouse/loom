@@ -11,8 +11,10 @@ export async function createGrant(
    *  GRANT_WOULD_DOWNGRADE) unless `replace` is set. Only the explicit "change role"
    *  control passes it; "add member" never does, so re-adding an existing admin as writer
    *  cannot demote them. `fieldClasses` sets the field classes the grant lets its subject
-   *  read unmasked; left out, the grant keeps those it lists. */
-  opts: { replace?: boolean; fieldClasses?: string[] } = {},
+   *  read unmasked; left out, the grant keeps those it lists. `expiresAt` (an ISO time)
+   *  ends the grant then, and `reason` says why it was given; over a live grant a create
+   *  without them keeps the grant's, and with `replace` writes them as sent. */
+  opts: { replace?: boolean; fieldClasses?: string[]; expiresAt?: string | null; reason?: string } = {},
 ): Promise<unknown> {
   return post("/v1/grants.create", {
     org: id.org,
@@ -22,6 +24,8 @@ export async function createGrant(
     granted_by: "dashboard",
     ...(opts.replace ? { replace: true } : {}),
     ...(opts.fieldClasses ? { field_classes: opts.fieldClasses } : {}),
+    ...(opts.expiresAt ? { expires_at: opts.expiresAt } : {}),
+    ...(opts.reason ? { reason: opts.reason } : {}),
   });
 }
 

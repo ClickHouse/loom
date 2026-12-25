@@ -751,6 +751,7 @@ server/memory/app/read_receipts.py::note_window::1                              
 server/memory/app/recall_credit.py::consumer_closed_loop::1                            telemetry
 server/memory/app/record_publish.py::send_held::2                                      write  # a job whose release failed is due again once its lease ends
 server/memory/app/record_publish.py::send_held::3                                      write  # the rows are in; a job left undeleted is sent again once its lease ends
+server/memory/app/reextract.py::load_sessions::1                                       fail_closed  # unread classes of the facts extracted from turns stored with none: those turns replay as imported, the strictest class
 server/memory/app/reextract.py::replay.one::1                                          logged_only_nonanswer
 server/memory/app/reminders.py::run::1                                                 logged_only_nonanswer  # the reminder worker's pass: the namespace gets no reminder in this pass, its failure is noted on the pass and counted in the pass's outcome
 server/memory/app/rerank.py::_host_of::1                                               telemetry
@@ -820,6 +821,7 @@ server/memory/app/triple_projections.py::_close_planned::2                      
 server/memory/app/triple_projections.py::_write_stated_relations::1                    write
 server/memory/app/triple_projections.py::_write_stated_relations::2                    write
 server/memory/app/triple_projections.py::reconcile_row_facts::1                        write
+server/memory/app/type_filter.py::LabelBudget._vote::1                                 noted_by_caller  # past its row cap the read keeps the rows labelled and _run_out notes the op: entity_types_capped; any other failure refuses (entity_types_unread)
 server/memory/app/upstream.py::_published::1                                           noted_by_caller  # False keeps the namespace's rows unknown; notes_for_rows notes projection_lag
 server/memory/app/upstream.py::_read_notes::1                                          noted_by_caller  # returns the failure's kind; notes_for_rows notes it in upstream_unavailable
 server/memory/app/upstream_worklist.py::evaluate::1                                    deadline  # cut at the slice of the op's budget: the worklist answers capped and memory.health a lower_bound

@@ -39,6 +39,23 @@ import {
 } from "../lib/prompt-pack.mjs";
 import { TEST_QUERY } from "../lib/pointers-status.mjs";
 
+test("compact code planning leaves memory recall independent for a fenced prompt", () => {
+  const before = process.env.LOOM_PROMPT_PLAN;
+  try {
+    process.env.LOOM_PROMPT_PLAN = "compact";
+    const prompt = "Fix this function in the repo\n```py\nassert func() == 3\n```";
+    assert.equal(codeLookup(prompt, "", { compact: true }), null);
+    assert.equal(shouldRecall(prompt, false), true);
+    const report = "Fix a bug causing unhandled errors inside the checkout class at regular intervals";
+    // The memory-only hooks ask the classifier without opting into the code planner.
+    assert.equal(pickAsked(codeLookup(report, ""), ""), true);
+    assert.equal(pickAsked(codeLookup(report, "", { compact: true }), ""), false);
+  } finally {
+    if (before === undefined) delete process.env.LOOM_PROMPT_PLAN;
+    else process.env.LOOM_PROMPT_PLAN = before;
+  }
+});
+
 // What the hook's rule shares with the index, checked against the server by
 // tests/unit/test_plugin_code_query_contract.py.
 const INTENT = JSON.parse(readFileSync(new URL("./fixtures/search-intent.json", import.meta.url), "utf8"));

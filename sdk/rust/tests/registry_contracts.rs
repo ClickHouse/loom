@@ -14356,6 +14356,11 @@ fn grants_create() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "grants.create:field_classes"
     );
+    assert_eq!(
+        encoded["expires_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:expires_at"
+    );
 }
 #[test]
 fn grants_list() {
