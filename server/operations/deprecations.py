@@ -68,6 +68,87 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         '`bodies: "excerpt"` keeps the excerpt tier; an unset `bodies` serves the write-time '
         "clip at every `top_k`.",
     ),
+    # A bot's write that declares nothing after reading nothing is refused on every stable
+    # op that labels what it stores, instead of stored unchecked. A bulk op answers
+    # `label_unchecked_reason` on each entry's outcome, so its row names the outcome list.
+    Deprecation(
+        "memory.set",
+        "labels",
+        "input",
+        "changed",
+        2,
+        "A bot's write that sends no `derived_from`, `derived_from_run` or `labels` while its "
+        "run recorded no read is refused 422 `derivation_required`; `labels: []` declares "
+        "content from outside Loom.",
+    ),
+    Deprecation(
+        "memory.set",
+        "label_unchecked_reason",
+        "output",
+        "deprecated",
+        2,
+        "`label_checked` is true on every stored write: the write this field explains is "
+        "refused 422 `derivation_required` instead.",
+    ),
+    Deprecation(
+        "working_memory.set",
+        "labels",
+        "input",
+        "changed",
+        2,
+        "A bot's write that sends no `derived_from_run` or `labels` while its run recorded "
+        "no read is refused 422 `derivation_required`; `labels: []` declares content from "
+        "outside Loom.",
+    ),
+    Deprecation(
+        "working_memory.set",
+        "label_unchecked_reason",
+        "output",
+        "deprecated",
+        2,
+        "`label_checked` is true on every stored write: the write this field explains is "
+        "refused 422 `derivation_required` instead.",
+    ),
+    Deprecation(
+        "memory.bulk_set",
+        "entries",
+        "input",
+        "changed",
+        2,
+        "An entry of a bot's call that sends no `derived_from`, `derived_from_run` or "
+        "`labels` while its run recorded no read is refused alone, with `conflict_verdict` "
+        "`derivation_required`; `labels: []` declares content from outside Loom.",
+    ),
+    Deprecation(
+        "memory.bulk_set",
+        "written",
+        "output",
+        "changed",
+        2,
+        "Each entry drops `label_unchecked_reason`, and `label_checked` is true on every "
+        "stored one: the entry it explains is refused with `conflict_verdict` "
+        "`derivation_required` instead.",
+    ),
+    Deprecation(
+        "knowledge.bulk_add",
+        "entries",
+        "input",
+        "changed",
+        2,
+        "An entry of a bot's call that sends no `derived_from`, `derived_from_run` or "
+        "`labels` while its run recorded no read is refused alone, as outcome `refused` with "
+        "reason `derivation_required`; `labels: []` declares content from outside Loom.",
+    ),
+    Deprecation(
+        "knowledge.bulk_add",
+        "outcomes",
+        "output",
+        "changed",
+        2,
+        "Each outcome drops `label_unchecked_reason`, and `label_checked` is true on every "
+        "stored entry: the entry it explains is `refused` with reason `derivation_required` "
+        "instead.",
+    ),
 )
 
 

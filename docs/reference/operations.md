@@ -164,10 +164,18 @@ The changes announced or made at a contract:
 
 | Op | Field | Side | Status | Contract | Instead |
 | --- | --- | --- | --- | --- | --- |
-| `knowledge.get` | `coverage` | output | changed | 2 | `extraction` holds the extraction report; `coverage` becomes the shared coverage block. |
-| `knowledge.get` | `items` | output | changed | 2 | Each item's extraction report is under `extraction`; an item's `coverage` goes, and the answer's `coverage` describes the whole read. |
+| `knowledge.bulk_add` | `entries` | input | changed | 2 | An entry of a bot's call that sends no `derived_from`, `derived_from_run` or `labels` while its run recorded no read is refused alone, as outcome `refused` with reason `derivation_required`; `labels: []` declares content from outside Loom. |
+| `knowledge.bulk_add` | `outcomes` | output | changed | 2 | Each outcome drops `label_unchecked_reason`, and `label_checked` is true on every stored entry: the entry it explains is `refused` with reason `derivation_required` instead. |
+| `knowledge.get` | `coverage` | output | changed | 2 | `extraction` holds the extraction report; `coverage` is the shared coverage block. |
+| `knowledge.get` | `history_coverage` | output | deprecated | 3 | `coverage` holds the past-time block when the request names a time. |
+| `memory.bulk_set` | `entries` | input | changed | 2 | An entry of a bot's call that sends no `derived_from`, `derived_from_run` or `labels` while its run recorded no read is refused alone, with `conflict_verdict` `derivation_required`; `labels: []` declares content from outside Loom. |
+| `memory.bulk_set` | `written` | output | changed | 2 | Each entry drops `label_unchecked_reason`, and `label_checked` is true on every stored one: the entry it explains is refused with `conflict_verdict` `derivation_required` instead. |
 | `memory.search` | `bodies` | input | changed | 1 | `bodies: "excerpt"` keeps the excerpt tier; an unset `bodies` serves the write-time clip at every `top_k`. |
 | `memory.search` | `explain` | input | changed | 1 | `explain: true` keeps each hit's explanation; an unset `explain` is off at every `top_k`. |
+| `memory.set` | `label_unchecked_reason` | output | deprecated | 2 | `label_checked` is true on every stored write: the write this field explains is refused 422 `derivation_required` instead. |
+| `memory.set` | `labels` | input | changed | 2 | A bot's write that sends no `derived_from`, `derived_from_run` or `labels` while its run recorded no read is refused 422 `derivation_required`; `labels: []` declares content from outside Loom. |
+| `working_memory.set` | `label_unchecked_reason` | output | deprecated | 2 | `label_checked` is true on every stored write: the write this field explains is refused 422 `derivation_required` instead. |
+| `working_memory.set` | `labels` | input | changed | 2 | A bot's write that sends no `derived_from_run` or `labels` while its run recorded no read is refused 422 `derivation_required`; `labels: []` declares content from outside Loom. |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: deprecations -->
 
