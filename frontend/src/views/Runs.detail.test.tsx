@@ -545,6 +545,38 @@ describe("Runs page", () => {
     await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Runs" })).toHaveFocus());
   });
 
+  // Fails when the panel is closed before the read the grade caused has answered, the row
+  // then leaves the list with the focus on it, and the focus is left on the page.
+  it("hands the focus on when the graded row leaves the list after the panel closed", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    let land: (rows: RunRow[]) => void = () => {};
+    listRuns
+      .mockResolvedValueOnce([full])
+      .mockResolvedValueOnce([full])
+      .mockImplementationOnce(() => new Promise((r) => (land = r)));
+    getRun.mockResolvedValue(detail({ run: full }));
+    gradeRun.mockResolvedValue({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    render(
+      <main id="main">
+        <Runs />
+      </main>,
+    );
+    await screen.findByText("fix the thing");
+    await pickGrade("ungraded");
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(2));
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Did not hold" }));
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(3));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The row is still listed, and takes the focus back as the panel's opener.
+    await waitFor(() => expect(screen.getByRole("button", { name: "fix the thing" })).toHaveFocus());
+    await act(async () => land([]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull());
+    expect(screen.getByRole("heading", { level: 1, name: "Runs" })).toHaveFocus();
+  });
+
   // Fails when a run closed and opened again before its grade answered keeps the run.get
   // answer it asked for before the grade, which the grade is not in.
   it("reads the run again when its grade answers while the run, opened again, is still being read", async () => {

@@ -716,6 +716,8 @@ interface Shown {
   servedKind: RevisionRunsKind;
   /** What the answer says it covers; null when it says nothing. */
   coverage: Coverage | null;
+  /** The grades made in a run's panel when the rows were read. */
+  grades: number;
 }
 
 /** The run the replay is asked for, in its namespace: the list's row when a row opened it,
@@ -976,6 +978,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
           servedKey,
           servedKind,
           coverage: p.coverage ?? null,
+          grades: gradesMade,
         }));
         setLoading(false);
         const seen = p.runs.map((r) => r.agent).filter(Boolean);
@@ -1006,6 +1009,16 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
     retry,
     gradesMade,
   ]);
+
+  // The read a grade caused can take the row with the focus out of the list: a grade filter
+  // is in force and the panel closed before the answer. The focus then falls to the page,
+  // and the list takes it, or the heading when no row is left.
+  const gradesRead = useRef(0);
+  useLayoutEffect(() => {
+    if (!shown || shown.grades === gradesRead.current) return;
+    gradesRead.current = shown.grades;
+    if (!dialogOpen && document.activeElement === document.body) focusList();
+  }, [shown, dialogOpen]);
 
   // Against a server that does not page: its newest runs, searched, sorted and paged here.
   const localRows = useMemo(
