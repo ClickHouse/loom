@@ -1,7 +1,13 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listCredentials } from "../../api/credentials";
-import { checkLiveSource, type LiveCatalogueState, type LiveOperationRow, type LiveSourceRow } from "../../api/live";
+import {
+  checkLiveSource,
+  confirmLiveCatalogue,
+  type LiveCatalogueState,
+  type LiveOperationRow,
+  type LiveSourceRow,
+} from "../../api/live";
 import { ApiError } from "../../lib/errors";
 import { CHECKING, MAY_HAVE_FINISHED } from "../../lib/liveSources";
 import { orgCapLine } from "../../lib/sourceHealthWords";
@@ -12,6 +18,7 @@ import { LiveSourceDetail } from "./LiveSourceDetail";
 vi.mock("../../api/live", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/live")>()),
   checkLiveSource: vi.fn(),
+  confirmLiveCatalogue: vi.fn(),
 }));
 vi.mock("../../api/credentials", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/credentials")>()),
@@ -19,6 +26,7 @@ vi.mock("../../api/credentials", async (importOriginal) => ({
 }));
 
 const check = vi.mocked(checkLiveSource);
+const confirmCatalogue = vi.mocked(confirmLiveCatalogue);
 const credentials = vi.mocked(listCredentials);
 const ID = { org: "acme", namespace: "team" };
 const DIGEST = "cd".repeat(32);
@@ -344,10 +352,10 @@ describe("a live source's detail", () => {
 
 describe("a live source's entity catalogues", () => {
   it("shows one chip per catalogue in its state's words", () => {
-    const states = ["awaiting_approval", "first_run", "fresh", "stale", "removed"];
+    const states = ["awaiting_approval", "first_run", "fresh", "held", "stale", "removed"];
     detail(liveRow({ catalogues: states.map((state) => catalogue({ operation: `op_${state}`, state })) }));
     const list = screen.getByRole("list", { name: "Catalogues of events" });
-    for (const words of ["Awaiting approval", "First run pending", "Fresh", "Stale", "Removed"]) {
+    for (const words of ["Awaiting approval", "First run pending", "Fresh", "Held", "Stale", "Removed"]) {
       expect(within(list).getByText(words)).toBeInTheDocument();
     }
   });
@@ -407,6 +415,66 @@ describe("a live source's entity catalogues", () => {
     expect(list).not.toHaveTextContent("Key id");
     expect(list).not.toHaveTextContent("The run failed.");
     expect(list).not.toHaveTextContent("Left out");
+  });
+
+  const HELD = { accepted: 100, proposed: 30, first_held_at: "2026-12-01T11:00:00Z", agreeing_runs: 2 };
+  const heldCatalogue = () =>
+    catalogue({
+      state: "held",
+      partition_column: "region",
+      partitions: [
+        // Fewer records stored than the count the partition is held against.
+        { name: "eu", rows: 97, accepted_at: "2026-12-01T10:00:00Z", held: HELD },
+        { name: "us", rows: 150, accepted_at: "2026-12-01T10:00:00Z", held: null },
+      ],
+    });
+
+  // Fails when a held partition is not listed with its counts, or offers no Confirm.
+  it("lists an admin's held partitions with their counts and a Confirm each", () => {
+    detail(liveRow({ catalogues: [heldCatalogue()] }));
+    const [held, ...others] = within(screen.getByRole("list", { name: "Held partitions of accounts" })).getAllByRole(
+      "listitem",
+    );
+    expect(others).toEqual([]);
+    expect(held).toHaveTextContent("Held eu: 100 accepted, 30 proposed, since");
+    expect(held).toHaveTextContent("2 agreeing runs");
+    expect(within(held).getByRole("button", { name: "Confirm" })).toBeInTheDocument();
+  });
+
+  // Fails when Confirm does not open the dialog on the partition's dry run, or its outcome
+  // is not shown once the dialog closes.
+  it("opens the confirmation on the partition's dry run and shows its outcome", async () => {
+    const preview = {
+      source_name: "events",
+      operation: "accounts",
+      partition: "eu",
+      accepted_rows: 100,
+      proposed_rows: 30,
+      would_retire: 70,
+      preview_sha256: "ab".repeat(32),
+      confirmed: false,
+      refresh_requested: false,
+    };
+    confirmCatalogue.mockReset();
+    confirmCatalogue.mockResolvedValueOnce(preview);
+    confirmCatalogue.mockResolvedValueOnce({ ...preview, confirmed: true, refresh_requested: true });
+    const { reload } = detail(liveRow({ catalogues: [heldCatalogue()] }));
+    const held = screen.getByRole("list", { name: "Held partitions of accounts" });
+    await userEvent.click(within(held).getByRole("button", { name: "Confirm" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("about 70 records")).toBeInTheDocument();
+    expect(confirmCatalogue.mock.calls[0].slice(0, 5)).toEqual([ID, "events", "accounts", "eu", ""]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(confirmCatalogue.mock.calls[1].slice(0, 5)).toEqual([ID, "events", "accounts", "eu", "ab".repeat(32)]);
+    expect(reload).toHaveBeenCalled();
+    expect(screen.getByText(/Confirmed: the catalogue refreshes/)).toBeInTheDocument();
+  });
+
+  it("shows a viewer no held partition", () => {
+    detail(liveRow({ checks: null, catalogues: [heldCatalogue()] }), { admin: false });
+    expect(screen.queryByRole("list", { name: "Held partitions of accounts" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
   });
 
   it("draws no section for a source without catalogues", () => {

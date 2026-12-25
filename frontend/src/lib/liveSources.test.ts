@@ -235,13 +235,15 @@ describe("entity catalogues", () => {
   };
 
   it("words each state as its chip, and a state it does not know as it is", () => {
-    expect(["awaiting_approval", "first_run", "fresh", "stale", "removed", "held"].map(catalogueChip)).toEqual([
+    const states = ["awaiting_approval", "first_run", "fresh", "held", "stale", "removed", "paused"];
+    expect(states.map(catalogueChip)).toEqual([
       "Awaiting approval",
       "First run pending",
       "Fresh",
+      "Held",
       "Stale",
       "Removed",
-      "held",
+      "paused",
     ]);
   });
 

@@ -177,6 +177,7 @@ _PERSON_VALUES: dict[str, dict[str, object]] = {
     "collection.settings_set": {"attribution_opt_out_add": ["ana@example.com"]},
     "erasure.export": {"scope_type": "speaker"},
     "erasure.request": {"scope_type": "user_id"},
+    "grants.create": {"subject": "public"},
     "knowledge.source.worker_assign": {
         "org": "acme",
         "namespace": "team",

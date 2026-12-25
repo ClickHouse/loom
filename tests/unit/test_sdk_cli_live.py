@@ -699,6 +699,197 @@ def test_list_prints_each_tier_and_a_tier_line_with_the_commands_that_set_it(
     assert parsed(override).tier_override_reason == "<why>"
 
 
+# ---- loom live catalogue confirm ----
+
+HASH = "a" * 64
+
+
+def _preview(**over: Any) -> dict[str, Any]:
+    return {
+        "source_name": "directory",
+        "operation": "accounts",
+        "partition": "eu",
+        "accepted_rows": 100,
+        "proposed_rows": 30,
+        "would_retire": 70,
+        "preview_sha256": HASH,
+        "confirmed": False,
+        "refresh_requested": False,
+        **over,
+    }
+
+
+def _confirm(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    words = ("--namespace", "team", "--name", "directory", "--operation", "accounts")
+    return _live(capsys, "catalogue", "confirm", *words, *args)
+
+
+def _refusal(reason: str, **detail: Any) -> tuple[int, dict[str, Any]]:
+    body = {"code": "PRECONDITION_FAILED", "message": f"refused: {reason}", "reason": reason}
+    return 409, {"detail": {**body, **detail}}
+
+
+def _command_in(line: str) -> str:
+    return line.split("`")[1]
+
+
+def test_confirm_previews_then_confirms_with_the_printed_hash(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    done = _preview(confirmed=True, refresh_requested=True)
+    server = wired(ScriptedServer(live_catalogue_confirm=[_preview(), done]))
+    code, out, _ = _confirm(capsys, "--partition", "eu")
+    assert code == 0
+    head, confirm = out.splitlines()
+    assert head == (
+        "partition eu of accounts: 100 accepted, 30 proposed; the next refresh retires "
+        "about 70 records"
+    )
+    args = parsed(_command_in(confirm))
+    assert (args.live_cmd, args.catalogue_cmd, args.namespace, args.name) == (
+        "catalogue",
+        "confirm",
+        "team",
+        "directory",
+    )
+    assert (args.operation, args.partition, args.preview_sha256) == ("accounts", "eu", HASH)
+    code, out, _ = _confirm(capsys, "--partition", "eu", "--preview-sha256", HASH)
+    assert code == 0
+    assert out.startswith("partition eu of accounts confirmed: 30 rows accepted")
+    assert _sent(server, "live.catalogue.confirm") == [
+        {"source_name": "directory", "operation": "accounts", "partition": "eu"},
+        {
+            "source_name": "directory",
+            "operation": "accounts",
+            "partition": "eu",
+            "preview_sha256": HASH,
+        },
+    ]
+
+
+def test_a_catalogue_of_one_partition_sends_an_empty_one_and_prints_no_partition_flag(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(ScriptedServer(live_catalogue_confirm=[_preview(partition="")]))
+    code, out, _ = _confirm(capsys)
+    assert code == 0
+    head, confirm = out.splitlines()
+    assert head.startswith(f"partition {cli_live.ONE_PARTITION} of accounts:")
+    assert "--partition" not in confirm
+    assert parsed(_command_in(confirm)).partition == ""
+    assert _sent(server, "live.catalogue.confirm") == [
+        {"source_name": "directory", "operation": "accounts", "partition": ""}
+    ]
+
+
+def test_a_changed_preview_prints_the_new_one_and_exits_1(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fresh = {"accepted_rows": 100, "proposed_rows": 20, "would_retire": 80}
+    preview = {**fresh, "preview_sha256": "b" * 64}
+    wired(ScriptedServer(live_catalogue_confirm=[_refusal("preview_changed", preview=preview)] * 2))
+    code, out, err = _confirm(capsys, "--partition", "eu", "--preview-sha256", HASH)
+    assert code == 1
+    head, confirm = out.splitlines()
+    assert "20 proposed" in head and "about 80 records" in head
+    assert parsed(_command_in(confirm)).preview_sha256 == "b" * 64
+    assert "refused: preview_changed" in err
+    code, out, _ = _confirm(capsys, "--partition", "eu", "--preview-sha256", HASH, "--json")
+    assert code == 1 and json.loads(out)["preview"] == preview
+
+
+def test_a_partition_no_longer_held_exits_0_saying_so(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(ScriptedServer(live_catalogue_confirm=[_refusal("not_held")] * 2))
+    code, out, err = _confirm(capsys, "--partition", "eu", "--preview-sha256", HASH)
+    assert (code, err) == (0, "")
+    assert out == "partition eu is not held (already confirmed, or its count recovered)\n"
+    code, out, _ = _confirm(capsys, "--partition", "eu", "--json")
+    assert code == 0 and json.loads(out)["reason"] == "not_held"
+
+
+def test_another_confirm_refusal_exits_1_with_the_servers_words(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    detail = {"code": "NOT_FOUND", "message": "live source 'directory' declares no catalogue"}
+    wired(ScriptedServer(live_catalogue_confirm=[(404, {"detail": detail})]))
+    code, out, err = _confirm(capsys)
+    assert (code, out) == (1, "")
+    assert err.startswith("loom live catalogue confirm: NOT_FOUND: live source")
+
+
+def test_confirm_with_json_prints_the_answer(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(ScriptedServer(live_catalogue_confirm=[_preview()]))
+    code, out, _ = _confirm(capsys, "--partition", "eu", "--json")
+    assert code == 0 and json.loads(out) == _preview()
+
+
+def test_list_prints_each_catalogue_its_error_and_its_held_partitions(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("loom.cli_live._age", lambda at: "3h")
+    held = {
+        "accepted": 100,
+        "proposed": 30,
+        "first_held_at": "2026-12-01T10:00:00Z",
+        "agreeing_runs": 1,
+    }
+    admin_card = {
+        "operation": "accounts",
+        "entity_kind": "account",
+        "state": "held",
+        "rows": 250,
+        "last_accepted_at": "2026-12-01T09:00:00Z",
+        "last_error_text": "The run did not finish in time; make the operation faster.",
+        "partitions": [
+            # The records stored, fewer than the count the partition is held against.
+            {"name": "eu", "rows": 97, "accepted_at": "2026-12-01T09:00:00Z", "held": held},
+            {"name": "us", "rows": 150, "accepted_at": "2026-12-01T09:00:00Z"},
+        ],
+    }
+    whole = {
+        "operation": "teams",
+        "entity_kind": "team",
+        "state": "held",
+        "rows": 40,
+        "partitions": [
+            {"name": "", "rows": 40, "accepted_at": "", "held": {**held, "accepted": 40}}
+        ],
+    }
+    viewer_card = {"operation": "accounts", "entity_kind": "account", "state": "fresh", "rows": 9}
+    rows = [
+        _row(name="directory", catalogues=[admin_card, whole]),
+        _row(name="mirror", catalogues=[viewer_card]),
+    ]
+    wired(ScriptedServer(live_source_list=[{"sources": rows}]))
+    code, out, _ = _source(capsys, "list")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[1:4] == [
+        "  catalogue accounts -> account  held  250 rows  accepted 3h ago",
+        "    error: The run did not finish in time; make the operation faster.",
+        lines[3],
+    ]
+    assert lines[3].startswith(
+        "    held eu: 100 accepted, 30 proposed, since 2026-12-01 10:00 UTC; review with `"
+    )
+    review = parsed(_command_in(lines[3]))
+    assert (review.namespace, review.name, review.operation, review.partition) == (
+        "analytics",
+        "directory",
+        "accounts",
+        "eu",
+    )
+    assert review.preview_sha256 == ""
+    assert lines[4] == "  catalogue teams -> team  held  40 rows  accepted -"
+    assert lines[5].startswith(f"    held {cli_live.ONE_PARTITION}: 40 accepted, 30 proposed")
+    assert "--partition" not in lines[5]
+    assert lines[7:] == ["  catalogue accounts -> account  fresh  9 rows  accepted -"]
+
+
 # ---- loom live query ----
 
 
@@ -1127,6 +1318,15 @@ def test_field_names_match_the_generated_ops() -> None:
     estimate = {"rows", "marks", "parts", "ceiling", "estimable", "counts_withheld"}
     assert estimate <= _keys("LiveCallEstimate")
     assert live.ROWS_FIELD in _output("live.source.list")
+    assert live.CATALOGUES_FIELD in _keys("LiveSourceRow")
+    card = {live.OPERATION_FIELD, live.PARTITIONS_FIELD, "entity_kind", "state", "rows"}
+    assert card | {"last_accepted_at", "last_error_text"} <= _keys("LiveCatalogueState")
+    assert {"name", "rows", live.HELD_FIELD} <= _keys("LiveCataloguePartition")
+    assert {"accepted", "proposed", "first_held_at", "agreeing_runs"} <= _keys("HeldView")
+    sent = {live.SOURCE_NAME_FIELD, live.OPERATION_FIELD, live.PARTITION_FIELD, live.PREVIEW_FIELD}
+    assert sent <= _body(live.CONFIRM_OP)
+    answered = {"accepted_rows", "proposed_rows", "would_retire", "confirmed"}
+    assert answered | {live.PREVIEW_FIELD} <= _output(live.CONFIRM_OP)
     for model in (LiveSourceAddInput, LiveSourceRotateInput):
         extra = model.model_fields[live.CREDENTIAL_FIELD].json_schema_extra
         assert isinstance(extra, dict) and CREDENTIAL.items() <= extra.items()

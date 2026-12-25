@@ -3840,6 +3840,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
         self.call("live.source.approve", &request, options).await
     }
+    /// Call `live.catalogue.confirm`.
+    pub async fn live_catalogue_confirm(
+        &self,
+        request: crate::LiveCatalogueConfirmInput,
+    ) -> Result<crate::LiveCatalogueConfirmOutput, crate::Error> {
+        self.live_catalogue_confirm_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.catalogue.confirm` with per-request options and metadata.
+    pub async fn live_catalogue_confirm_with_options(
+        &self,
+        request: crate::LiveCatalogueConfirmInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveCatalogueConfirmOutput>, crate::CallFailure> {
+        self.call("live.catalogue.confirm", &request, options).await
+    }
     /// Call `live.query`.
     pub async fn live_query(
         &self,
