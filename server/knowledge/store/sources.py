@@ -3020,6 +3020,24 @@ async def revisions_at(
     return found
 
 
+async def copy_titles(
+    org: str, namespace: str, tag: str, item_ids: Collection[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """The title of the live copy the sync wrote under `tag` of each of `item_ids` (its
+    metadata `ingested_from`), by item id; an item with no copy is left out. One statement
+    over the documents' key prefix; the caller bounds the ids. Shown to a person, so not a
+    decision statement."""
+    if not item_ids:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT JSONExtractString(metadata, 'ingested_from') AS item_id, any(title) AS title "
+        f"FROM loom.documents FINAL {_TAGGED_COPIES} "
+        "AND item_id IN {ids:Array(String)} GROUP BY item_id",
+        params={**_revision_params(org, namespace, tag, False), "ids": sorted(item_ids)},
+    )
+    return {str(r["item_id"]): str(r["title"] or "") for r in rows}
+
+
 async def summary_orphans(
     org: str, namespace: str, tag: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:
@@ -3743,6 +3761,7 @@ __all__ = [
     "assigned_stored_at",
     "container_counts",
     "copies_at",
+    "copy_titles",
     "count_assigned_copies",
     "count_stale_lists",
     "count_copies_by_source",

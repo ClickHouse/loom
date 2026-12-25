@@ -61,6 +61,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
     "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
     "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
+    "server.knowledge.app.notion_paths": (_UNDER, "a dry run's op scope; a listing's per person"),
     "server.knowledge.app.person_directory": (
         _OPENS,
         "member_names: live_scope on the workspace's drawer",

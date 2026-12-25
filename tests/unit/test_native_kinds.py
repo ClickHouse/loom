@@ -1,21 +1,22 @@
 """The native kinds' specs (`server.knowledge.domain.kinds`): one per kind Loom reads
 itself, every capability word stated and the held ones those the source contract declares,
 the options the wire model carries, the author-tag switch and default, each kind's origin
-locator and `synced_at`, and the author kept only while a meeting or chat still names
-them."""
+locator and `synced_at`, the author kept only while a meeting or chat still names them,
+and the permission paths a kind offers a source."""
 
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from types import MappingProxyType
 from typing import Any
 
 import pytest
 
 from server.core.errors import BadConfigError
 from server.knowledge.api.models_sources import KnowledgeSourceKindOptions
-from server.knowledge.domain import kinds, slack, source_contract
+from server.knowledge.domain import kinds, native_proof, slack, source_contract
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
-from server.knowledge.domain.kinds import AUTHOR_TAGS, SPECS, KindLag
+from server.knowledge.domain.kinds import AUTHOR_TAGS, SPECS, KindLag, PathOffer
 from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import KINDS, KnowledgeSource
 from server.transport import mcp_op
@@ -325,3 +326,56 @@ def test_an_option_only_a_person_sends_keeps_the_update_off_an_agent_s_call(
     assert _update_person_fields(body) == ()
     monkeypatch.setattr(kinds, "PERSON_ONLY", frozenset({"author_tags"}))
     assert _update_person_fields(body) == ("author_tags",)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_kind_states_permission_paths_only_where_it_offers_its_own(kind: str) -> None:
+    hook = SPECS[kind].permission_paths
+    assert (hook is not None) == (kind == "notion")
+
+
+PROVEN = native_proof.NativePersonListing(proven=True, reason="", enumeration_complete=False)
+FAILED = native_proof.NativePersonListing(
+    proven=False, reason="failed:revocation:dropped", enumeration_complete=None
+)
+COLLECTION_WIDE = PathOffer("namespace", needs_ack=True)
+OBSERVED = PathOffer("observed", needs_ack=False, word="person_listing")
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "mirrors_on", "offered"),
+    [
+        ({"notion": PROVEN}, True, (COLLECTION_WIDE, OBSERVED)),
+        ({"notion": PROVEN}, False, (COLLECTION_WIDE,)),
+        ({}, True, (COLLECTION_WIDE,)),
+        ({"notion": FAILED}, True, (COLLECTION_WIDE,)),
+    ],
+)
+def test_a_shared_wiki_is_offered_observed_access_only_once_its_live_verdict_proves_listing(
+    monkeypatch: pytest.MonkeyPatch,
+    verdicts: dict[str, native_proof.NativePersonListing],
+    mirrors_on: bool,
+    offered: tuple[PathOffer, ...],
+) -> None:
+    monkeypatch.setattr(native_proof, "NATIVE_PERSON_LISTING", MappingProxyType(verdicts))
+    hook = SPECS["notion"].permission_paths
+    assert hook is not None
+    assert hook(_source("notion"), mirrors_on=mirrors_on) == offered
+
+
+def test_the_word_among_the_release_s_proven_words_offers_no_observed_access(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proven = {**native_proof.NATIVE_PROVEN, "notion": frozenset({"person_listing"})}
+    monkeypatch.setattr(native_proof, "NATIVE_PROVEN", MappingProxyType(proven))
+    monkeypatch.setattr(native_proof, "NATIVE_PERSON_LISTING", MappingProxyType({}))
+    hook = SPECS["notion"].permission_paths
+    assert hook is not None
+    assert hook(_source("notion"), mirrors_on=True) == (COLLECTION_WIDE,)
+
+
+def test_a_person_s_own_wiki_source_is_offered_no_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(native_proof, "NATIVE_PERSON_LISTING", MappingProxyType({"notion": PROVEN}))
+    hook = SPECS["notion"].permission_paths
+    assert hook is not None
+    assert hook(_source("notion", mode="connected"), mirrors_on=True) == ()
