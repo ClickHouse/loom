@@ -952,6 +952,8 @@ async def test_what_was_made_of_a_history_the_step_replaced_is_not_stored(
         return len(await _verdicts(cfg) if table == "code_backport_gaps" else briefs)
 
     monkeypatch.setattr(settings, "code_backport_gaps_pace_s", 0.0)
+    # The release branch's entry holds its remote's history already.
+    await CodeRepo().set_state(cfg.org, "code-app-1-0", source_step.STATE_KEY, "fork/app")
     if moved:
         between.append(the_step_runs)
         with contextlib.suppress(source_step.SourceMoved):  # a verdict's pass stops
