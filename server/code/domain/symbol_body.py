@@ -22,17 +22,21 @@ def retained_source_lines(row: dict[str, Any]) -> list[str] | None:
         return None
     text = str(row.get("content") or "")
     # A trailing non-LF separator can be a truncated physical line.
-    if text.endswith(UNMAPPABLE_SOURCE_ENDINGS) or has_continuation_note(row, text):
+    if text.endswith(UNMAPPABLE_SOURCE_ENDINGS):
         return None
     # Index spans count LF boundaries; Unicode separators inside strings are text.
     parts = text.split("\n")
     lines = [part + "\n" for part in parts[:-1]]
     if parts[-1]:
         lines.append(parts[-1])
-    if any(
-        line.rstrip().endswith(CONTINUED_LINE_SUFFIX)
-        or line.lstrip().startswith(CONTINUED_LINE_PREFIX)
-        for line in lines
+    # Text fetched directly from Git can itself describe a continuation note.
+    if not row.get("source_from_git") and (
+        has_continuation_note(row, text)
+        or any(
+            line.rstrip().endswith(CONTINUED_LINE_SUFFIX)
+            or line.lstrip().startswith(CONTINUED_LINE_PREFIX)
+            for line in lines
+        )
     ):
         return None
     span = int(row.get("end_line") or 0) - int(row.get("start_line") or 0) + 1

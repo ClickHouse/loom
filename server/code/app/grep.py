@@ -1252,7 +1252,7 @@ async def _grep_neighbours(
 # LOOM_CODE_CHUNK_MAX_CHARS (6000) is 1.2 MB, so 2 MB leaves room for older, larger
 # chunks and still bounds the work one request can ask of a worker.
 _LINE_SCAN_MAX_CHARS = 2_000_000
-_GREP_LINE_MAPPING_VERSION = 2
+_GREP_LINE_MAPPING_VERSION = 3
 
 
 def _promote_pattern_hits(

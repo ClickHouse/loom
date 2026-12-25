@@ -527,7 +527,7 @@ async def _read_verified(
 
 def _marked_fragment(row: dict[str, Any]) -> bool:
     """The chunker can split one long line or end a window with a continuation note."""
-    if row.get("kind") == "class_skeleton":
+    if row.get("kind") == "class_skeleton" or row.get("source_from_git"):
         return False
     text = str(row["content"])
     if row["start_line"] == row["end_line"] and text.endswith(
@@ -578,7 +578,7 @@ async def recover_split_lines(
             and row.get("kind") != "class_skeleton"
         ):
             if key not in replaced:
-                result.append(dict(row, content=span.windows[0].text))
+                result.append(dict(row, content=span.windows[0].text, source_from_git=True))
                 replaced.add(key)
         else:
             result.append(row)

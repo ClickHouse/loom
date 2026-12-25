@@ -233,6 +233,8 @@ async def test_requested_grep_context_crosses_declaration_boundaries(
         "sql",
         "sql missing",
         "sql marker",
+        "literal note",
+        "literal suffix",
     ],
 )
 async def test_grep_confirms_a_split_line_before_reporting_it(
@@ -256,6 +258,10 @@ async def test_grep_confirms_a_split_line_before_reporting_it(
     if multi:
         source = "header\nflags:\n  - flag: target\nuntouched\n"
         chunk.update(end_line=3, content="flags:\n  - flag: target\n… continued at line 4\n")
+    if mode.startswith("literal"):
+        note = "… continued at line 3" if mode == "literal note" else "… line continues"
+        chunk["content"] = f"target genuine note here {note}\n"
+        source = f"header\n{chunk['content']}untouched\n"
     other = dict(chunk, indexed_commit="b" * 40) if mode == "mixed" else dict(chunk)
     if mode == "scoped":
         from server.code.domain.extract.chunker import _split_oversized
@@ -323,14 +329,16 @@ async def test_grep_confirms_a_split_line_before_reporting_it(
         None,
     )
     recoverable = (
-        multi or mode.startswith("sql") or mode in {"complete", "marker", "missing", "scoped"}
+        multi
+        or mode.startswith(("sql", "literal"))
+        or mode in {"complete", "marker", "missing", "scoped"}
     )
     if mode == "scoped":
         assert [(m["scope"], m["scope_start_line"], m["scope_end_line"]) for m in matches] == [
             ("flags", 1, 3)
         ]
     assert len(calls) == int(recoverable)
-    if mode in {"complete", "multi", "scoped", "sql"}:
+    if mode.startswith("literal") or mode in {"complete", "multi", "scoped", "sql"}:
         line = 3 if multi else 2
         assert [(m["path"], m["line"], m["text"]) for m in matches] == [
             (path, line, source.splitlines()[line - 1].strip()[:300])
