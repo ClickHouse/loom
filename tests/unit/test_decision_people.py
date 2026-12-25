@@ -173,21 +173,6 @@ def test_record_basis(
     assert got == basis
 
 
-def test_unconfirmed_lists_only_fields_read_from_a_field_or_sent_unsupported() -> None:
-    people = People(
-        decision_maker=PersonRef(WRITER),
-        decision_maker_basis="self",
-        owner=PersonRef("Ana"),
-        owner_basis="asserted",
-        due=date(2031, 4, 2),
-        due_basis="field",
-    )
-    assert dp.unconfirmed(people) == ("owner", "due")
-    reviewed = People(decision_maker=PersonRef("Ana"), decision_maker_basis="reviewed")
-    assert dp.unconfirmed(reviewed) == ()
-    assert dp.unconfirmed(People()) == ()
-
-
 @pytest.mark.parametrize(
     ("text", "value", "names"),
     [
@@ -220,3 +205,26 @@ def test_names_person_needs_every_word_of_the_name(text: str, value: str, names:
 )
 def test_states_date_reads_iso_and_month_name_forms(text: str, states: bool) -> None:
     assert dp.states_date(text, date(2031, 4, 2)) is states
+
+
+@pytest.mark.parametrize(
+    ("text", "value", "labels", "more"),
+    [
+        ("Ana Ruiz owns the rollout", "Ana Ruiz", (), True),
+        ("Ana Ruiz", "Ana Ruiz", (), False),
+        ("Ana Ruiz: Ana Ruiz", "Ana Ruiz", ("Ana Ruiz",), False),
+        ("Bob Lee: Ana Ruiz", "Ana Ruiz", ("Bob Lee", "Ana Ruiz"), False),
+        ("Bob Lee: Ana Ruiz will", "Ana Ruiz", ("Bob Lee",), True),
+        ("ana@example.com", "ana@example.com", (), False),
+        ("the 2nd of April, 2031", date(2031, 4, 2), (), False),
+        ("2031-04-02", date(2031, 4, 2), (), False),
+        ("Bob Lee: April 2nd", date(2031, 4, 2), ("Bob Lee",), False),
+        ("it is done by April 2", date(2031, 4, 2), (), True),
+    ],
+)
+def test_says_more_needs_a_word_beyond_the_value_and_the_speakers(
+    text: str, value: str | date, labels: tuple[str, ...], more: bool
+) -> None:
+    """Fails when a quote of the bare name or date, with a speaker's label or without,
+    counts as words that state it."""
+    assert dp.says_more(text, value, labels) is more

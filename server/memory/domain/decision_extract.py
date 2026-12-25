@@ -21,6 +21,7 @@ import re
 import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from typing import Any, Final, Literal
 
 from server.code.domain.anchor import mentions as code_mentions
@@ -1086,6 +1087,49 @@ def evidence_turns(turns: Sequence[Turn], *, turn: int | None, offset_ms: int | 
         and t.offset_start_ms <= high
         and (t.offset_end_ms if t.offset_end_ms is not None else t.offset_start_ms) >= low
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceWindow:
+    """One evidence reference's turns as the check sends them, and their speaker labels."""
+
+    text: str
+    speakers: frozenset[str]
+
+
+def evidence_window(
+    text: str, turns: Sequence[Turn], *, turn: int | None, offset_ms: int | None
+) -> EvidenceWindow:
+    """The turns an evidence reference reads (`evidence_turns`) in their order, cut to
+    EVIDENCE_WINDOW_CHARS nearest first: the named turn, or the turns said across the
+    offset, keep their words before a farther turn does; turns as near as each other share
+    what is left, a shorter one whole; each turn is cut at its end. So a long neighbour, or
+    the turns of another recording file at the same offset, never push the turn the
+    reference names out of the window."""
+    picked = evidence_turns(turns, turn=turn, offset_ms=offset_ms)
+    words = [text[t.char_start : t.char_end] for t in picked]
+    at = offset_ms or 0
+
+    def distance(i: int) -> int:
+        """Turns from the named turn, or milliseconds from the offset (0 across it)."""
+        t = picked[i]
+        if turn is not None:
+            return abs(t.turn_id - turn)
+        start = t.offset_start_ms or 0
+        end = t.offset_end_ms if t.offset_end_ms is not None else start
+        return max(start - at, at - end, 0)
+
+    left, kept = EVIDENCE_WINDOW_CHARS, dict[int, str]()
+    for _, near in groupby(sorted(range(len(picked)), key=distance), key=distance):
+        group = sorted(near, key=lambda i: len(words[i]))
+        for n, i in enumerate(group):
+            kept[i] = words[i][: left // (len(group) - n)]
+            left -= len(kept[i])
+    shown = [i for i in sorted(kept) if kept[i].strip()]
+    return EvidenceWindow(
+        "\n".join(kept[i] for i in shown),
+        frozenset(picked[i].speaker for i in shown if picked[i].speaker),
+    )
 
 
 def field_support_prompt(fields: Mapping[str, str], windows: Sequence[str]) -> str:

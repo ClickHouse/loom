@@ -1356,6 +1356,22 @@ def test_a_key_another_op_discards_still_refuses_as_a_close_match() -> None:
     assert refused["did_you_mean"] == {"value_basis": "value"}
 
 
+def test_the_feedback_guesses_no_field_for_a_discarded_argument() -> None:
+    """Fails when a refused call's feedback guesses a field for a key its op discards, or
+    its example call moves that key's value into the field: `owner_basis` is named as
+    unknown with no guess, and the example corrects `outcom` alone."""
+    op = OPERATIONS_BY_NAME["decision.record"]
+    arguments = {**_RECORD_CALL, "owner_basis": "stated", "outcom": "rollback"}
+    del arguments["outcome"]
+    with pytest.raises(Exception) as ei:
+        op.input_model.model_validate(arguments)
+    message, data = feedback(op, arguments, validation_errors(ei.value))
+    assert data["unknown"] == {"outcom": "outcome", "owner_basis": None}
+    assert "did you mean 'owner'" not in message
+    assert data["example"]["outcome"] == "rollback"
+    assert not {"owner", "owner_basis"} & data["example"].keys()
+
+
 def test_an_unknown_argument_too_long_to_quote_is_not_shown() -> None:
     """Fails when the refusal of a write holds an unknown key whose quoted form is past
     the bound on a listed name, or when `ignored_args` stops holding the key as sent."""

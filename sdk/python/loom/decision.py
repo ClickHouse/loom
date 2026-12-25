@@ -70,9 +70,10 @@ class DecisionClient:
         {"source_uri", "turn"} or {"source_uri", "offset_ms"}, with "namespace" for a
         document outside the agent's namespace; a field they state is `stated`, any
         other sent field `asserted`. `degraded` holds `decision_evidence: unread` when
-        the evidence could not be checked. `owner`, `due` and `evidence` need every
-        server of the deployment on this release: until then the call is refused 503
-        `rollout_incomplete`.
+        the evidence could not be checked. `owner`, `due` and `evidence` need this
+        release on every server of the deployment: a server of an earlier release stores
+        none of the three and names them in `ignored_args`, and this release refuses them
+        with 503 `rollout_incomplete` while a server too old to keep them is live.
 
         `caused_by` and `influenced_by`: what prompted or shaped the decision; never
         flagged. `depends_on`: memory keys of facts that must stay true for the decision

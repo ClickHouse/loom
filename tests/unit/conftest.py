@@ -25,7 +25,7 @@ import threading
 import time
 import types
 import unittest.mock
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -360,9 +360,10 @@ def _person_identities_closed() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _decision_marks_unset() -> Iterator[None]:
+def _decision_marks_unset() -> Iterator[tuple[Callable[[], Awaitable[bool]], ...]]:
     """The decision lineage and people marks read unset, with no fleet read; a test of a
-    write after them sets them with `monkeypatch.setattr(decision_gates, ...)`. (Not
+    write after them sets them with `monkeypatch.setattr(decision_gates, ...)`. Yields the
+    real `lineage_ready` and `people_ready`, for the test of the gates themselves. (Not
     `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.memory.app import decision_gates
 
@@ -371,7 +372,7 @@ def _decision_marks_unset() -> Iterator[None]:
 
     real = decision_gates.lineage_ready, decision_gates.people_ready
     decision_gates.lineage_ready = decision_gates.people_ready = unset  # type: ignore[assignment]
-    yield
+    yield real
     decision_gates.lineage_ready, decision_gates.people_ready = real  # type: ignore[assignment]
 
 

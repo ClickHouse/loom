@@ -12,6 +12,7 @@ decision past the record limit takes its page with it."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
 
@@ -223,11 +224,24 @@ async def test_a_confirm_at_an_earlier_text_leaves_the_row_waiting_with_its_revi
 
 
 async def test_the_statement_parts_come_from_the_writers_decision_record(queue: _Queue) -> None:
+    """Fails when a row's statement or people fields are not its writer's record's, or a
+    high decision's row serves its outcome, scenario, hash or people."""
     row = queue.add(1)
+    record = {
+        "outcome": "ship Friday",
+        "category": "release",
+        "scenario": "export",
+        "decision_maker": "Ana Ruiz",
+        "decision_maker_basis": "asserted",
+        "owner": "Ben Ode",
+        "owner_basis": "stated",
+        "due": "2031-04-02",
+        "due_basis": "asserted",
+    }
     queue.decisions.append(
         DecisionRecord(
             memory_key=row.memory_key,
-            record_json='{"outcome": "ship Friday", "category": "release", "scenario": "export"}',
+            record_json=json.dumps(record),
             created_at=NOW,
             proposed=False,
             record_id="rec-1",
@@ -240,11 +254,18 @@ async def test_the_statement_parts_come_from_the_writers_decision_record(queue: 
         "release",
         "export",
     )
+    people = ("decision_maker", "decision_maker_basis", "owner", "owner_basis", "due", "due_basis")
+    assert served.model_dump(include=set(people), mode="json") == {
+        name: record[name] for name in people
+    }
     high = row.model_copy(update={"sensitivity": "high"})
     queue.heads[str(row.memory_id)] = high
     (served,) = (await _list()).rows
     assert (served.outcome, served.scenario, served.content_sha256) == ("", "", "")
     assert (served.category, served.sensitivity) == ("release", "high")
+    dumped = served.model_dump(mode="json")
+    assert dumped["decision_maker"] == "" and not set(people[1:]) & dumped.keys()
+    assert not [w for w in ("Ana Ruiz", "Ben Ode", "2031-04-02") if w in served.model_dump_json()]
 
 
 async def test_a_mined_decision_s_quote_and_meeting_are_fenced_whatever_its_class(

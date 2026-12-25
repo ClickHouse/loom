@@ -583,7 +583,8 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         more_quotes=more if include_quotes else [],
         use_guidance=ctx.guidance.get(mid),
     )
-    row.set_people(parts.people)
+    if not high:  # a high decision's people are its words, blanked as its outcome is
+        row.set_people(parts.people)
     doc_ns = edge.doc_namespace if edge is not None else r.cite[0] if r.cite else ""
     unread = r.origin in DISCUSSION_ORIGINS and doc_ns in ctx.docs.unread
     if ctx.aliases is None or ctx.grants is None or unread:

@@ -2155,22 +2155,69 @@ def test_evidence_that_states_a_field_stores_it_stated(env, monkeypatch) -> None
 
 
 def test_unread_evidence_stores_asserted_and_says_so(env, monkeypatch) -> None:
+    """Fails when unread evidence stores a field as anything but asserted, or `next` tells
+    the caller to send the evidence again when the org's model calls are switched off,
+    where sending it again cannot help."""
     from server.memory.app import decision_evidence
 
     _, calls, h = env
     _marks(monkeypatch, h)
+    verdict = decision_evidence.EvidenceVerdicts(unread=True)
 
     async def check(org, namespace, refs, fields):
-        return decision_evidence.EvidenceVerdicts(unread=True)
+        return verdict
 
     monkeypatch.setattr(decision_evidence, "check", check)
-    out = asyncio.run(
-        h.handle_decision_record(
-            record_input(owner="Ana Ruiz", evidence=[{"source_uri": "m", "turn": 1}])
-        )
-    )
+    sent = record_input(owner="Ana Ruiz", evidence=[{"source_uri": "m", "turn": 1}])
+    out = asyncio.run(h.handle_decision_record(sent))
     assert out.people.owner_basis == "asserted" and out.ignored_args == []
     assert "send `evidence` again" in out.next
+    verdict = decision_evidence.EvidenceVerdicts(unread=True, calls_off=True)
+    out = asyncio.run(h.handle_decision_record(sent))
+    assert out.people.owner_basis == "asserted"
+    assert "model calls are switched off" in out.next and "send `evidence` again" not in out.next
+
+
+def test_a_blacklisted_owner_is_refused_before_the_evidence_check(env, monkeypatch) -> None:
+    """Fails when a people value the blacklist refuses is sent to the model with the
+    evidence before the call is refused."""
+    from fastapi import HTTPException
+
+    from server.memory.app import decision_evidence
+
+    ch, calls, h = env
+    _marks(monkeypatch, h)
+    ch.blocked = ["do-not-store-this-phrase"]
+
+    async def check(*a: Any, **k: Any) -> Any:
+        raise AssertionError("a blacklisted value reached the evidence check")
+
+    monkeypatch.setattr(decision_evidence, "check", check)
+    sent = record_input(owner="do-not-store-this-phrase", evidence=[{"source_uri": "m", "turn": 1}])
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(h.handle_decision_record(sent))
+    assert e.value.detail["code"] == "BLACKLISTED"
+    assert calls["record"] == [] and calls["set"] == []
+
+
+def test_a_decision_maker_the_server_proved_is_self_without_sign_in(env, monkeypatch) -> None:
+    """Fails when an answer to a question on a server without sign-in, whose decision
+    maker is the answering agent's process and no token names a principal, stores its
+    decision maker as anything but self."""
+    from server.memory.domain.decision_provenance import DecisionProvenance
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    monkeypatch.setattr(h, "writer_actor", lambda fallback="": "")
+    by = "process:claude"
+    out = asyncio.run(
+        h.handle_decision_record(
+            record_input(decision_maker=by),
+            provenance=DecisionProvenance("cli", question_id="q1", decision_maker=by),
+        )
+    )
+    assert (out.people.decision_maker, out.people.decision_maker_basis) == (by, "self")
+    assert _value(calls["record"][-1].fields, "decision_maker_basis") == "self"
 
 
 def test_the_record_stamps_the_next_revision_read_with_the_write(env, monkeypatch) -> None:

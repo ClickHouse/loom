@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Final
@@ -166,17 +166,6 @@ def record_basis(
     return "stated" if supported else "asserted"
 
 
-def unconfirmed(people: People) -> tuple[str, ...]:
-    """The people fields a person has yet to confirm: those read from a source's own field
-    or sent with no support. A `self` or `reviewed` field is never one."""
-    bases = (
-        ("decision_maker", people.decision_maker_basis),
-        ("owner", people.owner_basis),
-        ("due", people.due_basis),
-    )
-    return tuple(name for name, basis in bases if basis in ("field", "asserted"))
-
-
 _WORD: Final = re.compile(r"[^\W_]+")
 _MONTHS: Final = (
     "january",
@@ -219,6 +208,22 @@ def _month(word: str) -> int:
 def _day(word: str) -> int:
     m = _DAY.fullmatch(word)
     return int(m.group(1)) if m else 0
+
+
+def says_more(text: str, value: str | date, labels: Collection[str] = ()) -> bool:
+    """Whether `text` holds a word beyond those that name `value` (a name's words, or a
+    date's month, day, year and the "the" and "of" around them) and the speaker `labels`:
+    a quote of the bare name or date, with its speaker's label or without, says nothing
+    of it."""
+    known = {w for label in labels for w in _words(label)}
+    if isinstance(value, date):
+        known |= {"the", "of"}
+        return any(
+            w not in known and not (_month(w) or _day(w) or _YEAR.fullmatch(w))
+            for w in _words(text)
+        )
+    known |= set(_words(value))
+    return any(w not in known for w in _words(text))
 
 
 def states_date(text: str, due: date) -> bool:

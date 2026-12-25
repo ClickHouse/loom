@@ -1051,15 +1051,21 @@ writing agent with no stored basis as `self`, and a ref it cannot parse as the n
 
 `decision.record` stores the decision maker it is sent (the calling agent when none), the
 owner and the due date, each with the basis `decision_people.record_basis` gives: `self`
-for a decision maker that is the calling agent or the writing principal, `reviewed` for a
+for a decision maker that is the calling agent, the writing principal or one the server
+proved (`question.answer`'s answerer, an in-session answer's person), `reviewed` for a
 field a person sends from their own session, `stated` for one the call's evidence states,
 else `asserted`. It links no address to a person, so a name it stores has no person keys
 and its row no people tag. The evidence check (`server/memory/app/decision_evidence.py`)
-runs before the call reads or writes anything: it reads each reference's live revision as
-the review queue does (`discussion_reads`), the turn and its neighbours or the turns
-within 30 seconds of an offset, each window cut to 6,000 characters, and makes one model
-call bounded at 10 seconds that quotes the words stating each field. A quote counts only
-when it is found in the window and names the field's value. The row writer of every
+runs before the call reads the decision or writes anything, once the people values pass
+the blacklist: it reads each reference's live revision as the review queue does
+(`discussion_reads`), the turn and its neighbours or the turns within 30 seconds of an
+offset, at most 6,000 characters of them, the named turn or those said across the offset
+kept first, and makes one model call (stage `decision_evidence`) bounded at 10 seconds that
+quotes the words stating each field. The namespaces whose turns the model is sent are
+noted as the request's reads, so the run's record holds them beside the call's own
+namespace. A quote counts only when it is found in the window, holds at least 12
+characters and a word beyond the value and the turns' speaker labels, and names the
+field's value. The row writer of every
 decision write (`_write_decision`, behind `decision.record`, `decision.outcome` and a
 `decision.review` correction) drops every tag under the two people prefixes that its
 caller passes, in any case, adds the people tags of the record it writes, and writes them

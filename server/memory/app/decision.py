@@ -27,7 +27,6 @@ from server.core.errors import (
     BackendUnavailableError,
     LoomServerError,
     NotFoundError,
-    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -73,6 +72,7 @@ from server.memory.app.kind_edges import (
 )
 from server.memory.app.kind_records import (
     admitted_heads,
+    check_blacklist,
     checked_text,
     ensure_kind_schema,
     in_read_scope,
@@ -624,7 +624,13 @@ async def handle_decision_record(
             input.org, input.namespace, input.run_id, input.answered_via
         )
     maker = provenance.decision_maker or input.decision_maker.strip() or input.agent
-    people, unread = await _people(input, maker)
+    # The writer decided: the server proved the maker (an answer to a question, or one in
+    # its person's session), or the maker is the calling agent or the writing principal.
+    maker_is_writer = bool(provenance.decision_maker) or maker in (
+        input.agent,
+        app_provenance.writer_actor(),
+    )
+    people, hint = await _people(input, maker, maker_is_writer=maker_is_writer)
     ch = get_client()
     # superseded_prior needs only whether an active record exists; a revision of its claims
     # names the documents resting on it.
@@ -725,7 +731,7 @@ async def handle_decision_record(
                 "the memories the run relied on. Before a similar decision, call "
                 "decision.precedents.",
                 *([resting.sentence(changed)] if resting.total else []),
-                *([_EVIDENCE_UNREAD] if unread else []),
+                *([hint] if hint else []),
             ]
         ),
     )
@@ -735,36 +741,40 @@ _EVIDENCE_UNREAD = (
     "The evidence could not be checked, so no people field was stored as stated: send "
     "`evidence` again to have them checked."
 )
+_EVIDENCE_CALLS_OFF = (
+    "The evidence was not checked: model calls are switched off for this org, so no "
+    "people field was stored as stated."
+)
 
 
-async def _people(input: DecisionRecordInput, maker: str) -> tuple[People | None, bool]:
-    """The people fields the decision records, each with the basis the server sets, and
-    whether its evidence went unread; None while a live server would drop them, when the
-    call sends none (503 `rollout_incomplete` for one that sends `owner`, `due` or
-    `evidence`). `maker` is the decision maker the record stores: one equal to the calling
-    agent or the writing principal is `self`."""
+async def _people(
+    input: DecisionRecordInput, maker: str, *, maker_is_writer: bool
+) -> tuple[People | None, str]:
+    """The people fields the decision records, each with the basis the server sets, and the
+    `next` sentence for evidence that went unread ('' for none); None while a live server
+    would drop them, when the call sends none (503 `rollout_incomplete` for one that sends
+    `owner`, `due` or `evidence`). `maker` is the decision maker the record stores; it is
+    `self` when `maker_is_writer`. The people values pass the blacklist before a model is
+    sent them."""
     owner, sent_maker = input.owner.strip(), input.decision_maker.strip()
     if not await decision_gates.people_ready():
         if owner or input.due is not None or input.evidence:
-            raise OverloadedError(
-                machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-            )
-        return None, False
+            raise machines.rollout_refusal()
+        return None, ""
     person = is_primary_session(current_auth())
-    writer = maker in (input.agent, app_provenance.writer_actor())
     # A decision maker stored as sent and not the writer; the writer is `self` however sent.
     sent: dict[str, str | date] = {
-        "decision_maker": sent_maker if maker == sent_maker and not writer else "",
+        "decision_maker": sent_maker if maker == sent_maker and not maker_is_writer else "",
         "owner": owner,
     }
     if input.due is not None:
         sent["due"] = input.due
     asked = {name: value for name, value in sent.items() if value}
-    verdicts = (
-        await decision_evidence.check(input.org, input.namespace, input.evidence, asked)
-        if input.evidence and asked and not person
-        else decision_evidence.EvidenceVerdicts()
-    )
+    verdicts = decision_evidence.EvidenceVerdicts()
+    if input.evidence and asked and not person:
+        names = [v for v in asked.values() if isinstance(v, str)]
+        await check_blacklist(input.org, input.namespace, "\n".join(names))
+        verdicts = await decision_evidence.check(input.org, input.namespace, input.evidence, asked)
 
     def basis(field: str) -> Basis | None:
         return record_basis(
@@ -772,7 +782,7 @@ async def _people(input: DecisionRecordInput, maker: str) -> tuple[People | None
             sent=field in asked,
             person_session=person,
             supported=verdicts.supports(field),
-            maker_is_writer=writer,
+            maker_is_writer=maker_is_writer,
         )
 
     people = People(
@@ -783,7 +793,8 @@ async def _people(input: DecisionRecordInput, maker: str) -> tuple[People | None
         due=input.due,
         due_basis=basis("due"),
     )
-    return people, verdicts.unread
+    hint = _EVIDENCE_CALLS_OFF if verdicts.calls_off else _EVIDENCE_UNREAD
+    return people, hint if verdicts.unread else ""
 
 
 _SUPERSEDES_PROPOSED = (

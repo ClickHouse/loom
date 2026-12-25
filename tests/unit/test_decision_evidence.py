@@ -10,7 +10,9 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
 from server.knowledge.domain.discussion import Turn, TurnMap
+from server.llm.customer import ModelCallsDisabled
 from server.memory.api.models_decision import EvidenceRef
 from server.memory.app import decision_evidence
 from server.memory.domain import decision_extract as dx
@@ -46,6 +48,53 @@ TEXT, TURNS = _turns()
 def test_a_turn_reference_reads_the_turn_and_one_either_side() -> None:
     assert [t.turn_id for t in dx.evidence_turns(TURNS, turn=2, offset_ms=None)] == [1, 2, 3]
     assert [t.turn_id for t in dx.evidence_turns(TURNS, turn=1, offset_ms=None)] == [1, 2]
+
+
+def _turn(i: int, start: int, words: str, offset_ms: int | None = None, file: int = 0) -> Turn:
+    end = None if offset_ms is None else offset_ms + 20_000
+    speaker = words.partition(":")[0]
+    return Turn(i, speaker, -1, offset_ms, end, None, start, start + len(words), "", None, file)
+
+
+def test_a_long_neighbour_never_pushes_the_named_turn_out_of_the_window() -> None:
+    """Fails when the window is cut from its start, so a previous turn of the window's
+    whole bound leaves the named turn unread: the named turn keeps its words first, then
+    the nearest turns fill what is left, each cut at its end."""
+    before = "Cy Ode: " + "log line " * 800
+    named = "Bob Lee: Ana Ruiz owns the rollout."
+    after = "Ana Ruiz: " + "fine " * 400
+    text = "\n".join((before, named, after))
+    turns = (
+        _turn(1, 0, before),
+        _turn(2, len(before) + 1, named),
+        _turn(3, len(before) + len(named) + 2, after),
+    )
+    window = dx.evidence_window(text, turns, turn=2, offset_ms=None)
+    assert named in window.text and len(window.text) <= dx.EVIDENCE_WINDOW_CHARS + 2
+    first, second, third = window.text.split("\n")
+    assert (second, before.startswith(first), after.startswith(third)) == (named, True, True)
+    assert len(first) + len(second) + len(third) == dx.EVIDENCE_WINDOW_CHARS
+    assert window.speakers == {"Cy Ode", "Bob Lee", "Ana Ruiz"}
+
+
+def test_an_offset_window_keeps_the_turns_said_across_the_offset_first() -> None:
+    """Fails when a meeting stopped and restarted, whose files each play from 0:00, has
+    the window cut to its earliest turns: the turns said across the offset, in each file,
+    keep their words before a turn said further from it."""
+    far = "Cy Ode: " + "earlier " * 900
+    one = "Bob Lee: Ana Ruiz owns the rollout."
+    two = "Ana Ruiz: I own it, done by April 2."
+    text = "\n".join((far, one, two))
+    turns = (
+        _turn(1, 0, far, offset_ms=72_000, file=1),
+        _turn(2, len(far) + 1, one, offset_ms=95_000, file=1),
+        _turn(3, len(far) + len(one) + 2, two, offset_ms=90_000, file=2),
+    )
+    window = dx.evidence_window(text, turns, turn=None, offset_ms=100_000)
+    assert one in window.text and two in window.text
+    assert (
+        window.text.endswith(f"{one}\n{two}") and len(window.text) <= dx.EVIDENCE_WINDOW_CHARS + 2
+    )
 
 
 def test_an_offset_reference_reads_the_turns_said_within_its_reach() -> None:
@@ -103,7 +152,13 @@ def docs(monkeypatch: pytest.MonkeyPatch) -> _Docs:
     async def turn_texts(org: str, namespace: str, pairs: list[tuple[str, int]]) -> dict:
         return {p: TEXT for p in pairs}
 
+    def personal(auth: Any, org: str, namespace: str) -> str:
+        if namespace == "@me":
+            raise ValueError("no personal collection")
+        return namespace
+
     monkeypatch.setattr(decision_evidence, "readable_subset", readable)
+    monkeypatch.setattr(decision_evidence, "personal_namespace", personal)
     monkeypatch.setattr(discussion_reads, "item_facts", item_facts)
     monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
     monkeypatch.setattr(discussion_reads, "turn_texts", turn_texts)
@@ -123,11 +178,16 @@ def _reply(**quotes: str) -> str:
 
 
 def _check(
-    fields: dict[str, str | date], *refs: EvidenceRef
+    fields: dict[str, str | date], *refs: EvidenceRef, served: set[str] | None = None
 ) -> tuple[decision_evidence.EvidenceVerdicts, list[str]]:
+    """The verdicts and the `degraded` notes of one check; `served` collects the namespaces
+    it notes as the request's reads."""
+
     async def run() -> tuple[decision_evidence.EvidenceVerdicts, list[str]]:
-        with degradations.scoped():
+        with degradations.scoped(), request_work.collect_served() as noted:
             verdicts = await decision_evidence.check("o", NS, list(refs), fields)
+            if served is not None:
+                served.update(noted.namespaces)
             return verdicts, degradations.current()
 
     return asyncio.run(run())
@@ -141,10 +201,22 @@ def test_a_located_quote_that_names_the_value_states_the_field(docs, monkeypatch
         monkeypatch,
         _reply(owner="Ana Ruiz owns the rollout", due="it is done by April 2"),
     )
-    verdicts, notes = _check({"owner": "Ana Ruiz", "due": date(2031, 4, 2)}, REF)
+    served: set[str] = set()
+    verdicts, notes = _check({"owner": "Ana Ruiz", "due": date(2031, 4, 2)}, REF, served=served)
     assert verdicts.supported == {"owner", "due"} and not verdicts.unread and notes == []
     (call,) = llm.calls
     assert "Bob Lee: Agreed" in call.user and '"value": "2031-04-02"' in call.user
+    assert call.max_tokens == decision_evidence.llm_max_tokens("decision_evidence")
+    # The turns the model was sent are a read the run's record holds.
+    assert served == {NS}
+
+
+def test_a_quote_of_the_bare_value_states_nothing(docs, monkeypatch) -> None:
+    """Fails when the model's quote of the name or the date alone, found in the turns,
+    counts as words that state the field."""
+    _llm(monkeypatch, _reply(owner="Ana Ruiz", due="April 2"))
+    verdicts, _ = _check({"owner": "Ana Ruiz", "due": date(2031, 4, 2)}, REF)
+    assert verdicts.supported == frozenset() and not verdicts.unread
 
 
 def test_a_quote_not_in_the_turns_or_naming_another_states_nothing(docs, monkeypatch) -> None:
@@ -158,26 +230,50 @@ def test_a_quote_not_in_the_turns_or_naming_another_states_nothing(docs, monkeyp
     [
         EvidenceRef(namespace="secret", source_uri=URI, turn=2),
         EvidenceRef(namespace="acl-0123456789abcdef01234567", source_uri=URI, turn=2),
+        EvidenceRef(namespace="crs-0123456789abcdef01234567", source_uri=URI, turn=2),
+        EvidenceRef(namespace="@me", source_uri=URI, turn=2),
         EvidenceRef(source_uri="meeting:gone", turn=2),
         EvidenceRef(source_uri=URI, turn=40),
     ],
-    ids=["unreadable-namespace", "per-item-mirror", "gone", "no-such-turn"],
+    ids=["unreadable-namespace", "mirror", "code-store", "no-personal", "gone", "no-such-turn"],
 )
 def test_a_reference_that_reads_no_turn_states_nothing_with_no_call(
     docs, monkeypatch, ref: EvidenceRef
 ) -> None:
+    docs.served["crs-0123456789abcdef01234567"] = {URI}
     llm = _llm(monkeypatch)
-    verdicts, notes = _check({"owner": "Ana Ruiz"}, ref)
+    served: set[str] = set()
+    verdicts, notes = _check({"owner": "Ana Ruiz"}, ref, served=served)
     assert verdicts == decision_evidence.EvidenceVerdicts() and notes == []
-    assert llm.calls == []
+    assert llm.calls == [] and served == set()
 
 
 def test_a_reference_in_another_readable_namespace_is_read(docs, monkeypatch) -> None:
     _llm(monkeypatch, _reply(owner="Ana Ruiz owns the rollout"))
+    served: set[str] = set()
     verdicts, _ = _check(
-        {"owner": "Ana Ruiz"}, EvidenceRef(namespace="other", source_uri=URI, turn=2)
+        {"owner": "Ana Ruiz"}, EvidenceRef(namespace="other", source_uri=URI, turn=2), served=served
     )
     assert verdicts.supported == {"owner"}
+    # The call's own namespace stays in the record beside the one read.
+    assert served == {NS, "other"}
+
+
+def test_a_reference_to_the_personal_collection_reads_it(docs, monkeypatch) -> None:
+    """Fails when `@me` is grouped as sent, so the personal collection the read resolves
+    it to is never read and the reference supports nothing."""
+    docs.served["personal-ana"] = {URI}
+    monkeypatch.setattr(
+        decision_evidence,
+        "personal_namespace",
+        lambda auth, org, ns: "personal-ana" if ns == "@me" else ns,
+    )
+    _llm(monkeypatch, _reply(owner="Ana Ruiz owns the rollout"))
+    served: set[str] = set()
+    verdicts, _ = _check(
+        {"owner": "Ana Ruiz"}, EvidenceRef(namespace="@me", source_uri=URI, turn=2), served=served
+    )
+    assert verdicts.supported == {"owner"} and served == {NS, "personal-ana"}
 
 
 @pytest.mark.parametrize(
@@ -190,7 +286,15 @@ def test_a_failed_call_states_nothing_and_notes_the_evidence_unread(
 ) -> None:
     _llm(monkeypatch, reply)
     verdicts, notes = _check({"owner": "Ana Ruiz"}, REF)
-    assert verdicts.supported == frozenset() and verdicts.unread
+    assert verdicts.supported == frozenset() and verdicts.unread and not verdicts.calls_off
+    assert notes == ["decision_evidence: unread"]
+
+
+def test_a_call_the_org_switched_off_notes_why(docs, monkeypatch) -> None:
+    """Fails when a call the org's model-call switch refused reads as one to send again."""
+    _llm(monkeypatch, ModelCallsDisabled("model calls are switched off"))
+    verdicts, notes = _check({"owner": "Ana Ruiz"}, REF)
+    assert verdicts.unread and verdicts.calls_off and verdicts.supported == frozenset()
     assert notes == ["decision_evidence: unread"]
 
 

@@ -623,34 +623,39 @@ same schema, on its next `decision.record` or `decision.outcome`.
 the decision out; and `due`, the date the owner committed to. The record stores each with a basis, how the field is
 known, which the server sets:
 
-| Basis      | Stored when                                                                                                                  |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `self`     | The decision maker is the writer: the call sent none, so the calling `agent` stands in, or it names the agent or the caller. |
-| `reviewed` | A person sent the field from their own signed-in session.                                                                    |
-| `stated`   | A turn the call names in `evidence` states the field.                                                                        |
-| `asserted` | Any other field sent: an agent or a program sent it, and no evidence states it.                                              |
+| Basis      | Stored when                                                                                                                                                                        |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `self`     | The decision maker is the writer: the call sent none, so the calling `agent` stands in, or it names the agent or the caller, as `question.answer` does for the person who answers. |
+| `reviewed` | A person sent the field from their own signed-in session.                                                                                                                          |
+| `stated`   | A turn the call names in `evidence` states the field.                                                                                                                              |
+| `asserted` | Any other field sent: an agent or a program sent it, and no evidence states it.                                                                                                    |
 
 An owner or a due date not sent is not stored and has no basis. The answer serves the fields as stored, each with its
 basis, in `people`, and every decision row of `decision.precedents`, `memory.chain`'s `seed_decision`, `run.get` and
-`decision.review_queue` carries them. A field not stored is left out, except `decision_maker`, which is `""` when no
-one is known: a decision the extractor recorded names no decision maker.
+`decision.review_queue` carries them; a queue row of a decision whose sensitivity is high leaves them out, as it leaves
+out the outcome. A field not stored is left out, except `decision_maker`, which is `""` when no one is known: a
+decision the extractor recorded names no decision maker.
 
 - **Evidence**: each `evidence` entry names a stored meeting or chat document by `source_uri`, in the call's namespace
-  or another readable `namespace`, and one `turn` (from 1) or one `offset_ms` in its recording. The server reads the
-  turn and its neighbours, or the turns within 30 seconds of the offset, and asks the model which words state each
-  sent field; a field is `stated` only when those words are found in the turns and name its value: every word of the
-  name, or the due date itself. An entry in a namespace the caller cannot read, in a mirror or a
-  derived copy, or naming a document that is gone or holds no turns states nothing and is not named back. A person
-  in their own session needs none: their fields are `reviewed`.
+  or another readable `namespace` (`@me` for your personal collection), and one `turn` (from 1) or one `offset_ms` in
+  its recording. The server reads the turn and its neighbours, or the turns within 30 seconds of the offset, at most
+  6,000 characters of them, the turn named or said at the offset first. It asks the model which words state each sent
+  field; a field is `stated` only when those words are found in the turns, run to 12 characters or more with a word
+  beyond the value and the speakers' names, and name its value: every word of the name, or the due date itself. An
+  entry in a namespace the caller cannot read, in a mirror or a derived copy, or naming a document that is gone or
+  holds no turns states nothing and is not named back. The namespaces whose turns the model is sent are recorded among
+  the run's reads. The people values pass the blacklist before the model is sent them. A person in their own session
+  needs none: their fields are `reviewed`.
 - **Evidence that cannot be checked**: when the turns cannot be read, or the model fails, times out or answers
   nothing readable, the fields are stored `asserted`, the answer's `degraded` holds `decision_evidence: unread` and
-  `next` says to send `evidence` again.
+  `next` says to send `evidence` again. When the org's model calls are switched off, `next` says so instead.
 - **Bases are the server's**: a body that sends `decision_maker_basis`, `owner_basis` or `due_basis` is served, the
   key is named in `ignored_args`, and nothing of it is stored.
-- **During an upgrade**: until every live server runs a build that keeps the people fields, a call that sends
-  `owner`, `due` or `evidence` is refused with 503 `OVERLOADED`, reason `rollout_incomplete`, retry in 30 seconds, and
-  nothing is written; a call that sends none stores no basis, and its decision maker reads as `self` when it is the
-  calling agent.
+- **During an upgrade**: a server of an earlier release stores none of `owner`, `due` and `evidence` and names them in
+  `ignored_args`. While a live server runs a build that would drop the people fields from a record or leave them out of
+  a person's erasure, this release refuses a call that sends any of the three with 503 `OVERLOADED`, reason
+  `rollout_incomplete`, retry in 30 seconds, and writes nothing; a call that sends none stores no basis, and its
+  decision maker reads as `self` when it is the calling agent.
 
 ### Where a decision came from
 
