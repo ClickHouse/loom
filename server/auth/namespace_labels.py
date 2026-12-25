@@ -193,9 +193,10 @@ async def hidden_names(
 
 
 # What a True verdict of `admits` keeps for the stored answer of the call it let through:
-# the namespace it judged, whose check at a repeat takes the same label step, or each
-# namespace the label names, for a caller that may hold no read of the namespace itself.
-LabelKeep = Literal["namespace", "labels"]
+# each namespace the label names, or with "labels_or_namespace", for a caller whose check
+# of the namespace itself takes the same label step at a repeat, that namespace where one
+# the label names carries a default label of its own.
+LabelKeep = Literal["labels", "labels_or_namespace"]
 
 
 async def admits(
@@ -205,26 +206,28 @@ async def admits(
     `hidden_names` judges each name: True for a namespace with no default label and with
     auth off, None where the caller's reach of a namespace the label names could not be
     verified and none is refused for sure, else False. A True verdict for the request's
-    principal on a namespace with a default label keeps a check at viewer
+    principal on a namespace with a default label keeps checks at viewer
     (`authz.note_admitted`), so the stored answer of a call it let through is served to a
-    repeat of its key only while that check admits the caller (`gates.idempotency_check`):
-    with `keep="namespace"` on `namespace` itself, for a caller whose own check admits it
-    there, and whose check at the repeat takes this label step again; with `keep="labels"`
-    on each namespace the label names, whose check at the repeat also takes that
-    namespace's own default label, which this step leaves out. Raises
-    `LabelStateUnavailable` when unread."""
+    repeat of its key only while they admit the caller (`gates.idempotency_check`): one
+    on each namespace the label names. A check there also takes that namespace's own
+    default label, which this step leaves out, so with `keep="labels_or_namespace"` a label
+    that names such a namespace keeps the one check on `namespace` itself instead, for a
+    caller whose check there takes this label step again. Raises `LabelStateUnavailable`
+    when unread."""
     from server.auth import authz
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
 
     if auth is None:
         return True
-    labels = (await _state(org)).settings.get(namespace, _DEFAULT).default_label
+    state = await _state(org)
+    labels = state.settings.get(namespace, _DEFAULT).default_label
     if not labels:
         return True
     holding = await _judged(auth, org, namespace, labels)
     if holding == "yes" and isinstance(auth, AuthInfo):
-        for kept in (namespace,) if keep == "namespace" else labels:
+        chained = keep == "labels_or_namespace" and not state.labelled.isdisjoint(labels)
+        for kept in (namespace,) if chained else labels:
             authz.note_admitted(auth, org, kept, Role.VIEWER)
     return None if holding == "unverified" else holding == "yes"
 

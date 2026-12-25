@@ -314,10 +314,11 @@ the namespace answer the gate's retryable 403 instead, never the answer for a mi
 name. Each
 of these reads the org's label state and is refused 503 when it cannot be read, never
 answered as if no namespace had a label. Where `namespace_labels.admits` admits a
-labelled namespace, the stored answer of the join records the caller's read of each
-namespace the label names, and that of an org admin's erasure the namespace itself, at
-viewer, so a repeat of its key by a caller who stopped reading a label namespace has the
-call run ([security](security.md)).
+labelled namespace, the stored answer of the join or of an org admin's erasure records
+the caller's read, at viewer, of each namespace the label names; an erasure records the
+namespace itself instead where the label names a labelled namespace and the namespace is
+not a collection. A repeat of its key by a caller who stopped reading a recorded
+namespace has the call run ([security](security.md)).
 A label set that names a labelled namespace is
 held only with that namespace's label (`_admission`). With auth off every namespace is
 read, so the step admits each one and reads no label state.

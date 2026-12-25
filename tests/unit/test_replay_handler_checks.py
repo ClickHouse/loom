@@ -9,9 +9,9 @@ before it writes (`require_operator`), and with `retryable` left to the op insid
 The cases run on the transports of `tests.unit.test_restricted_access_row_by_id`: probe
 ops behind the real router and MCP dispatch, the real role gate, `gates.admitted` and
 `authz.row_in_scope`; `blacklist.sweep`, `skill.fork` and `grants.accept_invite` run
-there with their own handlers over stand-in stores, and `namespace.join` with its own as
-far as its label check. The grant read, the classification, the label settings and the
-idempotency store are stand-ins. The token names `n`, `sealed` and `home` of
+there with their own handlers over stand-in stores, `namespace.join` with its own as far
+as its label check and `erasure.request` as far as its saga. The grant read, the
+classification, the label settings and the idempotency store are stand-ins. The token names `n`, `sealed` and `home` of
 org `o`; `n`, `sealed` and `vault` are restricted."""
 
 from __future__ import annotations
@@ -41,8 +41,9 @@ from server.auth.jwt import AuthInfo, SigningAuthority
 from server.core import idempotency, request_work
 from server.core.diagnostics import private_work
 from server.core.errors import classified
-from server.erasure.api.erasure import ErasureRequestInput
+from server.erasure.api.erasure import ErasureRequestInput, ErasureRequestOutput
 from server.erasure.app import handlers as erasure_handlers
+from server.erasure.app import hold_waits, label_reach
 from server.identity.api.models import NamespaceJoinOutput
 from server.identity.api.models_skills import SkillForkedFrom, SkillSaveOutput
 from server.identity.app import invites as invites_app
@@ -83,6 +84,7 @@ _ACCEPT = dataclasses.replace(OPERATIONS_BY_NAME["grants.accept_invite"], audit=
 # Without the op's own audit row, which is written to a store: `writes` keeps it an op
 # whose answer is stored, as the audit row does.
 _JOIN = dataclasses.replace(OPERATIONS_BY_NAME["namespace.join"], audit=False, writes=True)
+_ERASE = dataclasses.replace(OPERATIONS_BY_NAME["erasure.request"], audit=False)
 # A crawl source of `o`; `operates` asks for its current operator in the namespace it names.
 _CRAWL = KnowledgeSource(
     org="o",
@@ -121,7 +123,6 @@ class _Served:
     # A writer op, not idempotent, that asks for a crawl source's operator inside its private
     # work (`crawl_sources.private()`), as a registration's add, update and rotate do.
     registers_crawl: Operation
-    erases: Operation  # an erasure's input, and the org-wide view's check of an org admin
 
 
 @pytest.fixture
@@ -157,13 +158,6 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
             await source_registration.current_permit(crawl_authority.scope(source))
         return _Out()
 
-    async def _erases(inp: Any) -> _Out:
-        handled.append(inp.scope_value)
-        auth = auth_context.current_auth()
-        assert auth is not None
-        await erasure_handlers._refuse_hidden_namespace(inp, auth)
-        return _Out()
-
     asks = probe("test.asks_elsewhere", _Asks, _Out, _asks)
     writes = dataclasses.replace(
         probe("test.writes_elsewhere", _Asks, _Out, _asks), required_role=Role.WRITER
@@ -178,11 +172,6 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     registers_crawl = dataclasses.replace(
         operates, name="test.registers_crawl", handler=_registers_crawl, idempotent=False
     )
-    erases = dataclasses.replace(
-        probe("test.erases", ErasureRequestInput, _Out, _erases),
-        required_role=Role.WRITER,
-        skip_namespace_authz=True,
-    )
     also = [
         asks,
         writes,
@@ -190,10 +179,10 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
         operates,
         operates_once,
         registers_crawl,
-        erases,
         _FORK,
         _ACCEPT,
         _JOIN,
+        _ERASE,
     ]
     env = _serve(monkeypatch, rows=rows, also=also)
 
@@ -210,7 +199,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
     monkeypatch.setattr(authz, "row_in_scope", _row_in_scope)
-    for op in (asks, writes, registers, operates, operates_once, registers_crawl, erases):
+    for op in (asks, writes, registers, operates, operates_once, registers_crawl):
         monkeypatch.setitem(registry.OPERATIONS_BY_NAME, op.name, op)
     return _Served(
         env,
@@ -225,7 +214,6 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
         operates,
         operates_once,
         registers_crawl,
-        erases,
     )
 
 
@@ -857,131 +845,209 @@ def test_a_joins_label_reads_are_recorded(
     assert (joined, served.env.wired.stored) == (["lobby"], stored)
 
 
+def _sagas_start(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The steps of `erasure.request` after its checks, as stand-ins: no legal hold waits,
+    and each saga registers and completes at once with nothing to erase. The list it
+    answers takes the scope of each saga started."""
+    started: list[str] = []
+
+    async def _no_wait(*_a: Any) -> None:
+        return None
+
+    async def _no_detail(*_a: Any) -> str:
+        return ""
+
+    async def _begin(inp: ErasureRequestInput, *, detail: str) -> tuple[Any, ...]:
+        started.append(inp.scope_value)
+        return inp, {}, f"er-{len(started)}", datetime(2026, 1, 1, tzinfo=UTC)
+
+    async def _run(*, erasure_id: str, requested_at: datetime, **_k: Any) -> ErasureRequestOutput:
+        return ErasureRequestOutput(
+            erasure_id=erasure_id, status="completed", steps=[], requested_at=requested_at
+        )
+
+    async def _no_holds(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(hold_waits, "require_holds_rollout", _no_wait)
+    monkeypatch.setattr(label_reach, "plan_detail", _no_detail)
+    monkeypatch.setattr(erasure_handlers, "begin_erasure", _begin)
+    monkeypatch.setattr(erasure_handlers, "run_saga", _run)
+    monkeypatch.setattr(erasure_handlers, "_hold_fields", _no_holds)
+    return started
+
+
 def _an_org_admin_erases(
     served: _Served, monkeypatch: pytest.MonkeyPatch, names: list[str]
 ) -> dict[str, Any]:
-    """The body of an erasure of `names` by an org admin of `o` that holds no grant on any
-    of them: its own reach admits it there at viewer."""
+    """The body of an erasure of `names` as a namespace list by an org admin of `o` that
+    holds no grant on any of them: `erasure.request` asks the org-wide view's check of each
+    (`_refuse_hidden_namespace`), and the org admin's own reach admits it there at viewer."""
     _sign_in(served.env, monkeypatch, _token(person=True, role=Role.ORG_ADMIN))
     served.grants.update(dict.fromkeys(names))
-    scope = ("namespace", names[0]) if len(names) == 1 else ("namespace_list", json.dumps(names))
-    return {"org": "o", "scope_type": scope[0], "scope_value": scope[1], "requester": "alice"}
+    value = json.dumps(names)
+    return {"org": "o", "scope_type": "namespace_list", "scope_value": value, "requester": "a"}
 
 
-@_TRANSPORTS
+def _erased(served: _Served, body: dict[str, Any], key: str) -> Any:
+    """What `erasure.request` answers over HTTP, the one transport that serves an erasure
+    of a namespace or a namespace list."""
+    return _status(served, _ERASE, body, "http", key)
+
+
+_UNKNOWN = (404, "NAMESPACE_NOT_FOUND")
+
+
 @_LABEL_LOSSES
-def test_an_org_admins_erasure_records_each_labelled_name_it_shows(
-    served: _Served, monkeypatch: pytest.MonkeyPatch, label: str, lost: Any, transport: str
+def test_an_org_admins_erasure_records_the_label_namespaces_of_each_name_it_shows(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, label: str, lost: Any
 ) -> None:
-    """Fails when the stored answer of an erasure whose handler asks the org-wide view's
-    check of an org admin (`erasure.request`'s `_refuse_hidden_namespace`) on a namespace
-    whose default label names `label` records another check than viewer on that namespace,
-    is not served to a repeat while the org admin holds what the view asked, or is served
-    after the org admin stopped reading `label`: the repeat runs and its handler refuses
-    the name as unknown, as the same call with no key. An erasure's answer counts the rows
-    it erased there."""
+    """Fails when the stored answer of an org admin's erasure of a namespace whose default
+    label names `label`, which carries no label of its own, records another check than
+    viewer on `label`, is not served to a repeat while the org admin reads `label`, or is
+    served after it stopped: the repeat runs and the handler refuses the name as unknown,
+    as the same call with no key, before any saga. An erasure's answer counts the rows it
+    erased there."""
     _labelled(monkeypatch, {"lobby": [label]})
+    started = _sagas_start(monkeypatch)
     body = _an_org_admin_erases(served, monkeypatch, ["lobby"])
-    key = f"key-{transport}"
-    assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
-    assert list(served.env.wired.checks.values()) == [{"lobby": "VIEWER"}]
-    assert _status(served, served.erases, body, transport, key) == (_FOUND, True)
+    first, replayed = _erased(served, body, "key")
+    assert (first["status"], replayed) == ("completed", False)
+    assert list(served.env.wired.checks.values()) == [{label: "VIEWER"}]
+    assert _erased(served, body, "key") == (first, True)
     lost(served, monkeypatch, label)
-    runs = len(served.handled)
-    unknown = (404, "NAMESPACE_NOT_FOUND") if transport == "http" else "NAMESPACE_NOT_FOUND"
-    assert _status(served, served.erases, body, transport, key) == unknown
-    assert _status(served, served.erases, body, transport, "") == unknown
-    assert served.handled[runs:] == ["lobby", "lobby"]
+    assert _erased(served, body, "key") == _UNKNOWN
+    assert _erased(served, body, "") == _UNKNOWN
+    assert started == [body["scope_value"]]
 
 
-@_TRANSPORTS
-def test_an_org_admins_erasure_of_a_labelled_restricted_name_asks_its_grant_at_a_repeat(
-    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+def test_an_org_admins_erasure_of_a_restricted_name_it_reads_asks_its_grant_at_a_repeat(
+    served: _Served, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the stored answer of an org admin's erasure of the restricted `sealed`,
-    labelled `home`, which the view shows for the org admin's direct grant and claim
-    there, records another check than viewer on `sealed`, is not served while that grant
-    stands, or is served once it is gone: the gate's check of `sealed` at the repeat asks
-    the restricted gate as the view does."""
-    _labelled(monkeypatch, {"sealed": ["home"]})
+    where its direct grant is viewer, so its admin check refuses and the org-wide view
+    shows `sealed`, labelled `n`, which is labelled `home`, records another check than
+    viewer on `sealed`, is not served while that grant stands, or is served once it is
+    gone: the gate's check of `sealed` at the repeat asks the restricted gate and the label
+    step as the view does."""
+    _labelled(monkeypatch, {"sealed": ["n"], "n": ["home"]})
+    started = _sagas_start(monkeypatch)
     _sign_in(served.env, monkeypatch, _token(person=True, role=Role.ORG_ADMIN))
+    served.grants["sealed"] = Role.VIEWER
     body = {"org": "o", "scope_type": "namespace", "scope_value": "sealed", "requester": "a"}
-    key = f"key-{transport}"
-    assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
+    first, replayed = _erased(served, body, "key")
+    assert (first["status"], replayed) == ("completed", False)
     assert list(served.env.wired.checks.values()) == [{"sealed": "VIEWER"}]
-    assert _status(served, served.erases, body, transport, key) == (_FOUND, True)
+    assert _erased(served, body, "key") == (first, True)
     served.grants["sealed"] = None
-    unknown = (404, "NAMESPACE_NOT_FOUND") if transport == "http" else "NAMESPACE_NOT_FOUND"
-    assert _status(served, served.erases, body, transport, key) == unknown
-    assert _status(served, served.erases, body, transport, "") == unknown
+    assert _erased(served, body, "key") == _UNKNOWN
+    assert _erased(served, body, "") == _UNKNOWN
+    assert started == ["sealed"]
 
 
-@_TRANSPORTS
 def test_an_org_admins_erasure_of_a_labelled_collection_records_its_labels_namespaces(
-    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+    served: _Served, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the stored answer of an org admin's erasure of a collection labelled `n`,
     which the org admin erases though it does not read it, records the collection, whose
-    check at the repeat would refuse and run the erasure again, instead of viewer on `n`;
-    or when the repeat is served after the org admin's grant on `n` is gone."""
+    check at the repeat would refuse and start another saga, instead of viewer on `n`; or
+    when the repeat is served after the org admin's grant on `n` is gone."""
     _labelled(monkeypatch, {"col-team": ["n"]})
+    started = _sagas_start(monkeypatch)
     body = _an_org_admin_erases(served, monkeypatch, ["col-team"])
-    key = f"key-{transport}"
-    assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
+    first, replayed = _erased(served, body, "key")
+    assert (first["status"], replayed) == ("completed", False)
     assert list(served.env.wired.checks.values()) == [{"n": "VIEWER"}]
-    assert _status(served, served.erases, body, transport, key) == (_FOUND, True)
+    assert _erased(served, body, "key") == (first, True)
     served.grants["n"] = None
-    unknown = (404, "NAMESPACE_NOT_FOUND") if transport == "http" else "NAMESPACE_NOT_FOUND"
-    assert _status(served, served.erases, body, transport, key) == unknown
+    assert _erased(served, body, "key") == _UNKNOWN
+    assert started == [body["scope_value"]]
+
+
+def test_a_label_namespaces_own_label_runs_an_erasure_repeat_of_a_collection_alone(
+    served: _Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, with `lobby` and the collection `col-team` labelled `n` and `n` labelled
+    `vault`, which the org admin does not read, the label step refuses either (it leaves
+    out `n`'s own label); when the repeat of a keyed erasure of `lobby` is not served its
+    stored answer, though its recorded check of `lobby` takes the same label step; or when
+    that of `col-team` is: its recorded check of `n` takes `n`'s own label, which
+    refuses, so the repeat starts another saga."""
+    _labelled(monkeypatch, {"lobby": ["n"], "col-team": ["n"], "n": ["vault"]})
+    started = _sagas_start(monkeypatch)
+    lobby = _an_org_admin_erases(served, monkeypatch, ["lobby"])
+    first, replayed = _erased(served, lobby, "key-lobby")
+    assert (first["status"], replayed) == ("completed", False)
+    assert _erased(served, lobby, "key-lobby") == (first, True)
+    team = _an_org_admin_erases(served, monkeypatch, ["col-team"])
+    first, replayed = _erased(served, team, "key-team")
+    assert (first["status"], replayed) == ("completed", False)
+    assert list(served.env.wired.checks.values()) == [{"lobby": "VIEWER"}, {"n": "VIEWER"}]
+    again, replayed = _erased(served, team, "key-team")
+    assert (again["erasure_id"], replayed) == ("er-3", False)
+    assert started == [lobby["scope_value"], team["scope_value"], team["scope_value"]]
 
 
 @_TRANSPORTS
-def test_a_label_namespaces_own_label_is_asked_at_a_join_repeat_alone(
+def test_a_label_namespaces_own_label_is_asked_at_a_join_repeat(
     served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """Fails when, with `lobby` labelled `n` and `n` labelled `vault`, which the caller
-    does not read, a call's label step refuses `lobby` (it leaves out `n`'s own label), or
-    when the repeat of a keyed erasure by an org admin is not served its stored answer: its
-    recorded check of `lobby` takes the same label step. Fails also when the repeat of a
-    keyed join is served or refused: its recorded check of `n` takes `n`'s own label,
-    which refuses, so the join runs and answers as the first call did."""
+    does not read, the join's label step refuses `lobby`, or when the repeat of a keyed
+    join is served or refused: its recorded check of `n` takes `n`'s own label, which
+    refuses, so the join runs and answers as the first call did."""
     _labelled(monkeypatch, {"lobby": ["n"], "n": ["vault"]})
-    body = _an_org_admin_erases(served, monkeypatch, ["lobby"])
-    key = f"key-{transport}"
-    assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
-    assert _status(served, served.erases, body, transport, key) == (_FOUND, True)
     joined = _a_join_files_a_request(monkeypatch)
-    asked = {"org": "o", "namespace": "lobby"}
-    first, replayed = _status(served, _JOIN, asked, transport, key)
+    key = f"key-{transport}"
+    body = {"org": "o", "namespace": "lobby"}
+    first, replayed = _status(served, _JOIN, body, transport, key)
     assert (first["status"], replayed) == ("pending", False)
-    assert list(served.env.wired.checks.values()) == [{"lobby": "VIEWER"}, {"n": "VIEWER"}]
-    assert _status(served, _JOIN, asked, transport, key) == (first, False)
+    assert list(served.env.wired.checks.values()) == [{"n": "VIEWER"}]
+    assert _status(served, _JOIN, body, transport, key) == (first, False)
     assert joined == ["lobby", "lobby"]
 
 
-@_TRANSPORTS
 @pytest.mark.parametrize("count", [post_rows.MAX_HANDLER_CHECKS, post_rows.MAX_HANDLER_CHECKS + 1])
-def test_an_erasure_of_more_labelled_names_than_the_bound_keeps_no_answer(
-    served: _Served, monkeypatch: pytest.MonkeyPatch, count: int, transport: str
+def test_an_erasure_that_records_more_checks_than_the_bound_keeps_no_answer(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, count: int
 ) -> None:
-    """Fails when a keyed erasure by an org admin over `count` namespaces, each labelled
-    with itself, keeps no answer at the bound of recorded checks, or keeps one past it.
-    Past it the repeat runs the handler, and the real handler starts another saga."""
+    """Fails when a keyed erasure by an org admin of `count` namespaces, each labelled `n`,
+    which is labelled `home`, so that each records its own name, keeps no answer at the
+    bound of recorded checks, or keeps one past it, where its repeat starts another
+    saga."""
     names = [f"ns-{i:02d}" for i in range(count)]
-    _labelled(monkeypatch, {name: [name] for name in names})
+    _labelled(monkeypatch, {"n": ["home"], **dict.fromkeys(names, ["n"])})
+    started = _sagas_start(monkeypatch)
     body = _an_org_admin_erases(served, monkeypatch, names)
-    key = f"key-{transport}"
-    assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
+    first, replayed = _erased(served, body, "key")
+    assert (first["status"], replayed) == ("completed", False)
     kept = list(served.env.wired.checks.values())
-    runs = len(served.handled)
     if count == post_rows.MAX_HANDLER_CHECKS:
         assert kept == [dict.fromkeys(names, "VIEWER")]
-        assert _status(served, served.erases, body, transport, key) == (_FOUND, True)
-        assert served.handled[runs:] == []
+        assert _erased(served, body, "key") == (first, True)
+        assert started == [body["scope_value"]]
     else:
         assert (kept, served.env.wired.stored) == ([], {})
-        assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
-        assert served.handled[runs:] == [body["scope_value"]]
+        again, replayed = _erased(served, body, "key")
+        assert (again["erasure_id"], replayed) == ("er-2", False)
+        assert started == [body["scope_value"], body["scope_value"]]
+
+
+def test_names_that_share_a_label_record_its_namespace_once(
+    served: _Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a keyed erasure by an org admin of more namespaces than the bound of
+    recorded checks, each labelled `home`, which carries no label of its own, records
+    another check than viewer on `home` alone, or keeps no answer to serve its repeat."""
+    names = [f"ns-{i:02d}" for i in range(post_rows.MAX_HANDLER_CHECKS + 8)]
+    _labelled(monkeypatch, dict.fromkeys(names, ["home"]))
+    started = _sagas_start(monkeypatch)
+    body = _an_org_admin_erases(served, monkeypatch, names)
+    first, replayed = _erased(served, body, "key")
+    assert (first["status"], replayed) == ("completed", False)
+    assert list(served.env.wired.checks.values()) == [{"home": "VIEWER"}]
+    assert _erased(served, body, "key") == (first, True)
+    assert started == [body["scope_value"]]
 
 
 def _caller() -> AuthInfo:
