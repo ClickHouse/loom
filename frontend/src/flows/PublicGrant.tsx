@@ -17,7 +17,7 @@ import {
   PUBLIC_GRANT_ACTION,
   PUBLIC_SUBJECT,
 } from "../lib/publicGrantWords";
-import { PUBLIC_COLLECTION_REASON } from "../lib/role";
+import { PUBLIC_COLLECTION_REASON } from "../lib/publicGrantGate";
 import { placeTitles, rowsWords } from "../lib/withheldPlaces";
 import { DryRunConfirm } from "./namespaceSettings/DryRunConfirm";
 import { countWords } from "./namespaceSettings/fields";
@@ -40,12 +40,20 @@ const byRuleWords = (byRule: Readonly<Record<string, number>> = {}): string[] =>
   );
 
 /** What a public grant's dry run counts, one line each, with its places by title and each
- *  place's withheld rows by rule. Any other count is worded as every dry run words it. */
+ *  place's withheld rows by rule. The items it opens are those that carry no removal entry,
+ *  which every reader reads; any other item the caller reads carries one, which can keep it
+ *  from readers outside the org. Any other count is worded as every dry run words it. */
 export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => string): string[] {
-  const named = new Set(["items_readable", "rows_readable", "shadow_rows_withheld"]);
+  const named = new Set(["items_readable", "items_without_removals", "rows_readable", "shadow_rows_withheld"]);
   const names = p.feeding_sources.map((f) => f.name);
+  const removed = p.items_readable - p.items_without_removals;
   return [
-    `${fmtCount(p.items_readable, "item becomes", "items become")} readable outside the org.`,
+    `${fmtCount(p.items_without_removals, "item", "items")} with no removal entry ${p.items_without_removals === 1 ? "becomes" : "become"} readable outside the org.`,
+    ...(removed > 0
+      ? [
+          `${fmtCount(removed, "more item you read carries", "more items you read carry")} a removal entry, which can withhold ${removed === 1 ? "it" : "them"} from readers outside the org.`,
+        ]
+      : []),
     `${fmtCount(p.rows_readable, "row becomes", "rows become")} readable outside the org.`,
     names.length
       ? `Sources that write into it: ${andList(p.feeding_sources_truncated ? [...names, "more"] : names)}.`
@@ -141,7 +149,7 @@ export function PublicGrant({
     const a = (await send({ previewSha256: hash })).applied;
     toast(
       a
-        ? `Readable outside the org: ${fmtCount(a.items_readable, "item")} and ${fmtCount(a.rows_readable, "row")}.`
+        ? `Readable outside the org: ${fmtCount(a.items_without_removals, "item")} with no removal entry and ${fmtCount(a.rows_readable, "row")}.`
         : "Readable outside the org.",
       "ok",
     );

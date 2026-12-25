@@ -7,7 +7,6 @@ import {
   hasPlatformAdminClaim,
   hasOwnReach,
   isNamespaceAdmin,
-  publicGrantAllowed,
   readsOrg,
   wieldedRoles,
 } from "./role";
@@ -19,6 +18,7 @@ import {
   holdsAdminGrant,
   restrictedMisses,
 } from "./namespaceUpdate";
+import { publicGrantAllowed } from "./publicGrantGate";
 
 // Who sees the Admin drawer, and which claim each admin surface and /v1/admin/* route takes.
 

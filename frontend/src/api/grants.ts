@@ -13,18 +13,20 @@ export type WithheldTarget = { namespace: string; rows: number; counted?: boolea
 /** A document source that writes into a collection, as a public grant's dry run names it. */
 export type FeedingSource = { name: string; kind: string; sync_status: string; last_synced_at: string | null };
 
-/** What a grant of a collection to `public` opens: its own documents and the sources that
+/** What a grant of a collection to `public` opens, as any reader of it may be told: its own
+ *  documents that carry no removal entry, which every reader reads, and the sources that
  *  write into it, at most 200 (`feeding_sources_truncated` past them). */
 export type PublicGrantOpened = {
-  items_readable: number;
+  items_without_removals: number;
   feeding_sources: FeedingSource[];
   feeding_sources_truncated?: boolean;
 };
 
 /** What a public grant opens and what stays withheld from it, counted over what the caller
- *  reads: its own memory rows and records, each place whose rows its lapsing removals
- *  withhold, and the rows of its derived shadow that stay withheld. */
+ *  reads: its own documents, memory rows and records, each place whose rows its lapsing
+ *  removals withhold, and the rows of its derived shadow that stay withheld. */
 export type PublicGrantCounts = PublicGrantOpened & {
+  items_readable: number;
   rows_readable: number;
   lapsed_withheld: WithheldTarget[];
   lapsed_withheld_truncated?: boolean;

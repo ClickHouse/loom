@@ -527,18 +527,19 @@ On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents
 and to a platform admin; anyone else sees it disabled, with the reason. While the dialog
 has read only part of a long grants list, it is disabled for everyone, saying so, since a
 grant to the public among the unread ones would be granted again. It runs the dry run and
-shows its counts: the items and rows that become readable outside the org, the sources that
-write into it, and the places whose rows stay withheld, each place's rows split by whether
-they were written from places shared with everyone in the org or from code everyone in the
-org reads. **Confirm** sends the dry run's hash. A confirm refused with `preview_changed`
-reads "Access changed since the dry run. Run it again.", one refused with
+shows its counts: the items with no removal entry and the rows that become readable outside
+the org, the other items you read, whose removal entries can withhold them, the sources
+that write into it, and the places whose rows stay withheld, each place's rows split by
+whether they were written from places shared with everyone in the org or from code
+everyone in the org reads. **Confirm** sends the dry run's hash. A confirm refused with
+`preview_changed` reads "Access changed since the dry run. Run it again.", one refused with
 `preview_required` "The dry run expired. Run it again.", and **Dry run** takes it again.
 The dialog reads the members again after each dry run and confirm, answered or refused: a
 dry run answers its counts even when another admin granted the collection to the public
 before it, and that grant then shows in the list in place of the control. A server a
 release behind refuses the dry run and grants nothing, and the dialog says the grant was not
 applied. The members list shows the grant as **Public: readable outside the org**, with no
-role to change.
+role or field classes to change.
 
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
 `OP_NOT_ON_MCP`, and the refusal names the dashboard's control and the command line. A

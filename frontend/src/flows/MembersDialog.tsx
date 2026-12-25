@@ -38,7 +38,7 @@ import { PublicGrant } from "./PublicGrant";
 import { unknownToServer } from "../lib/notApplied";
 import { placeTitles, rowsWords } from "../lib/withheldPlaces";
 import { PUBLIC_SUBJECT, PUBLIC_TYPED } from "../lib/publicGrantWords";
-import { publicGrantAllowed } from "../lib/role";
+import { publicGrantAllowed } from "../lib/publicGrantGate";
 
 /** The field classes a member reads unmasked, one choice each, for a manager to change; an
  *  admin reads every class, so an admin's row has none. A class the member holds that the

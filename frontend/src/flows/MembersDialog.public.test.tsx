@@ -11,7 +11,7 @@ import * as sources from "../api/knowledgeSources";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
-import { PUBLIC_COLLECTION_REASON } from "../lib/role";
+import { PUBLIC_COLLECTION_REASON } from "../lib/publicGrantGate";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { roleState, renderAsRoles, type TestRole } from "../test/renderAsRoles";
@@ -53,7 +53,8 @@ const grant = (subject: string, role = "viewer") => ({
 const refused = (reason: string) =>
   new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "run the dry run again", detail: { reason } });
 const COUNTS = {
-  items_readable: 12,
+  items_readable: 13,
+  items_without_removals: 12,
   rows_readable: 30,
   feeding_sources: [
     { name: "handbook-wiki", kind: "web", sync_status: "ok", last_synced_at: at },
@@ -159,7 +160,14 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     });
     const step = await screen.findByRole("region", { name: TITLE });
     expect(within(step).getByRole("heading", { name: TITLE })).toBeInTheDocument();
-    expect(within(step).getByText("12 items become readable outside the org.")).toBeInTheDocument();
+    expect(
+      within(step).getByText("12 items with no removal entry become readable outside the org."),
+    ).toBeInTheDocument();
+    expect(
+      within(step).getByText(
+        "1 more item you read carries a removal entry, which can withhold it from readers outside the org.",
+      ),
+    ).toBeInTheDocument();
     expect(within(step).getByText("Sources that write into it: handbook-wiki and policies.")).toBeInTheDocument();
     expect(
       within(step).getByText(
@@ -174,7 +182,7 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     expect(api.createGrant).toHaveBeenLastCalledWith({ org: ORG, namespace: PLACE }, "public", "viewer", {
       previewSha256: HASH,
     });
-    expect(toast).toHaveBeenCalledWith("Readable outside the org: 12 items and 30 rows.", "ok");
+    expect(toast).toHaveBeenCalledWith("Readable outside the org: 12 items with no removal entry and 30 rows.", "ok");
     expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
   });
 
@@ -192,7 +200,7 @@ describe("Grant readable outside the org… in the Share dialog", () => {
       .mockResolvedValueOnce({
         subject: "public",
         role: "viewer",
-        preview: { ...COUNTS, items_readable: 13, preview_sha256: "e".repeat(64) },
+        preview: { ...COUNTS, items_without_removals: 13, preview_sha256: "e".repeat(64) },
       });
     render(dialog());
     await user.click(await screen.findByRole("button", { name: ACTION }));
@@ -200,7 +208,9 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
     expect(await within(step).findByText(said)).toBeInTheDocument();
     await user.click(within(step).getByRole("button", { name: "Dry run" }));
-    expect(await within(step).findByText("13 items become readable outside the org.")).toBeInTheDocument();
+    expect(
+      await within(step).findByText("13 items with no removal entry become readable outside the org."),
+    ).toBeInTheDocument();
     expect(api.createGrant).toHaveBeenLastCalledWith({ org: ORG, namespace: PLACE }, "public", "viewer", {
       dryRun: true,
     });
@@ -298,7 +308,7 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     const user = userEvent.setup();
     render(dialog());
     await user.click(await screen.findByRole("button", { name: "Add member" }));
-    await user.type(screen.getByRole("textbox"), "public{Enter}");
+    await user.type(screen.getByRole("textbox", { name: /to share with/ }), "public{Enter}");
     expect(await screen.findByText(`To make it readable outside the org, use ${ACTION}`)).toBeInTheDocument();
     expect(api.createGrant).not.toHaveBeenCalled();
   });
@@ -319,6 +329,18 @@ describe("A grant to the public in the members list", () => {
     expect(within(row as HTMLElement).queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
     expect(document.body.textContent?.toLowerCase()).not.toContain("link");
+  });
+
+  it("offers no field classes on the public grant, which reads none unmasked", async () => {
+    signIn("admin_org_admin");
+    vi.mocked(api.listGrants).mockResolvedValue({
+      rows: [grant("ada", "admin"), grant("carol"), grant("public")],
+      defined_field_classes: ["contact"],
+    } as never);
+    render(dialog());
+    expect(await screen.findByRole("button", { name: "Field classes carol reads unmasked" })).toBeInTheDocument();
+    const row = screen.getByText("Public: readable outside the org").closest("li") as HTMLElement;
+    expect(within(row).queryByRole("button", { name: /Field classes/ })).toBeNull();
   });
 
   it("asks what its removal hides first, and revokes without a dry run on Confirm", async () => {
@@ -369,7 +391,14 @@ describe("publicPreviewLines", () => {
 
   it("words a count of one in the singular", () => {
     const one = { namespace: "team-notes", rows: 1, counted: true };
-    const lines = publicPreviewLines({ ...COUNTS, lapsed_withheld: [one], shadow_rows_withheld: 1 }, (ns) => ns);
+    const lines = publicPreviewLines(
+      { ...COUNTS, items_readable: 3, items_without_removals: 1, lapsed_withheld: [one], shadow_rows_withheld: 1 },
+      (ns) => ns,
+    );
+    expect(lines).toContain("1 item with no removal entry becomes readable outside the org.");
+    expect(lines).toContain(
+      "2 more items you read carry a removal entry, which can withhold them from readers outside the org.",
+    );
     expect(lines).toContain("About 1 row in team-notes stays withheld from readers outside the org.");
     expect(lines).toContain("1 row written from places the public does not read stays withheld.");
   });

@@ -11,7 +11,7 @@ import { type CodeRepoSetAudienceResult, type CodeRepoSummary, setCodeRepoAudien
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { PUBLIC_TYPED } from "../lib/publicGrantWords";
-import { PUBLIC_REPO_REASON } from "../lib/role";
+import { PUBLIC_REPO_REASON } from "../lib/publicGrantGate";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { ROLE_NAMESPACE, renderAsRoles, roleState, type TestRole } from "../test/renderAsRoles";

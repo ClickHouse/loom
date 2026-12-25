@@ -34,7 +34,7 @@ import {
   PUBLIC_SUBJECT,
   PUBLIC_TYPED,
 } from "../lib/publicGrantWords";
-import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/role";
+import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
 import { useStore } from "../lib/state";
 
 const OP = "code.repo.set_access";
