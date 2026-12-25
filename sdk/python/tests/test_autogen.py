@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 import pytest
-from _automatic_fake import automatic_read
+from _automatic_fake import RECALL_PINS, automatic_read, recorded
 from autogen_core import Image
 from autogen_core.memory import Memory, MemoryContent, MemoryMimeType
 from autogen_core.model_context import BufferedChatCompletionContext
@@ -63,6 +63,7 @@ class _TransportState:
 
 class _Agent:
     automatic_read = automatic_read
+    call = automatic_read
 
     def __init__(self, memory: _FakeMemory) -> None:
         self.memory = memory
@@ -110,14 +111,7 @@ def test_query_maps_hits_and_honours_abstain() -> None:
         (
             "search",
             ("seat",),
-            {
-                "top_k": 3,
-                "tags": None,
-                "user_id": "alice",
-                "namespace_scope": "this",
-                "bodies": "full",
-                "explain": False,
-            },
+            {**RECALL_PINS, "top_k": 3, "namespace_scope": "this", "user_id": "alice"},
         )
     ]
     assert [r.content for r in result.results] == ["Alice prefers aisle seats"]
@@ -192,20 +186,16 @@ def test_a_top_k_below_one_is_refused_or_raised_to_one() -> None:
 
 
 def test_a_real_agent_posts_memory_search() -> None:
-    posts: list[tuple[str, dict[str, Any]]] = []
-
-    async def post(path: str, payload: dict[str, Any], *a: Any, **kw: Any) -> dict[str, Any]:
-        posts.append((path, dict(payload)))
-        return {"results": []}
-
     agent = Agent(org="acme", namespace="support", agent="bot", base_url="http://x", api_key="k")
-    agent.transport.post = post  # type: ignore[method-assign]
-    assert asyncio.run(LoomMemory(agent, user_id="alice", top_k=2).query("seat")).results == []
-    ((path, body),) = posts
+    posts = recorded(agent.transport)
+    memory = LoomMemory(agent, user_id="alice", tags=["travel"], top_k=2)
+    assert asyncio.run(memory.query("seat")).results == []
+    ((path, body, _),) = posts
     assert path == "/v1/memory.search"
     assert (body["query"], body["top_k"], body["user_id"]) == ("seat", 2, "alice")
-    assert body["namespace_scope"] == "this"
-    assert (body["bodies"], body["explain"]) == ("full", False)
+    assert (body["namespace_scope"], body["tags"]) == ("this", ["travel"])
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    assert {k: body[k] for k in RECALL_PINS} == RECALL_PINS
 
 
 def test_update_context_is_an_automatic_read_and_a_query_is_not() -> None:
@@ -240,10 +230,14 @@ def test_update_context_is_an_automatic_read_and_a_query_is_not() -> None:
     automatic, deliberate = sent
     body = json.loads(automatic.content)
     assert (automatic.headers["X-Loom-Read"], body["include_per_item"]) == ("automatic", True)
-    assert (body["query"], body["top_k"], body["user_id"]) == ("seat", 2, "alice")
-    assert (body["namespace_scope"], body["bodies"], body["explain"]) == ("this", "full", False)
     assert "X-Loom-Read" not in deliberate.headers
-    assert "include_per_item" not in json.loads(deliberate.content)
+    # The same search either way, but for the client's per-item setting.
+    assert {k: v for k, v in body.items() if k != "include_per_item"} == json.loads(
+        deliberate.content
+    )
+    assert (body["query"], body["top_k"], body["user_id"]) == ("seat", 2, "alice")
+    assert body["namespace_scope"] == "this"
+    assert {k: body[k] for k in RECALL_PINS} == RECALL_PINS
 
 
 def test_without_autogen_the_import_names_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:

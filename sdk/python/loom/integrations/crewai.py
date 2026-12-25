@@ -45,7 +45,7 @@ except ImportError as e:  # the framework is an optional extra
     ) from e
 
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import _search_result
+from loom.memory import _recall_body, _search_result
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
 
@@ -178,23 +178,16 @@ class LoomCrewMemory(Memory):
         # to the server and the categories narrow its rows here, from a pool of
         # five times the limit: at least 50, at most memory.search's bound of 500.
         wanted = set(categories) if self.tags and categories else set()
-        body: dict[str, Any] = {
-            "query": query,
-            "top_k": min(max(limit * 5, 50) if wanted else limit, 500),
-            # Pinned: the stored clip with no ranking terms, whatever the namespace's
-            # search defaults, and from a server a release behind too.
-            "bodies": "full",
-            "explain": False,
+        body = _recall_body(
+            query,
+            top_k=min(max(limit * 5, 50) if wanted else limit, 500),
             # CrewAI's read-only memory does not refresh access times on recall.
-            "auto_touch": not self.read_only,
+            auto_touch=not self.read_only,
+            tags=list(self.tags or categories or []),
+            include_tags=bool(wanted),
             # Read the namespace the crew writes to, whatever the deployment's default.
-            "namespace_scope": "this",
-        }
-        tags = list(self.tags or categories or [])
-        if tags:
-            body["tags"] = tags
-        if wanted:
-            body["include_tags"] = True
+            namespace_scope="this",
+        )
         scope_for = self._protection.automatic if automatic_roots() else self._protection.observing
         with scope_for(bound):
             # A read the crew makes on its own, also when its memory tool runs it.

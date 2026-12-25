@@ -956,9 +956,10 @@ SDK's, which writes such numbers differently. The blocking twin is
   the completed turn to `memory.set_from_messages`; install the `[pipecat]`
   extra.
 
-The recall callbacks and knowledge readers above read through `agent.automatic_read`;
-a knowledge reader whose answer left out per-item documents the caller may read warns
-once per process with `loom.LoomPerItemWarning`
+The recall callbacks and knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy,
+CrewAI, AutoGen, AG2, Microsoft Agent Framework, Google ADK and Pipecat adapters read
+through `agent.automatic_read`; a knowledge reader whose answer left out per-item
+documents the caller may read warns once per process with `loom.LoomPerItemWarning`
 ([per-item content in automatic
 reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 The LangGraph and Strands adapters import without their framework installed. See

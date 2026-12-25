@@ -69,8 +69,8 @@ export function warnLeftOut(reader: object, answer: unknown, log: Logger): void 
   if (warned.has(kind)) return;
   warned.add(kind);
   const message =
-    `${kind.name} left out ${count} documents read through their own access lists, which you may read: ` +
-    "build the client with automaticPerItem: true to read them, within each collection's limit";
+    `${kind.name} left out ${count} ${count === 1 ? "document" : "documents"} you may read: a client built with ` +
+    "automaticPerItem: true reads the documents served through their own access lists, within each collection's limit";
   const proc = (globalThis as { process?: { emitWarning?: EmitWarning } }).process;
   if (typeof proc?.emitWarning === "function") proc.emitWarning(message, { type: PER_ITEM_WARNING });
   else log.warn(message);

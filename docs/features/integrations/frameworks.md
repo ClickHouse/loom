@@ -171,10 +171,13 @@ out. `abstain` judges the team's memories alone, so a private note can come with
 A per-item document is one Loom serves through its own access list, as each copy of a
 mirrored source; a per-item row is a memory drawn from such a document ([which reads
 serve per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content)).
-An adapter's recall callback or knowledge reader reads on the application's behalf, not
-at a model's or a person's choice, so it reads through `Agent.automatic_read`
-(`agent.automaticRead` in TypeScript): each read sends `include_per_item` set to the
-client's `automatic_per_item` and the header `X-Loom-Read: automatic`.
+The recall callbacks and knowledge readers of the adapters in the table below read on
+the application's behalf, not at a model's or a person's choice, so they read through
+`Agent.automatic_read` (`agent.automaticRead` in TypeScript): each read sends
+`include_per_item` set to the client's `automatic_per_item` and the header
+`X-Loom-Read: automatic`, with the body the SDK's own search method would send. The
+framework stores and sessions (LangGraph, Strands, OpenAI Agents, Agno and Mastra) read
+without the mark.
 
 | `automatic_per_item` | What the adapters' reads serve                                                                                                                                                                        |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -209,8 +212,10 @@ mark.
 
 When a knowledge reader's answer left out per-item documents the caller may read
 (`applied`'s `include_per_item` entry counts them), the reader warns once per process
-for each reader class, naming the count and `automatic_per_item`: Python issues a
-`loom.LoomPerItemWarning`, a `UserWarning` that the `warnings` filters control, and
+for each reader class, naming the count and `automatic_per_item`. Python issues a
+`loom.LoomPerItemWarning`, a `UserWarning` that names the reader's own line in the SDK:
+a framework calls the reader from no fixed depth below your code, so filter it by
+category (`warnings.filterwarnings("ignore", category=loom.LoomPerItemWarning)`).
 TypeScript emits a process warning of type `LoomPerItemWarning`, or logs one where there
 is no `process`. A caller whose access admits none of the documents left out is counted
 0 and not warned.
@@ -269,16 +274,16 @@ before relying on the chunk
 The LangChain.js, LlamaIndex and DSPy retrievers and the Python Google ADK memory service
 carry it too.
 
-| Field                                         | Retriever | Default                                   | Effect                                                                               |
-| --------------------------------------------- | --------- | ----------------------------------------- | ------------------------------------------------------------------------------------ |
-| `k`                                           | both      | 4                                         | documents per query                                                                  |
-| `search_tags`                                 | both      | none                                      | only rows carrying at least one of these Loom tags (`tags` is LangChain's own field) |
-| `uri_prefix`                                  | knowledge | none                                      | only documents whose `source_uri` starts with one of these                           |
-| `namespace_scope`                             | knowledge | `this`                                    | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap        |
-| `search_kwargs`                               | knowledge | none                                      | further `knowledge.search` fields, such as `search_mode` or `rerank`                 |
-| `memory_type`                                 | memory    | every searchable type except `reflection` | only memories of this type                                                           |
-| `user_id`, `session_id`, `run_id`, `agent_id` | memory    | none                                      | only that user's, session's, run's or agent's memories                               |
-| `honour_abstain`                              | memory    | `True`                                    | leave out memories below Loom's floor; no documents when Loom abstains               |
+| Field                                         | Retriever | Default                                   | Effect                                                                                 |
+| --------------------------------------------- | --------- | ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| `k`                                           | both      | 4                                         | documents per query                                                                    |
+| `search_tags`                                 | both      | none                                      | only rows carrying at least one of these Loom tags (`tags` is LangChain's own field)   |
+| `uri_prefix`                                  | knowledge | none                                      | only documents whose `source_uri` starts with one of these                             |
+| `namespace_scope`                             | knowledge | `this`                                    | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap          |
+| `search_kwargs`                               | knowledge | none                                      | further `KnowledgeClient.search` arguments, such as `since`, `search_mode` or `rerank` |
+| `memory_type`                                 | memory    | every searchable type except `reflection` | only memories of this type                                                             |
+| `user_id`, `session_id`, `run_id`, `agent_id` | memory    | none                                      | only that user's, session's, run's or agent's memories                                 |
+| `honour_abstain`                              | memory    | `True`                                    | leave out memories below Loom's floor; no documents when Loom abstains                 |
 
 A LangChain agent built with `create_agent` runs on LangGraph: pass `LoomStore` (below)
 as its `store` for long-term memory.
@@ -351,13 +356,13 @@ the chunk has one), `namespace`, `tags` and the [stale signal](#langchain). Of t
 the model; the stale signal is not embedded. A query engine takes the retriever with
 `RetrieverQueryEngine.from_args(LoomRetriever(agent), llm=...)` and the LLM you use.
 
-| `LoomRetriever` argument | Default | Effect                                                                        |
-| ------------------------ | ------- | ----------------------------------------------------------------------------- |
-| `similarity_top_k`       | 4       | nodes per query                                                               |
-| `tags`                   | none    | only chunks carrying any of these Loom tags                                   |
-| `uri_prefix`             | none    | only documents whose `source_uri` starts with one of these                    |
-| `namespace_scope`        | `this`  | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap |
-| `search_kwargs`          | none    | further `knowledge.search` fields, such as `search_mode` or `rerank`          |
+| `LoomRetriever` argument | Default | Effect                                                                                 |
+| ------------------------ | ------- | -------------------------------------------------------------------------------------- |
+| `similarity_top_k`       | 4       | nodes per query                                                                        |
+| `tags`                   | none    | only chunks carrying any of these Loom tags                                            |
+| `uri_prefix`             | none    | only documents whose `source_uri` starts with one of these                             |
+| `namespace_scope`        | `this`  | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap          |
+| `search_kwargs`          | none    | further `KnowledgeClient.search` arguments, such as `since`, `search_mode` or `rerank` |
 
 To let LlamaIndex manage the short-term window, add the block to your native `Memory`
 instance. Configure its chat store explicitly: `Memory.from_defaults()` can open a

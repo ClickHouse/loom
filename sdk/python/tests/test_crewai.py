@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 import pytest
-from _automatic_fake import automatic_read_sync
+from _automatic_fake import RECALL_PINS, automatic_read_sync
 from crewai import Agent as CrewAgent
 from crewai import Crew, Task
 from crewai.llms.base_llm import BaseLLM
@@ -102,10 +102,8 @@ def test_recall_searches_loom_and_returns_matches() -> None:
             "search",
             ("seat",),
             {
+                **RECALL_PINS,
                 "top_k": 3,
-                "bodies": "full",
-                "explain": False,
-                "auto_touch": True,
                 "namespace_scope": "this",
                 "tags": ["travel"],
                 "user_id": "alice",
@@ -216,6 +214,8 @@ def test_a_real_sync_agent_posts_memory_search_as_an_automatic_read() -> None:
     assert request.url.path == "/v1/memory.search"
     assert (body["query"], body["top_k"], body["user_id"]) == ("seat", 2, "alice")
     assert body["namespace_scope"] == "this"
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    assert {k: body[k] for k in RECALL_PINS} == RECALL_PINS
     # The client's own read: its per-item setting and the mark.
     assert (body["include_per_item"], request.headers["X-Loom-Read"]) == ("own", "automatic")
 

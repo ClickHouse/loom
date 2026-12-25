@@ -45,7 +45,7 @@ except ImportError as e:  # the framework is an optional extra
     ) from e
 
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import MemorySearchResult, _search_result
+from loom.memory import MemorySearchResult, _recall_body, _search_result
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
 
@@ -118,27 +118,18 @@ class LoomMemory(Memory):
         cancellation_token: CancellationToken | None = None,
         **kwargs: Any,
     ) -> MemoryQueryResult:
-        """The memories that match ``query``: a read its caller asked for, sent as
-        any other search. ``update_context`` reads as the client's own read."""
+        """The memories that match ``query``: a read its caller asked for, sent as a
+        plain ``call``. ``update_context`` sends the same search as the client's own read."""
         scope = self._protection.automatic if automatic_roots() else self._protection.observing
         with scope(self._agent.transport.session_protection):
             text = query if isinstance(query, str) else _text(query)
             if not text.strip():
                 return MemoryQueryResult(results=[])
-            top_k = self._window(kwargs)
-            result = await self._agent.memory.search(
-                text,
-                top_k=top_k,
-                tags=self._tags or None,
-                user_id=self._user_id,
-                # Read the namespace this memory writes to, whatever the deployment's default.
-                namespace_scope="this",
-                # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                # search defaults, and from a server a release behind too.
-                bodies="full",
-                explain=False,
+            top_k = self._window(kwargs.get("top_k"))
+            answer = await self._agent.call(
+                "memory.search", self._body(text, top_k), user_id=self._user_id
             )
-            return self._results(result, top_k)
+            return self._results(_search_result(answer), top_k)
 
     async def update_context(self, model_context: ChatCompletionContext) -> UpdateContextResult:
         """Add the memories that match the latest user message as a system message,
@@ -161,28 +152,20 @@ class LoomMemory(Memory):
     async def _automatic_query(self, text: str) -> MemoryQueryResult:
         if not text.strip():
             return MemoryQueryResult(results=[])
-        top_k = self._window({})
+        top_k = self._window()
         answer = await self._agent.automatic_read(
             "memory.search", self._body(text, top_k), user_id=self._user_id
         )
         return self._results(_search_result(answer), top_k)
 
-    def _window(self, kwargs: dict[str, Any]) -> int:
-        # memory.search's bounds
-        return min(max(int(kwargs.get("top_k", self._top_k)), 1), 500)
+    def _window(self, top_k: Any = None) -> int:
+        """``top_k``, or the memory's own when None, within memory.search's bounds."""
+        return min(max(int(self._top_k if top_k is None else top_k), 1), 500)
 
     def _body(self, text: str, top_k: int) -> dict[str, Any]:
-        """The body of ``query``'s search, on the wire."""
-        body: dict[str, Any] = {
-            "query": text,
-            "top_k": top_k,
-            "namespace_scope": "this",
-            "bodies": "full",
-            "explain": False,
-        }
-        if self._tags:
-            body["tags"] = self._tags
-        return body
+        """The ``memory.search`` body ``query`` and ``update_context`` send."""
+        # Read the namespace this memory writes to, whatever the deployment's default.
+        return _recall_body(text, top_k=top_k, tags=self._tags, namespace_scope="this")
 
     def _results(self, result: MemorySearchResult, top_k: int) -> MemoryQueryResult:
         hits = list(result)

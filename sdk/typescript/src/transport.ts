@@ -791,8 +791,9 @@ export class Transport {
 
   /**
    * The headers a call carries beside the transport's own: the run its `runId` names, and
-   * the mark of a read the client makes on its own (`automaticRead`). `postWithMeta` and the
-   * MCP session both use it, so a call is labelled alike over either transport.
+   * the mark of a read the client makes on its own (`automaticRead`), which the server reads
+   * over HTTP alone. `postWithMeta` and the MCP session both use it, so a call is labelled
+   * with its run alike over either transport.
    */
   callHeaders(opts: Pick<CallOptions, "runId" | "automaticRead"> = {}): Record<string, string> {
     const headers: Record<string, string> = {};

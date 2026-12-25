@@ -64,7 +64,8 @@ _WARNED_LOCK = threading.Lock()
 def warn_left_out(reader: object, answer: Mapping[str, Any]) -> None:
     """Warn, once per process for each reader class, that `answer` left out per-item
     documents the caller may read (`left_out`), naming the count and the client setting
-    that reads them."""
+    that reads them. The warning names the reader's own line: a reader a framework calls
+    sits at no fixed depth below the application, so a filter matches the category."""
     count = left_out(answer)
     if not count:
         return
@@ -74,9 +75,9 @@ def warn_left_out(reader: object, answer: Mapping[str, Any]) -> None:
             return
         _WARNED.add(kind)
     warnings.warn(
-        f"{kind.__name__} left out {count} documents read through their own access lists, "
-        "which you may read: build the client with automatic_per_item=True to read them, "
-        "within each collection's limit",
+        f"{kind.__name__} left out {count} {'document' if count == 1 else 'documents'} you "
+        "may read: a client built with automatic_per_item=True reads the documents served "
+        "through their own access lists, within each collection's limit",
         LoomPerItemWarning,
-        stacklevel=3,
+        stacklevel=2,
     )

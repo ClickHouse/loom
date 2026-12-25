@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
-from _automatic_fake import automatic_read, recorded
+from _automatic_fake import RECALL_PINS, automatic_read, recorded
 from google.adk.agents import LlmAgent
 from google.adk.events import Event, EventActions
 from google.adk.memory import BaseMemoryService
@@ -170,13 +170,7 @@ def test_preload_memory_puts_the_matches_in_the_prompt() -> None:
     asyncio.run(_run(_service(fake), llm, "Which seat for alice?", tools=[preload_memory]))
     (search,) = [c for c in fake.calls if c[0] == "search"]
     assert search[1] == ("Which seat for alice?",)
-    assert search[2] == {
-        "top_k": 10,
-        "namespace_scope": "this",
-        "bodies": "full",
-        "explain": False,
-        "user_id": "alice",
-    }
+    assert search[2] == {**RECALL_PINS, "top_k": 10, "namespace_scope": "this", "user_id": "alice"}
     prompt = _prompt(llm.requests[0])
     assert "Alice prefers aisle seats" in prompt and "Time: 2026-11-01" in prompt
 
@@ -397,7 +391,7 @@ def test_search_fills_remaining_slots_with_shared_app_knowledge() -> None:
         "source_uri": "guide",
         "chunk_idx": 2,
     }
-    assert docs.calls == [("travel", {"top_k": 1, "namespace_scope": "this"})]
+    assert docs.calls == [("travel", {"tags": [], "top_k": 1, "namespace_scope": "this"})]
 
 
 def test_a_knowledge_entry_carries_the_stale_signal_its_hit_carries() -> None:
@@ -601,11 +595,11 @@ def test_a_real_agent_posts_the_service_calls() -> None:
     ]
     search, knowledge, extract, write, delete = (body for _, body in posts)
     assert (search["query"], search["top_k"], search["user_id"]) == ("seat", 3, "alice")
-    assert (search["namespace_scope"], search["bodies"], search["explain"]) == (
-        "this",
-        "full",
-        False,
-    )
+    assert search["namespace_scope"] == "this"
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    assert {k: search[k] for k in RECALL_PINS} == RECALL_PINS
+    # The typed client's knowledge.search body.
+    assert (knowledge["query"], knowledge["tags"], knowledge["top_k"]) == ("seat", [], 3)
     assert (extract["user_id"], extract["session_id"]) == ("alice", _loom_session("alice", "s1"))
     assert [m["content"] for m in extract["messages"]] == ["I prefer aisle seats"]
     assert write["memory_key"].startswith("adk/") and write["user_id"] == "alice"

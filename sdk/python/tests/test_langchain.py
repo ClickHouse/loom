@@ -14,16 +14,17 @@ import threading
 import warnings
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
-from _automatic_fake import automatic_read, automatic_read_sync, recorded
+from _automatic_fake import RECALL_PINS, automatic_read, automatic_read_sync, recorded
 from langchain_core.retrievers import BaseRetriever
 from langchain_core.tools.retriever import create_retriever_tool
-from loom import Agent, LoomPerItemWarning, per_item
+from loom import Agent, LoomError, LoomPerItemWarning, per_item
 from loom.integrations import _session_protection as callback_protection
 from loom.integrations.langchain import LoomKnowledgeRetriever, LoomMemoryRetriever
 from loom.knowledge import SearchHit
@@ -112,7 +113,10 @@ def test_knowledge_documents_carry_the_chunk_and_where_it_came_from() -> None:
     retriever = LoomKnowledgeRetriever(agent=_agent(knowledge=knowledge), k=3)
     docs = asyncio.run(retriever.ainvoke("refund policy"))
     # namespace_scope is always sent: the server's own default is all_mine
-    assert knowledge.calls == [{"query": "refund policy", "top_k": 3, "namespace_scope": "this"}]
+    # The typed client's body, which always names `tags`.
+    assert knowledge.calls == [
+        {"query": "refund policy", "tags": [], "top_k": 3, "namespace_scope": "this"}
+    ]
     assert len(docs) == 1
     assert docs[0].page_content == "Annual plans refund pro rata."
     assert docs[0].id == "support/doc://refunds#2"
@@ -198,10 +202,9 @@ def test_memory_documents_carry_the_key_and_score() -> None:
     docs = asyncio.run(retriever.ainvoke("seating"))
     assert memory.calls == [
         {
+            **RECALL_PINS,  # the stored clip whatever the k
             "query": "seating",
             "top_k": 1,
-            "bodies": "full",  # the stored clip whatever the k
-            "explain": False,
             "tags": ["customer"],
             "memory_type": "preference",
             "user_id": "alice",
@@ -318,6 +321,28 @@ def test_the_knowledge_retriever_posts_knowledge_search_through_the_sdk() -> Non
     assert doc.id == "support/doc://refunds#0"
 
 
+def test_search_kwargs_are_the_typed_search_s_arguments() -> None:
+    """A datetime is sent as its ISO text and `order="recent"` with its search mode; an
+    answer that did not filter by `match` raises; a projection is refused when built."""
+    since = datetime(2026, 1, 2, tzinfo=UTC)
+    wire = _Wire({"results": []})
+    kwargs = {"since": since, "order": "recent", "match": "all"}
+    agent = _real_agent(wire)
+    asyncio.run(LoomKnowledgeRetriever(agent=agent, search_kwargs=kwargs).ainvoke("refunds"))
+    ((_, body, _),) = wire.sent
+    assert (body["since"], body["search_mode"], body["match"]) == (
+        since.isoformat(),
+        "lexical",
+        "all",
+    )
+    ignored = _real_agent(_Wire({"results": [], "ignored_args": ["match"]}))
+    unfiltered = LoomKnowledgeRetriever(agent=ignored, search_kwargs=kwargs)
+    with pytest.raises(LoomError, match="does not filter knowledge.search by match"):
+        asyncio.run(unfiltered.ainvoke("refunds"))
+    with pytest.raises(ValueError, match="SearchHit cannot hold"):
+        LoomKnowledgeRetriever(agent=agent, search_kwargs={"fields": ["content"]})
+
+
 def test_the_memory_retriever_posts_memory_search_through_the_sdk() -> None:
     wire = _Wire({"results": [_MEMORY]})
     retriever = LoomMemoryRetriever(
@@ -332,23 +357,12 @@ def test_the_memory_retriever_posts_memory_search_through_the_sdk() -> None:
     ((path, body, headers),) = wire.sent
     assert path == "/v1/memory.search"
     assert (body["include_per_item"], headers["X-Loom-Read"]) == ("own", "automatic")
-    assert {
-        k: body[k]
-        for k in (
-            "query",
-            "top_k",
-            "bodies",
-            "explain",
-            "tags",
-            "memory_type",
-            "user_id",
-            "session_id",
-        )
-    } == {
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    keys = ("query", "top_k", "tags", "memory_type", "user_id", "session_id", *RECALL_PINS)
+    assert {k: body[k] for k in keys} == {
+        **RECALL_PINS,
         "query": "seat",
         "top_k": 2,
-        "bodies": "full",
-        "explain": False,
         "tags": ["customer"],
         "memory_type": "preference",
         "user_id": "alice",

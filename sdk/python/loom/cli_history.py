@@ -69,7 +69,8 @@ arrives, so a page the server refuses leaves those before it printed and the cur
 resume from.
 `--json` prints each page's answer on one line. Keys drawn from documents read through
 their own access lists are listed only when you wrote them; when the list left out
-others you may read, a line before the coverage sentence counts them, and
+others you may read, a line before the coverage sentence counts them (each page counts
+those of its own window, and `--all` adds the pages' counts up), and
 `--include-per-item` lists them too.
 
 `loom history list --records SCHEMA` lists the typed records the schema held at
@@ -207,7 +208,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from loom import cli_history_restore, cli_history_served, per_item
-from loom.cli_curator import _line, _session, _session_options
+from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_output import notes, print_note_lines, print_notes
 from loom.cli_runs import status_text
 from loom.cli_skill import _text
@@ -683,8 +684,8 @@ def left_out_line(count: int) -> str:
     if not count:
         return ""
     return (
-        f"left out: {count} keys drawn from documents read through their own access lists, "
-        "which you may read: --include-per-item lists them"
+        f"left out: {_plural(count, 'key')} you may read, drawn from documents read through "
+        "their own access lists (listed with --include-per-item)"
     )
 
 
@@ -710,7 +711,8 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, s
     arrives: its entries and its gaps, or with `--json` its answer on one line. Returns
     whether any page was incomplete, the coverage sentence to end on (that of the last
     page that is not complete, else of the last page), the notes of the pages printed
-    as text and how many keys the pages left out that `--include-per-item` would list.
+    as text and how many keys the pages left out that `--include-per-item` would list:
+    the sum of the pages' counts, each of which counts the keys of its own window.
     Nothing else is kept of a page once it is printed, and a page that fails leaves the
     cursor it was asked with, then the notes of the pages before it."""
     incomplete, sentence = False, ""

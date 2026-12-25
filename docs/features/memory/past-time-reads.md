@@ -1095,7 +1095,8 @@ while True:
 coverage, `--all` follows the cursor to the end, and `--fail-incomplete` exits 3 when
 the answer has a gap. Of the keys drawn from documents read through their own access
 lists, it lists only those you wrote; a line before the coverage sentence counts the
-others you may read, and `--include-per-item` lists them too ([which reads serve
+others you may read (each page counts those of its own window, and `--all` adds the
+pages' counts up), and `--include-per-item` lists them too ([which reads serve
 per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content)).
 
 `search` and `ask` take `known_as_of`, `as_of` and `stated_dates_only`. The search
