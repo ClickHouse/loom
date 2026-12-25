@@ -1,5 +1,6 @@
 /** Unresolved references in a source's Coverage section: one list read with `unresolved`,
- *  made when the panel opens and again on Reload; the report as served, its counts shown
+ *  made when the panel opens, which is folded again on the next view, and again on Reload,
+ *  which keeps the last report and the focus meanwhile; the report as served, its counts shown
  *  as a result only once every link was walked; an older server's answer, a caller the
  *  server answers no report, a source with no report and one no longer listed each said
  *  in words, never as a count; and the panel shown only to the place's admin and a
@@ -138,10 +139,10 @@ afterEach(() => {
 });
 
 describe("Unresolved references", () => {
-  // Fails when the row detail reads the report before the panel opens, or opening it
-  // reads more than once or without the field.
-  it("reads the report once, when the panel opens", async () => {
-    render(
+  // Fails when the row detail reads the report before the panel opens, opening it reads
+  // more than once or without the field, or a later view opens it, and so reads it, unasked.
+  it("reads the report once, when the panel opens, and is folded on the next view", async () => {
+    const details = (
       <SourceDetailsDialog
         org={PLACE.org}
         namespace={PLACE.namespace}
@@ -150,13 +151,21 @@ describe("Unresolved references", () => {
         caller={ADMIN}
         onChanged={() => {}}
         onClose={() => {}}
-      />,
+      />
     );
+    render(details);
     await screen.findByRole("heading", { name: "Coverage" });
     await settle();
     expect(reads()).toEqual([]);
     await open();
     expect(reads()).toEqual([{ org: "dev", namespace: ROLE_NAMESPACE, unresolved: true }]);
+    cleanup();
+    fetchMock.mockClear();
+    render(details);
+    await screen.findByRole("heading", { name: "Coverage" });
+    await settle();
+    expect(screen.getByRole("button", { name: /Unresolved references/ })).toHaveAttribute("aria-expanded", "false");
+    expect(reads()).toEqual([]);
   });
 
   // Fails when a count, a group or a sample of the answer is not shown as served.
@@ -231,15 +240,24 @@ describe("Unresolved references", () => {
     expect(text()).not.toMatch(/resolves/);
   });
 
-  it("reads again once on Reload", async () => {
-    answers = [listed(CHECKED_NONE), listed(REPORT)];
-    render(<UnresolvedReport place={PLACE} sourceName={DETAIL.name} caller={ADMIN} />);
-    await open();
+  // Fails when Reload leaves the page while it reads, dropping the focus to the page, or
+  // the last report goes before the new one lands.
+  it("reads again once on Reload, keeping the last report and the focus meanwhile", async () => {
+    await shown(listed(CHECKED_NONE));
+    let answer: (response: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    const reload = screen.getByRole("button", { name: "Reload" });
+    await userEvent.click(reload);
+    expect(reload).toHaveFocus();
+    expect(reload).toHaveAttribute("aria-busy", "true");
     expect(screen.getByText("Every checked link resolves.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+    answer(new Response(JSON.stringify(listed(REPORT))));
     await settle();
     expect(reads()).toHaveLength(2);
     expect(screen.getByText("5 unresolved of 35 links")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reload" })).toBe(reload);
+    expect(reload).toHaveFocus();
+    expect(reload).not.toHaveAttribute("aria-busy");
   });
 
   it("shows a failed read as an alert", async () => {
@@ -255,21 +273,17 @@ describe("Unresolved references", () => {
 
   // Fails when a role the panel is not for sees it, or a role it is for cannot open it.
   it("is shown in the Coverage section to an admin and a platform admin only", async () => {
-    const details = (role: TestRole) => () => {
-      // Each role opens the panel from folded: the browser remembers the last open.
-      localStorage.clear();
-      return (
-        <SourceDetailsDialog
-          org={PLACE.org}
-          namespace={PLACE.namespace}
-          name={DETAIL.name}
-          noun="namespace"
-          caller={callerOf(role)}
-          onChanged={() => {}}
-          onClose={() => {}}
-        />
-      );
-    };
+    const details = (role: TestRole) => () => (
+      <SourceDetailsDialog
+        org={PLACE.org}
+        namespace={PLACE.namespace}
+        name={DETAIL.name}
+        noun="namespace"
+        caller={callerOf(role)}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />
+    );
     for (const role of ["viewer", "writer", "admin", "platform_admin"] as const) {
       await renderAsRoles(details(role), [role], async (_role, view) => {
         await view.findByRole("heading", { name: "Coverage" });

@@ -4,16 +4,17 @@ an answer, and its row's `refusal_exit` on a refusal or a server out of reach.
 
 `tests/unit/dedicated_commands.json` holds one row per command: `cli` (`sdk`, the SDK's
 `loom`; `server`, the server package's), its `words`, the `ops` it calls (an op name, or a
-`/v1/...` route), `json`, `refusal_exit` (1, or 2 for the `docs` family, whose commands
-exit 2 when they could not run), an `example` run, `more_examples` for a command whose
-ops depend on its flags (optional: between them, the examples call every op of `ops`), and
-the `answers` the fake server gives them: one per op or route an example calls, each op's
-validated against the op's output model, or the path of a JSON file holding them. In an
-example, `{tmp}` is the test's temporary directory and a path under `tests/` resolves from
-the repository root. A command that reads the stores in place of calling its op (`loom
-doctor`) names the function that reads them as `checks`: the fake server answers it as
-the op, its checks pass on an answer and fail on a refusal or a server out of reach, and
-the functions it names as `other_checks` find nothing.
+`/v1/...` route), `json` (true: the command takes `--json`), `refusal_exit` (1, or 2 for
+the `docs` family, whose commands exit 2 when they could not run), an `example` run,
+`more_examples` for a command whose flags change what it calls or reads (optional: between
+them, the examples call every op of `ops`), and the `answers` the fake server gives them:
+one per op or route an example calls, each op's validated against the op's output model,
+or the path of a JSON file holding them. In an example, `{tmp}` is the test's temporary
+directory and a path under `tests/` resolves from the repository root. A command that
+reads the stores in place of calling its op (`loom doctor`) names the function that reads
+them as `checks`: the fake server answers it as the op, its checks pass on an answer and
+fail on a refusal or a server out of reach, and the functions it names as `other_checks`
+find nothing.
 
 `CENSUS_COMMANDS` names each command with the flag that brings it into the census; a
 command needs a row once that flag (or, with none, the command) is in its parser.

@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { Button } from "@clickhouse/click-ui/Button";
 import { Table } from "@clickhouse/click-ui/Table";
 import type { Identity } from "../../api";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { FoldedPanel } from "../../components/docs/FoldedPanel";
 import { Alert, Loading } from "../../components/ui";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { ListTime } from "../../components/ui/ListTime";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
@@ -78,9 +78,8 @@ function Groups({ report }: { report: Report }) {
           {
             label: (
               <ul className="space-y-0.5">
-                {g.samples.map((sample, i) => (
-                  // A sample may repeat when several links name one missing target.
-                  <li key={`${i}:${sample}`}>
+                {g.samples.map((sample) => (
+                  <li key={sample}>
                     <code className="font-mono text-xs break-all">{sample}</code>
                   </li>
                 ))}
@@ -94,8 +93,8 @@ function Groups({ report }: { report: Report }) {
 }
 
 /** A source's report: its counts and groups, and, only once every link was walked, that
- *  every checked link resolves or that it asserts none, so a count not yet made never
- *  reads as a result. */
+ *  every checked link resolves or that it has no checked link, so a count not yet made
+ *  never reads as a result. */
 function ReportView({ report: r }: { report: Report }) {
   const checking = r.complete !== true;
   return (
@@ -121,25 +120,28 @@ function ReportView({ report: r }: { report: Report }) {
 }
 
 /** The panel's body, mounted when it first opens: one list read with `unresolved`, and
- *  another on each Reload. */
+ *  another on each Reload, which keeps the last read and the button on screen meanwhile. */
 function ReportBody({ place, sourceName }: { place: Place; sourceName: string }) {
   const [nonce, setNonce] = useState(0);
   const [read, setRead] = useState<Read | null>(null);
+  const [loading, setLoading] = useState(true);
   useAbortableEffect(
     async (signal, live) => {
-      setRead(null);
+      setLoading(true);
       try {
         const list = await listKnowledgeSources(place, { unresolved: true, signal });
         if (live()) setRead(readOf(list, sourceName));
       } catch (error) {
         if (live()) setRead({ kind: "error", error });
+      } finally {
+        if (live()) setLoading(false);
       }
     },
     [place.org, place.namespace, sourceName, nonce],
   );
   if (read === null) return <Loading label={LOADING} layout="inline" />;
   return (
-    <div className="space-y-2 text-sm">
+    <div className="space-y-2 text-sm" aria-busy={loading || undefined}>
       {read.kind === "report" && <ReportView report={read.report} />}
       {read.kind === "not_applied" && (
         <Alert role="status" state="warning" size="small" text={notSupportedLine(THE_REPORT)} />
@@ -150,9 +152,9 @@ function ReportBody({ place, sourceName }: { place: Place; sourceName: string })
       {read.kind === "error" && (
         <Alert role="alert" state="danger" size="small" text={errorLine(read.error, { read: true })} />
       )}
-      <Button type="secondary" htmlType="button" onClick={() => setNonce((n) => n + 1)}>
+      <BusyButton type="secondary" htmlType="button" busy={loading} onClick={() => setNonce((n) => n + 1)}>
         {RELOAD}
-      </Button>
+      </BusyButton>
     </div>
   );
 }
@@ -161,9 +163,9 @@ function ReportBody({ place, sourceName }: { place: Place; sourceName: string })
  * Unresolved references, in a source's Coverage section: for the place's administrator and
  * a platform administrator, the links the source's items assert whose target they cannot
  * read, by relation, scheme and container with sample addresses, and the links to schemes
- * the source declares unresolvable counted apart. The panel is folded until opened and
- * reads the report only then, never with the Sources list; Reload reads it again, while
- * the check itself runs on the server's schedule.
+ * the source declares unresolvable counted apart. The panel is folded on every view, its
+ * open state not remembered, and reads the report only when opened, never with the Sources
+ * list; Reload reads it again, while the check itself runs on the server's schedule.
  */
 export function UnresolvedReport({
   place,
@@ -176,7 +178,7 @@ export function UnresolvedReport({
 }) {
   if (!caller.admin && !caller.platformAdmin) return null;
   return (
-    <FoldedPanel name="source_unresolved" label={UNRESOLVED_HEADING} level={4}>
+    <FoldedPanel label={UNRESOLVED_HEADING} level={4}>
       {() => <ReportBody place={place} sourceName={sourceName} />}
     </FoldedPanel>
   );

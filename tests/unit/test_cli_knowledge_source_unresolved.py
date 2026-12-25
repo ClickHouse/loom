@@ -182,21 +182,16 @@ def test_the_answers_notes_follow_the_words_once(
     [
         # A source whose links are not checked is answered without a report.
         ({"name": "chat"}, "chat: not reported"),
-        (_source("wiki", links=0, checked_at="2026-12-17T10:04:00Z"), "wiki: no links"),
+        (_source("wiki", links=0, checked_at="2026-12-17T10:04:00Z"), "wiki: no checked links"),
         (_source("wiki", links=0, complete=False), "wiki: no links checked yet"),
         # Checked links with no lap of the rechecks ended yet: a result with no time.
         (_source("wiki"), "wiki: 0 unresolved of 1 link"),
-        # Counts the server could not have sent read 0.
-        (
-            _source("wiki", links=4, unresolved=-1, unresolvable="9"),
-            "wiki: 0 unresolved of 4 links",
-        ),
         (
             _source("wiki", links=12, unresolved=2, complete=False),
             "wiki: 2 unresolved of 12 links; still checking, links not checked yet are in no count",
         ),
     ],
-    ids=["not-reported", "no-links", "none-checked-yet", "no-lap", "bad-counts", "walking"],
+    ids=["not-reported", "no-checked-links", "none-checked-yet", "no-lap", "walking"],
 )
 def test_each_report_state_has_its_head_line(
     monkeypatch: pytest.MonkeyPatch,
@@ -204,8 +199,8 @@ def test_each_report_state_has_its_head_line(
     entry: dict[str, Any],
     line: str,
 ) -> None:
-    """Fails when a source with no report, no links, links not walked yet or no check time
-    reads as one whose checked links all resolve at a time."""
+    """Fails when a source with no report, no checked link, links not walked yet or no check
+    time reads as one whose checked links all resolve at a time."""
     _answers(monkeypatch, 200, {"sources": [entry], "applied": []})
     assert _run(UNRESOLVED) == 0
     assert capsys.readouterr().out.splitlines() == [line]

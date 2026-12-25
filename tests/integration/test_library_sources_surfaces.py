@@ -26,10 +26,10 @@ namespace, unresolved: true}` (`listKnowledgeSources`), and `loom knowledge sour
 --unresolved` prints the same counts and every sample of that answer, over the linked
 corpus after the link target check pass ran in this process.
 
-The Unresolved references case skips without LOOM_CH_HOST; the others skip on a server
-without sign-in and run in CI's auth-on step. The Confirm case seeds that corpus through
-`space`, so it also skips without LOOM_CH_HOST and on a server of another storage
-authority than this process."""
+The Unresolved references case skips without LOOM_BASE_URL or LOOM_CH_HOST; the others
+skip on a server without sign-in and run in CI's auth-on step. The Confirm case seeds that
+corpus through `space`, so it also skips without LOOM_CH_HOST and on a server of another
+storage authority than this process."""
 
 from __future__ import annotations
 

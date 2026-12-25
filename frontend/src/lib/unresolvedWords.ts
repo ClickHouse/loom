@@ -23,7 +23,7 @@ export const STILL_CHECKING = "Still checking links: a link not checked yet is i
 export const OUT_OF_REACH_NOTE = "A target you cannot read counts as unresolved and is never named.";
 export const GROUPS_CAPTION = "Unresolved references by relation, scheme and container";
 export const TRUNCATED_LINE = "Only the largest groups are listed.";
-export const NO_LINKS = "This source asserts no links.";
+export const NO_LINKS = "No checked links.";
 
 /** Only for a checked source with 0 unresolved. With links counted apart it says "other",
  *  so it never contradicts `apartLine`. */
