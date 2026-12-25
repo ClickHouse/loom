@@ -2082,8 +2082,9 @@ class OverloadedError(LoomServerError):
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `knowledge.source.update` with `secret_policy` or `secret_allow_patterns`, or a
     `knowledge.source.held` list, while a live replica runs a build that does not screen
-    documents, or with `exclude_authors` while a live replica runs a build that stores no
-    author kinds (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
+    documents, with `exclude_authors` while a live replica runs a build that stores no
+    author kinds, or with `bot_threads` while one runs a build that stores no bot thread
+    rule (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
     `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `bots.create` that sets
     `companion_writer` or `declares_derivation` while a live replica runs an older build,
     and, once every replica ran this one and an older build serves again, any content

@@ -20245,7 +20245,37 @@ in ClickHouse as before.
      configured window. `tests/integration/test_memory_expiry.py` checks both
      orders of capture and policy changes.
 
-838. **A Go module the tier moved past without building** (no migration): N's
+838. **A chat source's bot thread rule** (`415_bot_thread_controls.sql`;
+     `source_controls.BOT_THREADS_MIGRATION`): the migration adds `bot_threads_exclude`,
+     `bot_threads_keep_channels` and `bot_threads_keep_authors` to
+     `loom.knowledge_source_controls`, off and empty by default, which N-1 reads past, since
+     its statements name their columns. N writes the rule only once `machines.fleet_at`
+     says every live process runs the migration: before that a `knowledge.source.update`
+     with `bot_threads` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) on N,
+     and N-1 names the field in `ignored_args` and stores nothing. N's sync applies a
+     stored rule only while `machines.fleet_at_cached` holds, so while N-1 serves, N copies
+     every thread as N-1 does and the two builds never take turns removing and writing
+     one. N-1 carries no column of the table: each controls row N-1 writes (an update of
+     the source's controls, or a retention or store check change applied) leaves the three
+     to their defaults, which turns the rule off, as rule 613 resets `exclude_authors`;
+     after a rollback and a roll forward an admin sets the rule again. A stored copy N
+     removes under the rule has the cause `excluded_author`, which N-1 knows, with the
+     rule id `bot_thread`; N-1's hold release finds no such entry in the source's
+     `exclude_authors` and keeps the copy (`cancel`), so N's next read of the thread
+     removes it again, and N's release answers `keep` for such a record until
+     `machines.fleet_at_cached` holds. N-1 serves no `bot_threads` on
+     `knowledge.source.list` or `inspect` and no `sync.bot_threads_left_out` or
+     `sync.bot_threads_forgotten`, which clients read as absent and 0. N-1 keeps N's
+     `slack_bot_threads_lists` key and `slack_bot_threads_left_out` map as it keeps any
+     sync state key it does not read (under the Postgres authority it writes the map's
+     entries into the head's `detail`, and N's next write moves them back to
+     `loom.cursor_entries`). An archive import job N counted under the skip reason
+     `bot_thread` shows that code as sent on N-1's dashboard and command line, which have
+     no words for it. A rollback leaves the columns. `tests/unit/test_chat_bot_threads.py`
+     checks the gate on the write and on the sync; the mixed-version gate does not check
+     this rule.
+
+839. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -20253,7 +20283,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 839), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 840), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -20284,7 +20314,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 839) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 840) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -20323,7 +20353,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 839), which the move can
+     a mark that stands there other than a revision mark (rule 840), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -20429,7 +20459,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-839. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+840. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -20444,7 +20474,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     838), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     839), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's

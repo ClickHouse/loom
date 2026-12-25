@@ -13583,6 +13583,13 @@ type KnowledgeSourceBlockIssue struct {
 	Reason  string `json:"reason"`
 }
 
+// KnowledgeSourceBotThreads is a model used by Loom operations.
+type KnowledgeSourceBotThreads struct {
+	Exclude      *bool     `json:"exclude,omitempty"`
+	KeepChannels *[]string `json:"keep_channels,omitempty"`
+	KeepAuthors  *[]string `json:"keep_authors,omitempty"`
+}
+
 // KnowledgeSourceChannel is a model used by Loom operations.
 type KnowledgeSourceChannel struct {
 	ID              string          `json:"id"`
@@ -13762,6 +13769,7 @@ type KnowledgeSourceEntry struct {
 	SecretPolicy            *string                              `json:"secret_policy,omitempty"`
 	SecretAllowPatternCount *int64                               `json:"secret_allow_pattern_count,omitempty"`
 	ExcludeAuthors          Optional[[]string]                   `json:"exclude_authors,omitempty"`
+	BotThreads              Optional[KnowledgeSourceBotThreads]  `json:"bot_threads,omitempty"`
 	Participants            *string                              `json:"participants,omitempty"`
 	MissingScope            *string                              `json:"missing_scope,omitempty"`
 	MissingScopes           *[]KnowledgeSourceMissingScope       `json:"missing_scopes,omitempty"`
@@ -14010,6 +14018,7 @@ type KnowledgeSourceInspectOutput struct {
 	SecretPolicy            *string                                     `json:"secret_policy,omitempty"`
 	SecretAllowPatternCount *int64                                      `json:"secret_allow_pattern_count,omitempty"`
 	ExcludeAuthors          Optional[[]string]                          `json:"exclude_authors,omitempty"`
+	BotThreads              Optional[KnowledgeSourceBotThreads]         `json:"bot_threads,omitempty"`
 	Participants            *string                                     `json:"participants,omitempty"`
 	MissingScope            *string                                     `json:"missing_scope,omitempty"`
 	MissingScopes           *[]KnowledgeSourceMissingScope              `json:"missing_scopes,omitempty"`
@@ -14448,6 +14457,8 @@ type KnowledgeSourceSync struct {
 	SecretsMasked                 *int64                              `json:"secrets_masked,omitempty"`
 	SecretsHeld                   *int64                              `json:"secrets_held,omitempty"`
 	DocumentsRefused              *int64                              `json:"documents_refused,omitempty"`
+	BotThreadsLeftOut             *int64                              `json:"bot_threads_left_out,omitempty"`
+	BotThreadsForgotten           *int64                              `json:"bot_threads_forgotten,omitempty"`
 	LinksWritten                  *int64                              `json:"links_written,omitempty"`
 	LinksRetracted                *int64                              `json:"links_retracted,omitempty"`
 	LinksInvalid                  *int64                              `json:"links_invalid,omitempty"`
@@ -14625,6 +14636,7 @@ type KnowledgeSourceUpdateInput struct {
 	SecretPolicy         Optional[string]                       `json:"secret_policy,omitempty"`
 	SecretAllowPatterns  Optional[[]string]                     `json:"secret_allow_patterns,omitempty"`
 	ExcludeAuthors       Optional[[]string]                     `json:"exclude_authors,omitempty"`
+	BotThreads           Optional[KnowledgeSourceBotThreads]    `json:"bot_threads,omitempty"`
 	DiscoverOrgWide      Optional[bool]                         `json:"discover_org_wide,omitempty"`
 	Profile              Optional[SourceProfile]                `json:"profile,omitempty"`
 	ReadsAs              Optional[map[string][]string]          `json:"reads_as,omitempty"`
