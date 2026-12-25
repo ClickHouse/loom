@@ -904,10 +904,8 @@ def _owed_refusal(
             "admin's confirmation reaches every namespace)."
         )
     if set(rest) & set(confirmable):
-        said.append(
-            "Where a namespace is counted in both, export it once its deletions have run and "
-            "its copies are judged."
-        )
+        where = "Export it" if total == 1 else "Where a namespace is counted in both, export it"
+        said.append(f"{where} once its deletions have run and its copies are judged.")
     leave = sorted(owed.keys() | unjudged.keys())
     these = f"these {len(leave)} namespaces" if len(leave) > 1 else "this namespace"
     names = ", ".join(f"{w} ({_UNCLEARED})" if w in stuck else w for w in leave)

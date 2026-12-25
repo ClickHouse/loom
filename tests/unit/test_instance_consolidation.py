@@ -2907,6 +2907,19 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
     assert two.startswith(f'2 of the 2 namespaces to export, each marked "{mark}" below, hold'), two
     assert "so the export cannot carry those namespaces." in two, two
     assert f"on the source: o/b ({mark}), o/c ({mark}). Found: " in two, two
+    # One namespace that owes documents and holds copies a confirmation can judge.
+    lone = str(exp._owed_refusal({"o/n": ["'held.md'"]}, {"o/n": [found]}, 1))
+    assert lone.startswith(
+        "An erasure or a removal a legal hold kept back still owes documents of the namespace "
+        "to export,"
+    ), lone
+    assert "has judged, in the namespace to export," in lone, lone
+    assert "Export it once its deletions have run and its copies are judged." in lone, lone
+    assert "counted in both" not in lone, lone
+    assert lone.endswith(
+        "leave this namespace on the source: o/n. Found: o/n (documents owed: 'held.md'; "
+        "erasures: e1)."
+    ), lone
     # A namespace that also owes documents is told to stay, not to wait for its hold.
     stays = str(exp._owed_refusal({"o/n": ["'held.md'"]}, {"o/n": [lost]}, 1))
     assert stays.startswith("The namespace to export, marked"), stays
@@ -2916,18 +2929,6 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
         f"leave this namespace on the source: o/n ({mark}). Found: o/n (documents owed: "
         "'held.md'; erasures: e2 (found by no confirmation))."
     ), stays
-    # One namespace that owes documents and holds copies a confirmation can judge.
-    lone = str(exp._owed_refusal({"o/n": ["'held.md'"]}, {"o/n": [found]}, 1))
-    assert lone.startswith(
-        "An erasure or a removal a legal hold kept back still owes documents of the namespace "
-        "to export,"
-    ), lone
-    assert "has judged, in the namespace to export," in lone, lone
-    assert "Where a namespace is counted in both, export it once its deletions have run" in lone
-    assert lone.endswith(
-        "leave this namespace on the source: o/n. Found: o/n (documents owed: 'held.md'; "
-        "erasures: e1)."
-    ), lone
     # Beside it, a namespace that owes documents and holds copies a confirmation can judge:
     # the sentence for a namespace under both remedies speaks of the counted ones alone.
     mixed = str(
