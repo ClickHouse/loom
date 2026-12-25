@@ -21,7 +21,7 @@ class BuildReads(SourceBase):
         and the private one holds the private repository's; a standard
         namespace reads the former, a restricted one the latter."""
         if self.cfg is None:
-            raise self._unconfigured()
+            raise self._unconfigured_refusal()
         return "version_history_private" if self.cfg.restricted else "version_history"
 
     @staticmethod
