@@ -1,11 +1,13 @@
 """A label's per-item entries as an interned item set: the set's id and the label's id
-(`label_scope.item_set_id`, `label_identity`), the kept person entry, and the stores that
-keep a set once and never store a retired set's items under its id again
-(`label_item_sets`, its Postgres twin, `labels.record_item_set`)."""
+(`label_scope.item_set_id`, `label_identity`), the kept person entry, the stores that keep
+a set once and never store a retired set's items under its id again (`label_item_sets`,
+its Postgres twin, `labels.record_item_set`), and the label set stores, which store a set
+that carries items only under its label's id."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,7 @@ import pytest
 
 from server.auth import namespace_labels
 from server.core import ch, ch_params, pg, set_ids
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.errors import DerivationPendingError
 from server.core.label_scope import (
     RETIRED_ITEM,
@@ -27,14 +30,14 @@ from server.core.label_scope import (
     person_of,
 )
 from server.memory.app import labels
-from server.memory.store import label_item_sets, label_item_sets_pg
+from server.memory.store import label_item_sets, label_item_sets_pg, label_sets, label_sets_pg
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG = "acme"
 A = ItemRef("acl-" + "a" * 24, "https://docs.example.com/a")
 B = ItemRef("acl-" + "a" * 24, "https://docs.example.com/b")
 C = ItemRef("acl-" + "c" * 24, "https://docs.example.com/a")
-WAITED = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+WAITED = sequential_quorum_insert_settings()
 
 
 # --- identity -------------------------------------------------------------------------
@@ -242,6 +245,34 @@ async def test_a_set_not_stored_is_refused(client: _CH, monkeypatch: pytest.Monk
     assert len(client.inserts) == 1
 
 
+async def test_a_label_set_that_carries_items_is_stored_only_under_its_labels_id(
+    client: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the id of its entries alone, a set that carries items would read as one that
+    carries none where a row is judged by its entries: both stores refuse it before any
+    write, and store it under `label_identity`."""
+    entries = ("r1#0",)
+    plain = set_ids.set_id(entries)
+    stored = {"actor": "sa:x", "item_set_id": 7, "item_count": 1}
+
+    async def no_write(*_: Any) -> None:
+        raise AssertionError("written")
+
+    monkeypatch.setattr(label_sets_pg.pg, "fetch", no_write)
+    with pytest.raises(ValueError, match="item set 7"):
+        await label_sets.insert_set(ORG, "c~derived", plain, entries, held=None, **stored)
+    with pytest.raises(ValueError, match="item set 7"):
+        await label_sets_pg.insert_set(ORG, "c~derived", plain, entries, **stored)
+    assert client.inserts == []
+    label = label_identity(entries, 7)
+    await label_sets.insert_set(ORG, "c~derived", label, entries, held=None, **stored)
+    ((_, (row,), _),) = client.inserts
+    assert (row["label_set_id"], row["item_set_id"], row["item_count"]) == (label, 7, 1)
+    # A set that carries no items keeps the id its caller gives it.
+    await label_sets.insert_set(ORG, "c~derived", 5, entries, actor="sa:x", held=None)
+    assert len(client.inserts) == 2
+
+
 # --- the Postgres twin ----------------------------------------------------------------
 
 
@@ -277,6 +308,34 @@ async def test_the_postgres_twin_binds_the_id_as_a_bigint(monkeypatch: pytest.Mo
     assert args == (ORG, set_ids.pg_int64(2**63 + 5))
 
 
+async def test_the_boot_copy_of_item_rows_keeps_each_as_clickhouse_holds_it() -> None:
+    """Each row goes in one statement, its id as a bigint and its `first_at` in UTC; a key
+    already stored keeps its row."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class Conn:
+        async def execute(self, sql: str, *args: Any) -> str:
+            sent.append((sql, args))
+            return f"INSERT 0 {len(args[0])}"
+
+    at = datetime(2026, 1, 2, 3, 4, 5)
+    rows = [
+        {"org": ORG, "item_set_id": 2**63 + 5, "mirror": A.mirror, "source_uri": A.source_uri},
+        {"org": ORG, "item_set_id": 9, "mirror": "", "source_uri": ""},
+    ]
+    assert await label_item_sets_pg.copy_rows(Conn(), [{**r, "first_at": at} for r in rows]) == 2
+    assert await label_item_sets_pg.copy_rows(Conn(), []) == 0
+    ((sql, args),) = sent
+    assert sql.rstrip().endswith("ON CONFLICT DO NOTHING")
+    assert args == (
+        [ORG, ORG],
+        [set_ids.pg_int64(2**63 + 5), 9],
+        [A.mirror, ""],
+        [A.source_uri, ""],
+        [at.replace(tzinfo=UTC)] * 2,
+    )
+
+
 # --- the statements on clickhouse-local ------------------------------------------------
 
 
@@ -286,7 +345,8 @@ async def test_the_statements_store_load_and_find_a_set(
 ) -> None:
     """Run on clickhouse-local over the table's definition: a set written twice loads each
     item once, a set holds only its org's items, an id no row holds loads none, the sets
-    that hold an item are found by it, and a set holding the retired marker is retired."""
+    that hold an item are found by it, a set holding the retired marker is retired, and the
+    boot's copy reads every row of the sets it asks, by org, the marker too."""
     kept = KeptCH(tmp_path, ddl("label_item_sets"))
     monkeypatch.setattr(ch, "get_client", lambda: kept)
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -303,3 +363,9 @@ async def test_the_statements_store_load_and_find_a_set(
     assert await label_item_sets.retired(ORG, 8)
     assert not await label_item_sets.retired(ORG, 7)
     assert not await label_item_sets.retired("globex", 8)
+    rows = await label_item_sets.rows_of(kept, [(ORG, 8), ("globex", 9), ("globex", 7)])
+    assert [(r["org"], int(r["item_set_id"]), r["mirror"], r["source_uri"]) for r in rows] == [
+        (ORG, 8, "", ""),
+        (ORG, 8, C.mirror, C.source_uri),
+        ("globex", 9, A.mirror, A.source_uri),
+    ]

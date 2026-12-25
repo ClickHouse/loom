@@ -30,6 +30,7 @@ from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.errors import NotFoundError
 from server.core.logging_config import log_value
+from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.readable import readable_subset
@@ -142,7 +143,7 @@ async def _repository(org: str, inp: DecisionPrBlockInput, degraded: list[str]) 
 async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
     # The block is published to whoever reads the pull request, whom no item's check ran
     # for: it reads no row whose label carries items.
-    with label_scope.per_item_ceiling("none"):
+    with label_scope.per_item_ceiling(Rows.NONE):
         return await _pr_block(inp)
 
 

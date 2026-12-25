@@ -143,8 +143,8 @@ default label to every reader.
 
 `label_sets`, `label_removals` and `label_item_sets` have Postgres twins with the same
 keys; the first boot under the Postgres memory authority copies the label sets and removal
-entries ClickHouse holds into them (`label_state_boot`), a label set with the item set it
-names, which then loads short and is read by no one. `namespace_incarnations` and
+entries ClickHouse holds into them (`label_state_boot`), a label set with the rows of the
+item set it carries in the same transaction. `namespace_incarnations` and
 `namespace_label_settings` hold no content. `label_item_sets` is
 `ReplacingMergeTree(first_at)` and the others `ReplacingMergeTree(version)`; the
 [storage layout](storage-layout.md#the-clickhouse-tables) places them.
@@ -1312,7 +1312,7 @@ behind (`memories_of_dropped_users`), as that person's own rows are.
 
 Neither carries a row whose label carries [per-item entries](#per-item-entries): a payload
 and a bundle carry a label as its entries alone, and the restore or import would serve the
-row by them. A snapshot reads its rows under `per_item_ceiling("none")`, and
+row by them. A snapshot reads its rows under `per_item_ceiling(Rows.NONE)`, and
 `loom instance export` leaves behind every shadow row whose label set it did not read,
 before the rows, as one that carries no items (`memories_with_items` in the manifest).
 
@@ -1615,7 +1615,7 @@ a probe binds its viewer, gets a new memo on each call that is kept nowhere. The
 itself reads under a `none` ceiling, so it never loads items again. The check runs before
 any statement, so no page, count or cut sees a refused row.
 
-A read's `per_item` keyword (`label_scope.PerItemMode`) says which of those rows it lets in:
+A read's `per_item` keyword (`per_item_scope.Rows`) says which of those rows it lets in:
 `admitted` (the default) every readable one, `none` none, and `own` only those the reader
 wrote (its `actor`, on a table that names the writer; elsewhere `own` reads as `none`).
 `label_scope.per_item_ceiling` bounds every read inside a block, and under a `none` ceiling
@@ -1628,7 +1628,8 @@ run an item's check. So the loader takes at most `SHADOW_IDS_BOUND_MAX` sets tha
 items from one shadow, the first by id, and refuses the rest unchecked, counted as the item
 bound counts them; a set that carries items and that the loader did not read is never
 served. A fetched row judged by its entries there (`label_scope.admits`) is kept only when
-its set's id is that of its entries alone, which no set that carries items has.
+its set's id is that of its entries alone, which no set that carries items has: both label
+set stores refuse such a set under any id but its `label_identity`.
 
 A person entry has a kept form, `user:<p>#kept`, held as `user:<p>` is held.
 
@@ -1638,7 +1639,7 @@ name is reserved. The SQL surface's views serve no row of a reserved name
 ([SQL surface](../reference/sql-surface.md)). No webhook is registered on a reserved name,
 and `webhooks.announce` drops a change in a shadow before it reads the registry, so it
 raises no event and reads nothing for one. The pull request block (`decision.pr_block`) and
-the instructions plan (`memory.instructions_plan`) read under `per_item_ceiling("none")`:
+the instructions plan (`memory.instructions_plan`) read under `per_item_ceiling(Rows.NONE)`:
 their text is published to readers no check ran for.
 
 ## One current version per key

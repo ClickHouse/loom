@@ -46,7 +46,8 @@ from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from server.core import authority_copy, ch_params, pg
-from server.core.ch import decision_settings, sequential_reads, waited_insert_settings
+from server.core.ch import decision_settings, sequential_reads
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.key_range import key_range_where
 from server.core.label_scope import RETIRED_ITEM
 from server.core.logging_config import log_value
@@ -822,7 +823,7 @@ async def _retire_item_sets(where: str, params: dict[str, Any], ch: _CHClient) -
     await ch.insert(
         LABEL_ITEMS_TABLE,
         [{"org": params["org"], "item_set_id": s, **retired} for s in sets],
-        settings=waited_insert_settings(),
+        settings=sequential_quorum_insert_settings(),
     )
     sent = 2
     for part in ch_params.chunks(sets):

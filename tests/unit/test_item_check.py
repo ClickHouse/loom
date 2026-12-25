@@ -1,11 +1,13 @@
 """The per-item check (`server.knowledge.app.item_check.check`): each item's live mirror
 maps to the namespace it mirrors, read as a decision with sequential consistency, a
 namespace the request cannot reach admits none of its items, one that cannot be verified
-makes the whole answer unverified, and the items left are checked by one read plan, in
-bounded batches, as a fetch of a mirror's copy by its address checks it."""
+makes the whole answer unverified, the gate is asked about every namespace at once, and
+the items left are checked by one read plan, in bounded batches, as a fetch of a mirror's
+copy by its address checks it."""
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -108,6 +110,26 @@ async def test_a_reach_that_cannot_be_verified_answers_unverified(
     world.reach[unverified] = None
     assert await item_check.check(ORG, [E1, O1]) is None
     assert world.prepared == []
+
+
+async def test_the_gate_is_asked_about_every_namespace_at_once(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loader holds the request's item lock across the check, so the request's other
+    scope builds wait on it: each namespace's reach is asked beside the others."""
+    asked: list[str] = []
+    both = asyncio.Event()
+
+    async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
+        asked.append(namespace)
+        if len(asked) == 2:
+            both.set()
+        await asyncio.wait_for(both.wait(), timeout=5)
+        return world.reach[namespace]
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    assert await item_check.check(ORG, [E1, O1]) == frozenset({E1})
+    assert sorted(asked) == ["eng", "ops"]
 
 
 @pytest.mark.parametrize("state", ["failed", "unread"])

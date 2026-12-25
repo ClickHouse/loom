@@ -6,16 +6,18 @@ a waited insert: acknowledged once a majority of the table's replicas hold it, n
 buffered, so every replica's sequentially consistent read sees it. A set is keyed by its
 items, so writing it again stores nothing new. A whole purge of a document retires each set
 that held it with a row of `label_scope.RETIRED_ITEM` (empty mirror and source URI), which
-`retired` finds. `label_item_sets_pg` keeps the sets under the Postgres memory authority;
-the read a request takes is `namespace_labels.item_sets`.
+`retired` finds. `label_item_sets_pg` keeps the sets under the Postgres memory authority,
+and the first boot under it copies the sets its label sets carry (`rows_of`); the read a
+request takes is `namespace_labels.item_sets`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Final
+from typing import Any, Final
 
 from server.core import ch, ch_params
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.label_scope import ItemRef
 
 TABLE: Final = "loom.label_item_sets"
@@ -31,6 +33,13 @@ SELECT count() AS n
 FROM {TABLE}
 WHERE org = {{org:String}} AND item_set_id = {{id:UInt64}} AND mirror = '' AND source_uri = ''
 """
+# Every row of the sets asked, by (org, set id), on the sort key.
+_ROWS_SQL: Final = f"""
+SELECT org, item_set_id, mirror, source_uri, first_at
+FROM {TABLE} FINAL
+WHERE (org, item_set_id) IN {{sets:Array(Tuple(String, UInt64))}}
+ORDER BY org, item_set_id, mirror, source_uri
+"""
 
 
 async def insert_set(org: str, item_set_id: int, items: Iterable[ItemRef]) -> None:
@@ -41,7 +50,7 @@ async def insert_set(org: str, item_set_id: int, items: Iterable[ItemRef]) -> No
         for i in sorted(set(items))
     ]
     if rows:
-        await ch.get_client().insert(TABLE, rows, settings=ch.waited_insert_settings())
+        await ch.get_client().insert(TABLE, rows, settings=sequential_quorum_insert_settings())
 
 
 async def sets_holding(org: str, items: Iterable[ItemRef]) -> list[int]:
@@ -67,3 +76,12 @@ async def retired(org: str, item_set_id: int) -> bool:
             _RETIRED_SQL, {"org": org, "id": item_set_id}, settings=ch.decision_settings()
         )
     return bool(rows) and int(rows[0]["n"]) > 0
+
+
+async def rows_of(client: Any, sets: Iterable[tuple[str, int]]) -> list[dict[str, Any]]:
+    """Every row of the item sets `sets` names by (org, set id), the retired marker too,
+    read by `client`, one statement per part of the sets that fits a form field."""
+    rows: list[dict[str, Any]] = []
+    for part in ch_params.chunks(sorted(set(sets))):
+        rows += [dict(r) for r in await client.query_all(_ROWS_SQL, params={"sets": part})]
+    return rows

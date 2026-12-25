@@ -3809,8 +3809,9 @@ thread title, a link, a facet or a derivation record that carries removals to ev
 reader of its namespace; a build below the block release reads a block under its
 namespace alone; a build below the writing release stores a bot's write without the label
 its reads call for; a build below the reading release serves labelled rows to every
-reader of the namespace. Before any rollback, run the check on the build you roll back from, with the
-target build's schema version (its `loom doctor --json` prints `schema_version`):
+reader of the namespace. Before any rollback, run the check on the build you roll back
+from, with the target build's schema version (its `loom doctor --json` prints
+`schema_version`):
 
 ```bash
 loom doctor --rollback-to 340

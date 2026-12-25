@@ -76,6 +76,7 @@ from server.core.label_scope import (
 )
 from server.core.listed_names import quoted_scope
 from server.core.logging_config import log_value
+from server.core.per_item_scope import Rows
 from server.core.principals import EVERYONE, PUBLIC
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics
@@ -926,9 +927,9 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         return scope
     try:
         sets = await shadow_sets(org, [naming.shadow_of(t) for t in targets])
-        entries = {e for held in sets.values() for s in held.sets for e in s.entries}
-        if not entries:
+        if not any(held.sets for held in sets.values()):
             return scope
+        entries = {e for held in sets.values() for s in held.sets for e in s.entries}
         named = {
             label_scope.entry_namespace(e) for e in entries if not label_scope.is_person_entry(e)
         }
@@ -937,7 +938,12 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         needs_persons = any(held.capped for held in sets.values()) or any(
             label_scope.is_person_entry(e) for e in entries
         )
-        admit, unverified = await _admission(org, named, needs_persons=needs_persons)
+        # Sets of items alone name nothing the gate decides: their items are checked below.
+        admit, unverified = (
+            await _admission(org, named, needs_persons=needs_persons)
+            if named or needs_persons
+            else (AdmitContext(), False)
+        )
     except Exception as e:  # noqa: BLE001 — unreadable label state serves no shadow row
         log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
         return replace(scope, shadows_unread=True)
@@ -1132,7 +1138,7 @@ async def items_admitted(org: str, items: Iterable[ItemRef]) -> frozenset[ItemRe
             try:
                 # No read the check makes loads items again: it would wait on the lock
                 # `_readable_item_sets` holds around this call.
-                with label_scope.per_item_ceiling("none"):
+                with label_scope.per_item_ceiling(Rows.NONE):
                     found = await check(org, new)
             except Exception as e:  # noqa: BLE001 — an item no check verified is read by no one
                 log.warning("item check of org %s failed: %s", log_value(org), error_summary(e))

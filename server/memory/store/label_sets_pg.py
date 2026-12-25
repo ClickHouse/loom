@@ -14,7 +14,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.datetimes import as_aware_utc
 from server.core.set_ids import pg_int64, u64
 from server.memory.store.label_sets import RemovalKey
@@ -50,7 +50,10 @@ async def insert_set(
 ) -> bool:
     """Store one label set of `shadow` with the item set it carries (0 for none), live; on
     `conn`, the transaction of a row that carries it, so the two commit together. Whether
-    it was stored or made live again: a set held live changes nothing."""
+    it was stored or made live again: a set held live changes nothing. Raises ValueError for
+    a set that carries items under another id than its label's
+    (`label_scope.refuse_misnamed_set`)."""
+    label_scope.refuse_misnamed_set(label_set_id, entries, item_set_id)
     pg.refuse_unstorable({"namespace": shadow, "actor": actor})
     fetch = pg.fetch if conn is None else conn.fetch
     stored = await fetch(
@@ -123,8 +126,9 @@ _COPY_REMOVALS: Final = (
 
 async def copy_sets(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
     """Insert label sets read from ClickHouse, each kept as it is if its key is already
-    stored, with the item set it carries: a set whose items are not copied loads short and
-    reads for nobody. The rows inserted. Every key, entry and text is storable."""
+    stored, with the id and count of the item set it carries, whose rows the copy inserts
+    beside it (`label_item_sets_pg.copy_rows`). The rows inserted. Every key, entry and text
+    is storable."""
     if not rows:
         return 0
     status = await conn.execute(

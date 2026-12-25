@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple, cast
 
 from server.core import ch, label_scope
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.datetimes import naive_utc_now_ms
 from server.core.label_scope import SUMMARY_COLUMNS, RemovalRule, SummaryEntry
 
@@ -78,7 +79,10 @@ async def insert_set(
     the entries `label_set_id` stands for and the item set it carries with its size (0 for
     none, `label_item_sets`). A set made live again keeps the `first_at` and `actor` of the
     row it replaces (`held`), as the Postgres authority keeps them. Two writers that store a
-    new set at once each stamp their own, and the newer row stays: the set is the same."""
+    new set at once each stamp their own, and the newer row stays: the set is the same.
+    Raises ValueError for a set that carries items under another id than its label's
+    (`label_scope.refuse_misnamed_set`)."""
+    label_scope.refuse_misnamed_set(label_set_id, entries, item_set_id)
     row = {
         "org": org,
         "namespace": shadow,
@@ -90,7 +94,7 @@ async def insert_set(
         "item_set_id": item_set_id,
         "item_count": item_count,
     }
-    await ch.get_client().insert(SETS, [row], settings=ch.waited_insert_settings())
+    await ch.get_client().insert(SETS, [row], settings=sequential_quorum_insert_settings())
 
 
 async def removal_entries(
@@ -155,7 +159,7 @@ async def insert_removals(
         for (namespace, incarnation, rule), held in entries
     ]
     if rows:
-        await ch.get_client().insert(REMOVALS, rows, settings=ch.waited_insert_settings())
+        await ch.get_client().insert(REMOVALS, rows, settings=sequential_quorum_insert_settings())
 
 
 # Every table whose rows carry removal entries: the heads, their versions, the rows beside

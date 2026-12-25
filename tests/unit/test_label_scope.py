@@ -441,7 +441,11 @@ def test_admits_keeps_the_rows_the_condition_keeps(
 
 # The property past the bound and on a capped shadow: the shadow's term reads its sets in a
 # subquery of `loom.label_sets`, and `admits` applies the same rule to a head row's entries.
-_SETS = {5: ("r1#0",), 9: ("r1#0", "r2#0"), 11: ("r3#0",)}
+# Each set carries no items, so it is stored under the id of its entries alone.
+_SETS = {
+    label_scope.label_identity(entries, 0): entries
+    for entries in (("r1#0",), ("r1#0", "r2#0"), ("r3#0",))
+}
 _HEAD_ROWS = st.lists(
     st.tuples(st.sampled_from(["c", "c~derived", "d~derived"]), st.sampled_from(sorted(_SETS))),
     min_size=1,

@@ -48,6 +48,7 @@ from typing import Any, Final, Literal, NamedTuple, cast, get_args
 from pydantic import BaseModel
 
 from server.core import ch_params, collection_tree, naming, readiness, set_ids
+from server.core.per_item_scope import Rows
 from server.core.principals import EVERYONE, PUBLIC
 from server.core.set_ids import pg_int64
 
@@ -751,14 +752,26 @@ def label_identity(entries: Sequence[str], item_set: int) -> int:
     return set_ids.set_id((*entries, f"items:{item_set:016x}"))
 
 
+def refuse_misnamed_set(label_set_id: int, entries: Sequence[str], item_set: int) -> None:
+    """Raise ValueError when a label set that carries `item_set` is to be stored under
+    another id than its `label_identity`: under that of its entries alone, a row judged by
+    its entries (`admits` on a capped shadow) would read as one whose label carries none."""
+    if item_set and label_set_id != label_identity(entries, item_set):
+        raise ValueError(
+            f"a label set carrying item set {item_set} is stored under its label's id,"
+            f" not {label_set_id}"
+        )
+
+
 # Which per-item rows a read lets in: `admitted`, those whose every item's list admits the
 # request; `none`, no row whose label carries items; `own`, of those, only the rows the
 # reader wrote (`own_actor` on a table that names its writer, else as `none`).
-PerItemMode = Literal["admitted", "none", "own"]
-_LETS_IN: Final[Mapping[str, int]] = MappingProxyType({"none": 0, "own": 1, "admitted": 2})
+_LETS_IN: Final[Mapping[Rows, int]] = MappingProxyType(
+    {Rows.NONE: 0, Rows.OWN: 1, Rows.ADMITTED: 2}
+)
 
 
-def _stricter(a: PerItemMode, b: PerItemMode) -> PerItemMode:
+def _stricter(a: Rows, b: Rows) -> Rows:
     return a if _LETS_IN[a] <= _LETS_IN[b] else b
 
 
@@ -785,11 +798,11 @@ def item_check() -> ItemCheck | None:
 # not a setting: a bound on the work one request does, far above what a reader holds
 LABEL_ITEM_ROWS_LOADED_MAX: Final = 20_000
 # The most per-item rows the reads of a block let in (`per_item_ceiling`).
-_ceiling: ContextVar[PerItemMode] = ContextVar("loom_per_item_ceiling", default="admitted")
+_ceiling: ContextVar[Rows] = ContextVar("loom_per_item_ceiling", default=Rows.ADMITTED)
 
 
 @contextmanager
-def per_item_ceiling(mode: PerItemMode) -> Iterator[None]:
+def per_item_ceiling(mode: Rows) -> Iterator[None]:
     """Render every read inside the block under at most `mode`, whatever a call asks: a
     surface whose text reaches readers no check ran for reads under `none`. A write's
     own-writer clause (`own_actor` passed with a `per_item` other than `own`) is no read:
@@ -805,7 +818,7 @@ def per_item_ceiling(mode: PerItemMode) -> Iterator[None]:
 def lets_in_per_item() -> bool:
     """Whether a read here may let in a row whose label carries items: not under a `none`
     ceiling, where the loader checks no item."""
-    return _ceiling.get() != "none"
+    return _ceiling.get() != Rows.NONE
 
 
 # The label set ids one shadow's term binds; past it, and for a capped shadow, the term reads
@@ -825,7 +838,7 @@ class LabelScope:
     hold (`allowed`) is left out. `shadows` maps a target's shadow to the label sets the
     request may read there, and `capped` names the shadows whose sets the loader could not
     read whole. `per_item` maps a shadow to those of its readable sets that carry items,
-    each item's list having admitted the request: a read under another `PerItemMode` leaves
+    each item's list having admitted the request: a read under another mode (`Rows`) leaves
     them out. `org` and `admit` (what the request holds) let the term of a shadow past
     `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in SQL over
     `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a term binds
@@ -872,18 +885,21 @@ class LabelScope:
         read that applies it merges versions first (`FINAL`). A read that selects those
         columns to test them selects them only then, so a scope with nothing to leave out
         renders the statement the plain filter had."""
-        return self.narrows or bool(_readable_shadows(self, self.targets or (), "admitted"))
+        return self.narrows or bool(_readable_shadows(self, self.targets or (), Rows.ADMITTED))
 
     @property
     def cache_key(self) -> tuple[Any, ...]:
         """The scope as one hashable value, the same whatever order its mappings were built
         in: what a cache of a read's answer keys on beside the read's own arguments, since a
         grant change moves the scope and leaves the rows as they were. Two scopes with one
-        key render one condition. Two that render one condition can still differ in key (an
-        `allowed` set the condition does not read), which costs a cache entry, never another
-        reader's answer. A shadow judged in SQL (`_shadow_term`) binds the org and what the
-        request holds (`admit`, its person entries too), so both are part of it, and a read
-        under a `PerItemMode` other than `admitted` leaves out the sets of `per_item`."""
+        key render one condition under one per-item mode. Two that render one condition can
+        still differ in key (an `allowed` set the condition does not read), which costs a
+        cache entry, never another reader's answer. A shadow judged in SQL (`_shadow_term`)
+        binds the org and what the request holds (`admit`, its person entries too), so both
+        are part of it, and a read under a mode other than `admitted` leaves out the sets of
+        `per_item`, so they are part of it too. The mode itself is not: a caller that caches
+        by the key and reads under another mode than `admitted`, by its `per_item` or a
+        block's ceiling, keys on that mode as well."""
         return (
             self.targets,
             tuple(sorted(self.unheld.items())),
@@ -952,21 +968,21 @@ class _Render(NamedTuple):
     writer column of the table ('' when it names none or no writer was given), and whether
     a write's own-writer clause lets in every shadow row that writer wrote."""
 
-    mode: PerItemMode
+    mode: Rows
     writer: str
     write: bool
 
 
-def _render(per_item: PerItemMode, own_actor: str, table: str) -> _Render:
+def _render(per_item: Rows, own_actor: str, table: str) -> _Render:
     """The mode a render applies, the stricter of `per_item` and the block's ceiling;
     `own` without a writer column renders as `none`. An `own` read binds `own_actor` to
     its own per-item rows alone: the clause that lets a write that revises or deletes rows
     reach every shadow row of its writer is a write's, under the other modes."""
     writer = OWN_ACTOR_COLUMNS.get(table, "") if own_actor else ""
     mode = _stricter(per_item, _ceiling.get())
-    if mode == "own" and not writer:
-        mode = "none"
-    return _Render(mode, writer, bool(writer) and per_item != "own")
+    if mode == Rows.OWN and not writer:
+        mode = Rows.NONE
+    return _Render(mode, writer, bool(writer) and per_item != Rows.OWN)
 
 
 class _Shadow(NamedTuple):
@@ -978,18 +994,16 @@ class _Shadow(NamedTuple):
     own: list[int]
 
 
-def _readable_shadows(
-    scope: LabelScope, targets: Iterable[str], mode: PerItemMode
-) -> list[_Shadow]:
+def _readable_shadows(scope: LabelScope, targets: Iterable[str], mode: Rows) -> list[_Shadow]:
     """Each shadow of `targets` holding a label set the request may read under `mode`,
     with those sets, and each capped one a statement can judge in SQL (`_shadow_term`)."""
     out = []
     for target in targets:
         shadow = naming.shadow_of(target)
         ids = scope.shadows.get(shadow, ())
-        items = scope.per_item.get(shadow, frozenset()) if mode != "admitted" else frozenset()
+        items = scope.per_item.get(shadow, frozenset()) if mode != Rows.ADMITTED else frozenset()
         plain = [i for i in ids if i not in items]
-        own = sorted(items) if mode == "own" else []
+        own = sorted(items) if mode == Rows.OWN else []
         if plain or own or (shadow in scope.capped and scope.admit is not None):
             out.append(_Shadow(shadow, plain, own))
     return out
@@ -1005,7 +1019,7 @@ def namespaces_sql(
     shadows_only: bool = False,
     own_actor: str = "",
     table: str = "",
-    per_item: PerItemMode = "admitted",
+    per_item: Rows = Rows.ADMITTED,
 ) -> str:
     """The whole namespace condition of a read under `scope`, as one parenthesized term
     over `column` (and the label columns beside it under `alias`), each value bound in
@@ -1019,7 +1033,7 @@ def namespaces_sql(
     none is readable, `reads_shadows`). A write that revises or deletes rows of `table`
     passes its writer as `own_actor`: each target's shadow rows that writer wrote are let
     in too (`OWN_ACTOR_COLUMNS`). `per_item` says which rows whose label carries items are
-    let in (`PerItemMode`)."""
+    let in (`per_item_scope.Rows`)."""
     col, a = _column(column, alias)
     render = _render(per_item, own_actor, table)
     if scope.targets is None:
@@ -1159,7 +1173,7 @@ def key_sql(
     prefix: str = "lk",
     own_actor: str = "",
     table: str = "",
-    per_item: PerItemMode = "admitted",
+    per_item: Rows = Rows.ADMITTED,
 ) -> str:
     """The namespace names alone of `scope`'s condition, the same for every version of a
     key: the targets and their readable shadows (every shadow, for a write's own-writer
@@ -1174,7 +1188,7 @@ def key_sql(
     return f"{col} IN {{{names_param(prefix)}:Array(String)}}"
 
 
-def _key_names(scope: LabelScope, own_actor: str, table: str, per_item: PerItemMode) -> list[str]:
+def _key_names(scope: LabelScope, own_actor: str, table: str, per_item: Rows) -> list[str]:
     """The names `key_sql` and `pg_key` bind for a scope of named targets: the targets
     and their readable shadows under `per_item` (`read_names`), or every target's shadow
     for a write's own-writer clause."""
@@ -1204,7 +1218,7 @@ def _key_width(target: str) -> tuple[int]:
     return (ch_params.rendered_width(target) + ch_params.rendered_width(naming.shadow_of(target)),)
 
 
-def read_names(scope: LabelScope, per_item: PerItemMode = "admitted") -> list[str]:
+def read_names(scope: LabelScope, per_item: Rows = Rows.ADMITTED) -> list[str]:
     """The namespaces a read under a scope of named targets reads rows of: the targets
     and their readable shadows under `per_item`. What a statement beside the rows binds
     (their retirements), which carries no label column and so only narrows what the rows'
@@ -1214,7 +1228,7 @@ def read_names(scope: LabelScope, per_item: PerItemMode = "admitted") -> list[st
 
 
 def reads_shadows(
-    scope: LabelScope, targets: Iterable[str], per_item: PerItemMode = "admitted"
+    scope: LabelScope, targets: Iterable[str], per_item: Rows = Rows.ADMITTED
 ) -> list[str]:
     """The shadows of `targets` the request may read a row of under `per_item`, never
     wider than the block's ceiling."""
@@ -1230,7 +1244,7 @@ _PLACE: Final = re.compile(r"/\*(label_columns|newest_label|label|key)(?::(\w+))
 
 
 def fill(
-    sql: str, scope: LabelScope, params: dict[str, Any], *, per_item: PerItemMode = "admitted"
+    sql: str, scope: LabelScope, params: dict[str, Any], *, per_item: Rows = Rows.ADMITTED
 ) -> str:
     """`sql` with `scope`'s condition in each of its places, every value bound in `params`:
     the whole condition (`namespaces_sql`) at `/*label*/`, where versions are resolved (the
@@ -1270,7 +1284,7 @@ def pg_namespaces(
     alias: str = "",
     own_actor: str = "",
     table: str = "",
-    per_item: PerItemMode = "admitted",
+    per_item: Rows = Rows.ADMITTED,
 ) -> str:
     """`namespaces_sql` for Postgres, over a head whose label fields sit in the `jsonb`
     column `row`, or with `row` '' in columns of their own (`reach_removed text[]`, and
@@ -1352,7 +1366,7 @@ def pg_key(
     alias: str = "",
     own_actor: str = "",
     table: str = "",
-    per_item: PerItemMode = "admitted",
+    per_item: Rows = Rows.ADMITTED,
 ) -> str:
     """`key_sql` for Postgres, `bind` binding each value and returning its placeholder: the
     namespace names alone, for a read that judges each head it fetched by its label fields
@@ -1369,7 +1383,7 @@ def admits(
     *,
     own_actor: str = "",
     table: str = "",
-    per_item: PerItemMode = "admitted",
+    per_item: Rows = Rows.ADMITTED,
 ) -> bool:
     """Whether `scope`'s condition keeps `row`, one row already fetched (a mapping, or an
     object with the columns as attributes): its namespace is a target (for an org-wide
@@ -1400,8 +1414,8 @@ def admits(
         if not _shadow_admits(get, namespace, scope):
             return False
         label = int(get("label_set_id", 0) or 0)
-        if render.mode != "admitted" and label in scope.per_item.get(namespace, ()):
-            if not (render.mode == "own" and mine):
+        if render.mode != Rows.ADMITTED and label in scope.per_item.get(namespace, ()):
+            if not (render.mode == Rows.OWN and mine):
                 return False
     unheld = scope.unheld.get(target, ())
     return held and not any(e in unheld for e in removed)
@@ -1418,7 +1432,8 @@ def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> b
     if scope.admit is None or (len(ids) <= SHADOW_IDS_BOUND_MAX and shadow not in scope.capped):
         return False  # the term binds the ids alone
     entries = [str(e) for e in get("input_namespaces", ()) or ()]
-    return bool(entries) and label == set_ids.set_id(entries) and set_admitted(entries, scope.admit)
+    carries_none = label == label_identity(entries, 0)
+    return bool(entries) and carries_none and set_admitted(entries, scope.admit)
 
 
 def judged_rows[R: Mapping[str, Any]](rows: Sequence[R], *, deleted_column: str) -> list[R]:
@@ -1620,7 +1635,7 @@ async def where(
     prefix: str = "ls",
     own_actor: str = "",
     table: str = "",
-    per_item: PerItemMode = "admitted",
+    per_item: Rows = Rows.ADMITTED,
 ) -> str:
     """`namespaces_sql` of the current request's `scope(org, targets)`."""
     return namespaces_sql(
@@ -1642,7 +1657,7 @@ async def terms(
     targets: Iterable[str] | None,
     column: str = "namespace",
     alias: str = "",
-    per_item: PerItemMode = "admitted",
+    per_item: Rows = Rows.ADMITTED,
 ) -> tuple[str, str]:
     """The whole condition and the names alone of the current request's `scope(org,
     targets)`, as `fill` renders them at `/*label*/` and `/*key*/`: the first
@@ -1662,7 +1677,7 @@ async def filled(
     *,
     org: str,
     targets: Iterable[str] | None,
-    per_item: PerItemMode = "admitted",
+    per_item: Rows = Rows.ADMITTED,
 ) -> str:
     """`fill` of the current request's `scope(org, targets)`."""
     return fill(sql, await scope(org, targets), params, per_item=per_item)
@@ -1678,7 +1693,7 @@ async def where_pg(
     alias: str = "",
     own_actor: str = "",
     table: str = "",
-    per_item: PerItemMode = "admitted",
+    per_item: Rows = Rows.ADMITTED,
 ) -> str:
     """`pg_namespaces` of the current request's `scope(org, targets)`, each value appended
     to `args` and named by its `$n`."""

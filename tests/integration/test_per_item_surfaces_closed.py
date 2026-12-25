@@ -67,7 +67,7 @@ async def test_a_write_stored_in_the_shadow_raises_no_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     w = per_item
-    hook = (("wh-1", frozenset({"memory.written"})),)
+    hook = (webhooks.Subscription("wh-1", frozenset({"memory.written"})),)
 
     async def registry() -> Any:
         return {(w.org, ENG): hook, (w.org, SHADOW): hook}

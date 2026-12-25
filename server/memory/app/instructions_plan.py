@@ -39,6 +39,7 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.ifc import copied_class
+from server.core.per_item_scope import Rows
 from server.embedding.documents import fit_inputs
 from server.embedding.embedder import get_embedder, no_semantic_embedder
 from server.identity.app.namespace import namespace_is_own
@@ -1226,7 +1227,7 @@ def _outcome(out: InstructionsPlanOutput) -> str:
 async def handle_instructions_plan(input: InstructionsPlanInput) -> InstructionsPlanOutput:
     # The plan's text lands in a repository file, read by whoever reads the repository,
     # whom no item's check ran for: it reads no row whose label carries items.
-    with label_scope.per_item_ceiling("none"):
+    with label_scope.per_item_ceiling(Rows.NONE):
         return await _instructions_plan(input)
 
 

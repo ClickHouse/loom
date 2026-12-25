@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Final
 
 from server.core import ch, naming, pg
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.label_scope import (
     LABELLED_TABLES,
     SUMMARY_COLUMNS,
@@ -340,5 +341,7 @@ async def write_entries(org: str, entries: Sequence[SummaryEntry]) -> None:
         )
         return
     await ch.get_client().insert(
-        REMOVALS, [removal_row(org, e) for e in entries], settings=ch.waited_insert_settings()
+        REMOVALS,
+        [removal_row(org, e) for e in entries],
+        settings=sequential_quorum_insert_settings(),
     )

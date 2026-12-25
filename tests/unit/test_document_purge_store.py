@@ -20,6 +20,7 @@ from server.auth import namespace_labels
 from server.auth.namespace_labels import ShadowSet
 from server.core import authority_copy, ch_params, governance_journal, label_scope
 from server.core.ch import sequential_reads_active
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.governance_journal import GovernanceBypass
 from server.core.label_scope import RETIRED_ITEM, ItemRef, item_set_id
 from server.knowledge.app.removal_audit import address_sha256
@@ -564,7 +565,7 @@ async def test_a_whole_purge_retires_the_item_sets_before_their_items_go(
     assert ch.inserted(table) == [
         {"org": ORG, "item_set_id": s, "mirror": "", "source_uri": ""} for s in (4, 9)
     ]
-    assert waited == [{"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}]
+    assert waited == [sequential_quorum_insert_settings()]
     steps = [(c.kind, c.table or c.sql.split(" WHERE ")[0]) for c in ch.calls]
     assert [step for step in steps if table in step[1]] == [
         ("query_all", f"SELECT DISTINCT item_set_id FROM {table}"),

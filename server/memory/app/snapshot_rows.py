@@ -31,6 +31,7 @@ from server.core.datetimes import fits_datetime_column
 from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.hashing import hash_text
 from server.core.nesting import MAX_NESTING, nests_past
+from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app import labels, suite_holds
 from server.memory.domain import protection
@@ -122,13 +123,13 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
     oldest first, with every column `snapshot_fields` reads. Under Postgres, the heads the
     authority holds (every persisted column): ClickHouse may not have a committed delete
     yet, or may never (a parked delivery). Only the rows the request's label scope admits,
-    and none whose label carries items (`per_item_ceiling("none")`, under which no item is
-    checked): a snapshot exports what its caller may read, and what its restore can label
+    and none whose label carries items (`per_item_ceiling(Rows.NONE)`, under which no item
+    is checked): a snapshot exports what its caller may read, and what its restore can label
     again. Until every live build restores a row with its label
     (`labels.derivation_gated`), a row that carries a label, a removal or a cited run
     refuses the snapshot, as an older build's snapshot refuses it: that build would restore
     the row without its label, readable by every reader of the target."""
-    with label_scope.per_item_ceiling("none"):
+    with label_scope.per_item_ceiling(Rows.NONE):
         return await _namespace_rows(ch, org=org, namespace=namespace)
 
 

@@ -1,14 +1,15 @@
 """Which label sets that carry items a request reads (`namespace_labels._with_shadows`,
 `item_sets`, `items_admitted`): a set whose entries the request holds is read when its
-item set loads whole and every item's list admits the request; the check runs once per
-distinct item per request, also by tasks that build scopes at once, a read with no request
-memo keeps none past itself, and the check never runs for a set the entries refuse, a set
-a purge retired or under a `none` ceiling; an unverified answer (marked the server's), a
-failed check, no check and a set past the request's item bound admit nothing, and a set
-past the bound is not loaded. The bound counts the item rows a request loaded, once a load
-succeeds, and a set that does not fit refuses itself alone; a shadow lets in at most
-`SHADOW_IDS_BOUND_MAX` sets that carry items, and the item sets load in parts that each
-fit a form field, or as bigints from Postgres."""
+item set loads whole and every item's list admits the request, a set of items alone with
+no gate asked; the check runs once per distinct item per request, also by tasks that
+build scopes at once, a read with no request memo keeps none past itself, and the check
+never runs for a set the entries refuse, a set a purge retired or under a `none` ceiling;
+an unverified answer (marked the server's), a failed check, no check and a set past the
+request's item bound admit nothing, and a set past the bound is not loaded. The bound
+counts the item rows a request loaded, once a load succeeds, and a set that does not fit
+refuses itself alone; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry
+items, and the item sets load in parts that each fit a form field, or as bigints from
+Postgres."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import ch, ch_params, label_scope, pg, set_ids
 from server.core.label_scope import RETIRED_ITEM, ItemRef, LabelScope
+from server.core.per_item_scope import Rows
 from server.operations.base import Role
 
 ORG = "acme"
@@ -171,6 +173,31 @@ async def test_one_refused_item_refuses_every_set_that_carries_it(world: Any) ->
     assert world.counted == [("admitted", 2), ("refused", 1)]
 
 
+async def test_a_set_of_items_alone_is_read_by_whom_every_item_admits(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label of items alone, with no namespace or person entry, is stored in a shadow as
+    any other label is: when it is the shadow's only set, its items are checked and the
+    gate is asked about no namespace."""
+    world.items[105] = (D,)
+
+    async def only_items(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets((ShadowSet(25, (), 105, 1),) if s == SHADOW else ()) for s in shadows}
+
+    async def no_gate(*_: Any) -> Any:
+        raise AssertionError("no namespace to ask about")
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", only_items)
+    monkeypatch.setattr(namespace_labels, "_admission", no_gate)
+    scope = await _read()
+    assert scope.shadows == {SHADOW: (25,)} and scope.per_item == {SHADOW: frozenset({25})}
+    assert world.check.asked == [[D]] and world.loads == [[105]]
+    # The next request, which D's list no longer admits, reads none of it.
+    namespace_labels.items_memo.set((world.principal, namespace_labels.ItemMemo()))
+    world.check.admits = {A, B, C}
+    assert (await _read()).shadows == {}
+
+
 async def test_a_set_that_loads_short_is_refused_unchecked(world: Any) -> None:
     world.items[102] = (B,)  # an erasure took C
     scope = await _read()
@@ -307,7 +334,7 @@ async def test_under_a_none_ceiling_no_item_is_loaded_or_checked(
 
     monkeypatch.setattr(namespace_labels.grant_cache, "org_value", no_removals)
     namespace_labels.scope_memo.set(None)
-    with label_scope.per_item_ceiling("none"):
+    with label_scope.per_item_ceiling(Rows.NONE):
         scope = await namespace_labels.request_scope(ORG, ("c",))
         assert await namespace_labels.request_scope(ORG, ("c",)) is scope
     assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
