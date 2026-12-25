@@ -345,12 +345,16 @@ dashboard asks for per-item content on the bulk and recall reads and on the read
 earlier release's clients make on their own, so a person sees there what their access
 admits.
 
-A read that a limit refuses leaves the collection's per-item content out and answers
-the `include_per_item` entry of `applied` with `reason: "clamped"` and the limit's name
-in `setting` ([the read envelope](../reference/read-envelope.md)). It names the limit
-whether or not any of the collection's documents matched, and counts in `left_out` only
-the documents the caller's own access admits. A failed read of the limits serves no
-per-item content and notes `mirror_unread` in `degraded`.
+A read that a limit refuses leaves the collection's per-item content out. The reads that
+count what they leave out, the document searches (`knowledge.search`, `search.query`)
+and the knowledge of `context.pack`, then answer the `include_per_item` entry of
+`applied` with `reason: "clamped"` and the limit's name in `setting` ([the read
+envelope](../reference/read-envelope.md)); any other read, such as `knowledge.get` or
+`knowledge.list`, leaves the collection's documents out and answers no entry. The entry
+names the limit whether or not any of the collection's documents matched, and counts in
+`left_out` only the documents the caller's own access admits. A failed read of the
+limits serves no per-item content, notes `mirror_unread` in `degraded` and answers
+`left_out: null`.
 
 An administrator of the collection sets them through `collection.settings_set`, from a
 person's credential: an MCP call is refused. A call that sends the stored values changes

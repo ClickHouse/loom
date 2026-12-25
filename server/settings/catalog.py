@@ -3926,19 +3926,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_permission_lag_max_seconds: Annotated[int, LIVE] = Field(
         default=21_600, ge=60, le=604_800
     )
-    # Per-item content (documents read through their own access lists) that a recall read
-    # (context.pack, memory.for_file, session.brief_get), or any read a client makes on its
-    # own, serves to an agent, a bot, a token or a CLI login that asks for it, in a
-    # collection that sets no recall_per_item: any caller, people (a person's own calls) or
-    # off (none). It never bounds a caller's own rows, a question or keyed read an agent
-    # calls deliberately, a person's dashboard reads or a person's data export. Set by a
-    # platform admin and journalled: a wider value widens. A value narrower than any waits
-    # until every live process applies it.
+    # Per-item content recall and automatic reads serve agents, bots, tokens and CLI logins where a
+    # collection's recall_per_item is '': any caller, people (a person's own calls) or off (none).
     knowledge_recall_per_item_default: Annotated[Literal["any", "people", "off"], LIVE] = "any"
-    # Per-item content that a bulk read (memory.list, memory.keys, memory.bulk_get,
-    # memory.export_evidence) serves to an agent, a bot, a token or a CLI login that asks for
-    # it, in a collection that sets no bulk_per_item: any caller, people or off. The same
-    # callers, exceptions, journal and rollout as knowledge_recall_per_item_default.
+    # As knowledge_recall_per_item_default, for the bulk reads (memory.list, memory.keys,
+    # memory.bulk_get, memory.export_evidence, namespace.snapshot) where bulk_per_item is ''.
     knowledge_bulk_per_item_default: Annotated[Literal["any", "people", "off"], LIVE] = "any"
     # Most aliases (extra email addresses an org admin enters for a person) one person holds,
     # pending and verified together; an alias past it is refused.

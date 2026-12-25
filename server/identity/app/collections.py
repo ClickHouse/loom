@@ -538,7 +538,8 @@ async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str,
             rows = await namespaces_repo.directory_columns(org, namespaces, _PAGE_SETTINGS)
             lifecycles = await namespace_lifecycle.served_rows(org, rows)
     except Exception as e:  # noqa: BLE001 — the list answers without the settings
-        # One read holds both, so the archive's reason names the grouping's loss too.
+        # One read holds them all, so the archive's reason names the loss of the grouping
+        # and the per-item limits too.
         degradations.partial("collection.list", "lifecycle_unread", e)
         return {}
     return {

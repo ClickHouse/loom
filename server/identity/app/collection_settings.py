@@ -18,6 +18,7 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
 from server.core.numbers import float32_shown
+from server.core.per_item_scope import LIMIT_NAMES
 from server.identity.api.models_collections import (
     CollectionSettingsSetInput,
     CollectionSettingsSetOutput,
@@ -44,12 +45,12 @@ async def handle_collection_settings_set(
     org, namespace = input.org, input.namespace
     patch = namespace_lifecycle.patch_of(input)
     grouping = input.facet_person_grouping
-    limits = {"recall_per_item": input.recall_per_item, "bulk_per_item": input.bulk_per_item}
+    limits = {name: getattr(input, name) for name in LIMIT_NAMES}
     if (
         not patch
         and grouping is None
         and input.label_person_writes is None
-        and not any(v is not None for v in limits.values())
+        and all(v is None for v in limits.values())
         and not attribution_settings.changes(input)
         and not input.dry_run
     ):

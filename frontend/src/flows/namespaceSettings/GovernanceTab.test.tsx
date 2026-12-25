@@ -517,9 +517,9 @@ describe("the Governance tab's per-item limits", () => {
   // anything but "".
   it("says what each limit binds, and saves a pick, the default as an empty value", async () => {
     await tab(COLLECTION, LIMITED);
-    expect(screen.getByText(/on the recall reads, deliberate or not/)).toHaveTextContent(
-      "an earlier release's integration still recalls the per-item documents",
-    );
+    const recall = screen.getByText(/on the recall reads, deliberate or not/);
+    expect(recall).toHaveTextContent("unmarked reads count as deliberate: only its recall reads are bound");
+    expect(recall).toHaveTextContent("An earlier release's integration still recalls the per-item documents");
     expect(screen.getByText(/on every bulk read, deliberate or not/)).toHaveTextContent(
       "a person's own reads on the dashboard or a person's data export",
     );

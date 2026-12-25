@@ -61,9 +61,9 @@ const HINTS: Readonly<Partial<Record<SettingField["name"], string>>> = {
   recall_per_item:
     "Binds agents, bots, tokens and the CLI on the recall reads, deliberate or not, and on the reads " +
     "Loom's clients of this release, or any client that sends the automatic mark, make on their own " +
-    "when they ask for other principals' rows. Another integration's unmarked reads are bounded as " +
-    "deliberate calls, and an earlier release's integration still recalls the per-item documents its " +
-    `principal may open until it is upgraded. ${UNBOUND}`,
+    "when they ask for other principals' rows. Another integration's unmarked reads count as deliberate: " +
+    "only its recall reads are bound. An earlier release's integration still recalls the per-item " +
+    `documents its principal may open until it is upgraded. ${UNBOUND}`,
   bulk_per_item: `Binds agents, bots, tokens and the CLI on every bulk read, deliberate or not. ${UNBOUND}`,
 };
 

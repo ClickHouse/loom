@@ -368,10 +368,11 @@ by the sources the plan binds, never by a copy, so the answer is the same whethe
 a copy matched; the count of the left-out sources is the same count as above, of copies
 the caller's own check admits. The limits are read for each plan from a replica that has
 every change of the row and never cached, so a narrowed limit binds from the next plan.
-A failed read serves no copy and notes `mirror_unread`. The memory stack of
-`context.pack` counts the left-out copies of a plan it serves from, as the document
-search does. The rows that carry per-item entries take no clamp yet, since none is
-stored.
+A failed read serves no copy, notes `mirror_unread` and names no count. The memory stack
+of `context.pack` counts the left-out copies of a plan it serves from, as the document
+search does; a failed count fails that plan, so it serves the admitted collections'
+copies no more than the refused ones, and notes `mirror_unread` too. The rows that carry
+per-item entries take no clamp yet, since none is stored.
 
 ## The fleet gate
 

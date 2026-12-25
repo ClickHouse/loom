@@ -155,7 +155,7 @@ Change only the settings sent of a collection: its archive (the date it is archi
 | `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
 | `label_person_writes` | `bool \| None` | `None` | Label people's writes in this namespace or collection from their runs' reads too. |
 | `recall_per_item` | `Literal['', 'any', 'people', 'off'] \| None` | `None` | Per-item content the recall reads (context.pack, memory.for_file, session.brief_get) and the reads a client makes on its own serve from this collection to an agent, bot, token or CLI login that asks for it: `any`, `people` (a person's own… |
-| `bulk_per_item` | `Literal['', 'any', 'people', 'off'] \| None` | `None` | Per-item content the bulk reads (memory.list, memory.keys, memory.bulk_get, memory.export_evidence) serve from this collection to an agent, bot, token or CLI login that asks for it: `any`, `people` or `off`; '' takes the deployment's… |
+| `bulk_per_item` | `Literal['', 'any', 'people', 'off'] \| None` | `None` | Per-item content the bulk reads (memory.list, memory.keys, memory.bulk_get, memory.export_evidence, namespace.snapshot) serve from this collection to an agent, bot, token or CLI login that asks for it: `any`, `people` or `off`; '' takes… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

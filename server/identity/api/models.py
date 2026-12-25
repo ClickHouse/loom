@@ -138,9 +138,10 @@ BulkPerItemField = Annotated[
         json_schema_extra=MCP_HIDDEN,
         description=(
             "Per-item content the bulk reads (memory.list, memory.keys, memory.bulk_get, "
-            "memory.export_evidence) serve from this collection to an agent, bot, token or "
-            "CLI login that asks for it: `any`, `people` or `off`; '' takes the "
-            "deployment's knowledge_bulk_per_item_default. Null keeps the stored value."
+            "memory.export_evidence, namespace.snapshot) serve from this collection to an "
+            "agent, bot, token or CLI login that asks for it: `any`, `people` or `off`; '' "
+            "takes the deployment's knowledge_bulk_per_item_default. Null keeps the stored "
+            "value."
         ),
     ),
 ]
@@ -706,10 +707,12 @@ class NamespaceGetOutput(AudienceEcho):
     # (`label_person_writes`); None when not found, or when the label settings could not
     # be read.
     label_person_writes: bool | None = None
-    # A collection's limits on the per-item content a clamped read serves
+    # A collection's limit on the per-item content a clamped recall read serves
     # (`collection.settings_set`): `any`, `people` or `off`, '' for the deployment default
     # (a stored value this build does not know reads as off); None when not found.
     recall_per_item: StoredLimit | None = None
+    # A collection's limit on the per-item content a clamped bulk read serves, as
+    # `recall_per_item`; None when not found.
     bulk_per_item: StoredLimit | None = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None

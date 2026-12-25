@@ -89,7 +89,7 @@ FLEET_GATED: dict[str, Gate] = {
     # narrower default would bind only part of the fleet.
     **{
         name: Gate(lambda: per_item_scope.LIMITS_MIGRATION, lambda limit: limit == "any")
-        for name in PER_ITEM_DEFAULT_SETTINGS.values()
+        for name in PER_ITEM_DEFAULT_SETTINGS
     },
 }
 

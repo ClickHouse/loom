@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from server.core.per_item_scope import LIMIT_NAMES
 from server.identity.api.models_collections import (
     CollectionBudgetSetInput,
     CollectionBudgetSetOutput,
@@ -38,7 +39,7 @@ def _settings_person_fields(input: CollectionSettingsSetInput) -> tuple[str, ...
     """The fields of a settings change only a person sends, which MCP refuses: the
     attribution opt-out lists, `label_person_writes`, which decides how people's writes
     are labelled, and the per-item limits, which bind agents."""
-    person = ("label_person_writes", "recall_per_item", "bulk_per_item")
+    person = ("label_person_writes", *LIMIT_NAMES)
     sent = tuple(name for name in person if getattr(input, name) is not None)
     return attribution_person_fields(input) + sent
 

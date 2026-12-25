@@ -4626,7 +4626,7 @@ export interface CollectionSettingsSetInput {
   label_person_writes?: boolean | null;
   /** Per-item content the recall reads (context.pack, memory.for_file, session.brief_get) and the reads a client makes on its own serve from this collection to an ag */
   recall_per_item?: "" | "any" | "people" | "off" | null;
-  /** Per-item content the bulk reads (memory.list, memory.keys, memory.bulk_get, memory.export_evidence) serve from this collection to an agent, bot, token or CLI lo */
+  /** Per-item content the bulk reads (memory.list, memory.keys, memory.bulk_get, memory.export_evidence, namespace.snapshot) serve from this collection to an agent,  */
   bulk_per_item?: "" | "any" | "people" | "off" | null;
 }
 

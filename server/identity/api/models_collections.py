@@ -319,10 +319,12 @@ class _CollectionEntry(BaseModel):
     # Whether people's writes here are labelled from their runs' reads
     # (`label_person_writes`); null when the label settings could not be read.
     label_person_writes: bool | None = None
-    # Its limits on the per-item content agents, bots, tokens and CLI logins are served
-    # from it (`collection.settings_set`), '' for the deployment default; null when they
-    # could not be read.
+    # Its limit on the per-item content agents, bots, tokens and CLI logins are served
+    # from it in recall reads (`collection.settings_set`), '' for the deployment default;
+    # null when it could not be read.
     recall_per_item: StoredLimit | None = None
+    # Its limit on the per-item content those callers are served from it in bulk reads,
+    # as `recall_per_item`; null when it could not be read.
     bulk_per_item: StoredLimit | None = None
 
 
