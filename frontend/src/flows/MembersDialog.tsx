@@ -303,7 +303,9 @@ interface Props {
    *  */
   pendingElsewhere?: Record<string, { namespace: string; label: string }[]>;
   /** Fires after the dialog changes who holds a grant: an add, a role change, a removal, an
-   *  approval or a rejection. Withdrawing one's own request changes no live grant. */
+   *  approval or a rejection. Withdrawing one's own request changes no live grant. A grant to
+   *  the public fires it after its dry run and its confirm, answered or refused, since either
+   *  may find such a grant another admin made. */
   onChanged?: () => void;
   /** Whether the caller may change the members, when the page knows it: a collection's role
    *  from `collection.list`, the gate's own answer (it reaches through parents and groups,

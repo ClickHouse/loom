@@ -533,11 +533,12 @@ they were written from places shared with everyone in the org or from code every
 org reads. **Confirm** sends the dry run's hash. A confirm refused with `preview_changed`
 reads "Access changed since the dry run. Run it again.", one refused with
 `preview_required` "The dry run expired. Run it again.", and **Dry run** takes it again.
-A refused dry run or confirm reads the members again, so a grant to the public another
-admin made meanwhile shows in the list in place of the control. A server a release behind
-refuses the dry run and grants nothing, and the dialog says the grant was not applied. The
-members list shows the grant as **Public: readable outside the org**, with no role to
-change.
+The dialog reads the members again after each dry run and confirm, answered or refused: a
+dry run answers its counts even when another admin granted the collection to the public
+before it, and that grant then shows in the list in place of the control. A server a
+release behind refuses the dry run and grants nothing, and the dialog says the grant was not
+applied. The members list shows the grant as **Public: readable outside the org**, with no
+role to change.
 
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
 `OP_NOT_ON_MCP`, and the refusal names the dashboard's control and the command line. A

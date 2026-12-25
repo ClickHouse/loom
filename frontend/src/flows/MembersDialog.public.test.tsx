@@ -1,8 +1,9 @@
 /** Grant readable outside the org… in a collection's Share dialog: offered to a collection
  *  admin who is also an org admin and to a platform admin, disabled with who may use it for
- *  anyone else; a dry run counts what the grant opens, and Confirm sends its hash. A refused
- *  dry run or confirm reads the members again. A grant to the public reads "readable outside
- *  the org" wherever it is listed, and its removal asks what it hides first. */
+ *  anyone else; a dry run counts what the grant opens, and Confirm sends its hash. A dry run
+ *  or a confirm, answered or refused, reads the members again. A grant to the public reads
+ *  "readable outside the org" wherever it is listed, and its removal asks what it hides
+ *  first. */
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
@@ -165,9 +166,11 @@ describe("Grant readable outside the org… in the Share dialog", () => {
         "About 4 rows in Team notes stay withheld from readers outside the org: 4 written from places shared with everyone in the org.",
       ),
     ).toBeInTheDocument();
-    expect(onChanged).not.toHaveBeenCalled();
+    // The members are read again after the dry run, and again after the grant.
+    await waitFor(() => expect(api.listGrants).toHaveBeenCalledTimes(2));
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
-    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.listGrants).toHaveBeenCalledTimes(3));
+    expect(onChanged).toHaveBeenCalledTimes(2);
     expect(api.createGrant).toHaveBeenLastCalledWith({ org: ORG, namespace: PLACE }, "public", "viewer", {
       previewSha256: HASH,
     });
@@ -225,7 +228,28 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
     expect(api.createGrant).toHaveBeenCalledTimes(2);
     // The page's sharing header is read again as the dialog closes.
-    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  // The server answers the dry run with its preview whatever the grants hold, so the read
+  // that follows it is what keeps a second grant from being offered.
+  it("reads the members again after a dry run, and a grant to the public made before it leaves no Confirm", async () => {
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    let stored = [grant("ada", "admin"), grant("carol")];
+    vi.mocked(api.listGrants).mockImplementation(async () => ({ rows: stored }) as never);
+    vi.mocked(api.createGrant).mockImplementationOnce(async () => {
+      // Another admin granted it to the public after the dialog read its members.
+      stored = [...stored, grant("public")];
+      return { subject: "public", role: "viewer", preview: { ...COUNTS, preview_sha256: HASH } };
+    });
+    render(dialog());
+    await user.click(await screen.findByRole("button", { name: ACTION }));
+    expect(await screen.findByText("Public: readable outside the org")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("region", { name: TITLE })).toBeNull());
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+    expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
+    expect(api.createGrant).toHaveBeenCalledTimes(1);
   });
 
   it("shows the server's words for a restricted collection, opens no confirm and reads the members again", async () => {

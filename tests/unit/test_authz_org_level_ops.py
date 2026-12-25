@@ -115,6 +115,7 @@ def test_a_token_of_another_org_lists_no_repository_of_this_org() -> None:
     ):
         with pytest.raises(PermissionError):
             _gate("code.repos", refused)
+    _gate("code.repos", _flat("other", Role.PLATFORM_ADMIN))
 
 
 def test_a_scoped_token_adds_no_repository() -> None:

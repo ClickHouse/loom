@@ -80,9 +80,9 @@ const PUBLIC_UNSEEN_REASON = `Only the first ${fmtInt(GRANTS_READ)} grants were 
  *  collection admin who is also an org admin, or a platform admin; anyone else sees the
  *  control disabled with who may use it. `cut`: the members list holds only the first grants
  *  read, so a grant to the public may be among the rest; the control is disabled, saying so.
- *  `reread`: the grant was made, or a dry run or a confirm was refused, which can rest on a
- *  grant made meanwhile, so the members are read again. A restricted collection is refused by
- *  the server, in its words, and a server a release behind as not applied. */
+ *  `reread`: a dry run or a confirm answered or was refused, so the members are read again.
+ *  A restricted collection is refused by the server, in its words, and a server a release
+ *  behind as not applied. */
 export function PublicGrant({
   org,
   namespace,
@@ -101,16 +101,19 @@ export function PublicGrant({
   const [asked, setAsked] = useState<{ hash: string; lines: string[]; counts: PublicGrantCounts } | null>(null);
   const id = { org, namespace };
 
-  /** One create of the grant to the public, which a server a release behind refuses. A
-   *  refusal can rest on a grant made meanwhile, so the members are read again: a grant to
-   *  the public stored by another admin then takes this control's place, never granted twice. */
+  /** One create of the grant to the public, which a server a release behind refuses. The
+   *  members are read again after every answer and refusal: the server answers a dry run
+   *  with its preview even when another admin granted the collection to the public before
+   *  it, so the read is what shows that grant and takes this control away. A grant stored
+   *  after the dry run refuses its confirm with `preview_changed`. */
   const send = (opts: { dryRun?: boolean; previewSha256?: string }) =>
-    createGrant(id, PUBLIC_SUBJECT, "viewer", opts).catch((e: unknown) => {
-      reread();
-      throw unknownToServer(e, "dry_run", "preview_sha256")
-        ? new NotAppliedError("grants.create", ["subject"], PUBLIC_NOT_APPLIED)
-        : e;
-    });
+    createGrant(id, PUBLIC_SUBJECT, "viewer", opts)
+      .catch((e: unknown) => {
+        throw unknownToServer(e, "dry_run", "preview_sha256")
+          ? new NotAppliedError("grants.create", ["subject"], PUBLIC_NOT_APPLIED)
+          : e;
+      })
+      .finally(reread);
 
   const dryRun = async () => {
     // The server answers every dry run of a grant to the public with its preview.
@@ -143,7 +146,6 @@ export function PublicGrant({
       "ok",
     );
     setAsked(null);
-    reread();
   };
 
   return (
