@@ -436,8 +436,8 @@ def test_a_delete_records_no_retirement_whatever_its_stamp() -> None:
     stored: dict[str, Any] = {"confidence": 1.0, "source_trace": "", "invalid_at": deleted}
     for stamp in (in_the_second, in_the_next):
         delete = _listed(stamp, tombstoned_at=deleted, **stored)
-        assert history_row(delete, guard).retired_at is None
-    retired = history_row(_listed(in_the_second, **stored), guard)
+        assert history_row(delete, guard, readable=set()).retired_at is None
+    retired = history_row(_listed(in_the_second, **stored), guard, readable=set())
     assert retired.retired_at == deleted.replace(tzinfo=UTC)
 
 
@@ -454,17 +454,20 @@ def test_a_rejected_version_carries_its_reason_where_its_text_is_served() -> Non
     stored: dict[str, Any] = {"confidence": 1.0, "source_trace": "", "rejection_reason": reason}
     served = past_time.HistoryGuard(KEY[3], frozenset(), {}, frozenset())
     rejected = _listed(7, status="rejected", **stored)
-    assert history_row(rejected, served).rejection_reason == reason
+    assert history_row(rejected, served, readable=set()).rejection_reason == reason
     no_reason = _listed(7, status="rejected", confidence=1.0, source_trace="")
-    assert history_row(no_reason, served).rejection_reason is None
+    assert history_row(no_reason, served, readable=set()).rejection_reason is None
     # A version that is not rejected carries none, whatever its row holds.
-    assert history_row(_listed(7, status="active", **stored), served).rejection_reason is None
+    assert (
+        history_row(_listed(7, status="active", **stored), served, readable=set()).rejection_reason
+        is None
+    )
     redacted = _listed(7, status="rejected", redacted_at=NOW.replace(tzinfo=None), **stored)
-    assert history_row(redacted, served).rejection_reason is None
+    assert history_row(redacted, served, readable=set()).rejection_reason is None
     refused = replace(served, refused_rows=frozenset({(rejected.memory_id, rejected.version)}))
     anonymized = replace(served, anonymized={KEY: (rejected.version, None, "expired")})
     for guard in (refused, anonymized):
-        row = history_row(rejected, guard)
+        row = history_row(rejected, guard, readable=set())
         assert (row.value, row.rejection_reason) == (None, None)
 
 

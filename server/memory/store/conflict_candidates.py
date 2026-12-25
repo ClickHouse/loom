@@ -37,6 +37,20 @@ def not_renamed_key(params: Mapping[str, Any], alias: str = "") -> str:
     return f" AND {column} != {{renamed_key:String}}"
 
 
+def written_before(params: Mapping[str, Any]) -> str:
+    """The clause that keeps stage B of a check made once its own row is in (`before_s`,
+    `before_version` in `params`) to pinned rows and rows written before that row, by
+    `created_at` (which a later version of a row keeps), then `version`: of two close writes
+    that both answer before their verdict, the later judges the earlier and not the reverse.
+    '' for any other check."""
+    if "before_version" not in params:
+        return ""
+    return (
+        " AND (pinned OR (toUnixTimestamp(created_at), version)"
+        " < ({before_s:UInt32}, {before_version:UInt64}))"
+    )
+
+
 async def peer_candidates(
     ch: Any,
     params: Mapping[str, Any],
@@ -124,9 +138,9 @@ _PEER_ROWS_SQL = (
 )
 
 
-# The pinned peers anywhere in the namespace: a pinned row outside the writer's
-# read scope still blocks a close write (pinned is a namespace-wide invariant). A pinned
-# row is never undecided, so these rows carry no `undecided` column.
+# The pinned peers anywhere in the namespace: a pinned row outside the writer's read scope
+# still refuses or flags a close write (pinned is a namespace-wide invariant). A pinned row
+# is never undecided, so these rows carry no `undecided` column.
 # The pinned rows' keys come from `loom.memory` first, so the memory row decides type
 # and liveness (a vector row's own type is never read) and only those keys' vectors
 # are read. Every pinned row is weighed by distance, not only the nearest few vectors. A pin

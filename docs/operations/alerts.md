@@ -571,6 +571,35 @@ Causes and remedies:
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
 
+## LoomCatalogueHeld
+
+An entity catalogue partition has been held by the removal guard for an hour (gauge
+`loom.knowledge.entity_catalog_held_partitions`, one series for the deployment). A refresh
+returned fewer rows for the partition than `knowledge_entity_catalog_partition_keep_ratio`
+of its last accepted count, or no row at all. Loom does not apply such a refresh to the
+partition: its previous records stay current, so an operation that answers short (an
+upstream outage, a narrowed view, a lost grant) does not retire records that still exist
+upstream. The other partitions of the catalogue apply as usual.
+
+First step: `ops.incidents` lists the held partitions in `sources.catalogues_held_sample`,
+each with its namespace, live source, operation, last accepted count and proposed count.
+`loom live source list --namespace <namespace>` prints each held partition by name under
+its live source, with the dry-run command that reviews the confirmation.
+
+Causes and remedies:
+
+- **The upstream system lost rows it still holds.** A failing view, a credential that
+  reads less than it did, or an operation edited to filter more. Fix the upstream system
+  or the operation; the next refresh that returns the whole partition is accepted and the
+  hold clears with no confirmation.
+- **The partition really shrank.** A namespace admin confirms it on the dashboard
+  (Library → Sources → Live → Confirm) or with `loom live catalogue confirm`, which shows
+  the accepted and proposed counts first. The next refresh applies the partition; its
+  missing records retire and keep resolving for `knowledge_entity_catalog_history_days`.
+- **Shrinks that should apply on their own.** Set
+  `knowledge_entity_catalog_auto_confirm_runs` so that that many later refreshes agreeing
+  with the proposed count confirm it, or lower the keep ratio (0 never holds).
+
 ## LoomUnshareBoundMissed
 
 A `notion` source that holds its own token is past its unshare bound

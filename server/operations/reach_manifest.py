@@ -19,6 +19,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "assistant.ask": ("sdk_method",),
     "audit.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "audit.reads": (
@@ -1157,6 +1158,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "learnings.review": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "live.catalogue.confirm": (
         "sdk_method",
         "dashboard",
     ),

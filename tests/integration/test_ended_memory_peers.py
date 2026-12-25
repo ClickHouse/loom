@@ -38,6 +38,7 @@ OTHER = FACT.replace("billing", "search")
 # Each text's verdict beside FACT while that memory holds.
 VERDICTS = {FACT: "merge", REWORDED: "duplicate", OTHER: "conflict"}
 SEMANTIC = {"memory_type": "semantic"}
+JUDGED = SEMANTIC | {"wait_for_verdict": True}  # a memory.set that answers its verdict
 texts = pytest.mark.parametrize("value", VERDICTS, ids=list(VERDICTS.values()))
 
 
@@ -88,7 +89,7 @@ async def test_a_save_is_judged_against_a_memory_only_until_its_end(
     """Fails when a memory past its end is a peer: `merge` stores nothing, `duplicate` hides
     the new row and `conflict` flags it."""
     await _store(agent, how)
-    out = await agent.memory.set(SAVED, value, **SEMANTIC)
+    out = await agent.memory.set(SAVED, value, **JUDGED)
     if how == "live":
         assert out["conflict_verdict"] == VERDICTS[value]
         return
@@ -138,11 +139,9 @@ async def test_a_pinned_memory_refuses_a_close_save_only_until_its_end(
     assert (await agent.memory.get(STORED))["pinned"]
     if how == "live":
         with pytest.raises(LoomError) as refused:
-            await agent.memory.set(SAVED, OTHER, **SEMANTIC)
+            await agent.memory.set(SAVED, OTHER, **JUDGED)
         assert refused.value.code == "PINNED_CONFLICT"
-    out = await agent.memory.set(
-        SAVED, OTHER, valid_to=ENDED if how == "live" else None, **SEMANTIC
-    )
+    out = await agent.memory.set(SAVED, OTHER, valid_to=ENDED if how == "live" else None, **JUDGED)
     assert (out["conflict_verdict"], out["status"]) == ("clear", "active")
 
 
@@ -157,11 +156,11 @@ async def test_a_pinned_memory_past_its_end_guards_its_key_from_its_own_writer_a
     if how == "live":
         sessions = (None, "another")
     else:
-        out = await agent.memory.set(STORED, OTHER, session_id="another", **SEMANTIC)
+        out = await agent.memory.set(STORED, OTHER, session_id="another", **JUDGED)
         assert (out["conflict_verdict"], out["status"]) == ("clear", "active")
     for session in sessions:
         with pytest.raises(LoomError) as refused:
-            await agent.memory.set(STORED, OTHER, session_id=session, **SEMANTIC)
+            await agent.memory.set(STORED, OTHER, session_id=session, **JUDGED)
         assert refused.value.code == "PINNED_CONFLICT"
     assert (await agent.memory.get(STORED))["value"] == FACT
 
@@ -180,7 +179,7 @@ async def test_a_text_past_its_end_stands_beside_the_live_pin_of_its_key(
         assert out["skipped_pinned"] == []
         assert [r["conflict_verdict"] for r in out["written"]] == ["clear"]
     else:
-        out = await agent.memory.set(STORED, OTHER, valid_to=ENDED, **other, **SEMANTIC)
+        out = await agent.memory.set(STORED, OTHER, valid_to=ENDED, **other, **JUDGED)
         assert (out["conflict_verdict"], out["status"]) == ("clear", "active")
     out = await agent.memory.update(STORED, REWORDED, **other)
     assert (out["updated"], out["conflict_verdict"]) == (True, "clear")
@@ -248,7 +247,7 @@ async def test_a_save_past_its_end_disputes_no_live_memory(
         assert out["identity_duplicates"] == {}
         assert [r["conflict_verdict"] for r in out["written"]] == ["clear"]
     else:
-        out = await agent.memory.set(SAVED, value, valid_to=ENDED, **SEMANTIC)
+        out = await agent.memory.set(SAVED, value, valid_to=ENDED, **JUDGED)
         assert (out["conflict_verdict"], out["noop"]) == ("clear", False)
     for key, text in ((STORED, FACT), (SAVED, value)):
         row = await agent.memory.get(key)

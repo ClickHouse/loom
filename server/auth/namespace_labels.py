@@ -37,7 +37,8 @@ so a revoke, a move or a setting change hides the rows in place within a grant p
 
 A change that would lapse removals is previewed before it is made (`lapse_preview`,
 `newly_lapsing`): the entries whose rule holds now and would not after it, with their
-estimated rows, per target the caller reads.
+estimated rows, per target the caller reads; the hash its confirm checks covers those
+entries, with the ones a count cleared, which still lapse (`lapse_entries`).
 
 A labelled write waits for every live build to serve a labelled row only through the label
 predicate (`label_writes_ready`), and a write whose label drops a namespace for every reader
@@ -478,9 +479,11 @@ async def put_settings(
 
 async def stored_settings(org: str, namespace: str) -> NamespaceLabelFacts:
     """The namespace's label settings as stored now, read past this process's copy with
-    sequential consistency: what a change of them compares with. Raises
-    `LabelStateUnavailable` when unread."""
-    return (await _load(org)).settings.get(namespace, _DEFAULT)
+    sequential consistency (`grant_cache.stored_reads`, whose enclosing block's read it
+    shares): what a change of them compares with. Raises `LabelStateUnavailable` when
+    unread."""
+    with grant_cache.stored_reads():
+        return (await _state(org)).settings.get(namespace, _DEFAULT)
 
 
 def _coerced(changes: Mapping[str, Any]) -> dict[str, Any]:
@@ -1045,48 +1048,66 @@ def _memo() -> ItemMemo:
 
 
 async def _readable_item_sets(org: str, sets: Sequence[ShadowSet]) -> frozenset[int]:
-    """The item sets of `sets` the request reads: one that loads whole, as many items as
-    its label set counts, whose every item's list admits the request. In the order given,
-    a set the request has not loaded is taken when its `item_count` fits the item rows the
-    request has left of `LABEL_ITEM_ROWS_LOADED_MAX`, which a load charges once it
-    succeeds, and one it loaded costs nothing more; only the items of loaded sets are
-    checked. A set that does not fit is refused and its label sets counted, and no reply
-    says so. An item set that cannot be read refuses every set."""
-    counts = {s.item_set_id: s.item_count for s in sets if s.item_count > 0}
-    if not counts:
+    """The item sets of `sets` the request reads: one that loads whole within the
+    request's bound (`_load_item_sets`) and whose every item's list admits the request;
+    only the items of whole sets are checked."""
+    if not any(s.item_count > 0 for s in sets):
         return frozenset()
     memo = _memo()
     async with memo.lock:
-        taken: dict[int, int] = {}
-        refused: set[int] = set()
-        charge = 0
-        for set_id, count in counts.items():
-            if (org, set_id) in memo.sets:
-                taken[set_id] = count
-            elif memo.loaded + charge + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
-                charge += count
-                taken[set_id] = count
-            else:
-                refused.add(set_id)
-        if refused:
-            metrics.count_label_per_item_check_capped(sum(s.item_set_id in refused for s in sets))
-        if not taken:
-            return frozenset()
-        try:
-            loaded = await item_sets(org, taken)
-        except Exception as e:  # noqa: BLE001 — an unread item set serves no row that carries it
-            log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
-            return frozenset()
-        memo.loaded += charge
-        # A set that loads short lost an item to an erasure of its mirror; one holding the
-        # retired marker lost one to a whole purge of its document, and is never read again.
-        whole = {
-            i: loaded[i]
-            for i, count in taken.items()
-            if len(loaded[i]) == count and label_scope.RETIRED_ITEM not in loaded[i]
-        }
+        loaded = await _load_item_sets(org, memo, sets)
+        whole = {i: items for i, items in loaded.items() if label_scope.RETIRED_ITEM not in items}
         admitted = await items_admitted(org, {i for items in whole.values() for i in items})
         return frozenset(i for i, items in whole.items() if admitted.issuperset(items))
+
+
+async def load_item_sets(org: str, sets: Sequence[ShadowSet]) -> dict[int, tuple[ItemRef, ...]]:
+    """The item sets of `sets` the request loads within its bound, each with its items,
+    as a read loads them (`_load_item_sets`), for a caller that runs the check itself."""
+    if not any(s.item_count > 0 for s in sets):
+        return {}
+    memo = _memo()
+    async with memo.lock:
+        return await _load_item_sets(org, memo, sets)
+
+
+async def _load_item_sets(
+    org: str, memo: ItemMemo, sets: Sequence[ShadowSet]
+) -> dict[int, tuple[ItemRef, ...]]:
+    """Each item set of `sets` the request loads, with its items, under `memo`'s lock. In
+    the order given, a set the request has not loaded is taken when its `item_count` fits
+    the item rows the request has left of `LABEL_ITEM_ROWS_LOADED_MAX`, which a load
+    charges once it succeeds, and one it loaded costs nothing more. A set that does not
+    fit is not loaded and its label sets are counted, and no reply says so. A set that
+    loads fewer items than its label set counts carries the retired marker too, so no list
+    admits it. An item set that cannot be read loads none."""
+    taken: dict[int, int] = {}
+    refused: set[int] = set()
+    charge = 0
+    for set_id, count in {s.item_set_id: s.item_count for s in sets if s.item_count > 0}.items():
+        if (org, set_id) in memo.sets:
+            taken[set_id] = count
+        elif memo.loaded + charge + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
+            charge += count
+            taken[set_id] = count
+        else:
+            refused.add(set_id)
+    if refused:
+        metrics.count_label_per_item_check_capped(sum(s.item_set_id in refused for s in sets))
+    if not taken:
+        return {}
+    try:
+        loaded = await item_sets(org, taken)
+    except Exception as e:  # noqa: BLE001 — an unread item set serves no row that carries it
+        log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
+        return {}
+    memo.loaded += charge
+    # A set that loads short lost an item to an erasure of its mirror; one holding the
+    # retired marker lost one to a whole purge of its document, and is never read again.
+    return {
+        i: loaded[i] if len(loaded[i]) == count else (*loaded[i], label_scope.RETIRED_ITEM)
+        for i, count in taken.items()
+    }
 
 
 async def item_sets(org: str, ids: Iterable[int]) -> Mapping[int, tuple[ItemRef, ...]]:
@@ -1481,10 +1502,55 @@ async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], 
     target, and whether the list was cut at `LAPSE_PREVIEW_TARGETS_MAX`. A target is
     listed only when it holds rows, or entries no count has estimated yet, and the caller
     reads it: one the gate refuses or cannot verify leaves no trace, its name, its count
-    or its absence, and one it cannot verify marks the request the server's. The gate is
-    asked about `_GATE_CHECKS_AT_ONCE` targets at a time, in order, until more than the
-    bound are listed, and keeps none of its checks for a repeat of the call: they decide
-    what the reply lists, not a namespace the call acts on."""
+    or its absence, and one it cannot verify marks the request the server's."""
+    return _withheld(
+        await _readable_lapsing(org, change, cleared=False, limit=LAPSE_PREVIEW_TARGETS_MAX + 1)
+    )
+
+
+async def lapse_entries(org: str, change: GrantChange) -> list[tuple[str, str]]:
+    """Every entry `change` would lapse in a target the caller reads, uncut and cleared
+    ones included, as (`<target>:<namespace>#<incarnation>`, rule): what the hash of a
+    confirmed change covers, so an entry that starts to lapse between a dry run and its
+    confirm refuses the confirm, and a count that clears an entry, or a write that
+    stores it again, does not."""
+    return _hashed_entries(await _readable_lapsing(org, change, cleared=True))
+
+
+async def lapse_decision(
+    org: str, change: GrantChange
+) -> tuple[list[tuple[str, str]], tuple[list[Withheld], bool]]:
+    """`lapse_entries` and `lapse_preview` of `change` from one read of what it lapses: a
+    dry run's hash and the places it lists rest on the same entries."""
+    lapsing = await _readable_lapsing(org, change, cleared=True)
+    return _hashed_entries(lapsing), _withheld(lapsing)
+
+
+def _hashed_entries(lapsing: list[tuple[str, list[Removal]]]) -> list[tuple[str, str]]:
+    return [(f"{target}:{r.holder}", r.rule) for target, entries in lapsing for r in entries]
+
+
+def _withheld(lapsing: list[tuple[str, list[Removal]]]) -> tuple[list[Withheld], bool]:
+    """`lapse_preview` of `lapsing`: each target that holds an entry no count cleared,
+    at most `LAPSE_PREVIEW_TARGETS_MAX`, and whether more did."""
+    out = []
+    for target, entries in lapsing:
+        # A cleared entry lists no place: a count found it on no row.
+        if live := [r for r in entries if not r.cleared]:
+            rows = sum(r.est_rows for r in live)
+            out.append(Withheld(target, rows, all(r.est_rows for r in live), _rows_by_rule(live)))
+    return out[:LAPSE_PREVIEW_TARGETS_MAX], len(out) > LAPSE_PREVIEW_TARGETS_MAX
+
+
+async def _readable_lapsing(
+    org: str, change: GrantChange, *, cleared: bool, limit: int | None = None
+) -> list[tuple[str, list[Removal]]]:
+    """Each target whose removals `change` would lapse and the caller reads, sorted, with
+    those entries (the ones a count cleared only with `cleared`), at most `limit`
+    targets; a target left with no entry is not listed. The gate is asked about
+    `_GATE_CHECKS_AT_ONCE` targets at a time, in order, until `limit` are listed, and
+    keeps none of its checks for a repeat of the call: they decide what the reply lists,
+    not a namespace the call acts on."""
     from server.auth import authz
     from server.auth.fail_closed import note_answered_unverified
     from server.operations.base import Role
@@ -1492,9 +1558,9 @@ async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], 
     newly = await newly_lapsing(org, change)
     # A cleared entry still lapses, and a count found it on no row, an earlier version of a
     # head included.
-    live = {t: [r for r in held if not r.cleared] for t, held in newly.items()}
-    targets = sorted(t for t, held in live.items() if held)
-    out: list[Withheld] = []
+    held = {t: rs if cleared else [r for r in rs if not r.cleared] for t, rs in newly.items()}
+    targets = sorted(t for t, rs in held.items() if rs)
+    out: list[tuple[str, list[Removal]]] = []
     with request_work.handler_checks_unnoted():
         for chunk in batched(targets, _GATE_CHECKS_AT_ONCE):
             verdicts = await gather_or_cancel(
@@ -1504,13 +1570,18 @@ async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], 
                 # A target hidden because its grant could not be read is the server's answer.
                 note_answered_unverified()
             out.extend(
-                Withheld(t, sum(r.est_rows for r in live[t]), all(r.est_rows for r in live[t]))
-                for t, verdict in zip(chunk, verdicts, strict=True)
-                if verdict is True
+                (t, held[t]) for t, verdict in zip(chunk, verdicts, strict=True) if verdict is True
             )
-            if len(out) > LAPSE_PREVIEW_TARGETS_MAX:
+            if limit is not None and len(out) >= limit:
                 break
-    return out[:LAPSE_PREVIEW_TARGETS_MAX], len(out) > LAPSE_PREVIEW_TARGETS_MAX
+    return out[:limit]
+
+
+def _rows_by_rule(entries: Iterable[Removal]) -> dict[str, int]:
+    by_rule: dict[str, int] = {}
+    for r in entries:
+        by_rule[r.rule] = by_rule.get(r.rule, 0) + r.est_rows
+    return by_rule
 
 
 _REMOVALS_SQL: Final = """

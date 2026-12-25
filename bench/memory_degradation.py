@@ -282,6 +282,7 @@ def seed(post: Post, scope: Scope, rows: Iterable[Row]) -> dict[str, str]:
         ids.update({w["memory_key"]: w["memory_id"] for w in written})
     for row in own_session:
         body = {"memory_key": row.key, "value": row.text, "only_for": row.only_for}
+        body["wait_for_verdict"] = True  # a search finds the row at once
         post("memory.set", scope | {"session_id": row.session} | body)
     return ids
 

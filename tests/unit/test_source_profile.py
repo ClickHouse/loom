@@ -773,6 +773,19 @@ async def test_a_previewed_item_names_the_class_its_stored_row_holds(
     ]
 
 
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_previewed_item_whose_row_names_no_class_is_read_as_copied(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when an item whose stored row holds no class, or one Loom does not know, names
+    the stored value, so the MCP fence does not wrap what the preview quotes of it."""
+    uri = "https://tracker.example.com/acme/1"
+    row = _ticket(uri, "see fix", parent="40").model_copy(update={"source_class": stored})
+    _sampling(monkeypatch, [row])
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert [(i.source_uri, i.source_class) for i in got.items] == [(uri, "imported")]
+
+
 async def test_preview_leaves_out_an_item_deleted_since_the_sample(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

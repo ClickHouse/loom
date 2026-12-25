@@ -318,6 +318,7 @@ def _seed_user(base: str, tok: str, s: _Seed, user: str, nonce: str) -> list[str
                 "value": f"{s.entity} keeps the vault code {nonce}r{i} in drawer {i}",
                 "tags": ["canary"],
                 "entities": [s.entity],
+                "wait_for_verdict": True,
             },
         )
         ids.append(str(own.get("memory_id") or ""))
@@ -1828,6 +1829,7 @@ def test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope(
             "session_id": dup_session,
             "memory_key": "u-dup",
             "value": "Glimmerfox keeps the lantern in the attic",
+            "wait_for_verdict": True,
         },
     )
     canon_id = str(canon["memory_id"])
@@ -1876,6 +1878,7 @@ def test_a_superseded_hit_never_names_a_successor_outside_the_scope(
 
     def put(user: str, key: str, value: str) -> str:
         body = {**base, "user_id": user, "memory_key": key, "value": value}
+        body["wait_for_verdict"] = True
         return str(_write(control_plane_url, ns_tok, "memory.set", body)["memory_id"])
 
     v_succ_key, v_next_key = f"v-succ-{nonce}", f"v-next-{nonce}"

@@ -99,10 +99,24 @@ export interface LiveCatalogueChange {
   after: Record<string, unknown> | null;
 }
 
+/** A partition the removal guard holds: a refresh returned fewer of its rows than the keep
+ *  ratio of its last accepted count, so its previous records stay current. */
+export interface HeldView {
+  /** The count the partition is held against: its last accepted count. */
+  accepted: number;
+  /** The count the refresh returned, which a confirmation accepts. */
+  proposed: number;
+  first_held_at: string;
+  /** Later refreshes whose count agreed with `proposed`. */
+  agreeing_runs: number;
+}
+
 export interface LiveCataloguePartition {
   name: string;
   rows: number;
   accepted_at: string;
+  /** Set while the removal guard holds the partition; a server a release behind leaves it out. */
+  held?: HeldView | null;
 }
 
 /** An entity catalogue a source's spec declares, with its state. The fields after
@@ -110,7 +124,7 @@ export interface LiveCataloguePartition {
 export interface LiveCatalogueState {
   operation: string;
   entity_kind: string;
-  /** awaiting_approval, first_run, fresh, stale or removed; a later server may add one. */
+  /** awaiting_approval, first_run, fresh, held, stale or removed; a later server may add one. */
   state: string;
   rows: number;
   last_accepted_at: string;
@@ -373,4 +387,39 @@ export function removeLiveSource(
 ): Promise<LiveRemoveAnswer> {
   const body = { org: id.org, namespace: id.namespace, name, apply };
   return post("/v1/live.source.remove", body, apply ? longSignal(opts.signal) : opts.signal);
+}
+
+/** What confirming a held catalogue partition accepts, or accepted. */
+export interface LiveCatalogueConfirmAnswer {
+  source_name: string;
+  operation: string;
+  partition: string;
+  /** The partition's last accepted count, before the confirmation. */
+  accepted_rows: number;
+  /** The held count the confirmation accepts. */
+  proposed_rows: number;
+  /** An estimate of the records the next refresh retires. */
+  would_retire: number;
+  preview_sha256: string;
+  /** False for the dry run, which changed nothing. */
+  confirmed: boolean;
+  refresh_requested: boolean;
+}
+
+/** Without `previewSha256`, the dry run of confirming a held catalogue partition; with the
+ *  hash that dry run answered, the confirmation. */
+export function confirmLiveCatalogue(
+  id: Ns,
+  sourceName: string,
+  operation: string,
+  partition: string,
+  previewSha256 = "",
+  opts: RequestOpts = {},
+): Promise<LiveCatalogueConfirmAnswer> {
+  const body = { org: id.org, namespace: id.namespace, source_name: sourceName, operation, partition };
+  return post(
+    "/v1/live.catalogue.confirm",
+    previewSha256 ? { ...body, preview_sha256: previewSha256 } : body,
+    opts.signal,
+  );
 }

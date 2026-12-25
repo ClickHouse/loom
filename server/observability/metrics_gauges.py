@@ -339,6 +339,12 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "1",
     ),
     (
+        "loom.knowledge.entity_catalog_held_partitions",
+        "entity_catalog_held",
+        "Entity catalogue partitions held by the removal guard across the deployment; 0 when none",
+        "{partition}",
+    ),
+    (
         "loom.budget.rollup_missed_usd",
         "budget_rollup_missed_usd",
         "Paid ledger spend (USD) of the three hours before loom.agent_spend_hourly's "

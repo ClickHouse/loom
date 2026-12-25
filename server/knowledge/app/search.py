@@ -38,6 +38,7 @@ from server.knowledge.domain.live_chunks import live_chunk_at_sql, live_chunk_sq
 from server.knowledge.domain.search_cursor import Position
 from server.knowledge.domain.search_order import newest_first
 from server.knowledge.store import documents, lexical, source_candidates
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -189,8 +190,9 @@ class ChunkHit:
     score: float = 0.0
     # When the chunk's document was written; None from a source without it.
     ingested_at: datetime | None = None
-    # The document's provenance: the agent and session that wrote it, its class, and
-    # who wrote the chunk's text ('' unknown, person, bot or agent).
+    # The document's provenance: the agent and session that wrote it, the class its text
+    # is read by (`_provenance`; '' on a hit that carries no row's text), and who wrote
+    # the chunk's text ('' unknown, person, bot or agent).
     agent: str = "-"
     session_id: str = "-"
     source_class: str = ""
@@ -813,13 +815,15 @@ class _Provenance(TypedDict):
 
 
 def _provenance(row: dict[str, Any]) -> _Provenance:
-    """Who wrote a chunk row and the label it carries, each label column None when the
+    """Who wrote a chunk row, the class its text is read by (`fenced_class`: `imported`
+    for a row that stores none or one Loom does not know, so every reader of the hit
+    takes its text as copied) and the label it carries, each label column None when the
     statement did not select it."""
     removed = row.get("reach_removed")
     return {
         "agent": str(row.get("agent") or "-"),
         "session_id": str(row.get("session_id") or "-"),
-        "source_class": str(row.get("source_class") or ""),
+        "source_class": fenced_class(str(row.get("source_class") or "")),
         "author_kind": str(row.get("author_kind") or ""),
         "label_set_id": None if "label_set_id" not in row else int(row["label_set_id"] or 0),
         "reach_removed": None if removed is None else tuple(str(e) for e in removed),

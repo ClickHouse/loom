@@ -671,6 +671,7 @@ async function writeEdits(ctx, round, decisions, byRef) {
           memory_key: baseKey(row.key),
           value: text,
           tags: row.kept_tags,
+          wait_for_verdict: true, // a refused edit leaves its row waiting
         });
     if (round.stopped) return written;
     if (!ok(res)) {

@@ -675,3 +675,249 @@ async def test_a_list_answers_derived_counts_only_for_sagas_that_ran_the_step(
         earlier: None,
         mirror: None,
     }
+
+
+# ============================================================
+# Per-item rows: stored in a mirror, or with a label that carries items
+# ============================================================
+
+MIRROR = "acl-0123456789abcdef01234567"
+
+
+async def test_a_per_item_row_is_erased_and_counted_on_its_line_alone(d: DerivedWorld) -> None:
+    """The requester's lists may not admit it: purging shows nothing, so it is erased as
+    any row in reach, and counted on its mirror line, in no other figure."""
+    run = _run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING], state="per_item", line=MIRROR)
+    assert await speaker_derived.step(run) == 0
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["per_item"], item["line"]) == ("erase", True, MIRROR)
+    assert m.tombstoned
+    assert run.counts[f"mirror_derived:{MIRROR}"] == 1
+    assert run.counts["derived_erased_memory"] == 0
+    # Its namespace is no namespace the receipt names as reached.
+    assert WIKI not in run.detail.get("reached", [])
+    assert speaker_derived.line_counts(run.counts) == {MIRROR: 1}
+
+
+async def test_a_per_item_row_with_no_line_is_counted_nowhere(d: DerivedWorld) -> None:
+    run = _run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING], state="per_item", line="")
+    await speaker_derived.step(run)
+    assert d.items()[dw.memo_key(m)]["action"] == "erase" and m.tombstoned
+    assert speaker_derived.line_counts(run.counts) == {}
+    assert run.counts["derived_erased_memory"] == 0
+
+
+async def test_a_per_item_row_outside_the_reach_is_recorded_per_item(d: DerivedWorld) -> None:
+    """It is left and recorded so a later confirmation judges it, marked per-item so no
+    later preview lists or counts it, and counted on its line alone."""
+    run = _run(d, reach="scope")
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING], state="per_item", line=MIRROR)
+    await speaker_derived.step(run)
+    assert d.items()[dw.memo_key(m)]["action"] == "outside"
+    [left] = d.world.outside.values()
+    assert left.per_item and left.row_key == dw.memo_key(m)
+    assert run.counts["derived_outside_scope"] == 0
+    assert run.counts[f"mirror_derived:{MIRROR}"] == 1
+    assert not m.tombstoned
+
+
+async def test_a_per_item_row_left_outside_is_judged_per_item_by_a_later_confirmation(
+    d: DerivedWorld,
+) -> None:
+    first = _run(d, reach="scope")
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING], state="per_item", line=MIRROR)
+    await speaker_derived.step(first)
+    assert not m.tombstoned
+    [left] = d.world.outside.values()
+    assert (left.per_item, left.mirror_line) == (True, MIRROR)
+    # A later org-wide confirmation whose record holds no row of it judges the row left,
+    # still per-item and on the line it was recorded with.
+    gone = {"derived", "outside", speaker_items.PREVIEW_DERIVED}
+    for key in [k for k in d.world.item_store if k[0] == sw.ERASURE_ID and k[1] in gone]:
+        del d.world.item_store[key]
+    run = sw.run_of(sw.stored(sw.request(preview_id=sw.PREVIEW_ID), reach="org"))
+    await speaker_derived.step(run)
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["per_item"], item["line"]) == ("erase", True, MIRROR)
+    assert m.tombstoned and run.counts["derived_erased_memory"] == 0
+    assert speaker_derived.line_counts(run.counts) == {MIRROR: 1}
+
+
+async def _held_per_item(d: DerivedWorld, line: str) -> tuple[Any, ...]:
+    """A per-item document on hold with its mirror line `line`: the step's line counts, its
+    wait row's keys, and the receipt's fields while it waits, once its release erased it,
+    and once a release kept it, revised during the hold."""
+    run = _run(d)
+    d.page(NOTES, f"Summary: {SHIP}", held=(7,))
+    d.preview_row(dw.doc_key(NOTES), "document", WIKI, [PLANNING], state="per_item", line=line)
+    await speaker_derived.step(run)
+    [wait] = d.waits
+    keys = tuple(wait["decision_keys"][NOTES])
+    d.wait_rows = [_wait(WIKI, NOTES, "speaker_derived", "waiting", keys=keys)]
+    waiting = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: run.counts})
+    d.wait_rows = [{**d.wait_rows[0], "state": "done"}]
+    released = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: run.counts})
+    d.wait_rows = [{**d.wait_rows[0], "decision_keys": [*keys, speaker_derived.KEPT_KEY]}]
+    kept = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: run.counts})
+    lines = speaker_derived.line_counts(run.counts)
+    return lines, keys, *(f[sw.ERASURE_ID] for f in (waiting, released, kept))
+
+
+async def test_a_held_per_item_document_is_neither_named_nor_counted_on_the_receipt(
+    d: DerivedWorld,
+) -> None:
+    lines, keys, waiting, released, kept = await _held_per_item(d, "")
+    assert lines == {} and keys == ("revision:1", speaker_derived.PER_ITEM_KEY)
+    assert waiting == released == kept
+    assert released.held == [] and released.erased["document"] == 0 and released.lines == {}
+
+
+async def test_a_held_per_item_document_counts_on_its_line_only_once_released(
+    d: DerivedWorld,
+) -> None:
+    """As an ordinary held document counts only at its release, and never once its writer
+    revised it during the hold, so does its mirror line's figure."""
+    lines, keys, waiting, released, kept = await _held_per_item(d, MIRROR)
+    assert lines == {} and keys == ("revision:1", f"{speaker_derived.PER_ITEM_KEY}{MIRROR}")
+    assert (waiting.lines, released.lines, kept.lines) == ({}, {MIRROR: 1}, {})
+    for fields in (waiting, released, kept):
+        assert fields.held == [] and fields.erased["document"] == 0
+
+
+async def test_a_confirmation_holding_a_per_item_row_waits_for_the_rollout(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
+
+    asked: list[int] = []
+    at = False
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        return at
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(handlers.ch, "get_client", lambda: None)
+    req = handlers.ErasureRequestInput(
+        org=sw.ORG,
+        scope_type="speaker",
+        scope_value=json.dumps(sw.request(preview_id=sw.PREVIEW_ID)),
+        requester="a@example.com",
+        preview_sha256="0" * 64,
+    )
+    record = d.world.item_store
+    # A derived row that is not per-item: no wait here.
+    record[(sw.PREVIEW_ID, speaker_items.PREVIEW_DERIVED, NS, "m")] = speaker_items.dumps(
+        {"kind": "memory", "state": "listed"}
+    )
+    await handlers.require_per_item_rollout(req)
+    assert asked == [PERSON_PER_ITEM_MIGRATION]
+    # A hidden per-item row in any state waits, nothing erased.
+    record[(sw.PREVIEW_ID, speaker_items.PREVIEW_DERIVED, NS, "s")] = speaker_items.dumps(
+        {"kind": "shadow", "state": "kept", "per_item": True, "line": ""}
+    )
+    with pytest.raises(OverloadedError) as e:
+        await handlers.require_per_item_rollout(req)
+    assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert d.calls.count("preview_holds") == 2
+    # Once the fleet tells per-item rows apart, the record is not read.
+    at = True
+    await handlers.require_per_item_rollout(req)
+    assert d.calls.count("preview_holds") == 2
+
+
+async def test_a_receipts_mirror_lines_reach_a_platform_admin_alone(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org admin, a namespace admin and a viewer read the same receipt whether or not
+    the erasure counted rows behind a mirror; a platform admin reads each line's count, the
+    request's lines and a `leave` line for a mirror it did not name."""
+    from server.erasure.api.erasure import ErasureStatusInput
+
+    named = "acl-fedcba9876543210fedcba98"
+    counts = {"derived_erased_memory": 1, f"mirror_derived:{MIRROR}": 3}
+    row = _serve_status(
+        monkeypatch,
+        scope_value=json.dumps(sw.request(preview_id=sw.PREVIEW_ID, mirrors={named: "include"})),
+        steps_completed=[speaker_derived.STEP],
+        detail=json.dumps({"counts": counts}),
+    )
+    status = ErasureStatusInput(erasure_id=sw.ERASURE_ID)
+    readers = [
+        principal("org_admin", org=sw.ORG, namespaces=("*",)),
+        principal("admin", org=sw.ORG, namespaces=(NS,)),
+        principal("viewer", org=sw.ORG, namespaces=(NS,)),
+    ]
+    for reader in readers:
+        with acting_as(reader):
+            hidden = (await handlers.handle_erasure_status(status)).model_dump()
+        row["detail"] = json.dumps({"counts": {"derived_erased_memory": 1}})
+        with acting_as(reader):
+            none = (await handlers.handle_erasure_status(status)).model_dump()
+        row["detail"] = json.dumps({"counts": counts})
+        assert hidden == none
+        assert hidden["mirror_lines"] == [
+            {"code": named, "choice": "include", "count": None, "derived": None}
+        ]
+        assert hidden["derived_erased"] == {"document": 0, "memory": 1, "shadow": 0}
+    with acting_as(principal("platform_admin", org=sw.ORG, namespaces=("*",))):
+        out = await handlers.handle_erasure_status(status)
+    assert [(m.code, m.choice, m.derived) for m in out.mirror_lines or []] == [
+        (MIRROR, "leave", 3),
+        (named, "include", 0),
+    ]
+    assert out.derived_erased == {"document": 0, "memory": 1, "shadow": 0}
+
+
+async def test_a_list_answers_mirror_lines_to_a_platform_admin_alone(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.erasure.api.erasure import ErasureListInput
+
+    row = {
+        "id": sw.ERASURE_ID,
+        "scope_type": "speaker",
+        "scope_value": json.dumps(
+            {
+                "v": "speaker:fence",
+                "namespaces": [NS],
+                "decisions_reach": "scope",
+                "mirrors": {MIRROR: "include"},
+            }
+        ),
+        "speaker_namespaces": [NS],
+        "requester": "ops",
+        "status": "completed",
+        "requested_at": sw.WHEN,
+        "completed_at": sw.WHEN,
+        "speaker_counts": {f"mirror_derived:{MIRROR}": 2},
+        "steps_completed": [speaker_derived.STEP],
+    }
+
+    async def list_scope(org: str) -> tuple[str, dict[str, Any]]:
+        return "", {}
+
+    async def list_requests(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [row]
+
+    async def hold_fields(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(handlers, "_list_scope", list_scope)
+    monkeypatch.setattr(handlers.erasure_ledger, "list_requests", list_requests)
+    monkeypatch.setattr(handlers, "_hold_fields", hold_fields)
+    with acting_as(principal("admin", org=sw.ORG, namespaces=(NS,))):
+        [listed] = (await handlers.handle_erasure_list(ErasureListInput(org=sw.ORG))).rows
+    assert listed.mirror_lines is None
+    assert listed.derived_erased == {"document": 0, "memory": 0, "shadow": 0}
+    with acting_as(principal("platform_admin", org=sw.ORG, namespaces=("*",))):
+        [listed] = (await handlers.handle_erasure_list(ErasureListInput(org=sw.ORG))).rows
+    assert [(m.code, m.choice, m.derived) for m in listed.mirror_lines or []] == [
+        (MIRROR, "include", 2)
+    ]

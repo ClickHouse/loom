@@ -36,10 +36,11 @@ from server.core import authority_copy, ch_writes, pg, pg_mirrors, pg_profile
 from server.core import ch as ch_core
 from server.knowledge.api.models_knowledge import KnowledgeAddInput, KnowledgeDeleteInput
 from server.knowledge.app.writes import handle_knowledge_add, handle_knowledge_delete
+from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.serving import serves
 from server.knowledge.store import datasets as datasets_repo
-from server.knowledge.store import document_purge, pg_datasets, pg_documents
+from server.knowledge.store import document_purge, document_text, pg_datasets, pg_documents
 from server.knowledge.store import documents as documents_repo
 from server.memory.api.models_crud import (
     MemoryDeleteInput,
@@ -376,12 +377,18 @@ async def _documents(org: str) -> dict[tuple[str, str], Any]:
 
 async def _copied_heads(org: str) -> dict[tuple[str, str], Any]:
     """Every head the copy holds, sealed first, as a read under the Postgres authority
-    hydrates it."""
+    hydrates a head it serves: the head's row, which the seal leaves without its text, and
+    the text of the head's version (`document_text.text_at`), which every copied head
+    finds."""
     await _seal_the_copy()
     out = {}
     for ns in NAMESPACES:
-        for uri, head in (await pg_documents.heads(org, ns, list(DOCS))).items():
-            out[(ns, uri)] = documents_repo._hydrate(head.row).model_dump()
+        heads = await pg_documents.heads(org, ns, list(DOCS))
+        at = {uri: (int(head.row["version"]), head.owed) for uri, head in heads.items()}
+        texts = await document_text.text_at(org, ns, at, columns=TEXT_FIELDS)
+        assert texts.keys() == heads.keys(), (ns, sorted(heads.keys() - texts.keys()))
+        for uri, head in heads.items():
+            out[(ns, uri)] = documents_repo._hydrate({**head.row, **texts[uri]}).model_dump()
     return out
 
 

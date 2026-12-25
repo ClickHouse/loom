@@ -102,7 +102,10 @@ const pack = new Datapack("acme", "support", {
 });
 const bot = pack.agent("assistant");
 
-await bot.remember("deploy_window", "Deploys run Tue and Thu only; never Friday.");
+// waits until a search finds the new key
+await bot.remember("deploy_window", "Deploys run Tue and Thu only; never Friday.", {
+  wait_for_verdict: true,
+});
 const hits = await bot.recall("when can we deploy?", { top_k: 5 });
 const answer = await bot.ask("When is the deploy window?");
 if (!answer.abstain) console.log(answer.answer, answer.memory_keys);
