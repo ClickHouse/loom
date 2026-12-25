@@ -576,9 +576,12 @@ def execute(
     attempt_budget_usd=None,
 ):
     if amount is not None:
-        raise LaunchError("Native coding evaluations refuse a gateway allowance")
+        raise LaunchError("--budget-usd is a gateway allowance, which native runs refuse")
     if study == "corrections" and attempt_budget_usd is not None:
-        raise LaunchError("The corrections study stops between attempts with --max-spend-usd")
+        raise LaunchError(
+            "--attempt-budget-usd does not apply to --study corrections, which stops "
+            "between attempts with --max-spend-usd"
+        )
     if study != "corrections" and any(
         (corrections or {}).get(key, default) != default
         for key, default in CORRECTIONS_DEFAULTS.items()

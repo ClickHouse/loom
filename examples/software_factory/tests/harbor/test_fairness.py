@@ -299,6 +299,7 @@ class PublicPromptBytes(TestCase):
                         if name not in {"order", "public_prompt", "passed"}:
                             self.assertIs(value, True, name)
             # A trial that ran without the frozen cap is not the same solver.
+            (task / "instruction.md").write_bytes(task_instruction(problem).encode("utf-8"))
             uncapped = read(trial / "result.json")
             uncapped["config"]["agent"]["kwargs"].pop("max_budget_usd")
             write(trial / "result.json", uncapped)

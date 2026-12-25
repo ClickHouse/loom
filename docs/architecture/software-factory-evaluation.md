@@ -16,13 +16,14 @@ lists allow a future profile to describe a repository with several languages.
 
 The public command builds pinned dependencies and isolated services, prepares the
 indexes and historical memory, qualifies the grading contract and starts Harbor. It
-records exact owned resources for cleanup. `--attempt-budget-usd` on `plan` and
-`run` ends each coding session once Claude Code reports that spend. Claude Code
-checks between requests, so a session can end above the amount; the stopped attempt
-is still graded and kept as an agent error. Without it the coding runs have no
-dollar cap. The corrections study refuses it and stops between attempts with
-`--max-spend-usd`. A gateway allowance is refused. Provider credentials and raw
-sessions stay outside public result bundles.
+records exact owned resources for cleanup. `run --attempt-budget-usd` ends each
+coding session once Claude Code reports that spend, and `plan` shows the frozen
+value. A session can make one more request after its reported spend passes the
+amount; the stopped attempt is still graded and kept as an agent error. Without
+`--attempt-budget-usd` coding sessions have no dollar cap, and the cap never covers
+the blind judge, Loom's own model calls or setup. The corrections study refuses the
+flag and stops between attempts with `--max-spend-usd`. A gateway allowance is
+refused. Provider credentials and raw sessions stay outside public result bundles.
 
 ## Treatments
 

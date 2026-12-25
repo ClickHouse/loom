@@ -260,7 +260,9 @@ class PublicLauncher(unittest.TestCase):
         for invalid in ("0", "-1", "NaN", "Infinity"):
             with self.assertRaises(launch.argparse.ArgumentTypeError):
                 launch.budget(invalid)
-        with self.assertRaisesRegex(launch.LaunchError, "refuse a gateway allowance"):
+        with self.assertRaisesRegex(
+            launch.LaunchError, "gateway allowance, which native runs refuse"
+        ):
             launch.execute("run", self.output, "10", root=self.root, docker=docker)
         self.output.mkdir()
         docker.key = "fixture-key"
@@ -277,7 +279,7 @@ class PublicLauncher(unittest.TestCase):
         create = next(args for args, _ in docker.calls if args[0] == "create")
         self.assertNotIn("--budget-usd", create)
 
-    def test_attempt_budget_is_frozen_for_every_coding_session(self):
+    def test_attempt_budget_reaches_the_plan_description_and_launch_record(self):
         stdout = io.StringIO()
         argv = ["plan", "--pilot-task", "pallets__flask-4230", "--attempt-budget-usd", "0.60"]
         with contextlib.redirect_stdout(stdout):
@@ -286,7 +288,7 @@ class PublicLauncher(unittest.TestCase):
         self.assertEqual(described["native_solver"]["options"]["max_budget_usd"], "0.6")
         self.assertNotIn("max_budget_usd", launch.plan()["native_solver"]["options"])
         docker = FakeDocker()
-        with self.assertRaisesRegex(launch.LaunchError, "--max-spend-usd"):
+        with self.assertRaisesRegex(launch.LaunchError, "does not apply to --study corrections"):
             launch.execute(
                 "run",
                 self.output,

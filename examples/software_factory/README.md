@@ -105,13 +105,10 @@ The independent verifier provides the executable issue grade.
 
 The launcher automates dependencies, isolated services, indexes, historical memory and
 native Harbor jobs. Coding, control solutions, indexing, builds and grading have no
-execution deadline. `--attempt-budget-usd` on `plan` and `run` ends each coding session
-once Claude Code reports that spend. Claude Code checks between requests, so a session
-can end above the amount; the stopped attempt is still graded and kept as an agent
-error. Without it the coding runs have no dollar cap. The corrections study refuses it
-and stops between attempts with `--max-spend-usd`. A gateway allowance is refused.
-Harbor does not retry failed trials. Explicit resume preserves frozen inputs and refuses
-interrupted paid requests that need reconciliation:
+execution deadline. `run --attempt-budget-usd` caps each coding session; [the
+architecture](../../docs/architecture/software-factory-evaluation.md) says what the cap
+stops and what stays uncapped. Harbor does not retry failed trials. Explicit resume
+preserves frozen inputs and refuses interrupted paid requests that need reconciliation:
 
 ```bash
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory resume --output ./factory-run

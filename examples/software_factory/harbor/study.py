@@ -214,6 +214,27 @@ def build_image(
     return image
 
 
+def solver_agent(plan, *, disable_prompt_caching, workspace_ids):
+    """Harbor's native Claude Code agent with the plan's frozen options, the same for
+    every live attempt."""
+    solver = plan["solver"]
+    return {
+        "name": solver["name"],
+        "model_name": plan["model_id"],
+        "kwargs": claude_code_options(solver, plan["attempt_budget_usd"]),
+        "override_setup_timeout_sec": float("inf"),
+        "env": {
+            **PROXY_ENV,
+            **({"DISABLE_PROMPT_CACHING": "1"} if disable_prompt_caching else {}),
+            **(
+                {API_KEY: "${" + API_KEY + "}", CUSTOM_HEADERS: "${" + CUSTOM_HEADERS + "}"}
+                if workspace_ids
+                else {}
+            ),
+        },
+    }
+
+
 def prepare(
     previous: Path,
     output: Path,
@@ -333,23 +354,10 @@ def prepare(
         )
         tasks.append({"path": str(task_dir)})
     protocol_path = output / "protocol.json"
-    solver = read(HERE / "agent.json")
-    plan["solver"] = solver
-    agent = {
-        "name": solver["name"],
-        "model_name": plan["model_id"],
-        "kwargs": claude_code_options(solver, plan["attempt_budget_usd"]),
-        "override_setup_timeout_sec": float("inf"),
-        "env": {
-            **PROXY_ENV,
-            **({"DISABLE_PROMPT_CACHING": "1"} if disable_prompt_caching else {}),
-            **(
-                {API_KEY: "${" + API_KEY + "}", CUSTOM_HEADERS: "${" + CUSTOM_HEADERS + "}"}
-                if workspace_ids
-                else {}
-            ),
-        },
-    }
+    plan["solver"] = read(HERE / "agent.json")
+    agent = solver_agent(
+        plan, disable_prompt_caching=disable_prompt_caching, workspace_ids=workspace_ids
+    )
     controls = {}
     for name in ("base", "reference"):
         controls[name] = []
