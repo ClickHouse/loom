@@ -105,4 +105,5 @@ STORE_CASES: dict[str, StoreCase] = {
 # Each op that ingests content -> the test of its implicit declaration.
 INGEST_CASES: dict[str, str] = {
     "knowledge.source.worker.put": "test_label_ingest.py",
+    "knowledge.source.worker.put_batch": "test_label_ingest.py",
 }

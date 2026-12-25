@@ -31,6 +31,8 @@ from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixtu
 from tests.unit.test_source_worker_ops import DIGEST, _claim, _done, _qualification, _World
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
+from tests.unit.test_source_worker_put_batch import _batch, _entry
+from tests.unit.test_source_worker_put_batch import lane as lane  # the fixture
 from tests.unit.test_sync_now_qualify import _ask, _refusal
 
 REVISION = "cd" * 32
@@ -225,6 +227,34 @@ def test_a_revision_turn_puts_its_access_probe_alone(
     ordinary = _claim(features=["qualify_canary", *FEATURES], profile_digests=HELD)
     assert ordinary.source.profile_digest == DIGEST
     assert ops._put(ordinary.claim, ops._upload(access=_list())).status == "stored"
+
+
+def test_a_revision_turns_batch_puts_its_access_probe_alone(
+    world: _World, lane: ops._Library, mirror: Any, claims: Any, probe: _Probe
+) -> None:
+    """Fails when a batch of a turn bound to a revision stores any document but the access
+    probe its claim named, or goes on past the first other entry, which it refuses as
+    that entry's put does."""
+    src = _mirrored(world)
+    assert _done(_claim().claim, qualification=_qualification()).qualification == "stored"
+    world.tick(ops.INTERVAL)
+    _ask(qualify=True, profile_digest=REVISION)
+    answer = _claim(features=["qualify_canary", *FEATURES], profile_digests=HELD)
+    canary = answer.source.qualify.canary  # type: ignore[union-attr]
+    assert canary is not None
+    listed = _list(emails=[canary.member], groups=[canary.group])
+    got = _batch(
+        answer.claim,
+        _entry(canary.document_id, access=listed),
+        _entry("page-1", access=_list()),
+        _entry("page-2", access=_list()),
+    )
+    assert [(r.status, r.error_code, r.reason) for r in got.results] == [
+        ("stored", "", ""),
+        ("failed", "VALIDATION_FAILED", "revision_turn"),
+        ("not_attempted", "", ""),
+    ]
+    assert list(lane.docs) == [copy_uri(world.rows[src.name], canary.document_id)]
 
 
 def test_an_approved_revision_that_claims_no_word_stops_naming_an_access_probe(

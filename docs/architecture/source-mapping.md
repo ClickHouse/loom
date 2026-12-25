@@ -919,7 +919,7 @@ whatever its list's age.
 
 `source_worker/tests/test_sync_engine.py` runs the engine against a scripted reader and a
 scripted server, which checks every request against
-`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the six ops.
+`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the seven ops.
 `tests/unit/test_source_worker_wire_fixture.py` fails when that file differs from the op
 models, and rewrites it when run with `LOOM_UPDATE_WORKER_OPS_FIXTURE=1`.
 
