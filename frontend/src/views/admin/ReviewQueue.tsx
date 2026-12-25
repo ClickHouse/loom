@@ -1343,6 +1343,7 @@ function keepConfirmation(previous: DecisionScope | undefined, scope: string) {
 // when they describe the same queue, and deduct decisions in their own units.
 type ConflictCount = { memories: number | null; conflicts: number | null };
 type Removed = { conflicts: number; memories: number };
+type QueueChange = Removed & { loaded: ConflictCount };
 
 function conflictCount(r: Pick<ReviewCounts, "total" | "open_conflicts">): ConflictCount | null {
   if (r.total == null && r.open_conflicts == null) return null;
@@ -1362,12 +1363,20 @@ function hasConflicts(count: ConflictCount | null) {
   return !!(count?.memories || count?.conflicts);
 }
 
+function exceeds(count: ConflictCount, before: ConflictCount) {
+  return (
+    (before.memories !== null && (count.memories ?? 0) > before.memories) ||
+    (before.conflicts !== null && (count.conflicts ?? 0) > before.conflicts)
+  );
+}
+
 function ConflictsPanel() {
   const identity = useIdentity();
   const beginLookup = useMemoryLookup();
   // Each decision stays in view for a role that cannot resolve, with what it needs.
   const resolveReason = useOpReason("conflicts.resolve", identity.namespace);
   const [rows, setRows] = useState<ConflictRow[] | null>(null);
+  const [settledPage, setSettledPage] = useState(false);
   // The next older page (conflicts.list is keyed by version), and how many the namespace
   // holds in all.
   const [next, setNext] = useState<number | string | null>(null);
@@ -1556,6 +1565,7 @@ function ConflictsPanel() {
               ? conflictsOf(nextRows).findIndex((q) => comparisonVersion(q) === resume.selection)
               : -1;
             resumeAfterRead.current = null;
+            setSettledPage(r.rows.length > 0 && nextRows.length === 0);
             setRows(nextRows);
             setNext(r.next);
             setIndex(Math.max(0, selected));
@@ -1633,13 +1643,13 @@ function ConflictsPanel() {
   );
 
   /** Remove only the versions submitted, even if a later visit already shows new conflicts. */
-  const removeResolvedRows = (gone: Set<string>) => {
+  const removeResolvedRows = (gone: Set<string>): QueueChange => {
     for (const id of gone) {
       const submitted = byId.get(id);
       if (submitted) rememberDecision(submitted);
       else for (const out of readsOut.current) out.add(decisionKey(id));
     }
-    if (queueNow.current !== queueKey) return { conflicts: 0, memories: 0 };
+    if (queueNow.current !== queueKey) return { conflicts: 0, memories: 0, loaded: { conflicts: 0, memories: 0 } };
     const shown = rowsNow.current ?? [];
     const keep = (c: ConflictRow) => !gone.has(c.memory_id) || (byId.has(c.memory_id) && undecided(c));
     const before = conflictsOf(shown);
@@ -1649,34 +1659,55 @@ function ConflictsPanel() {
     // Keep the selected conflict if it survives, else the next one that keeps a memory, or
     // clamp to the previous one when the removal reached the end.
     setIndex((i) => follow(before, after, i));
-    return { conflicts: before.length - after.length, memories: shown.length - kept.length };
+    return {
+      conflicts: before.length - after.length,
+      memories: shown.length - kept.length,
+      loaded: { conflicts: after.length, memories: kept.length },
+    };
   };
 
-  // Another replica can still count a settled pair. Keep the deduction while
-  // rows remain, including on a return visit. Always refresh the backlog.
-  const needsTotal = (dropped: Removed) =>
-    !totalNow.current || !dropped.memories || dropped.memories >= (rowsNow.current?.length ?? 0);
-
-  const refreshCounts = (myVisit: number, myQueue: string, refreshTotal: boolean) => {
+  // A resolve can already have supplied its own total. Otherwise compare
+  // the fresh count with what the reviewer took off the screen.
+  const refreshCounts = (myVisit: number, myQueue: string, dropped?: QueueChange) => {
     const request = ++countRefresh.current;
     const countHere = { conflicts: 0, memories: 0, stale: false };
     countsOut.current.add(countHere);
-    const fresh = sharedReviewCount({ org: identity.org, namespace: identity.namespace }, true);
-    fresh
-      .then((r) => {
-        if (visit.current !== myVisit || queueNow.current !== myQueue || request !== countRefresh.current) return;
-        if (refreshTotal && !countHere.stale) {
-          const remaining = remainingCount(conflictCount(r), countHere);
-          // A queue read started before this refresh may still be in flight.
-          for (const out of countsOut.current) if (out !== countHere) out.stale = true;
-          setTotal(remaining);
-          if (hasConflicts(remaining) && rowsNow.current?.length === 0) setLastDecision("counted");
+    const before = totalNow.current;
+    const estimate = dropped?.memories && hasConflicts(dropped.loaded) ? remainingCount(before, dropped) : null;
+    const scope = { org: identity.org, namespace: identity.namespace };
+    const live = () =>
+      visit.current === myVisit && queueNow.current === myQueue && request === countRefresh.current && !countHere.stale;
+    sharedReviewCount(scope, true)
+      .then(async (r) => {
+        if (!live()) return;
+        if (countHere.memories === 0) setBacklog(r.backlog ?? null);
+        if (!dropped) return;
+        const remaining = remainingCount(conflictCount(r), countHere);
+        if (!remaining) return;
+        // One arrival can replace a decision without changing the count. A
+        // lagging replica gives the same number. Check one page for a new
+        // version before offering a refresh in that ambiguous case.
+        if (
+          before &&
+          estimate &&
+          exceeds(remaining, dropped.loaded) &&
+          exceeds(remaining, estimate) &&
+          !exceeds(remaining, before)
+        ) {
+          const signal = queueSignal.current;
+          if (!signal || signal.aborted) return;
+          const page = await listConflicts(scope, { limit: CONFLICT_PAGE, signal: queueReadSignal(signal) });
+          if (!live() || signal.aborted) return;
+          const known = new Map(rowsNow.current?.map((row) => [conflictKey(row), row.version]));
+          if (!page.rows.some((row) => undecided(row) && known.get(conflictKey(row)) !== row.version)) return;
         }
-        if (!countHere.stale && countHere.memories === 0) setBacklog(r.backlog ?? null);
+        // A queue read started before this refresh may still be in flight.
+        for (const out of countsOut.current) if (out !== countHere) out.stale = true;
+        setTotal(remaining);
+        if (hasConflicts(remaining) && rowsNow.current?.length === 0) setLastDecision("counted");
       })
       .catch(() => {
-        if (visit.current === myVisit && queueNow.current === myQueue && request === countRefresh.current)
-          setBacklog(null);
+        if (live()) setBacklog(null);
       })
       .finally(() => countsOut.current.delete(countHere));
   };
@@ -1712,7 +1743,7 @@ function ConflictsPanel() {
       setTotal((total) => remainingCount(total, dropped));
     }
     for (const out of countsOut.current) out.stale = true;
-    refreshCounts(visit.current, queueKey, needsTotal(dropped));
+    refreshCounts(visit.current, queueKey, dropped);
   });
 
   // A late answer can replace the comparison or remove a checked suggestion.
@@ -1795,6 +1826,7 @@ function ConflictsPanel() {
       }
       // Against the rows as they are now: a conflict decided while this read was out stays gone.
       const added = r.rows.filter(undecided);
+      setSettledPage(r.rows.length > 0 && added.length === 0);
       const joined = (prev: ConflictRow[]) => {
         const have = new Set(prev.map((c) => c.memory_id));
         return [...prev, ...added.filter((c) => !have.has(c.memory_id))];
@@ -1860,6 +1892,11 @@ function ConflictsPanel() {
           <>
             <p className="m-0 text-sm">No open conflicts on this page. Load more to check older memories.</p>
             {moreConflicts}
+          </>
+        ) : settledPage && hasConflicts(total) ? (
+          <>
+            <p className="m-0 text-sm">Only settled conflicts came back. Refresh to check the remaining count.</p>
+            {!staleResults && refreshConflicts}
           </>
         ) : (
           <ListState
@@ -2049,7 +2086,7 @@ function ConflictsPanel() {
         setTotal((total) => remainingCount(total, dropped));
         // A count already in flight may have observed either side of this write.
         for (const out of countsOut.current) out.stale = true;
-        refreshCounts(myVisit, myQueue, needsTotal(dropped));
+        refreshCounts(myVisit, myQueue, dropped);
       }
     } catch (e) {
       if (signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
@@ -2254,14 +2291,13 @@ function ConflictsPanel() {
         }
       }
       if (!sameVisit) {
-        if (reported !== null && !queueSignal.current?.aborted)
-          refreshCounts(visit.current, myQueue, needsTotal(dropped));
+        if (reported !== null && !queueSignal.current?.aborted) refreshCounts(visit.current, myQueue, dropped);
         return;
       }
       // While rows remain, keep the estimate that deducted this decision. A count
       // from another replica may still include the memories we just removed.
       const emptied = rowsNow.current?.every((row) => gone.has(row.memory_id));
-      refreshCounts(myVisit, myQueue, counted === null && !!emptied);
+      refreshCounts(myVisit, myQueue, counted === null && emptied ? dropped : undefined);
     } catch (e) {
       if (visit.current !== myVisit || queueNow.current !== myQueue || queueSignal.current?.aborted) return;
       toastError("Couldn't resolve the conflict", e);
