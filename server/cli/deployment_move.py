@@ -367,8 +367,8 @@ def _recorded_authority(client: Any, database: str) -> dict[str, Any] | None:
     (a store migrated before the table, or never booted)."""
     try:
         rows = client.query(
-            f"SELECT authority, epoch, deployment_id FROM `{database}`.storage_authority "
-            "FINAL LIMIT 1"
+            "SELECT authority, epoch, deployment_id FROM "
+            f"{move_ch.quoted(database)}.storage_authority FINAL LIMIT 1"
         ).named_results()
     except Exception as e:  # a store without the table or database records none
         if ch_errors.error_code(e) not in MISSING:
@@ -423,6 +423,27 @@ def check_no_absorb(source: Side) -> None:
             f"an absorb begun here has not landed: {which}. A move carries no absorb's "
             "record: land each with its last pass, or abandon it, then move"
         )
+
+
+def check_directory_settled(source: Side) -> None:
+    """Refuse a move to the Postgres authority, before it copies, while the source's own
+    org directory holds an org suspended or being deleted, as the switch it runs would
+    (`authority_switch.UNSETTLED_ORGS`): an org an absorb gave away would serve again."""
+    from server.cli import authority_switch
+    from server.settings import settings
+
+    if settings.cell:
+        return
+    client = move_ch.connect(source.clickhouse)
+    database = move_ch.quoted(source.clickhouse.database)
+    try:
+        rows = client.query(authority_switch.UNSETTLED_ORGS.format(database=database)).result_rows
+    except Exception as e:  # a store without the table keeps no directory
+        if ch_errors.error_code(e) not in MISSING:
+            raise
+        return
+    if refusal := authority_switch.unsettled_refusal(rows, "move"):
+        raise MoveRefused(refusal)
 
 
 @dataclass(frozen=True)
@@ -487,7 +508,7 @@ def _moves(client: Any, database: str) -> list[dict[str, Any]]:
     try:
         rows = client.query(
             f"SELECT move_id, role, source, target, from_shape, state, updated_at FROM "
-            f"`{database}`.{MOVES_TABLE} FINAL ORDER BY started_at"
+            f"{move_ch.quoted(database)}.{MOVES_TABLE} FINAL ORDER BY started_at"
         ).named_results()
     except Exception as e:  # a store without the table or database holds no move
         if ch_errors.error_code(e) not in MISSING:
@@ -595,13 +616,13 @@ def _release_source() -> int:
     source = source_side()
     client = move_ch.connect(source.clickhouse)
     database = source.clickhouse.database
-    held = {m["move_id"] for m in _moves(client, database) if m["role"] == "source"}
+    sources = {m["move_id"] for m in _moves(client, database) if m["role"] == "source"}
     rows = (
         client.query(
-            f"SELECT {', '.join(MOVE_COLUMNS)} FROM `{database}`.{MOVES_TABLE} FINAL "
+            f"SELECT {', '.join(MOVE_COLUMNS)} FROM {move_ch.quoted(database)}.{MOVES_TABLE} FINAL "
             "WHERE role = 'source' AND state = 'moved'"
         ).result_rows
-        if held
+        if sources
         else []
     )
     if not rows:
@@ -624,10 +645,18 @@ def _release_source() -> int:
         if not str(m["move_id"]).startswith(ABSORB_PREFIX):
             print(f"✓ released: this copy serves again (it moved to {m['target']})")
         elif not moved_away.orgs_held(str(m["from_shape"])):
+            # Under the ClickHouse authority the absorb suspended them here: only these
+            # settings (auth off, or another authority) say they serve.
+            basis = (
+                ""
+                if m["from_shape"] == moved_away.POSTGRES_SHAPE
+                else ". That holds with auth off, as these settings have it: servers run "
+                "with auth on refuse those orgs, suspended here"
+            )
             print(
                 "✓ released: this copy serves again, its orgs too, which the deployment on "
                 f"{m['target']} took: that deployment must no longer serve them (one deployment "
-                "serves each org); if it does, stop this copy again"
+                f"serves each org); if it does, stop this copy again{basis}"
             )
         else:
             print(
@@ -686,7 +715,8 @@ def _abandon(apply: bool) -> int:
 def forget_moves(client: Any, database: str, move_ids: list[str]) -> None:
     """Delete the rows of the moves `move_ids` in `database`.deployment_moves, waited for."""
     client.command(
-        f"DELETE FROM `{database}`.{MOVES_TABLE} WHERE move_id IN {{m:Array(String)}}",
+        f"DELETE FROM {move_ch.quoted(database)}.{MOVES_TABLE} "
+        "WHERE move_id IN {m:Array(String)}",
         parameters={"m": move_ids},
         settings={"lightweight_deletes_sync": 2},
     )
@@ -699,7 +729,9 @@ def _check_no_copy_mark(client: Any, database: str) -> None:
     The operator who abandons the copy truncates the marker, as for an abandoned pre-copy
     (docs/architecture/authority-migration.md)."""
     try:
-        marked = client.query(f"SELECT count() FROM `{database}`.authority_copy").result_rows
+        marked = client.query(
+            f"SELECT count() FROM {move_ch.quoted(database)}.authority_copy"
+        ).result_rows
     except Exception as e:  # a store without the table holds no mark
         if ch_errors.error_code(e) not in MISSING:
             raise
@@ -736,6 +768,8 @@ def _sides(args: argparse.Namespace) -> tuple[Side, Side, Steps]:
     check_version(source)
     check_no_absorb(source)
     steps = steps_for(source, target)
+    if steps.switch_authority:
+        check_directory_settled(source)
     if args.allow_live and not steps.copy_clickhouse:
         raise MoveRefused(
             "--allow-live is a pre-copy pass of the ClickHouse tables, and this move keeps "
@@ -932,7 +966,10 @@ def _next_epoch(tgt: Any, target: Side) -> None:
     pointed at the target ClickHouse and the source's Postgres refuses to start."""
     db = target.clickhouse.database
     ch_epoch = int(
-        tgt.query(f"SELECT max(epoch) FROM `{db}`.storage_authority").result_rows[0][0] or 0
+        tgt.query(f"SELECT max(epoch) FROM {move_ch.quoted(db)}.storage_authority").result_rows[0][
+            0
+        ]
+        or 0
     )
     deployment, epoch = asyncio.run(move_pg.next_epoch_async(target.pg_dsn, ch_epoch))
     tgt.insert(

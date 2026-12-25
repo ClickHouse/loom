@@ -5,18 +5,18 @@ deployment, their history, conversations, tasks, runs and audit trail included
 Run on this deployment, with its settings. The source is another deployment of this
 one's type and version (`server.identity.domain.deployment_versions`): its ClickHouse
 (`--from-clickhouse`), and under the Postgres memory authority its Postgres too
-(`--from-postgres`). Its orgs are new here. A dry run reports what the orgs hold and what stays
-behind. `--apply --live` copies while the source still serves, holding back accounts,
-grants and sign-in links, and under the Postgres authority Postgres and the originals' rows;
-run it as often as wanted. The last run, `--apply` with every
-process of the source stopped, copies what changed since, lands those, and fences the
-source, which then refuses to start, under the ClickHouse authority with the orgs it gave
-suspended in its directory; a source that keeps other orgs serves them and, with auth on,
-refuses the absorbed ones. One deployment serves each org: where the source holds those orgs back
-(with auth on), `loom deployment move --release-source` undoes the fence to reuse the
-source, whose absorbed orgs are then deleted there, or once this deployment no longer
-serves them, which are then reactivated there; under the Postgres authority or with auth
-off, where nothing holds them back, only once this deployment is gone.
+(`--from-postgres`). Its orgs are new here. A dry run reports what the orgs hold and
+what stays behind. `--apply --live` copies while the source still serves, holding back
+accounts, grants and sign-in links, and under the Postgres authority Postgres and the
+originals' rows; run it as often as wanted. The last run, `--apply` with every process
+of the source stopped, copies what changed since, lands those, and fences the source,
+which then refuses to start, under the ClickHouse authority with the orgs it gave
+suspended in its directory; a source that keeps other orgs serves them and, with auth
+on, refuses the absorbed ones. One deployment serves each org: where the source holds
+those orgs back (with auth on), `loom deployment move --release-source` undoes the fence
+to reuse the source, whose absorbed orgs are then deleted there, or once this deployment
+no longer serves them, which are then reactivated there; under the Postgres authority or
+with auth off, where nothing holds them back, only once this deployment is gone.
 `--abandon <id> --apply` undoes an absorb begun here that has not landed: it deletes what
 its passes copied here, then its record and its claim (`abandon`).
 
@@ -935,10 +935,11 @@ def _check_claimed(checked: _Checked, orgs: list[str], own: str, *, resuming: bo
 def _landed_rows(dst: Any, database: str, prefix: str) -> list[dict[str, Any]]:
     """The rows here of the absorbs that ran their cutover here whose key starts with
     `prefix`, whole."""
+    from server.cli.move_ch import quoted
     from server.identity.store.deployment_moves import MOVE_COLUMNS
 
     rows = dst.query(
-        f"SELECT {', '.join(MOVE_COLUMNS)} FROM `{database}`.deployment_moves FINAL "
+        f"SELECT {', '.join(MOVE_COLUMNS)} FROM {quoted(database)}.deployment_moves FINAL "
         "WHERE role = 'target' AND state = 'moved' AND startsWith(move_id, {p:String}) "
         "ORDER BY move_id",
         parameters={"p": prefix},
@@ -1773,8 +1774,10 @@ def _here(settings: Any) -> Any:
 def _source_deployment(src: Any, database: str) -> tuple[str, str]:
     """The memory authority the source records and its deployment id, refused when it
     records no deployment."""
+    from server.cli.move_ch import quoted
+
     rows = src.query(
-        f"SELECT authority, deployment_id FROM `{database}`.storage_authority FINAL LIMIT 1"
+        f"SELECT authority, deployment_id FROM {quoted(database)}.storage_authority FINAL LIMIT 1"
     ).result_rows
     if not rows or not rows[0][1]:
         raise AbsorbRefused("the source records no deployment: start a server on it once")
@@ -1802,8 +1805,10 @@ def _refuse_other_postgres(src: Any, database: str, side: _PgSide) -> None:
     ClickHouse, or the same one at another epoch, as a boot refuses that pair
     (`pg.same_deployment`): another deployment's Postgres, or one a move of the Postgres
     alone left behind, whose heads its servers no longer write beside these rows."""
+    from server.cli.move_ch import quoted
+
     rows = src.query(
-        f"SELECT deployment_id, epoch FROM `{database}`.storage_authority FINAL LIMIT 1"
+        f"SELECT deployment_id, epoch FROM {quoted(database)}.storage_authority FINAL LIMIT 1"
     ).result_rows
     there = (str(rows[0][0]), int(rows[0][1])) if rows else ("", 0)
     mismatch = postgres_mismatch(side.deployment(), there, whose="the source's")
@@ -1818,11 +1823,12 @@ def _refuse_moved_away(src: Any, database: str, dst: Any, here: str) -> None:
     process of it beats in these stores, so the check that the source stopped would pass.
     The row of the absorb that landed here (`_own_absorb`) is judged by `_refuse_taken_on`.
     A source released since (`--release-source`) serves again: its rows read `released`."""
+    from server.cli.move_ch import quoted
     from server.core import ch_errors
 
     try:
         rows = src.query(
-            f"SELECT move_id, target, started_at, updated_at FROM `{database}`."
+            f"SELECT move_id, target, started_at, updated_at FROM {quoted(database)}."
             "deployment_moves FINAL WHERE role = 'source' AND state = 'moved' "
             "ORDER BY updated_at DESC"
         ).result_rows
@@ -1854,10 +1860,12 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
     absorb's key names the orgs it took; one of every org that left some behind took orgs
     the source then suspended in its directory, which are refused, whatever suspended them.
     The row of the absorb that landed here (`_own_absorb`) refuses nothing."""
+    from server.cli.move_ch import quoted
+
     (src, source), (dst, target) = checked.there, checked.here
     suspended: list[str] | None = None
     for move_id, where, started_at, at in src.query(
-        f"SELECT move_id, target, started_at, updated_at FROM `{source.database}`."
+        f"SELECT move_id, target, started_at, updated_at FROM {quoted(source.database)}."
         "deployment_moves FINAL WHERE role = 'source' AND state = 'copied' "
         "AND startsWith(move_id, {p:String}) ORDER BY updated_at",
         parameters={"p": absorbs_here.ABSORB_PREFIX},
@@ -2001,15 +2009,17 @@ def _refuse_custom_retention(
     its defaults to the copied rows until its reconcile installs the source's values. Under
     the Postgres authority both are read from the source's Postgres: its ClickHouse keeps no
     org retention past the upgrade's copy, and mirrors its namespaces a delivery behind."""
+    from server.cli.move_ch import quoted
+
     if side is not None:
         found = side.own_retention(orgs)
     else:
         found = [
             f"{o}/{n}" if n else o
             for o, n in src.query(
-                f"SELECT org, '' FROM `{database}`.org_retention FINAL WHERE org IN "
+                f"SELECT org, '' FROM {quoted(database)}.org_retention FINAL WHERE org IN "
                 "{orgs:Array(String)} AND retention_days > 0 UNION ALL "
-                f"SELECT org, namespace FROM `{database}`.namespaces FINAL WHERE org IN "
+                f"SELECT org, namespace FROM {quoted(database)}.namespaces FINAL WHERE org IN "
                 "{orgs:Array(String)} AND (retention_days > 0 OR warm_days > 0)",
                 parameters={"orgs": orgs},
             ).result_rows
@@ -2048,8 +2058,8 @@ def _bucket_objects(
         final = " FINAL" if copied and move_ch.collapses(str(engines.get(table, ""))) else ""
         for root, n, sample in src.query(
             f"SELECT {absorb_objects.CH_ROOT} AS root, count(), any(location) "
-            f"FROM `{database}`.`{table}`{final} WHERE org IN {{orgs:Array(String)}} "
-            "AND location != '' GROUP BY root",
+            f"FROM {move_ch.quoted(database)}.{move_ch.quoted(table)}{final} "
+            "WHERE org IN {orgs:Array(String)} AND location != '' GROUP BY root",
             parameters={"orgs": orgs},
         ).result_rows:
             count += int(n)
@@ -2287,10 +2297,11 @@ def _same_absorb(source_row: dict[str, Any], landed: dict[str, Any]) -> bool:
 
 def _move_row(client: Any, database: str, move_id: str, role: str) -> dict[str, Any] | None:
     """The absorb's record in `database`.deployment_moves for `role`, a whole row."""
+    from server.cli.move_ch import quoted
     from server.identity.store.deployment_moves import MOVE_COLUMNS
 
     rows = client.query(
-        f"SELECT {', '.join(MOVE_COLUMNS)} FROM `{database}`.deployment_moves FINAL "
+        f"SELECT {', '.join(MOVE_COLUMNS)} FROM {quoted(database)}.deployment_moves FINAL "
         "WHERE move_id = {m:String} AND role = {r:String}",
         parameters={"m": move_id, "r": role},
     ).result_rows
@@ -2300,8 +2311,10 @@ def _move_row(client: Any, database: str, move_id: str, role: str) -> dict[str, 
 def _released_since(src: Any, database: str, since: datetime) -> bool:
     """Whether the source was released (`loom deployment move --release-source`) at or
     after `since`: an operator who took it back after an absorb keeps it serving."""
+    from server.cli.move_ch import quoted
+
     rows = src.query(
-        f"SELECT count() FROM `{database}`.deployment_moves FINAL "
+        f"SELECT count() FROM {quoted(database)}.deployment_moves FINAL "
         "WHERE role = 'source' AND state = 'released' AND updated_at >= {since:DateTime64(3)}",
         parameters={"since": since},
     ).result_rows
@@ -2311,9 +2324,10 @@ def _released_since(src: Any, database: str, since: datetime) -> bool:
 def _directory_states(src: Any, database: str) -> dict[str, dict[str, Any]]:
     """The source's own org directory, a whole row per org."""
     from server.auth.local_orgs import COLUMNS
+    from server.cli.move_ch import quoted
 
     rows = src.query(
-        f"SELECT {', '.join(COLUMNS)} FROM `{database}`.org_directory FINAL"
+        f"SELECT {', '.join(COLUMNS)} FROM {quoted(database)}.org_directory FINAL"
     ).result_rows
     return {r[0]: dict(zip(COLUMNS, r, strict=True)) for r in rows}
 
@@ -2363,8 +2377,10 @@ def _suspend(src: Any, database: str, orgs: list[str], rows: dict[str, dict[str,
 def _forget_move(client: Any, database: str, move_id: str) -> None:
     """Delete an abandoned absorb's record in `database`.deployment_moves: it did not land,
     and a later absorb of the source would read it as begun."""
+    from server.cli.move_ch import quoted
+
     client.command(
-        f"DELETE FROM `{database}`.deployment_moves WHERE move_id = {{m:String}} "
+        f"DELETE FROM {quoted(database)}.deployment_moves WHERE move_id = {{m:String}} "
         "AND role = 'target'",
         parameters={"m": move_id},
         settings={"lightweight_deletes_sync": 2},

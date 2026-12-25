@@ -611,16 +611,16 @@ def test_a_source_with_no_active_org_left_is_fenced_whole() -> None:
         "moved",
         _LANDED["move_id"],
     )
-    # The orgs it gave are suspended, so a release serves none of them; hooli, suspended
-    # already, is left as it is.
+    # The orgs it gave are suspended, so with auth on a release serves none of them; hooli,
+    # suspended already, is left as it is.
     (suspended,) = src.inserts["org_directory"]
     assert (suspended["org"], suspended["state"]) == ("initech", "suspended")
 
 
 def test_a_whole_fence_stopped_between_its_writes_is_finished_by_the_rerun() -> None:
     """A run stopped after the fence's first write: the rerun leaves the source refusing
-    to start and the org it gave suspended, so a release serves none of it. Fails when the
-    record comes first, as a rerun returns once the source reads `moved`."""
+    to start and the org it gave suspended, so with auth on a release serves none of it.
+    Fails when the record comes first, as a rerun returns once the source reads `moved`."""
     src = _Stopping(["initech"], {}, stop_at=2)
     with pytest.raises(RuntimeError, match="the run stopped"):
         _fence(src, ["initech"])
@@ -630,9 +630,14 @@ def test_a_whole_fence_stopped_between_its_writes_is_finished_by_the_rerun() -> 
 
 def test_a_source_that_keeps_an_org_suspends_only_the_orgs_it_gave_away() -> None:
     src = _Source(["initech", "acme", "hooli"], {"acme": "active", "hooli": "active"})
-    _fence(src, ["initech", "acme"])
+    said: list[str] = []
+    _fence(src, ["initech", "acme"], said=said)
     (record,) = src.inserts["deployment_moves"]
     assert (record["role"], record["state"]) == ("source", "copied")
+    # The source serves hooli and refuses the orgs it gave only with auth on.
+    (absorbed,) = [line for line in said if line.startswith("✓ absorbed.")]
+    assert absorbed.startswith("✓ absorbed. The source still holds hooli. With auth on it serves")
+    assert "With auth off nothing there holds initech, acme back: keep its servers" in absorbed
     written = {r["org"]: r for r in src.inserts["org_directory"]}
     assert set(written) == {"initech", "acme"}
     # The next version of a row the directory holds, a first row for an org it does not.

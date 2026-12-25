@@ -6,8 +6,8 @@ No process of the deployment runs, so nothing writes while it copies and it need
 the online migration's fencing: no ClickHouse user of its own, no user swap. In order:
 
 1. checks: the settings the mover checks, no live process, no erasure that will still run,
-   no unfinished ingestion job, no TTL on the memory tables; it waits out the copied
-   tables' mutations;
+   no org of the deployment's own directory suspended or being deleted, no unfinished
+   ingestion job, no TTL on the memory tables; it waits out the copied tables' mutations;
 2. binds the Postgres to the deployment and marks the copy in ClickHouse, as a first
    pre-copy pass does (`authority_mover.bind_postgres`, `authority_copy.mark`);
 3. freezes: ClickHouse records `migrating` one epoch up, so a process that starts refuses;
@@ -132,6 +132,43 @@ async def check_erasures_ended(ch: Any) -> None:
         )
 
 
+# The orgs of the deployment's own directory that are neither active nor deleted. Nothing
+# reads that directory under the Postgres authority with no router (`org_admins.local`),
+# so each would serve again: one a platform admin suspended, or one an absorb gave to
+# another deployment, beside the deployment that serves it now.
+UNSETTLED_ORGS = (
+    "SELECT org, state FROM {database}.org_directory FINAL "
+    "WHERE state NOT IN ('active', 'deleted') ORDER BY org"
+)
+
+
+def unsettled_refusal(rows: Sequence[tuple[Any, Any]], then: str) -> str | None:
+    """Why the switch waits for the orgs `rows` (`UNSETTLED_ORGS`), with `then` the step
+    that follows once they are settled; None when there are none."""
+    if not rows:
+        return None
+    listed = ", ".join(f"{org} ({state})" for org, state in rows)
+    return (
+        f"this deployment's org directory holds {listed}, which nothing reads under the "
+        "Postgres authority, so each would serve again: delete each suspended org with "
+        "org.delete (one an absorb gave another deployment too) or reactivate it with "
+        "org.update, serve the deployment until each deleting one reads deleted (org.get), "
+        f"then {then}"
+    )
+
+
+async def check_directory_settled(ch: Any) -> None:
+    """No org of the deployment's own directory is suspended or being deleted
+    (`UNSETTLED_ORGS`); a router's cell keeps its directory in the router's Postgres."""
+    from server.settings import settings
+
+    if settings.cell:
+        return
+    rows = await ch.query_all(UNSETTLED_ORGS.format(database="loom"))
+    if refusal := unsettled_refusal([(r["org"], r["state"]) for r in rows], "switch"):
+        raise Refused(refusal)
+
+
 async def wait_for_mutations(ch: Any) -> None:
     from server.cli.authority_mover import MUTATION_WAIT_S
 
@@ -233,6 +270,7 @@ async def switch(ch: Any, threads: int, *, apply: bool) -> int:
         raise Refused(f"this ClickHouse records the authority {recorded['authority']}")
     await check_stopped(ch)
     await check_erasures_ended(ch)
+    await check_directory_settled(ch)
     await mover.check_ingestions_drained(ch)
     await mover.check_no_ttl(ch)
     if not apply:

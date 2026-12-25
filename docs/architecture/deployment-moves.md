@@ -813,7 +813,8 @@ instead of replacing:
   and Postgres, the upgrade of that type). The teams keep their originals in buckets of
   their own or under prefixes of their own, which they empty once absorbed. Every org
   reads back on the central deployment without a restart, an absorbed one whole with its
-  code index and original files, and each source left empty refuses to boot.
+  code index and original files, and each source left empty refuses to boot; the first
+  team's, released, serves again and answers 403 `ORG_SUSPENDED` for its absorbed org.
 - `tests/unit/test_absorb_tables.py`, `tests/unit/test_absorb_postgres.py`: each table an
   absorb copies, leaves behind or derives, the refusals, the source's fence, and the order
   of the Postgres copy. `tests/unit/test_instance_absorb_op.py`: `instance.absorb`'s

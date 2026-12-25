@@ -658,11 +658,14 @@ ClickHouse user of its own and no user swap. `loom deployment move --to-postgres
 provider participant, whose retirement compares the recorded authority with the configured
 one. In order:
 
-1. **Checks.** The mover's settings checks, no live process of any build, no erasure that
-   will still run (queued, in progress, or failed short of abandoned), no unfinished
-   document ingestion, no TTL on the memory tables; it waits out the mutations of the
-   tables step 5 reads, as each pass waits out those of the tables it reads (an erasure's
-   on `loom.documents`).
+1. **Checks.** The mover's settings checks, no live process of any build, no erasure
+   that will still run (queued, in progress, or failed short of abandoned), no org of
+   the deployment's own directory suspended or being deleted with no router (nothing
+   reads that directory under the Postgres authority, so each would serve again, one an
+   absorb gave to another deployment too; `UNSETTLED_ORGS`, which `loom deployment move`
+   reads before it copies), no unfinished document ingestion, no TTL on the memory
+   tables; it waits out the mutations of the tables step 5 reads, as each pass waits out
+   those of the tables it reads (an erasure's on `loom.documents`).
 2. **Bind and mark**, as a first `--precopy` pass does.
 3. **Freeze.** ClickHouse records `migrating` at the next epoch, so a process that starts
    refuses.

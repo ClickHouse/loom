@@ -13,6 +13,8 @@ import pytest
 
 from server.cli import authority_mover, authority_switch
 from server.core import pg, pg_profile
+from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 DEPLOYMENT = "d-1"
 
@@ -256,3 +258,41 @@ async def test_an_answer_whose_body_jsonb_refuses_is_left_out(body: str) -> None
     [(_, args)] = conn.sent
     assert args[1] == ["k-bodiless", "k-kept"]
     assert args[6] == ["null", '{"id": "m-1"}']
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_switch_waits_for_each_org_its_directory_suspended_or_is_deleting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing reads the deployment's own org directory under the Postgres authority, so
+    the switch refuses while an org there is suspended (by a platform admin, or by an
+    absorb that gave it to another deployment) or being deleted, and takes an active or a
+    deleted one, on the table's own definition: a later version of an org's row is the
+    row. A router's cell keeps its directory in the router's Postgres."""
+
+    def directory(*rows: str) -> LocalCH:
+        insert = "INSERT INTO loom.org_directory (org, version, state) VALUES " + ", ".join(rows)
+        return LocalCH(ddl("org_directory"), insert)
+
+    unsettled = directory(
+        "('acme', 1, 'active')",
+        "('initech', 1, 'active')",
+        "('initech', 2, 'suspended')",
+        "('hooli', 1, 'deleting')",
+        "('gone', 1, 'deleted')",
+        "('back', 1, 'suspended')",
+        "('back', 2, 'active')",
+    )
+    with pytest.raises(authority_switch.Refused) as refused:
+        await authority_switch.check_directory_settled(unsettled)
+    said = str(refused.value)
+    assert said.startswith(
+        "this deployment's org directory holds hooli (deleting), initech (suspended), which "
+        "nothing reads under the Postgres authority"
+    )
+    assert said.endswith("then switch")
+    await authority_switch.check_directory_settled(
+        directory("('acme', 1, 'active')", "('gone', 1, 'deleted')")
+    )
+    monkeypatch.setattr(settings, "cell", "cell-1")
+    await authority_switch.check_directory_settled(object())  # reads nothing

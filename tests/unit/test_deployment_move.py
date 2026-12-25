@@ -1457,6 +1457,7 @@ def test_a_move_that_keeps_the_clickhouse_refuses_a_pre_copy_pass(
     monkeypatch.setattr(dm, "check_unfinished", lambda source, target: None)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
     monkeypatch.setattr(dm, "check_no_absorb", lambda side: None)
+    monkeypatch.setattr(dm, "check_directory_settled", lambda side: None)
     args = type("Args", (), {"apply": False, "allow_live": True})()
     with pytest.raises(MoveRefused, match="this move keeps the ClickHouse"):
         dm._move(args)
@@ -1647,13 +1648,17 @@ def test_a_release_keeps_where_the_move_went_and_when(
     _stores(monkeypatch, source, _MoveStore(fence), _MoveStore())
     monkeypatch.setattr(org_registry, "gates_locally", lambda: False)
     assert dm._release_source() == 0
-    assert "that deployment must no longer serve them" in capsys.readouterr().out
+    unheld = capsys.readouterr().out
+    assert "that deployment must no longer serve them" in unheld
+    # The absorb suspended them here: only these settings say they serve.
+    assert "That holds with auth off, as these settings have it: servers run" in unheld
     # A Postgres authority absorb suspended nothing, whatever this process is set to.
     monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
     postgres = {**fence, "from_shape": dm.POSTGRES}
     _stores(monkeypatch, source, _MoveStore(postgres), _MoveStore())
     assert dm._release_source() == 0
-    assert "that deployment must no longer serve them" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "that deployment must no longer serve them" in out and "auth" not in out
 
 
 @pytest.mark.parametrize("shape", [dm.CLICKHOUSE, dm.LITE])
@@ -1707,6 +1712,53 @@ def test_a_move_refuses_stores_a_move_or_an_absorb_left_behind(
     there.rows[0]["state"] = "released"
     with pytest.raises(TargetRead):
         dm._sides(argparse.Namespace(to_postgres=None))
+
+
+def test_a_move_to_the_postgres_authority_reads_the_source_s_directory_before_it_copies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_sides` refuses a move that switches the authority while the source's own org
+    directory holds an org suspended or being deleted, before anything is copied, as the
+    switch it runs would: an org an absorb gave away would serve again. A move that keeps
+    the authority reads no directory, nor does a router's cell."""
+    read: list[str] = []
+
+    class Directory:
+        def query(self, sql: str, parameters: Any = None) -> Any:
+            read.append(sql)
+            return SimpleNamespace(result_rows=[("initech", "suspended")])
+
+    source = _side(dm.CLICKHOUSE, "a")
+    monkeypatch.setattr(dm, "source_side", lambda: source)
+    for name in (
+        "check_not_moved_away",
+        "check_unfinished",
+        "check_direction",
+        "check_version",
+        "check_no_absorb",
+    ):
+        monkeypatch.setattr(dm, name, lambda *a: None)
+    monkeypatch.setattr(dm.move_ch, "connect", lambda ep: Directory())
+    args = argparse.Namespace(to_postgres=None, allow_live=False)
+    up = _side(dm.POSTGRES, "b", "postgresql://pg/loom")
+    monkeypatch.setattr(dm, "target_side", lambda a, src: up)
+    with pytest.raises(MoveRefused) as refused:
+        dm._sides(args)
+    assert str(refused.value).startswith(
+        "this deployment's org directory holds initech (suspended), which nothing reads"
+    )
+    assert str(refused.value).endswith("then move")
+    assert read == [
+        "SELECT org, state FROM `loom`.org_directory FINAL "
+        "WHERE state NOT IN ('active', 'deleted') ORDER BY org"
+    ]
+    read.clear()
+    across = _side(dm.CLICKHOUSE, "b")
+    monkeypatch.setattr(dm, "target_side", lambda a, src: across)
+    dm._sides(args)
+    monkeypatch.setattr(settings, "cell", "cell-1")
+    dm.check_directory_settled(source)
+    assert read == []
 
 
 def test_a_move_refuses_a_postgres_a_move_of_the_postgres_alone_left_behind(
@@ -2006,7 +2058,13 @@ def _resume_stores(
     monkeypatch.setattr(dm, "_postgres_deployment", held)
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
-    for name in ("check_version", "check_no_absorb", "_check_stopped", "_check_targets"):
+    for name in (
+        "check_version",
+        "check_no_absorb",
+        "check_directory_settled",
+        "_check_stopped",
+        "_check_targets",
+    ):
         monkeypatch.setattr(dm, name, lambda *a: None)
     monkeypatch.setattr(dm, "_prepare_targets", lambda *a: None)
     monkeypatch.setattr(dm, "_print_next", lambda *a: None)
