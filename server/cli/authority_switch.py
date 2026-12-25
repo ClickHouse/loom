@@ -10,7 +10,8 @@ the online migration's fencing: no ClickHouse user of its own, no user swap. In 
    unless `--forget-deleted-orgs`, no unfinished ingestion job, no TTL on the memory
    tables; it waits out the copied tables' mutations;
 2. binds the Postgres to the deployment and marks the copy in ClickHouse, as a first
-   pre-copy pass does (`authority_mover.bind_postgres`, `authority_copy.mark`);
+   pre-copy pass does (`authority_mover.bind_postgres`, `authority_mover.mark`), under the
+   mover's pass lock, which it holds through step 4 (`authority_mover.pass_lock`);
 3. freezes: ClickHouse records `migrating` one epoch up, so a process that starts refuses;
 4. copies each scope's memory heads and journal floor, document heads and dataset catalog
    rows, and each org's refusals, each unit verified (`authority_mover.precopy`), until a
@@ -280,7 +281,7 @@ async def abort(ch: Any) -> int:
 
 async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) -> int:
     from server.cli import authority_mover as mover
-    from server.core import authority_copy, pg_profile
+    from server.core import pg_profile
 
     mover.check_settings()
     recorded = await pg_profile.ch_record_if_migrated(ch, warn=False)
@@ -322,29 +323,40 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
     await wait_for_mutations(ch)
     # The epoch the deployment had under ClickHouse: a frozen record is one above it.
     epoch = int(recorded["epoch"]) - (1 if recorded["authority"] == "migrating" else 0)
-    marked = await authority_copy.marker(ch)
-    copy = await mover.bind_postgres({"deployment_id": deployment, "epoch": epoch}, marked)
-    if marked is None:
-        await authority_copy.mark(ch, copy)
-    if recorded["authority"] == "clickhouse":
-        await _ch_write(ch, "migrating", epoch + 1, deployment)
-        print(f"→ frozen: ClickHouse records `migrating` (epoch {epoch + 1})", flush=True)
-    for n in range(1, _PASSES + 1):
-        report = await mover.precopy(ch, threads)
-        print(
-            f"→ pass {n}: {report.scopes} scopes and {report.orgs} orgs' refusals, "
-            f"{report.rows} rows copied and verified in {report.seconds:.1f} s",
-            flush=True,
-        )
-        if not report.deferred:
-            print(f"  {report.not_copied()}", flush=True)
-            break
-    else:
-        raise Refused(
-            f"{report.deferred} scopes or orgs' refusals were left for another pass "
-            f"{_PASSES} times: their server may hold rows an erasure removed; run the switch "
-            "again"
-        )
+    # From the first look at the copy to the last pass's write to it, as `--precopy` holds
+    # it: `loom authority migrate --abort` waits, and refuses once ClickHouse records
+    # `migrating`. Step 5 runs after it, on the long session place the lock holds.
+    async with mover.pass_lock():
+        marked = await mover.one_marker(ch)
+        copy = await mover.bind_postgres({"deployment_id": deployment, "epoch": epoch}, marked)
+        if marked is None:
+            await mover.mark(ch, copy)
+            # Read again: another first pass, on another Postgres, may have marked too.
+            again = await mover.one_marker(ch)
+            if again != copy:
+                raise Refused(
+                    f"ClickHouse marks {again.copy_id if again else 'no pre-copy'}, not the "
+                    f"copy {copy.copy_id} this switch bound"
+                )
+        if recorded["authority"] == "clickhouse":
+            await _ch_write(ch, "migrating", epoch + 1, deployment)
+            print(f"→ frozen: ClickHouse records `migrating` (epoch {epoch + 1})", flush=True)
+        for n in range(1, _PASSES + 1):
+            report = await mover.precopy(ch, copy, threads)
+            print(
+                f"→ pass {n}: {report.scopes} scopes and {report.orgs} orgs' refusals, "
+                f"{report.rows} rows copied and verified in {report.seconds:.1f} s",
+                flush=True,
+            )
+            if not report.deferred:
+                print(f"  {report.not_copied()}", flush=True)
+                break
+        else:
+            raise Refused(
+                f"{report.deferred} scopes or orgs' refusals were left for another pass "
+                f"{_PASSES} times: their server may hold rows an erasure removed; run the "
+                "switch again"
+            )
     counts = await _switch_postgres(ch, deployment, epoch + 2)
     await _ch_write(ch, "postgres", epoch + 2, deployment)
     for table, n in counts.items():

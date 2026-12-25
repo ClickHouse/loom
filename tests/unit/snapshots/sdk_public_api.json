@@ -3326,6 +3326,7 @@
           "name",
           "symbol_id",
           "include_body",
+          "source_mode",
           "include_history",
           "include_examples",
           "example_context_lines",

@@ -2456,6 +2456,8 @@ type CodeCallersOutput struct {
 	CandidateSites      Optional[CodeCandidateSitesWire] `json:"candidate_sites,omitempty"`
 	Registrations       *[]RegistrationWire              `json:"registrations,omitempty"`
 	RegistrationsMore   *int64                           `json:"registrations_more,omitempty"`
+	Boundaries          *[]map[string]json.RawMessage    `json:"boundaries,omitempty"`
+	BoundariesMore      *int64                           `json:"boundaries_more,omitempty"`
 	CrossRepo           Optional[CrossRepoBlock]         `json:"cross_repo,omitempty"`
 	TraceRunID          *string                          `json:"trace_run_id,omitempty"`
 }
@@ -3458,6 +3460,8 @@ type CodeImpactOutput struct {
 	PathsSeen            *[]map[string]string          `json:"paths_seen,omitempty"`
 	Registrations        *[]RegistrationWire           `json:"registrations,omitempty"`
 	RegistrationsMore    *int64                        `json:"registrations_more,omitempty"`
+	Boundaries           *[]map[string]json.RawMessage `json:"boundaries,omitempty"`
+	BoundariesMore       *int64                        `json:"boundaries_more,omitempty"`
 	Note                 *string                       `json:"note,omitempty"`
 	Overlay              *bool                         `json:"overlay,omitempty"`
 	OverlayHeadSHA       *string                       `json:"overlay_head_sha,omitempty"`
@@ -4898,6 +4902,7 @@ type CodeSymbolInput struct {
 	Name                *string            `json:"name,omitempty"`
 	SymbolID            *string            `json:"symbol_id,omitempty"`
 	IncludeBody         *bool              `json:"include_body,omitempty"`
+	SourceMode          *string            `json:"source_mode,omitempty"`
 	IncludeHistory      *bool              `json:"include_history,omitempty"`
 	IncludeExamples     *bool              `json:"include_examples,omitempty"`
 	TestExamplesOnly    *bool              `json:"test_examples_only,omitempty"`
@@ -5280,6 +5285,8 @@ type CodeVerifyOutput struct {
 	IndexVerdict      *string                       `json:"index_verdict,omitempty"`
 	Registrations     *[]RegistrationWire           `json:"registrations,omitempty"`
 	RegistrationsMore *int64                        `json:"registrations_more,omitempty"`
+	Boundaries        *[]map[string]json.RawMessage `json:"boundaries,omitempty"`
+	BoundariesMore    *int64                        `json:"boundaries_more,omitempty"`
 	TraceRunID        *string                       `json:"trace_run_id,omitempty"`
 }
 
@@ -14599,6 +14606,9 @@ type KnowledgeSourceSync struct {
 	Unconverted                   *int64                                  `json:"unconverted,omitempty"`
 	UnconvertedReasons            *map[string]int64                       `json:"unconverted_reasons,omitempty"`
 	FailedReasons                 *map[string]int64                       `json:"failed_reasons,omitempty"`
+	ObjectsAudio                  *int64                                  `json:"objects_audio,omitempty"`
+	ObjectsVideo                  *int64                                  `json:"objects_video,omitempty"`
+	ObjectsDocument               *int64                                  `json:"objects_document,omitempty"`
 	TooLarge                      *int64                                  `json:"too_large,omitempty"`
 	CommentsCut                   *int64                                  `json:"comments_cut,omitempty"`
 	CommentsUnread                *int64                                  `json:"comments_unread,omitempty"`
@@ -15155,6 +15165,16 @@ type KnowledgeSourceWorkerCounts struct {
 	RedactionsMask   *int64            `json:"redactions_mask,omitempty"`
 	RedactionsDrop   *int64            `json:"redactions_drop,omitempty"`
 	ProfileRefused   *int64            `json:"profile_refused,omitempty"`
+	Queued           *int64            `json:"queued,omitempty"`
+	NoExtractor      *int64            `json:"no_extractor,omitempty"`
+	ObjectMissing    *int64            `json:"object_missing,omitempty"`
+	ObjectMismatch   *int64            `json:"object_mismatch,omitempty"`
+	ObjectRefused    *int64            `json:"object_refused,omitempty"`
+	ObjectOutside    *int64            `json:"object_outside,omitempty"`
+	ExtractionFailed *int64            `json:"extraction_failed,omitempty"`
+	ObjectsAudio     *int64            `json:"objects_audio,omitempty"`
+	ObjectsVideo     *int64            `json:"objects_video,omitempty"`
+	ObjectsDocument  *int64            `json:"objects_document,omitempty"`
 	LinksInvalid     *int64            `json:"links_invalid,omitempty"`
 	FacetsInvalid    *int64            `json:"facets_invalid,omitempty"`
 	LinksRefused     *map[string]int64 `json:"links_refused,omitempty"`
@@ -15292,15 +15312,15 @@ type KnowledgeSourceWorkerPutInput struct {
 	Claim            string                                  `json:"claim"`
 	DocumentID       string                                  `json:"document_id"`
 	Revision         string                                  `json:"revision"`
-	TextSHA256       string                                  `json:"text_sha256"`
+	TextSHA256       *string                                 `json:"text_sha256,omitempty"`
 	Title            string                                  `json:"title"`
 	SourceLink       *string                                 `json:"source_link,omitempty"`
-	MimeType         string                                  `json:"mime_type"`
+	MimeType         *string                                 `json:"mime_type,omitempty"`
 	ModifiedAt       *string                                 `json:"modified_at,omitempty"`
 	CreatedAt        *string                                 `json:"created_at,omitempty"`
 	SourceAuthor     *string                                 `json:"source_author,omitempty"`
 	Tags             *[]string                               `json:"tags,omitempty"`
-	Payload          string                                  `json:"payload"`
+	Payload          *string                                 `json:"payload,omitempty"`
 	PayloadEncoding  *string                                 `json:"payload_encoding,omitempty"`
 	Access           Optional[AccessListIn]                  `json:"access,omitempty"`
 	Labels           Optional[[]string]                      `json:"labels,omitempty"`
@@ -15308,6 +15328,15 @@ type KnowledgeSourceWorkerPutInput struct {
 	Links            *[]map[string]json.RawMessage           `json:"links,omitempty"`
 	Facets           *map[string]json.RawMessage             `json:"facets,omitempty"`
 	MovedFrom        *string                                 `json:"moved_from,omitempty"`
+	PayloadKind      *string                                 `json:"payload_kind,omitempty"`
+	UploadID         *string                                 `json:"upload_id,omitempty"`
+	Filename         *string                                 `json:"filename,omitempty"`
+	MediaType        *string                                 `json:"media_type,omitempty"`
+	ContentSHA256    *string                                 `json:"content_sha256,omitempty"`
+	SizeBytes        *int64                                  `json:"size_bytes,omitempty"`
+	StartedAt        *string                                 `json:"started_at,omitempty"`
+	RecordingLink    *string                                 `json:"recording_link,omitempty"`
+	Participants     *[]KnowledgeMediaParticipant            `json:"participants,omitempty"`
 	BudgetWantRps    Optional[float64]                       `json:"budget_want_rps,omitempty"`
 	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer `json:"rate_limit_answers,omitempty"`
 }
@@ -15321,6 +15350,7 @@ type KnowledgeSourceWorkerPutOutput struct {
 	Status        string                                `json:"status"`
 	SourceURI     *string                               `json:"source_uri,omitempty"`
 	Reason        *string                               `json:"reason,omitempty"`
+	Format        *string                               `json:"format,omitempty"`
 	LinksInvalid  *int64                                `json:"links_invalid,omitempty"`
 	FacetsInvalid *int64                                `json:"facets_invalid,omitempty"`
 	LinksRefused  *map[string]int64                     `json:"links_refused,omitempty"`

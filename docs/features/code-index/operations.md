@@ -262,6 +262,28 @@ expression can recover source from its qualified argument. It reports
 repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
 
+To cite lines in a definition, pass `"source_mode":"numbered"` to
+`code.symbol` or `code.edit_context`. For example, request
+`{"name":"src/cart.py:80","source_mode":"numbered","token_budget":600}`.
+Each line of `definitions[].body` and `read_sources[].body` starts with
+its one-based file line number and a tab. The text after the tab keeps
+its indentation. Empty lines keep their numbers. A window starts at its
+own `start_line`. The estimate includes the prefixes. A class skeleton
+has no physical line mapping and stays unnumbered. The default `inline`
+keeps raw bodies. A flow always numbers its source previews.
+MCP clients can find `source_mode` in the `loom_op` help for each operation.
+
+In a numbered bundle with at least three implementations of the same
+method, Loom keeps the first body in request or result order. Other
+implementations get signature cards with a `next` lookup for the full
+definition. This requires current compiler overrides of one base.
+A second compiler base keeps that implementation in full even if its
+other base is unavailable. A failed check keeps all bodies. The check
+covers at most 64 definitions and stops at 64 override edges. Normal
+budget limits still apply. A batch selects names by the cost of their
+numbered bodies before shortening siblings. If the cards would cost
+more, a capped batch keeps the bodies.
+
 To trace a call between two known definitions in one indexed namespace, send
 `{"name":"src/orders.py:start","flow_to":"src/store.py:write","token_budget":1200}`.
 Both endpoints accept a name, `path:symbol` or `path:line`. Use one `name`
@@ -325,7 +347,7 @@ centered on the edit with up to three lines of context on either side.
 Check the local file against `edit_budget.indexed_commit` before relying
 on these line numbers. An unverified target has no recommended range.
 A flow keeps the hop lines and file revisions. Use `source_mode: inline`
-(the default) to request the bodies. A batch or diff takes only the default.
+(the default) to request the bodies. A batch or diff accepts `inline` or `numbered`.
 Enable the option on clients once each serving build supports it.
 
 For one `name` or `clues` lookup, a positive `token_budget` counts the entire
@@ -1163,6 +1185,25 @@ requires the same module and name. If Loom cannot identify an emitter at the req
 function, `note` gives the first unresolved site and the count of other such sites.
 `include_ambiguous: false` leaves the block and that note out. Read `epistemic` and `causes` on the answer
 ([overview.md](overview.md#reading-an-answer)).
+
+`code.callers`, `code.callees` and `code.impact` show where the queried functions
+can dispatch work dynamically. `code.verify` checks the subject and the last
+callees visited when a `calls` or `reaches` claim has no path. It checks the
+subject of an `unused` claim when the index has no caller.
+
+Each `boundaries` entry gives the owning symbol ID (`owner`), `path`, one-based
+`line`, a one-line `snippet` of up to 200 characters and the dispatch `form`.
+The forms are `computed_call`, `dynamic_import`, `reflection` and `keyed_dispatch`.
+For example, `table["paid"]()` gives the key `paid`. With `table[event]()` the
+`key` is empty. Sites suggest where to look. They leave edges, counts and
+verdicts unchanged.
+
+The scan reads up to four current indexed function bodies, starting with
+the requested functions. It shows up to eight sites and counts additional
+sites it found in `boundaries_more`. It skips overlays, impact summaries
+and bodies it cannot verify or parse within the request budget.
+Missing sites leave `boundaries` off the wire. This can happen even when
+a dynamic call exists.
 
 `code.symbol` and `code.callers` list in `registrations` where a function is put in a table,
 handed to an event emitter or added to a list, in C, C++, JavaScript, TypeScript and Python:

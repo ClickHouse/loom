@@ -1240,6 +1240,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` | `int` | `67108864` | live | Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored. A replica holds about five times this in memory at once. |
+| `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES` | `int` | `268435456` | live | Largest original a source worker uploads under its turn's claim (POST /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused with 413, and a put naming a larger file answers `too_large` before any upload. A replica holds about five times this in memory while a worker uploads one or a put reads a transcript original back, apart from the plain uploads: lower it on a small pod. |
 | `LOOM_KNOWLEDGE_UPLOAD_TTL_SECONDS` | `int` | `86400` |  | Seconds an upload stays ingestible; the originals sweep keeps its bytes until then, and knowledge.ingest refuses it after. |
 | `LOOM_KNOWLEDGE_INGEST_ENABLED` | `bool` | `True` |  | The worker that runs ingestion jobs: extract, chunk, embed, publish. |
 | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | `int` | `0` |  | Seconds between ingestion passes while jobs wait; 0 takes the next job as soon as one ends, so the queue drains at the speed of its jobs. |

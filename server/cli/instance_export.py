@@ -860,9 +860,9 @@ def _owed_refusal(
             "An erasure or a removal a legal hold kept back still owes documents of "
             f"{_some(len(owed), total)}, and the target would keep what it deletes or "
             f"rewrites: export {_each(owed)} once those have run after its hold's release "
-            "(`loom holds list --namespace <ns> --include-released` names the holds, and "
-            "`loom holds show <hold> --namespace <ns> --waiting` lists what each keeps "
-            "waiting)."
+            "(`loom holds list --org <org> --namespace <ns> --include-released` names the "
+            "holds, and `loom holds show <hold> --org <org> --namespace <ns> --waiting` "
+            "lists what each keeps waiting)."
         )
     if unjudged:
         said.append(

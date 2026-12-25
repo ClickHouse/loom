@@ -239,3 +239,14 @@ async def test_symbol_repo_group_asks_for_presence_as_namespaces_does() -> None:
     assert group["presence"] is True and group["namespaces"] == []
     assert group["repo_group"] == "checkout"
     assert listed["presence"] is True and "repo_group" not in listed
+
+
+@pytest.mark.asyncio
+async def test_numbered_bodies_are_opt_in() -> None:
+    ag = _Agent()
+    c = CodeClient(ag)  # type: ignore[arg-type]
+    await c.symbol("Cart::run", source_mode="numbered")
+    await c.symbol("Cart::run")
+    given, reset = (body for _, body in ag.transport.calls)
+    assert given["source_mode"] == "numbered"
+    assert "source_mode" not in reset

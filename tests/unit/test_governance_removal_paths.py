@@ -51,6 +51,7 @@ ERASURE_STEPS = re.compile(r"^server\.erasure\.store\.steps_\w+:")
 
 # "<module>:<function>" -> the path its deletes belong to.
 DELETE_SITES: dict[str, str] = {
+    "server.cli.authority_mover:abort": "authority.abort",
     "server.code.store.coverage_watches:clear_watches": "store.settled",
     "server.code.store.index.answers:delete_answer_entry": "code.answer_cache",
     "server.code.store.index.base:delete_state_keys": "store.settled",

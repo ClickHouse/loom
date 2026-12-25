@@ -570,6 +570,30 @@ async def open_for_source(
     return [str(r["id"]) for r in rows]
 
 
+async def open_at(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """The `ingestion_id` and `sha256` of at most `limit` jobs still to run or running at
+    any of `source_uris`: one read over the `(org, namespace)` key prefix, whatever the
+    number of addresses. Sequentially consistent, so it holds a job a put just queued on
+    another replica."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT toString(ingestion_id) AS ingestion_id, toString(sha256) AS sha256"
+            f" FROM {INGESTIONS} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            " AND has({uris:Array(String)}, source_uri)"
+            f" AND state IN ('pending', 'processing') AND {UNEXPIRED} LIMIT {{lim:UInt32}}",
+            params={"org": org, "ns": namespace, "uris": list(source_uris), "lim": int(limit)},
+        )
+    return [{"ingestion_id": str(r["ingestion_id"]), "sha256": str(r["sha256"])} for r in rows]
+
+
 async def latest_media_jobs(
     org: str,
     namespace: str,
@@ -600,19 +624,19 @@ async def latest_media_jobs(
 
 
 async def open_media_items(
-    org: str, namespace: str, prefix: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, prefix: str, *, besides: str = "", ch: _CHClient | None = None
 ) -> int:
-    """How many `source_uri` under `prefix` (one source's media items) have an unexpired job
-    still to run or running: a count, with no column of a job read. Sequentially
-    consistent, so it counts the jobs the caller's turn just queued."""
+    """How many `source_uri` under `prefix` (one source's media items) but `besides` have
+    an unexpired job still to run or running: a count, with no column of a job read.
+    Sequentially consistent, so it counts the jobs the caller's turn just queued."""
     ch = ch or _default_client()
     with sequential_reads():
         row = await ch.query_one(
             f"SELECT uniqExact(source_uri) AS n FROM {INGESTIONS} FINAL"
             " WHERE org = {org:String} AND namespace = {ns:String}"
-            f" AND startsWith(source_uri, {{prefix:String}}) AND state IN ('pending', 'processing')"
-            f" AND {UNEXPIRED}",
-            params={"org": org, "ns": namespace, "prefix": prefix},
+            " AND startsWith(source_uri, {prefix:String}) AND source_uri != {besides:String}"
+            f" AND state IN ('pending', 'processing') AND {UNEXPIRED}",
+            params={"org": org, "ns": namespace, "prefix": prefix, "besides": besides},
         )
     return int(row["n"]) if row else 0
 

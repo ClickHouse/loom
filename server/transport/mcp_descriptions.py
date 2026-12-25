@@ -85,6 +85,8 @@ OP_POINTERS: dict[str, tuple[tuple[str, str], ...]] = {
 # op: each is a field of the op's input model marked `MCP_HIDDEN`. A skill or guide that
 # tells an agent to pass a hidden argument adds it here.
 HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
+    "code.edit_context": ("source_mode",),
+    "code.symbol": ("source_mode",),
     "knowledge.get": ("known_as_of", "revision"),
     "knowledge.search": ("known_as_of",),
     "memory.ask": ("known_as_of",),

@@ -475,6 +475,8 @@ What does this symbol call — forward call edges (depth&lt;=3), tier-marked lik
 | `candidate_sites` | `CodeCandidateSitesWire \| None` | Calls that may reach the seed (callers) or that it may make (callees), ranked: those the resolver declined and those through an event or a signal. |
 | `registrations` | `list[RegistrationWire]` | code.callers: where the seeds are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so a seed without an edge is not dead code. |
 | `registrations_more` | `int` | code.callers: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
 | `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
@@ -547,6 +549,8 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 | `candidate_sites` | `CodeCandidateSitesWire \| None` | Calls that may reach the seed (callers) or that it may make (callees), ranked: those the resolver declined and those through an event or a signal. |
 | `registrations` | `list[RegistrationWire]` | code.callers: where the seeds are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so a seed without an edge is not dead code. |
 | `registrations_more` | `int` | code.callers: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
 | `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
@@ -1004,7 +1008,7 @@ Before editing, read source, tests and notes.
 | `flow_to` | `str` | `''` | Trace calls from name. |
 | `clues` | `list[str]` | *(computed)* | Literal text fragments or exact declarations. |
 | `names` | `list[str]` | *(computed)* | Batch of exact names or locations. |
-| `source_mode` | `Literal['inline', 'local_read']` | `'inline'` | Return bodies by default or locations for a required local read. |
+| `source_mode` | `Literal['inline', 'numbered', 'local_read']` | `'inline'` | Return raw bodies by default, numbered lines or local read locations. |
 | `include_related_source` | `bool` | `True` | Set false to omit related bodies. |
 | `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at, such as a merged PR's merge commit: each is answered at the indexed head, its file through renames and its line through the changes since (`at_commit` on the… |
 | `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: the call takes the runs of changed lines in the first `code_edit_context_diff_reads` files, answers the first `code_edit_context_diff_reads` definitions they reach, and lists in… |
@@ -1427,6 +1431,8 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `paths_seen` | `list[dict[str, str]]` | Diff shape: every path the request named, with its class — `test` \| `doc` \| `config` \| `unindexed` (outside the indexed prefixes, or a source path the index holds no file row for) \| `src` — so the verdict is actionable without re-deriving… |
 | `registrations` | `list[RegistrationWire]` | With the verdict `no_static_callers`: where the symbol's definitions, or the functions the change touches, the first 5 of them, are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so they are… |
 | `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
 | `note` | `str` | Says that a function without a direct call is registered, so it can be called indirectly; "" and off the wire when no entry of `registrations` is surely about one of the functions. |
 | `overlay` | `bool` | On the wire only when `pr_number` was given — see CodeCallersOutput. |
 | `overlay_head_sha` | `str` | As on code.callers: the head parsed, or `working:` and a digest of the files sent. |
@@ -2644,6 +2650,7 @@ Find an exact definition by name or path:line.
 | `name` | `str` | `''` | Definition name, path:line, or path:symbol. |
 | `symbol_id` | `str` | `''` | An index symbol id (a definition's `unit_id`, an edge's `*_symbol_id`); when set it wins over `name` and resolves exactly that definition. |
 | `include_body` | `bool` | `True` | Include retained implementation source when available; false returns metadata. |
+| `source_mode` | `Literal['inline', 'numbered']` | `'inline'` | Return raw bodies by default or prefix source lines with their numbers. |
 | `include_history` | `bool` | `True` | Attach `recent_prs` (merged PRs over the definitions' paths) to the first definition. |
 | `include_examples` | `bool` | `True` | Attach `examples` (call sites that use the symbol) to the first definition. |
 | `test_examples_only` | `bool` | `False` | Restrict usage examples to indexed tests. |
@@ -2941,6 +2948,8 @@ Verify one closed-form claim against the index and return a three-valued verdict
 | `index_verdict` | `str` | The index's own verdict behind a `not_established` claim ('' otherwise). |
 | `registrations` | `list[RegistrationWire]` | With `no_caller_edges` (an `unused` claim): where the subject's definitions, the first 5 of them, are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so they are not dead code. |
 | `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.verify_citations`

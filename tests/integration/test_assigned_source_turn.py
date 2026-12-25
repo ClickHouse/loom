@@ -23,7 +23,7 @@ from typing import Any, Literal
 import httpx
 import pytest
 from loom_source_worker.host import LOOM_REF, HostLimits, HostState, RunSummary, run_once
-from loom_source_worker.host_backend import READER
+from loom_source_worker.host_backend import READER, HostBackend
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.sync import ACCESS_LISTS
 from loom_source_worker.sync_binding import SyncBinding
@@ -63,6 +63,10 @@ _NO_COUNTS = dict.fromkeys(
         "access_missing",
         "acl_stale",
         "withheld_n1",
+        "links_invalid",
+        "facets_invalid",
+        "links_capped",
+        "facets_dropped",
     ),
     0,
 )
@@ -489,19 +493,18 @@ class _Permissioned:
         return "unknown"
 
 
-class _PermissionedBackend:
-    """The backend `run_once` builds, binding each source of the host's home namespace
-    to `reader`."""
+class _PermissionedBackend(HostBackend):
+    """The host backend `run_once` builds, binding each source of the host's home
+    namespace to `reader` in place of the mapped reader. Every other member is the host
+    backend's, run on the host's mapping and connections."""
 
-    def __init__(self, reader: _Permissioned, *_: Any, home_namespace: str, **__: Any) -> None:
-        self._reader, self._home = reader, home_namespace
+    def __init__(self, reader: SourceReader, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._reader = reader
 
     async def bind(self, binding: SyncBinding) -> SourceReader:
-        assert binding.namespace == self._home
+        assert binding.namespace == self._home_namespace
         return self._reader
-
-    async def still_bound(self, binding: SyncBinding) -> bool:
-        return True
 
 
 def _permissioned(monkeypatch: pytest.MonkeyPatch) -> _Permissioned:
@@ -537,7 +540,7 @@ def _live_copies(ch_client: Any, org: str) -> list[tuple[str, str, str]]:
     return [(row[0], row[1], row[2]) for row in rows]
 
 
-def _committed_counts(ch_client: Any, org: str) -> dict[str, int]:
+def _committed_counts(ch_client: Any, org: str) -> dict[str, Any]:
     """The counts the source's last commit carried, as its state row holds them."""
     (row,) = ch_client.query(
         "SELECT detail FROM loom.code_index_state FINAL "
@@ -577,11 +580,11 @@ async def test_a_server_without_lists_gets_no_permissioned_copy(
     counts = {**_NO_COUNTS, "listed": 2, "uploaded": 1, "withheld_n1": 1}
     assert turn.counts == counts and host.puts() == 1
     assert [copy[:2] for copy in _live_copies(ch_client, org)] == [(HOME, _copy(source_id, "open"))]
-    # The server holds every count it declares; a reader without a field profile did
-    # none of its work.
+    # The server holds every count it declares: a reader without a field profile did
+    # none of its work, and the relation registry refused none of its links.
     profiled = ("fields_dropped", "redactions_domain", "redactions_mask", "redactions_drop")
     zero = dict.fromkeys((*profiled, "profile_refused"), 0)
-    assert _committed_counts(ch_client, org) == {**counts, **zero}
+    assert _committed_counts(ch_client, org) == {**counts, **zero, "links_refused": {}}
 
 
 @pytest.mark.asyncio
@@ -633,6 +636,7 @@ class _Twenty:
     """A reader that lists twenty documents on one page and fetches each."""
 
     budgeted = True
+    absence_retires = True
     ids = [f"page-{n:02d}" for n in range(20)]
 
     async def list_since(
