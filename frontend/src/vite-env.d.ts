@@ -21,7 +21,7 @@ interface Window {
   __LOOM_ORG_FIND?: boolean;
   /** Whether the deployment keeps org admin rows, whose invitation links sign a person up;
    *  missing reads as kept. */
-  __LOOM_ORG_ADMINS?: boolean;
+  __LOOM_ORG_ADMIN_ROWS?: boolean;
   /** The org of the org host the page is on; '' on the deployment's own host. */
   __LOOM_HOST_ORG?: string;
   __LOOM_DEFAULT_NAMESPACE?: string;

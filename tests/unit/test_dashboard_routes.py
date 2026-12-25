@@ -272,7 +272,7 @@ def test_the_page_says_whether_org_admin_rows_are_kept(client, monkeypatch, kept
 
     monkeypatch.setattr(org_admins, "kept", lambda: kept)
     r = client.get("/memories")
-    assert f"window.__LOOM_ORG_ADMINS = {'true' if kept else 'false'};" in r.text
+    assert f"window.__LOOM_ORG_ADMIN_ROWS = {'true' if kept else 'false'};" in r.text
 
 
 def test_a_signed_in_page_names_no_single_user(client) -> None:

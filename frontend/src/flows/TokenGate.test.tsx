@@ -128,7 +128,7 @@ describe("TokenGate", () => {
   });
 
   it("sends nobody to an org admin where the deployment keeps no org admin rows", async () => {
-    window.__LOOM_ORG_ADMINS = false;
+    window.__LOOM_ORG_ADMIN_ROWS = false;
     history.replaceState(null, "", "/spaces#invite=s3cret&org=acme&namespace=alerts");
     vi.mocked(selfSignup).mockRejectedValueOnce(
       new ApiError({ status: 404, code: "SELF_SIGNUP_DISABLED", message: "self-signup makes no account" }),
@@ -144,7 +144,7 @@ describe("TokenGate", () => {
       );
       expect(screen.getByRole("alert")).not.toHaveTextContent("org admin");
     } finally {
-      delete window.__LOOM_ORG_ADMINS;
+      delete window.__LOOM_ORG_ADMIN_ROWS;
       history.replaceState(null, "", "/");
     }
   });

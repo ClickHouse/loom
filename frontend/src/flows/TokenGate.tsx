@@ -220,7 +220,7 @@ function GateShell({ title, description, children }: { title: string; descriptio
  *  admin where org admin rows are kept, else only self-signup's settings. */
 function noNewAccount(): string {
   const ask =
-    window.__LOOM_ORG_ADMINS !== false
+    window.__LOOM_ORG_ADMIN_ROWS !== false
       ? "ask an org admin to invite you"
       : "ask the operator to open self-signup to this org";
   return `This invitation adds no new account. Sign in with an existing account to accept it, or ${ask}.`;

@@ -47,7 +47,7 @@ function InviteSent({ email, result }: { email: string; result: InviteResult }) 
   // An org admin's link signs a person up only where org admin rows are kept; elsewhere
   // self-signup's settings decide every link.
   const addWho =
-    window.__LOOM_ORG_ADMINS !== false
+    window.__LOOM_ORG_ADMIN_ROWS !== false
       ? "ask an org admin to invite them"
       : "ask the operator to open self-signup to this org";
   return (

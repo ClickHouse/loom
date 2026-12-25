@@ -72,7 +72,7 @@ describe("InviteLinks", () => {
   });
 
   it("sends nobody to an org admin where the deployment keeps no org admin rows", () => {
-    window.__LOOM_ORG_ADMINS = false;
+    window.__LOOM_ORG_ADMIN_ROWS = false;
     try {
       render(<InviteLinks links={[{ email: "pat@example.com", result: sent }]} />);
       expect(screen.getByRole("status")).toHaveTextContent(
@@ -80,7 +80,7 @@ describe("InviteLinks", () => {
       );
       expect(screen.getByRole("status")).not.toHaveTextContent("org admin");
     } finally {
-      delete window.__LOOM_ORG_ADMINS;
+      delete window.__LOOM_ORG_ADMIN_ROWS;
     }
   });
 

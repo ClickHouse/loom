@@ -2397,6 +2397,7 @@ async def test_where_no_org_admin_rows_are_kept_the_refusal_names_self_signup(
     refused = await signup_refusal(secret)
     assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_DISABLED")
     assert "self-signup makes no account in this org" in refused["message"]
+    assert "ask the operator to open self-signup to this org" in refused["message"]
     assert "org admin" not in refused["message"]
     assert world.invites[domain.invite_id(secret)].state == "open"
 

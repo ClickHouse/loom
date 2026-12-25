@@ -586,7 +586,7 @@ def _no_new_account() -> str:
         ask = "ask an org admin to invite you"
     else:
         why = "self-signup makes no account in this org"
-        ask = "ask the operator to open self-signup to it"
+        ask = "ask the operator to open self-signup to this org"
     return (
         f"{why}, so the link adds no new account: sign in with an existing account to "
         f"accept it, or {ask}"
