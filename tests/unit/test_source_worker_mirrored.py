@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import ModelEndpointInsecure
 from server.knowledge.app import mirrors
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain import access_list
@@ -195,6 +196,23 @@ def test_an_upload_is_stored_in_the_mirror_with_its_list(
     assert f"source-id:{src.source_id}" in row["tags"]
     assert (ops.ORG, MIRROR, "source_worker", src.source_id) in mirror.billed
     assert assigned_uri(src.source_id, "page-1") not in library.docs
+
+
+def test_a_mirrored_upload_whose_embedding_call_was_not_sent_raises_that_error(
+    world: ops._World, library: ops._Library, mirror: _Mirrors, claims: Any
+) -> None:
+    """Fails when a mirrored source's put whose embedding call was not sent, for an
+    endpoint the mirror's posture refuses, answers `over_budget` or stores a copy: the
+    put raises MODEL_ENDPOINT_INSECURE."""
+    _mirrored(world)
+    claim = ops._claim().claim
+
+    def held() -> None:
+        raise ModelEndpointInsecure("the embedding endpoint is plain HTTP", hold_s=300.0)
+
+    library.embedder.during = held
+    ops._refused(lambda: ops._put(claim, ops._upload(access=_list())), "MODEL_ENDPOINT_INSECURE")
+    assert library.embedder.calls == 1 and library.docs == {} and library.audits == []
 
 
 def test_an_unchanged_upload_rewrites_only_a_changed_or_aging_list(

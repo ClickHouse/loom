@@ -16,6 +16,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Final
 
+from server.identity.domain.relations import ADDRESS_CHARS
+from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
+from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
+
 # The copy's metadata keys of the kept entries.
 ENTRY_LINKS_KEY: Final = "entry_links"
 ENTRY_FACETS_KEY: Final = "entry_facets"
@@ -25,13 +29,15 @@ ENTRY_FACETS_KEY: Final = "entry_facets"
 ENTRY_LINKS_MAX: Final = 200  # not a setting: the put wire's bound, in links
 ENTRY_FACETS_MAX: Final = 32  # not a setting: the same bound, in fields an upload names
 ENTRY_FACET_VALUES_MAX: Final = 50  # not a setting: the same bound, in values a field keeps
-RELATION_CHARS_MAX: Final = 64  # not a setting: the same bound, in a relation's characters
-TARGET_CHARS_MAX: Final = 2048  # not a setting: the same bound, in a target's characters
-ATTRIBUTES_MAX: Final = 16  # not a setting: the same bound, in attributes of one link
-ATTRIBUTE_KEY_CHARS_MAX: Final = 64  # not a setting: the same bound, in a key's characters
-ATTRIBUTE_VALUE_CHARS_MAX: Final = 512  # not a setting: the same bound, in a value's characters
 FACET_NAME_CHARS_MAX: Final = 64  # not a setting: the same bound, in a field name's characters
 FACET_VALUE_CHARS_MAX: Final = 256  # not a setting: the same bound, in a value's characters
+# A link's bounds are the largest the relation registry takes, so the put drops no link the
+# derive's write would store; the write checks each link against the registry.
+RELATION_CHARS_MAX: Final = 64  # not a setting: `relations.NAME_RE`'s bound on a relation name
+TARGET_CHARS_MAX: Final = ADDRESS_CHARS_MAX  # the longest address a link may target
+ATTRIBUTES_MAX: Final = RELATION_ATTRIBUTES_CEILING  # the most a relation may ever declare
+ATTRIBUTE_KEY_CHARS_MAX: Final = 64  # not a setting: `relations.NAME_RE`'s bound on a name
+ATTRIBUTE_VALUE_CHARS_MAX: Final = ADDRESS_CHARS  # the longest value: an address attribute's
 # The characters a copy's kept links, and its kept facets, take as its metadata stores
 # them (ASCII JSON), each entry's text counted, so the entries stay small beside the row's
 # own fields. The entries past them, in order, are not kept.

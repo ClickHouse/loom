@@ -881,7 +881,13 @@ _NOTES_NOTHING = {
         "a handler that decides with it asks `row_in_scope` at admin next or notes its verdict"
     ),
     "restricted_verdict": "the listing filter built on it would keep every restricted name",
-    "claims_reach": "judges claims no request carries",
+    "claims_reach": (
+        "notes no admission itself: its callers note theirs (the label step inside "
+        "`check_authorized`, `_gate_reads`), judge a copy rule owner's kept claims, or admit "
+        "nobody by themselves (`hidden_names` hides names, `holds` counts whom a label change "
+        "cuts off, and `admits` only refuses before a join rule, the org-wide view or the gate "
+        "decides)"
+    ),
     "audience_withholds": "judges the request's narrowed audience, not the caller",
     "platform_reach": "reads the token's own flat role, which a stored answer does not record",
     "org_reach": "reads the token's own flat role, which a stored answer does not record",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -43,8 +44,11 @@ class File(BaseModel, strict=True, extra="forbid"):
     held_edges: list[Call] = []
 
 
-class Reference(BaseModel, strict=True, extra="forbid"):
+class _FileRow(BaseModel, strict=True, extra="forbid"):
     key: Key
+
+
+class Reference(_FileRow):
     language: Name
     deleted: bool = False
     expected: list[Call]
@@ -65,8 +69,7 @@ class Reference(BaseModel, strict=True, extra="forbid"):
         return self
 
 
-class Capture(BaseModel, strict=True, extra="forbid"):
-    key: Key
+class Capture(_FileRow):
     status: Literal["present", "deleted", "skipped", "unsupported"]
     file: File | None
 
@@ -153,7 +156,7 @@ class Comparison:
     parity: bool | None
 
 
-def _compare(reference: Reference, clean: Capture, incremental: Capture) -> Comparison:
+def compare_file(reference: Reference, clean: Capture, incremental: Capture) -> Comparison:
     parity = None
     if clean.file is not None and incremental.file is not None:
         parity = clean.status == incremental.status and _rows(clean) == _rows(incremental)
@@ -215,10 +218,17 @@ def _grouped(pairs: list[Comparison], *, languages: bool) -> Row:
     return {"groups": summaries, "macro": macro}
 
 
-def _load[T: (Reference, Capture)](path: Path, model: type[T]) -> dict[Key, T]:
+def read_bytes(path: Path, *, sha256: str | None = None) -> bytes:
+    raw = path.read_bytes()
+    if sha256 is not None and hashlib.sha256(raw).hexdigest() != sha256:
+        raise ValueError(f"{path} digest mismatch")
+    return raw
+
+
+def load[T: _FileRow](path: Path, model: type[T], *, sha256: str | None = None) -> dict[Key, T]:
     result: dict[Key, T] = {}
     seen = set()
-    for number, line in enumerate(path.read_bytes().splitlines(), 1):
+    for number, line in enumerate(read_bytes(path, sha256=sha256).splitlines(), 1):
         item = model.model_validate_json(line, strict=True, extra="forbid")
         key = item.key
         identity = (key.scope, key.repo, key.revision, key.path, key.build)
@@ -232,13 +242,18 @@ def _load[T: (Reference, Capture)](path: Path, model: type[T]) -> dict[Key, T]:
 
 
 def compare(labels: Path, clean: Path, incremental: Path) -> Row:
-    references = _load(labels, Reference)
-    rebuilt, refreshed = _load(clean, Capture), _load(incremental, Capture)
+    references = load(labels, Reference)
+    rebuilt, refreshed = load(clean, Capture), load(incremental, Capture)
     if not (references.keys() == rebuilt.keys() == refreshed.keys()):
         raise ValueError("reference and captured file identities must match")
     pairs = [
-        _compare(reference, rebuilt[key], refreshed[key]) for key, reference in references.items()
+        compare_file(reference, rebuilt[key], refreshed[key])
+        for key, reference in references.items()
     ]
+    return report(pairs)
+
+
+def report(pairs: list[Comparison]) -> Row:
     return {
         "micro": _summary(pairs),
         "languages": _grouped(pairs, languages=True),

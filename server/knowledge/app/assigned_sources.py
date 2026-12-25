@@ -335,10 +335,8 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
     same = (was, was_items, _options(held)) == (now, now_items, _options(row))
     if held.access == row.access and same:
         return None
-    # The same registration: its id and creation carry on, so its copies stay its own.
-    return dataclasses.replace(
-        row, source_id=held.source_id, created_at=held.created_at, created_by=held.created_by
-    )
+    # The same registration: its id carries on, so its copies stay its own.
+    return domain.same_registration(row, held)
 
 
 def _options(row: KnowledgeSource) -> tuple[bool, bool, str, GroupEvidence]:

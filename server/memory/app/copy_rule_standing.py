@@ -3,7 +3,7 @@
 A consent to a schedule outlives the request that gave it, and a run with nobody
 present has no token. What is left of the owner's authority is the owner's grants, the
 revocation list and the directory, so `standing` decides the owner's reach of both
-namespaces from those alone, by the law every request goes through
+namespaces from those alone, by the caller's own check a request takes
 (`authz.claims_reach`). It reads no token and no request state, and keeps no answer.
 """
 
@@ -15,7 +15,7 @@ from typing import Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import aliases, authz, login, namespace_labels, revocation
+from server.auth import aliases, authz, login, revocation
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.jwt import AuthorizationClaims
 from server.core.ch import own_write_reads
@@ -37,10 +37,9 @@ async def standing(
 
     - `unverified`: sign-in is not required here, so nothing vouches for a person, or a
       read the decision needs failed. Never a refusal that names a cause.
-    - `restricted`: the source or the destination is restricted, or the source has a
-      default label. A restricted namespace opens only to a token that names it, and a
-      copy carries no label (`namespace_labels.refuse_labelled_source`), so this is decided
-      before any grant is read.
+    - `restricted`: the source or the destination is restricted. A restricted namespace
+      opens only to a token that names it, so this is decided before any grant is read. A
+      source with a default label stands as any other: a copy out of it carries the label.
     - `owner_revoked`: the owner, under any verified spelling, is revoked outright or
       cut off after the consent, or is deactivated in the directory.
     - `owner_lost_access`: the owner's grants, read past every cache, give less than
@@ -69,9 +68,6 @@ async def _decided(
     for namespace in (source, destination):
         if await directory().is_restricted(org, namespace):
             return "restricted"
-    # A copy carries no label: a source with a default label stands as a restricted one.
-    if await namespace_labels.has_default_label(org, source):
-        return "restricted"
     issued_at = int(as_aware_utc(consented_at).timestamp())
     # No namespace and no role: nothing a token carries admits these claims.
     claims = AuthorizationClaims(

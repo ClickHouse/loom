@@ -15,9 +15,12 @@ Inside the turn `stored` lists the source's copies (ids, revisions and hashes, n
 text), all of them or those of the documents a call names, `put` writes one document
 as the source's copy at the source's own address (`copy_uri`), and a commit's
 `observations` retire the copies of documents the upstream no longer serves
-(`domain.source_worker_observations`). A copy is the sync's document: its actor is
-`SYNC_WORKER_ACTOR`, set here from the proved turn, its metadata names the calling
-subject, and it carries its card's tags beside the worker's own (`card_tags.stamp`).
+(`domain.source_worker_observations`). Such a copy has no retirement queue entry, so a
+commit whose retirement legal holds keep back, unread or placed while it runs, is
+refused (503 HOLDS_UNREADABLE) and stores no checkpoint. A copy is the sync's document:
+its actor is `SYNC_WORKER_ACTOR`, set here from the proved turn, its metadata names the
+calling subject, and it carries its card's tags beside the worker's own
+(`card_tags.stamp`).
 
 The source's exclusion list (`source_exclusions`) is read by two of them. `put` answers
 `unchanged` for a listed document and stores nothing: a worker that does not know the
@@ -125,9 +128,11 @@ from server.core.errors import (
     ChecksRequiredError,
     ClaimLostError,
     DerivedFromMirrorError,
+    HoldsUnreadableError,
     LabelTooWideError,
     ModelCallDeferred,
     ModelCallRefused,
+    ModelEndpointInsecure,
     PreconditionFailedError,
     SecretRefusedError,
     SourceAddressTakenError,
@@ -187,6 +192,7 @@ from server.knowledge.app import (
     source_profile,
     source_push_turns,
     source_retirements,
+    source_tiers,
     suppression,
     writes,
 )
@@ -217,10 +223,12 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.facets import UNDECLARED_COUNT
 from server.knowledge.domain.item_links import HELD_BACK, WriteCounts
-from server.knowledge.domain.legal_holds import source_names_of
+from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
 from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
 from server.knowledge.domain.source_controls import (
+    HOLDS_UNREADABLE,
     RETENTION_UNREADABLE,
+    TIER_MISMATCH,
     Controls,
     ControlsUnreadable,
     new_pass_id,
@@ -645,6 +653,7 @@ async def _claim(
             want_rps=float(input.budget_want_rps or 0),
             now=now,
         ),
+        tier_held=source_tiers.held,
         kind=IDENTITIES,
         now=now,
     )
@@ -664,6 +673,7 @@ async def _claim(
                 features=features,
                 held=held,
             ),
+            tier_held=functools.partial(_tier_held, waiting=waiting),
             kind=DOCUMENTS,
             now=now,
         )
@@ -686,20 +696,24 @@ async def _first_started(
     may_write: Callable[[str], Awaitable[bool]],
     start: Callable[[_Due, str], Awaitable[_Started | None]],
     *,
+    tier_held: Callable[[KnowledgeSource], bool],
     kind: TurnKind,
     now: datetime,
 ) -> KnowledgeSourceWorkerClaimOutput | None:
     """The answer of the first of `offers`, in their order, that starts a turn of `kind`:
-    its whole row (`_row_of`), its turn lease (`_take`), then `start` with the state read
-    under that lease. Another replica of the caller may have ended the source's turn
-    between the poll's read and the lease, so that state decides whether a turn starts,
-    and is the one the answer is built from. None when no offer starts one."""
+    its whole row (`_row_of`), which `tier_held` may hold before any lease, its turn lease
+    (`_take`), then `start` with the state read under that lease. Another replica of the
+    caller may have ended the source's turn between the poll's read and the lease, so
+    that state decides whether a turn starts, and is the one the answer is built from.
+    None when no offer starts one."""
     for offer in offers:
         key = (offer.namespace, offer.name)
         found = rows.get(key) or await _row_of(org, subject, offer, may_write)
         if found is None:
             continue
         src = found.src
+        if tier_held(src):
+            continue
         claim = await _take(src, kind)
         if not claim:
             continue
@@ -714,6 +728,19 @@ async def _first_started(
             name="knowledge.source.worker.claim.release",
         )
     return None
+
+
+def _tier_held(src: KnowledgeSource, waiting: list[KnowledgeSourceWorkerAttention]) -> bool:
+    """Whether `src` is held by its tier; a held one takes no lease and is counted among
+    the sources that wait for a namespace admin."""
+    if not source_tiers.held(src):
+        return False
+    waiting.append(
+        KnowledgeSourceWorkerAttention(
+            namespace=src.namespace, name=src.name, status=schedule.BLOCKED, reason=TIER_MISMATCH
+        )
+    )
+    return True
 
 
 def _unqualified(
@@ -769,13 +796,14 @@ async def _under_lease(
     the share of `want_rps` reserved for the turn, the turn's item floor, and the
     qualification it runs and the spec it binds, which the worker's `features` and the
     digests it `held` decide; None when that state is not `claimable`, for a source whose
-    exclusion list or controls cannot be read, which joins `waiting`, and once the claim
-    no longer holds the lease. The qualification is judged at the lease's taking, the
-    instant the turn's last commit records as its claim, so a request made since waits
-    for the next turn there too. A qualification with an access probe or bound to a
-    revision is recorded in the sync state (`_qualify_noted`) before the count, which then
-    holds no stale probe. Nobody was told the claim yet, so a read or a write that fails
-    or is cancelled gives the lease back, to the end, before it raises."""
+    exclusion list or controls cannot be read, or whose stale access probe unread legal
+    holds keep back, which joins `waiting`, and once the claim no longer holds the lease.
+    The qualification is judged at the lease's taking, the instant the turn's last commit
+    records as its claim, so a request made since waits for the next turn there too. A
+    qualification with an access probe or bound to a revision is recorded in the sync
+    state (`_qualify_noted`) before the count, which then holds no stale probe. Nobody
+    was told the claim yet, so a read or a write that fails or is cancelled gives the
+    lease back, to the end, before it raises."""
     src = found.src
     try:
         stored = await source_ops._read_state(src)
@@ -808,7 +836,14 @@ async def _under_lease(
         qualify, digest = _qualify_turn(src, found.config, detail, features, held, claimed_at)
         if _noted(qualify) or any(k in detail for k in _CLAIM_KEYS):
             stale = detail.get(conformance.TURN_KEY)
-            await _qualify_noted(src, claim, stale, qualify, digest, claimed_at=claimed_at)
+            try:
+                await _qualify_noted(src, claim, stale, qualify, digest, claimed_at=claimed_at)
+            except HoldsUnreadableError:
+                # The stale probe stays named for a later claim; the holds of this
+                # source's home alone may be unread, so the other sources go on.
+                log.warning("source %s: legal holds unread, stale access probe kept", src.source_id)
+                waiting.append(_blocked(src, HOLDS_UNREADABLE))
+                return None
         with sequential_reads():  # a replica behind the last turn's uploads
             home = await mirrors.assigned_home(src)
             copies = await store.count_assigned_copies(src.org, home, src.source_id) if home else 0
@@ -911,9 +946,11 @@ async def _qualify_noted(
     revision `digest` (`REVISION_TURN_KEY`, and the claim as the revision's try), in
     place of the records an earlier turn left, whose access probe (`stale`) is retired
     first: the copy a last commit keeps named, or the probe of a claim that was lost or a
-    turn that timed out. One write under the sources lease, on the state read again
-    there, which a commit writes under the same lease, so neither loses the other's
-    keys."""
+    turn that timed out. A retirement that fails raises before the write, so the probe
+    stays named for the next claim: HoldsUnreadableError when unread legal holds keep it
+    back, which skips the source (`_under_lease`). One write under the sources lease, on
+    the state read again there, which a commit writes under the same lease, so neither
+    loses the other's keys."""
     if stale_id := _canary_id(stale):
         turn = await current(src.org, src.namespace, src.name, claim)
         await _retire_uris(turn, [copy_uri(turn.src, stale_id)])
@@ -1246,6 +1283,11 @@ async def current(
             config, _items = decode_assigned_source(src)
         except AssignedSourceRefused:
             raise _lost() from None
+        if source_tiers.held(src):
+            # The deployment's tier changed since the claim (a change of the source's own
+            # tier rewrites the row, ended above): the turn ends here, and the lease with it.
+            await _release(lease_name, holder)
+            raise source_tiers.claim_lost()
         stored = await source_ops._read_state(src)
         home = await mirrors.assigned_home(src)
     if src.access == MIRRORED_ACCESS and home:
@@ -1447,7 +1489,8 @@ async def _commit(
         )
         answer.absent_held = absent.held
         # Before the checkpoint: a commit never moves the cursor past a removal it did
-        # not apply, so a retirement that fails fails the commit.
+        # not apply, so a retirement that fails, or that unread holds keep back, fails
+        # the commit.
         answer.retired = await _retire_observed(turn, input, absent_held=absent.held > 0)
         qualified, probe = await _canary_probed(turn, input, turn.config.profile_digest)
         # What the source's readers are shown as removed: the turn's total so far.
@@ -1656,7 +1699,8 @@ async def _probe_retired(turn: Turn, qualified: Mapping[str, Any]) -> None:
     write of the last commit that judged it landed, through the steps that retire an
     observed copy: a last commit that failed before that write is sent again, and its
     probe reads the same copy. That write keeps the copy named, so a retirement that
-    fails leaves it, whose list admits no reader, to the source's next claim."""
+    fails, or that unread holds keep back, leaves it, whose list admits no reader, to the
+    source's next claim."""
     document_id = _canary_id(qualified)
     if not document_id:
         return
@@ -1976,8 +2020,12 @@ async def _retire_observed(
 async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
     """Retire the turn's copies at the addresses `uris` under the turn's lease, proved
     again first: the copies past the source's retention that no hold keeps through the
-    retention funnel (`_retire_past_retention`), the rest by one bulk delete. An address
-    the source holds no copy at is ignored. How many were retired."""
+    retention funnel (`_retire_past_retention`), the rest by one bulk delete, a held one
+    kept with a deferral the release leg retires. An address the source holds no copy at
+    is ignored. How many were retired. HoldsUnreadableError when the holds cannot be
+    read, or a hold placed since the read refuses the delete, after any copy the
+    retention funnel removed: such a copy has no queue entry, so the caller does not go
+    past it, and the next call retires it or defers it under that hold."""
     if not uris or not turn.home:
         return 0
     src = turn.src
@@ -1988,9 +2036,10 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
     await _still_current(turn)
     if reported := await _retire_past_retention(turn, held):
         decided = source_retirements.decided_of(item, src)
-        await source_retirements.retire_listed(
+        if not await source_retirements.retire_listed(
             item, reported, decided=decided, records=source_retirements.Deferrals.of(item, decided)
-        )
+        ):
+            raise HoldsUnreadableError(unreadable_message("retire"))
     return len(held)
 
 
@@ -2843,9 +2892,11 @@ async def _store_upload(
             )
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put
+    except ModelEndpointInsecure:
+        raise  # not sent for its endpoint: the put answers the error, which names the setting
     except ModelCallRefused:
-        # The model gateway refused the embedding call for the namespace's identity,
-        # over its budget or not allowed: nothing was written.
+        # Any other refusal is the model gateway's, of the embedding call for the
+        # namespace's identity, over its budget or not allowed: nothing was written.
         return KnowledgeSourceWorkerPutOutput(status="over_budget")
     except ChecksRequiredError as e:
         # The entry is the refusal's own, with the state and counts a narrowed request
