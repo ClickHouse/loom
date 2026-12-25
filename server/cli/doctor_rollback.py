@@ -1,15 +1,19 @@
 """`loom doctor --rollback-to <schema version>`: whether a rollback to the build at that
 schema version is safe while labelled state or bot writers exist.
 
-Below the release that writes labels (`label_scope.WRITE_LABELS_MIGRATION`) a build stores a
-bot's write without the label its reads call for, so the check refuses while a bot wrote
+Below the release that reads a working-memory block under its namespace's derived shadow
+(`label_scope.LABELLED_BLOCKS_MIGRATION`) a build reads a block under its namespace alone,
+so the check refuses while a block is stored in a shadow, and names the blocks. Below the
+release that writes labels (`label_scope.WRITE_LABELS_MIGRATION`) a build stores a bot's
+write without the label its reads call for, so the check also refuses while a bot wrote
 within the quiet period, and names every registered writer bot with the commands that
 pause and restore it. Below the release that reads them
 (`label_scope.LABEL_READER_MIGRATION`) a build would serve labelled rows to every reader of
 the target, so it also refuses while a shadow row, a row with removal entries or a
 namespace default label exists. Every line reads with the deployment's credentials:
-ClickHouse, and the registered bots from Postgres under the Postgres authority, which holds
-them there. It needs no running server (docs/operations/upgrades.md).
+ClickHouse, and the registered bots and the working-memory blocks from Postgres under the
+Postgres authority, which holds them there. It needs no running server
+(docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -23,7 +27,12 @@ from server.auth.machines import TOKEN_TTL
 from server.cli.doctor import FAIL, PASS, WARN, _doctor_ch_query, _doctor_pg_read
 from server.core import instances, naming, pg
 from server.core.ch import decision_reads, sequential_reads
-from server.core.label_scope import LABEL_READER_MIGRATION, LABELLED_TABLES, WRITE_LABELS_MIGRATION
+from server.core.label_scope import (
+    LABEL_READER_MIGRATION,
+    LABELLED_BLOCKS_MIGRATION,
+    LABELLED_TABLES,
+    WRITE_LABELS_MIGRATION,
+)
 from server.memory.domain.trust import subject_of
 from server.settings import settings
 
@@ -130,11 +139,30 @@ FROM {table}"""
 _DEFAULT_LABELS = """
 SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)"""
 
+# The live working-memory blocks stored in a derived shadow, by identity alone, never their
+# content: each key's newest row under that name, unless a tombstone. `total` counts every
+# one past the limit.
+_SHADOW_BLOCKS = f"""
+SELECT org, namespace, agent, block_key, count() OVER () AS total
+FROM loom.working_memory FINAL
+WHERE endsWith(namespace, {{suffix:String}}) AND tombstoned_at IS NULL
+ORDER BY org, namespace, agent, block_key
+LIMIT {_READ_MAX}"""
 
-def _names(names: Sequence[str]) -> str:
-    """`names` joined, at most NAMES_SHOWN of them, then how many more."""
+# The same blocks where the Postgres authority holds them, one row per live block.
+_SHADOW_BLOCKS_PG = f"""
+SELECT org, namespace, agent, block_key, count(*) OVER () AS total
+FROM loom.working_memory
+WHERE right(namespace, length($1)) = $1
+ORDER BY org, namespace, agent, block_key
+LIMIT {_READ_MAX}"""
+
+
+def _names(names: Sequence[str], total: int = 0) -> str:
+    """`names` joined, at most NAMES_SHOWN of them, then how many more of `total`, or of
+    `names` when they are more."""
     shown = ", ".join(names[:NAMES_SHOWN])
-    more = len(names) - NAMES_SHOWN
+    more = max(total, len(names)) - min(len(names), NAMES_SHOWN)
     return f"{shown} and {more} more" if more > 0 else shown
 
 
@@ -194,7 +222,8 @@ def _target_line(target_schema: int) -> Line:
         "rollback_target",
         PASS,
         f"rolling back to schema version {target_schema} from {current}; labels are read "
-        f"from migration {LABEL_READER_MIGRATION} and written from {WRITE_LABELS_MIGRATION}",
+        f"from migration {LABEL_READER_MIGRATION} and written from {WRITE_LABELS_MIGRATION}, "
+        f"and working-memory blocks from {LABELLED_BLOCKS_MIGRATION}",
     )
 
 
@@ -314,6 +343,37 @@ def _label_state_line(query: Query) -> Line:
     return ("rollback_label_state", PASS, "no labelled state")
 
 
+def _shadow_blocks(query: Query) -> list[dict[str, Any]]:
+    """The live working-memory blocks stored in a derived shadow, from the store that holds
+    working memory: Postgres under the Postgres authority, else ClickHouse."""
+    if not pg.enabled():
+        return query(_SHADOW_BLOCKS, {"suffix": naming.SHADOW_SUFFIX})
+    rows = _doctor_pg_read(lambda conn: conn.fetch(_SHADOW_BLOCKS_PG, naming.SHADOW_SUFFIX))
+    return [dict(r) for r in rows]
+
+
+def _labelled_blocks_line(query: Query) -> Line:
+    try:
+        blocks = _shadow_blocks(query)
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_labelled_blocks", FAIL, f"could not read the working-memory blocks: {e}")
+    if not blocks:
+        return ("rollback_labelled_blocks", PASS, "no working-memory block is stored in a shadow")
+    names = [
+        f"{b['org']}/{naming.target_of(str(b['namespace']))}/{b['agent']}/{b['block_key']}"
+        for b in blocks
+    ]
+    total = max(int(blocks[0].get("total") or 0), len(blocks))
+    return (
+        "rollback_labelled_blocks",
+        FAIL,
+        f"{total} working-memory block(s) are stored in a derived shadow, which a build below "
+        f"migration {LABELLED_BLOCKS_MIGRATION} does not read, and its next write to one "
+        f"drops the block's earlier text: {_names(names, total)}. Roll forward instead, or "
+        "delete those blocks (`working_memory.delete`) first.",
+    )
+
+
 def _reads(timeout_s: float) -> Query:
     """The doctor's ClickHouse read, waited for `timeout_s`."""
     return lambda sql, params: _doctor_ch_query(
@@ -333,15 +393,19 @@ def rollback_checks(
     statement is a decision read with sequential consistency; a line whose read fails
     FAILs (the registered bots' WARN says it could not read them and lists none), so the
     check never passes on an unread store. The bot writers' and the labelled state's
-    reads wait up to `doctor_rollback_scan_timeout_s` seconds. `query` and `bots` stand in
-    for ClickHouse and the bot registry in tests."""
+    reads wait up to `doctor_rollback_scan_timeout_s` seconds, as does the working-memory
+    blocks' read on ClickHouse. `query` and `bots` stand in for ClickHouse and the bot
+    registry in tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= WRITE_LABELS_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= LABELLED_BLOCKS_MIGRATION:
         return lines
     scan: Query = query or _reads(settings.doctor_rollback_scan_timeout_s)
     with sequential_reads(), decision_reads():
-        lines += _writer_lines(scan, quiet_s=quiet_s, window_s=window_s)
-        lines.append(_registered_line(bots or (lambda: _registered_bots(query or _reads(10.0)))))
+        if target_schema < WRITE_LABELS_MIGRATION:
+            lines += _writer_lines(scan, quiet_s=quiet_s, window_s=window_s)
+            registered = bots or (lambda: _registered_bots(query or _reads(10.0)))
+            lines.append(_registered_line(registered))
         if target_schema < LABEL_READER_MIGRATION:
             lines.append(_label_state_line(scan))
+        lines.append(_labelled_blocks_line(scan))
     return lines
