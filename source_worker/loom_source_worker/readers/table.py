@@ -307,8 +307,13 @@ class _Statements:
             *marks,
             *acl_at,
         ]
+        # A time before 1970 has no milliseconds since it, so no cursor could pass it.
+        since_1970 = f" AND {at} >= toDateTime64(0, 3)"
         # The rows a listing names, as it bounds them.
-        scope = f"FROM {table} WHERE length({key}) BETWEEN 1 AND {{id_bytes:UInt32}}{inside}"
+        scope = (
+            f"FROM {table} WHERE length({key}) BETWEEN 1 AND {{id_bytes:UInt32}}"
+            f"{since_1970}{inside}"
+        )
 
         def page(past: str, order: str, since: str = "", *, counted: bool = False) -> str:
             selected = [*listed, f"(SELECT count() {scope}) AS total"] if counted else listed
@@ -322,9 +327,8 @@ class _Statements:
         # The listing by change: the rows after the cursor, oldest first. Its cursor
         # starts at 1970 or later, so it never reaches a row before it.
         self.listing = page(">", f"{at}, {key}")
-        # The walk: the rows before the cursor and from 1970 on, newest first. A time
-        # before 1970 has no milliseconds since it, so the cursor could not pass it.
-        walk = ("<", f"{at} DESC, {key} DESC", f" AND {at} >= toDateTime64(0, 3)")
+        # The walk: the rows before the cursor and from 1970 on, newest first.
+        walk = ("<", f"{at} DESC, {key} DESC", since_1970)
         self.walk = page(*walk)
         # A snapshot listing reads the scope's count with its walk's first page, as a
         # scalar of that statement, and again after its last page.
@@ -584,11 +588,12 @@ def _rows(body: bytes) -> list[dict[str, Any]]:
 @dataclass(frozen=True)
 class _Cursor:
     """Where the next call goes on. `up` is the listing by change, oldest first: the row
-    it stopped after or, with an empty id, the newest time it named, LOOKBACK_MS before
-    which the next one starts. `down` is the walk, newest first: the row it stopped
-    after, or None when no walk is open. `walked` is true from the end of a walk a call
-    started until the listing by change after it ends, which a call's page bound may
-    leave to the next call: a full call goes on with that listing and walks no more."""
+    it stopped after, the walk's first row until it starts, or, with an empty id, the
+    newest time it named, LOOKBACK_MS before which the next one starts. `down` is the
+    walk, newest first: the row it stopped after, or None when no walk is open.
+    `walked` is true from the end of a walk a call started until the listing by change
+    after it ends, which a call's page bound may leave to the next call: a full call
+    goes on with that listing and walks no more."""
 
     up: tuple[int, str]
     down: tuple[int, str] | None
@@ -803,22 +808,24 @@ class TableReader:
     ) -> AsyncIterator[Page]:
         """The table's rows in two legs, a `Page` per statement of `page_rows`. The walk
         lists every row newest first, by `(updated_at, id)`. The listing by change lists
-        oldest first the rows written since the walk began: it starts LOOKBACK_MS before
-        the walk's first row, and later LOOKBACK_MS before the newest row it named, so a
-        row edited after the walk passed it is listed at its new revision.
+        oldest first the rows written since the walk began: it starts after the walk's
+        first row, and later LOOKBACK_MS before the newest row it named, so a row edited
+        after the walk passed it is listed at its new revision.
 
         A call starts a walk when its checkpoint holds none this reader wrote, or when
         it is `full` and neither a walk nor the listing by change after one is open. It
-        lists by change once the walk ended, leaving out the rows the walk named within
-        LOOKBACK_MS of its first. Any other call lists by change, then goes on with an
-        open walk, leaving out the rows the listing by change named below the walk's
-        cursor. Only the last page of a call that started the walk, ended it and then
-        listed by change to the end is complete, and of a snapshot table only while the
-        scope held the rows it named (`_snapshot_held`). That call named every row the
-        table held while it ran, but for one an edit moved past the walk to a time more
-        than LOOKBACK_MS before the walk's first row, so the absence check asks the table
-        about each copy it did not name (`still_held`). One call lists PAGES_PER_CALL
-        pages at most and leaves `more` true on its last page when rows are left."""
+        lists by change once the walk ended. Any other call lists by change, then goes
+        on with an open walk, leaving out the rows the listing by change named below the
+        walk's cursor. Each position a call stops at is its checkpoint, so a call that
+        goes on from one lists what the call that stopped there would have, on a table
+        nobody wrote in between. Only the last page of a call that started the walk,
+        ended it and then listed by change to the end is complete, and of a snapshot
+        table only while the scope held the rows it named (`_snapshot_held`). That call
+        named every row the table held while it ran, but for one an edit moved past the
+        walk's cursor to a time no later than the walk's first row, so the absence check
+        asks the table about each copy it did not name (`still_held`). One call lists
+        PAGES_PER_CALL pages at most and leaves `more` true on its last page when rows
+        are left."""
         cursor = _decode(checkpoint)
         legs: tuple[_Leg, ...]
         if cursor is None or (full and cursor.down is None and not cursor.walked):
@@ -827,14 +834,13 @@ class TableReader:
             legs = ("changes", "walk") if cursor.down is not None else ("changes",)
             started = False
         # Whether the walk's next page is its first, whose first row is the table's
-        # newest: the listing by change starts LOOKBACK_MS before it.
+        # newest: the listing by change starts after it.
         first = started
-        # The rows this call's first leg named where its second leg reads, by time and
-        # id: a walk's within LOOKBACK_MS of its first row, where the listing by change
-        # after it starts, or a listing by change's below the open walk's cursor. The
-        # second leg leaves them out, so a call names a row twice only when it moved.
-        # Like the engine's record of the ids a turn listed, it holds no more than the
-        # rows one call reads.
+        # The rows a listing by change named below the open walk's cursor, by time and
+        # id, which its LOOKBACK_MS reaches when the walk is within it of the newest
+        # row: the walk leaves them out, so a call names a row twice only when it
+        # moved. Like the engine's record of the ids a turn listed, it holds no more
+        # than the rows one call reads.
         named: set[tuple[int, str]] = set()
         # A snapshot table's call that starts a walk counts the scope's rows with the
         # walk's first page, and the rows it names.
@@ -855,11 +861,8 @@ class TableReader:
                 )
                 up = cursor.up
                 if first:
-                    up, first = (read.passed[0][0] if read.passed else 0, ""), False
+                    up, first = (read.passed[0] if read.passed else (0, "")), False
                     total = read.total
-                if started:
-                    floor = up[0] - LOOKBACK_MS
-                    named.update(row for row in read.passed if row[0] >= floor)
                 down = None if read.ended else read.last
                 cursor = _Cursor(up, down, walked=started and read.ended)
             else:
@@ -903,11 +906,10 @@ class TableReader:
             **self._item,
         }
         statement = self._statements.walk if walk else self._statements.listing
+        if counted:
+            statement = self._statements.first_page
         found = await self._session.rows(
-            self._statements.first_page if counted else statement,
-            values,
-            most=self._config.page_rows,
-            deadline=deadline,
+            statement, values, most=self._config.page_rows, deadline=deadline
         )
         self._readable = True
         total = (_count(found[0].get("total")) if found else 0) if counted else None
@@ -948,11 +950,11 @@ class TableReader:
         return _Read(items, gone, passed, last, ended, total)
 
     async def _snapshot_held(self, total: int | None, seen: int, deadline: float) -> bool:
-        """Whether the scope still holds the rows the first page counted after the last
-        page, and the listing named that many: a row added or removed while it was read
-        would make its absence say nothing about the table. A row added and another
-        removed both past the cursor change neither, and the listing then named the
-        table as it ended."""
+        """Whether the scope still holds the rows the walk's first page counted after
+        the call's last page, and the call named that many: a row added or removed while
+        it was read would make its absence say nothing about the table. A row added
+        above the walk's first row and another removed below its cursor change neither,
+        and the call then named the table as it ended."""
         values = {"id_bytes": str(MAX_ID_BYTES), **self._item}
         found = await self._session.rows(
             self._statements.end_count, values, most=1, deadline=deadline

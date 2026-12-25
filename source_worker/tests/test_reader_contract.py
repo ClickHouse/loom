@@ -237,7 +237,7 @@ class _TableCase:
     two a page."""
 
     missing, present = "page-9", "page-1"
-    # The walk's three, and the listing by change after it, which reads the newest row.
+    # The walk's three, and the listing by change after its first row, which finds none.
     # The call that goes on lists by change, then ends the walk.
     pages, resumed = 4, 2
 

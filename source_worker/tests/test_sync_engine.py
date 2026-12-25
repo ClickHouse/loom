@@ -1121,7 +1121,9 @@ async def test_a_copy_the_upstream_still_holds_is_not_reported_absent() -> None:
     """Fails when a reader whose complete listing may leave out a moved document is not
     asked about each copy the listing did not name, in its batches in id order, before
     any is reported absent; when a copy its upstream still holds is reported absent, or
-    one it does not hold is not; or when a failed question reports anything absent."""
+    one it does not hold is not; when a failed question reports anything absent; or
+    when a reader whose absence retires nothing is asked, so a copy it did not name
+    would read as judged."""
     upstream, server = _Confirming(_four().documents), _Server()
     _hold_unlisted(server, 90)
     upstream.still = {"held-00007", "held-00085"}
@@ -1140,6 +1142,13 @@ async def test_a_copy_the_upstream_still_holds_is_not_reported_absent() -> None:
     upstream.held_fails = "upstream_unavailable"
     report = await _turn(server, upstream)
     assert (report.error, server.observed(), report.retired) == ("upstream_unavailable", [], 0)
+
+    upstream, server = _Confirming(_four().documents), _Server()
+    upstream.absence_retires, upstream.still = False, {"held-00000"}
+    _hold_unlisted(server, 3)
+    report = await _turn(server, upstream)
+    assert (upstream.held_asked, server.observed(), report.retired) == ([], [], 0)
+    assert not server.commits[-1].get("absence_checked")
 
 
 @pytest.mark.parametrize("answer", ["held", "timeout"])

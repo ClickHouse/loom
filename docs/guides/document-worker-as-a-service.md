@@ -1067,11 +1067,11 @@ rows, and `snapshot` only for a table that holds every document.
   walk that a turn's end or a failure cut goes on from its checkpoint, which holds times
   and ids and no text.
 - **It lists what changed.** A turn also lists, oldest first, the rows written since the
-  walk began: from 60 seconds before the walk's newest row, and later from 60 seconds
-  before the newest row a listing named, so a row written slightly out of order is not
-  missed. A turn that goes on with a walk lists these first, so a row edited while a
-  walk of many turns runs is listed at its new revision by the next turn, even when the
-  walk had not reached it yet.
+  walk began: from the walk's newest row on, and later from 60 seconds before the newest
+  row a listing named, so a row written slightly out of order is not missed. A turn that
+  goes on with a walk lists these first, so a row edited while a walk of many turns runs
+  is listed at its new revision by the next turn, even when the walk had not reached it
+  yet.
 - **It reads what changed.** A row whose copy has the row's revision is not read. Any
   other row is read by its id, with the container's value again, and uploaded with its
   title, link, date and tags, and with its author and creation time to a server that
@@ -1090,13 +1090,13 @@ rows, and `snapshot` only for a table that holds every document.
   large for both in one turn must mark its deleted rows and use `deletion_mode: column`.
   With `column`, no copy is retired by absence, and the next turn clears a retirement
   the share guard held for the source, as one held while its profile was `snapshot`.
-- **It asks the table about each copy a walk did not name.** Before it retires any,
-  the turn asks the table which of those ids a row of the item that the source may read
-  still holds, up to 500 short ids a statement and fewer long ones. A deletion that
-  needs more statements than the rest of the turn allows retires nothing: the turn ends
-  with `sync.cut_reason` `absence_check`, and the next full turn walks and asks again
-  from the first id. Its copies stay until the table marks those rows deleted or a turn
-  gets more time (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).
+- **It asks the table about each copy a walk did not name.** Before a snapshot table's
+  turn retires any, it asks the table which of those ids a row of the item that the
+  source may read still holds, up to 500 short ids a statement and fewer long ones. A
+  deletion that needs more statements than the rest of the turn allows retires nothing:
+  the turn ends with `sync.cut_reason` `absence_check`, and the next full turn walks and
+  asks again from the first id. Its copies stay until the table marks those rows deleted
+  or a turn gets more time (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).
 
 A tag of a row is left out of the upload when it is over 64 characters, starts with
 `source:`, `source-id:` or `source-kind:` in any case, or comes after the row's 32nd

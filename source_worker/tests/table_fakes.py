@@ -259,8 +259,9 @@ class Table(httpx.AsyncBaseTransport):
         return None if value is None else str(value)
 
     def _count(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
-        # ClickHouse writes a UInt64 as text.
-        return [{"total": str(len(self._inside(values)))}]
+        # The rows from 1970 on, as a listing bounds them; ClickHouse writes a UInt64 as
+        # text.
+        return [{"total": str(sum(row.at >= 0 for row in self._inside(values)))}]
 
     def _listing(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         return self._page(statement, values, newest_first=False)

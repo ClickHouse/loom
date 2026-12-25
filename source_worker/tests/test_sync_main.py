@@ -10,7 +10,7 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,14 @@ import pytest
 import table_fakes
 from loom_source_worker import service_backend, sync, sync_main
 from loom_source_worker._startup import StartupError
-from loom_source_worker.loom_client import ClaimLost, HttpLoom, LoomError, LoomOps, OpsUnavailable
+from loom_source_worker.loom_client import (
+    DOCUMENT_TURNS,
+    ClaimLost,
+    HttpLoom,
+    LoomError,
+    LoomOps,
+    OpsUnavailable,
+)
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits
 from loom_source_worker.sync_main import parse_settings, serve, stop_on_signals
@@ -490,8 +497,10 @@ class _Lanes(Loom):
         self.in_flight = 0
         self.overlapped = asyncio.Event()
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
-        answer = await super().claim(readers, digests)
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
         if answer["status"] == "claimed":
             number = 3 - self.due
             answer["claim"] = f"w1.{number}.claim"

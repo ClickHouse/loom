@@ -703,20 +703,23 @@ again: that copy has the newest list the table holds.
 
 A call starts a walk when its checkpoint holds none the reader wrote, or when it is
 `full` and neither a walk nor the listing by change after one is open. The walk's first
-row is the table's newest, and the listing by change starts 60 seconds before it: a row
-edited after the walk passed its old place has moved above the walk's start, where the
-listing by change names it at its new revision. Once that listing reaches its end, the
-next one starts 60 seconds before the newest row it named, so a row written slightly out
-of order is still named. Any other call lists by change first and then goes on with an
-open walk, leaving out the rows that listing named below the walk's cursor, so a
-backfill that takes many turns lists the newest rows first and keeps up with edits while
-it runs. A call that ended the walk it started lists by change to the end after it,
-leaving out the rows the walk named in those 60 seconds, and only that call's last page
-is `complete`. So a call names a row twice only when the row moved during the call. The
-complete call named every row the table held while it ran but one that an edit moved,
-while the walk ran, above the walk's cursor and to more than 60 seconds before its first
-row.
-So the engine asks the table about each copy a complete call did not name
+row is the table's newest, and the listing by change starts after it: a row edited after
+the walk passed its old place has moved above the walk's start, where the listing by
+change names it at its new revision. Once that listing reaches its end, the next one
+starts 60 seconds before the newest row it named, so a row written slightly out of order
+is still named. Any other call lists by change first and then goes on with an open walk,
+leaving out the rows that listing named below the walk's cursor, so a backfill that
+takes many turns lists the newest rows first and keeps up with edits while it runs. A
+call that ended the walk it started lists by change to the end after it, and only that
+call's last page is `complete`. So a call names a row twice only when the row moved
+during the call. Every page's checkpoint holds where the call stopped, so a call that
+goes on from it lists what the rest of that call would have, on a table nobody wrote in
+between, as the harness's checkpoint replay asks
+([cursor steps](source-contract.md#qualification)). The complete call named every row
+the table held while it ran but one that an edit moved, while the walk ran, above the
+walk's cursor to a time no later than its first row; a row written while the walk ran at
+such a time is named by a later listing by change within 60 seconds of it, or by the
+next walk. So the engine asks the table about each copy a complete call did not name
 (`still_held`), and reports absent only those whose id no row of the item that the
 source may read holds. A walk that took more than one call is never complete, so its
 turns retire nothing by absence. One call lists 1,000 pages at most and leaves `more`
@@ -726,11 +729,12 @@ again, and ends the full listing without `complete`.
 
 The checkpoint is version 2: the listing by change's position and the walk's, each a
 time and an id held in base64, with no walk position when none is open, and whether the
-listing by change after a walk is open. A position with an empty id is a finished
-listing by change, which the next call starts 60 seconds before. One id of 2,048 bytes
-fits a commit whatever characters it holds; when both positions hold ids too long for
-the commit together, the listing by change keeps only its time, so the next call lists
-some of its rows again and skips none. A checkpoint the reader did not write, one of an
+listing by change after a walk is open. The listing by change's position is the walk's
+first row until that listing starts. A position with an empty id is a finished listing
+by change, which the next call starts 60 seconds before. One id of 2,048 bytes fits a
+commit whatever characters it holds; when both positions hold ids too long for the
+commit together, the listing by change keeps only its time, so the next call lists some
+of its rows again and skips none. A checkpoint the reader did not write, one of an
 earlier worker release included, starts a walk, in which the rows whose copies have
 their revision upload nothing. A listed row without a time or an id raises
 `upstream_unavailable`, because no cursor can pass it. A row out of its leg's order, as
@@ -738,17 +742,20 @@ a time column finer than a millisecond causes, raises `protocol`: the cursor hol
 milliseconds, so no later page would name that row. A full page that does not move its
 leg's cursor raises `protocol` too.
 
-A `snapshot` profile's listing from the table's start reads the item's row count, as
-the listing bounds its rows, with its first page, as a scalar subquery of that page's
-statement, and once more after its last page. Its last page is `complete` only when both
-counts and the rows the listing named are equal. A row written or removed during the
-listing, before the cursor passed it, changes one of them, and the reader logs
-`table snapshot changed during its listing` with the three numbers. A row added and
-another removed both past the cursor change none, and the listing then named the table
-as it ended. Two rows of one key and one time are named once and counted twice, so such
-a listing is never complete: it fails closed, and retires nothing by absence. A `column`
-profile reads no count. The reader's `absence_retires` is true for `snapshot` and false
-for `column`, and the engine reports no copy absent for a reader whose absence retires
+A `snapshot` profile's call that starts a walk reads the item's row count, as the
+listing bounds its rows, from 1970 on, with the walk's first page, as a scalar subquery
+of that page's statement, and once more after the call's last page. That page is
+`complete` only when both counts and the rows the call named are equal. A row written or
+removed during the call changes one of them, and the reader logs
+`table snapshot changed during its listing` with the three numbers. A row added above
+the walk's first row and another removed below its cursor change none, and the call then
+named the table as it ended. A row named twice because an edit moved it after the walk
+passed it, and two rows of one key and one time, named once and counted twice, leave the
+numbers unequal, so such a call is never complete: it fails closed, and retires nothing
+by absence. A row an edit moved past the walk's cursor is named by neither leg; when
+another row named twice balances it, `still_held` keeps its copy. A `column` profile
+reads no count. The reader's `absence_retires` is true for `snapshot` and false for
+`column`, and the engine reports no copy absent for a reader whose absence retires
 nothing ([the engine's turn](#the-engines-turn)).
 
 **Fetch.** One statement by the row's id, with the container predicate repeated, which
@@ -930,10 +937,10 @@ A turn, in order:
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
-| Observation | Evidence                                                                                                                                                                     |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
-| `denied`    | Its fetch failed with `denied`                                                                                                                                               |
+| Observation | Evidence                                                                                                                                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds                                  |
+| `denied`    | Its fetch failed with `denied`                                                                                                                                                                                |
 | `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id, the reader's `absence_retires` is true, and a `ConfirmsAbsence` reader's `still_held` did not name it either |
 
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
@@ -946,12 +953,13 @@ at a time in listing order, and counts each id it names as listed, until no unna
 copy is left. A document that `over_cap` kept out and that lives at such an id also
 counts `over_cap_moved`: the copy there stays as it was made.
 
-A reader that is a `ConfirmsAbsence` may leave out of a complete listing a document
-that moved while the listing ran, as the table reader's walk does. The engine then asks
-its `still_held` about the copies still unnamed, in id order, one of the batches its
-`held_batches` cuts to fit one request a call, each call a step of the turn's share, and
-reports absent only those the upstream no longer holds. A failure ends the turn with its
-code, and the turn's time cuts these questions as it cuts the mover's.
+A reader that is a `ConfirmsAbsence`, and whose absence retires a copy, may leave out of
+a complete listing a document that moved while the listing ran, as the table reader's
+walk does. The engine then asks its `still_held` about the copies still unnamed, in id
+order, one of the batches its `held_batches` cuts to fit one request a call, each call a
+step of the turn's share, and reports absent only those the upstream no longer holds. A
+failure ends the turn with its code, and the turn's time cuts these questions as it cuts
+the mover's.
 
 The absence check, the read of every copy and those questions, follows what the source
 holds and lists and not what the turn stores, so the turn's deadline bounds it. A turn
