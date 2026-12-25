@@ -4131,7 +4131,7 @@
         "jwt_revocation_max_stale_seconds": {
           "default": 600.0,
           "type": "number",
-          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503, the turn of a crawl source is refused and the weekly reminder pass holds. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
+          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503 and, with auth required, /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly reminder pass holds. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
         },
         "jwt_trusted_issuers": {
           "default": "",

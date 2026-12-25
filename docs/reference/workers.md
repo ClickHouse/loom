@@ -124,10 +124,10 @@ same event loop as request handling serves its keep-alive clients slower at the
 tail; keeping workers off the web tier removes that cost at the price of one
 more container. See [Deployment](../operations/deployment.md).
 
-No worker reads the token revocation list. Every serving process and the
+No worker refreshes the token revocation list. Every serving process and the
 workers' own process, leader or not, reads it at its start and again every
-`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, so a web replica without workers never
-accepts a revoked token.
+`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, so a revocation takes effect on a web
+replica without workers within that interval.
 
 ## Turning a worker on or off
 
