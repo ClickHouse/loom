@@ -447,11 +447,11 @@ async def test_a_copy_of_chunks_leaves_their_vectors_out_once_every_replica_stor
     ]
 
 
-async def test_the_gate_latches_open_and_reads_the_fleet_while_closed(
+async def test_the_gate_reads_the_fleet_through_its_cache_at_every_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A closed answer is asked again at the next write, through the fleet's cache; an
-    open one holds for the process."""
+    """Every write asks the fleet's cache again, so a replica of an older build that comes
+    back after the gate opened closes it at the next period."""
     answers = [False, True, False]
     asked: list[int] = []
 
@@ -460,5 +460,5 @@ async def test_the_gate_latches_open_and_reads_the_fleet_while_closed(
         return answers.pop(0)
 
     monkeypatch.setattr(chunk_writes.machines, "fleet_at_cached", fleet_at_cached)
-    assert [await _REAL_VECTORS_DROPPED() for _ in range(4)] == [False, True, True, True]
-    assert asked == [vector_copy.VECTORS_IN_COPY_MIGRATION] * 2
+    assert [await _REAL_VECTORS_DROPPED() for _ in range(3)] == [False, True, False]
+    assert asked == [vector_copy.VECTORS_IN_COPY_MIGRATION] * 3

@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from bench import documents_scale as ds
 from bench.documents_scale_corpus import CorpusSpec
 from bench.scale_load import flush_logs
+from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
 from server.identity.api.models import NamespaceRegisterInput
 from server.insights.app.admin_models import RatelimitSetInput, SettingsListInput
 from server.knowledge.api.models_source_worker import (
@@ -182,7 +183,7 @@ def test_a_loaded_chunk_takes_its_copy_row_first_and_no_vector_outside_a_mirror(
     assert copy.startswith("INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, ")
     assert drawn in copy
     assert chunks.startswith("INSERT INTO loom.chunks (")
-    assert (drawn in chunks, ds.NO_VECTOR in chunks) == (kept, not kept)
+    assert (drawn in chunks, EMPTY_VECTOR_SQL in chunks) == (kept, not kept)
     assert documents.startswith("INSERT INTO loom.documents (")
 
 

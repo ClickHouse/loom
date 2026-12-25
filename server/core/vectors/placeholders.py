@@ -23,7 +23,7 @@ carries an empty vector.
 from __future__ import annotations
 
 from functools import cache
-from typing import Any
+from typing import Any, Final
 
 from server.core.vectors import codes_state
 from server.core.vectors.code_tables import is_chunks_table, vector_dim_for_table
@@ -89,6 +89,11 @@ def _placeholder_spec(table: str) -> tuple[str, tuple[str, ...], int]:
 # refuses it (code 190), and the insert pads again once that refusal has read its width
 # (`ch._insert_batch`).
 PAD_WHEN_CODED: frozenset[str] = frozenset({"loom.chunks"})
+
+# The ClickHouse value a statement writes for a vector a row stores elsewhere: a chunk of
+# `loom.chunks` whose vector is in its copy row. A plain column stores its size alone; a
+# coded one refuses it.
+EMPTY_VECTOR_SQL: Final = "CAST([] AS Array(BFloat16))"
 
 
 def placeholder_width(table: str, column: str) -> int:

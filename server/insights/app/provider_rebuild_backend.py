@@ -45,7 +45,8 @@ IVF_SLOTS = (
 )
 
 _INDEX_RESET_ACTOR = "process:embedding-rebuild"
-# The longest a publication counts the copy's rows of the new model.
+# The longest a publication counts the new model's live chunk rows of the namespaces whose
+# vectors are in the copy.
 # not a setting: the count is best effort, and the daily one writes what this one left
 RECOUNT_SECONDS = 120.0
 

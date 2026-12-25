@@ -42,10 +42,11 @@ async def rebuild_snapshot_page(
     hydration uses the namespace's source gate unless supplied by the caller;
     derived prefixes require the durable manifest and frozen projection policy.
     Cache invalidation, and a vector copy's twin, clear only their owned staging
-    target; a page of a table a copy copies (`COPY_TWINS`) then writes the copy rows of
-    its new vectors into the copy's, which needs the durable manifest too, and writes
-    its rows again without the vectors the copy holds once a live write stores none
-    (`_vectors_in_copy`). No global provider is changed and no live table is written.
+    target. A page of a table a copy copies (`COPY_TWINS`), which needs the durable
+    manifest too, stages its rows without the vectors the copy holds once a live write
+    stores none (`_vectors_in_copy`), then writes the copy rows of its new vectors into
+    the copy's twin from the page. No global provider is changed and no live table is
+    written.
     """
     if names.table == "code_chunks_prefix":
         if manifest is None or type(after) is not int or after != 0:
@@ -82,35 +83,31 @@ async def rebuild_snapshot_page(
     rows = await snapshot_page(names, schema, snapshot_uuid, after=after, limit=PAGE_SIZE, ch=ch)
     if not rows:
         return BatchCheckpoint(cursor=after, rows_written=0, done=True)
+    twins = [
+        _copy_twin(names, copy, manifest)
+        for copy, table in COPY_TWINS.items()
+        if table == names.table
+    ]
     if names.table == "qa_item_embeddings" and source_texts is None:
         rows, source_texts = await reconcile_tracker_page(
             rows, body_chars=settings.tracker_embed_body_chars
         )
     rebuilt = await rebuild_batch(names.table, rows, embedder, source_texts=source_texts, ch=ch)
+    staged = rebuilt.rows
+    if twins:
+        staged = await _vectors_in_copy(staged) or staged
     await write_target_page(
         names,
         schema,
         snapshot_uuid,
         target_uuid,
         embedding_fingerprint,
-        rebuilt.rows,
+        staged,
         after=after,
         ch=ch,
     )
-    for copy, table in COPY_TWINS.items():
-        if table == names.table:
-            await _write_copy(names, schema, copy, manifest, after, len(rows), ch)
-            if emptied := await _vectors_in_copy(rebuilt.rows):
-                await write_target_page(
-                    names,
-                    schema,
-                    snapshot_uuid,
-                    target_uuid,
-                    embedding_fingerprint,
-                    emptied,
-                    after=after,
-                    ch=ch,
-                )
+    for copy_twin in twins:
+        await write_copy_page(*copy_twin, schema.columns, rebuilt.rows, after=after, ch=ch)
     return BatchCheckpoint(
         cursor=after + len(rows),
         rows_written=len(rows),
@@ -123,9 +120,9 @@ async def rebuild_snapshot_page(
 async def _vectors_in_copy(rows: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
     """The page's chunk rows as a live write stores them once every live replica runs
     the migration from which a chunk stores no vector of its own
-    (`chunk_writes.vectors_dropped`): the vector emptied beside its width wherever the copy
-    row the page just wrote holds it (`vector_copy.drops_vector`). None while the fleet
-    is older, or when no row of the page has such a vector."""
+    (`chunk_writes.vectors_dropped`): the vector emptied beside its width wherever the
+    page's copy row holds it (`vector_copy.drops_vector`). None while the fleet is older,
+    or when no row of the page has such a vector."""
     if not any(_in_copy(r) for r in rows) or not await chunk_writes.vectors_dropped():
         return None
     return [{**r, "embedding": []} if _in_copy(r) else r for r in rows]
@@ -135,27 +132,18 @@ def _in_copy(row: dict[str, Any]) -> bool:
     return bool(row["embedding"]) and vector_copy.drops_vector(str(row["namespace"]))
 
 
-async def _write_copy(
-    names: StagingNames,
-    schema: SourceSchema,
-    copy: str,
-    manifest: RebuildManifest | None,
-    after: int,
-    rows: int,
-    ch: _CHClient | None,
-) -> None:
-    """Write the copy rows of a page of `names.table` into the twin of `copy`."""
+def _copy_twin(
+    names: StagingNames, copy: str, manifest: RebuildManifest | None
+) -> tuple[StagingNames, SourceSchema, UUID, UUID, str]:
+    """The twin of `copy` a page of `names.table` fills, as the durable manifest plans it:
+    its names, schema, snapshot, target and fingerprint."""
     plan = next((t for t in manifest.tables if t.table == copy), None) if manifest else None
     if manifest is None or manifest.job_id != names.job_id or plan is None:
         raise ValueError("A page of a copied table requires the manifest of its copy's twin")
-    await write_copy_page(
+    return (
         StagingNames(names.job_id, copy),
         SourceSchema(plan.source_uuid, plan.engine, plan.columns, plan.schema_fingerprint),
         plan.snapshot_uuid,
         plan.target_uuid,
         manifest.embedding_fingerprint,
-        schema.columns,
-        after=after,
-        rows=rows,
-        ch=ch,
     )

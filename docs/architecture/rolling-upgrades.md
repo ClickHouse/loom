@@ -21375,9 +21375,10 @@ in ClickHouse as before.
      `ready` one (rule 780), and writes every copy row with no gate: N-1 writes and
      erases the copy too. N stores a chunk of a namespace whose vector is in the copy
      (`vector_copy.drops_vector`: every namespace but an access mirror and a derived
-     shadow) with an empty `embedding` beside its width only once
+     shadow) with an empty `embedding` beside its width only while
      `machines.fleet_at_cached` says every live replica of every deployment runs
-     migration 411 (`chunk_writes.vectors_dropped`), and the `chunk_vector_clear` worker
+     migration 411 (`chunk_writes.vectors_dropped`, asked at every write, so an N-1
+     replica that starts again closes it), and the `chunk_vector_clear` worker
      empties the vectors older rows hold only behind the same gate
      (`machines.fleet_at`): a build before it, N-1 or one before that, reads
      `chunks.embedding` for an access mirror's read and its index fill. Until then N-1's

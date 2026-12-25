@@ -349,10 +349,12 @@ class KeptCH:
         settings: Any = None,
         dedup: bool = True,
         form_params: bool = False,
+        external_data: Any = None,
     ) -> int:
-        """Run `sql`; 0 rows written, as clickhouse-local answers no summary. Each run is
-        one attempt, so `dedup` changes nothing here, and every parameter is inlined, so
-        `form_params` does not either."""
+        """Run `sql`, with the tables of `external_data` as a query reads them; 0 rows
+        written, as clickhouse-local answers no summary. Each run is one attempt, so
+        `dedup` changes nothing here, and every parameter is inlined, so `form_params`
+        does not either."""
         # A local process cannot keep mutating after it exits. Await the mutation here;
         # the store's next poll still reads its real system.mutations receipt.
         sql = re.sub(
@@ -360,7 +362,7 @@ class KeptCH:
             r"\g<1>2",
             sql,
         )
-        run([sql], "SELECT 1", params, path=self.path)
+        run([*_external_tables(external_data, self.path), sql], "SELECT 1", params, path=self.path)
         return 0
 
     async def insert(

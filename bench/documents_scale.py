@@ -324,8 +324,6 @@ COPY_COLUMNS = (
     "embedding",
     "created_at",
 )
-# What a chunk of a namespace whose vector is in its copy row stores in its place.
-NO_VECTOR = "CAST([] AS Array(BFloat16))"
 
 
 def _rows_sql(first: int, count: int, largest: int, versions: int, corpus: str = "") -> str:
@@ -416,6 +414,7 @@ def insert_rows(
     `document_columns` replace or add columns of `CHUNK_COLUMNS` and `DOCUMENT_COLUMNS`.
     A drawn vector is drawn again for each statement, so an access mirror's chunk and
     copy row hold the same vector only when it is a corpus's."""
+    from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
     from server.knowledge.domain.vector_copy import drops_vector
 
     params = {"org": ORG, "ns": namespace, "cls": source_class}
@@ -423,7 +422,7 @@ def insert_rows(
     chunk = {**CHUNK_COLUMNS, **(chunk_columns or {})}
     copy = {c: chunk[c] for c in COPY_COLUMNS}
     if drops_vector(namespace):
-        chunk["embedding"] = NO_VECTOR
+        chunk["embedding"] = EMPTY_VECTOR_SQL
     for table, columns, where in (
         ("chunk_ivf", copy, ""),
         ("chunks", chunk, ""),

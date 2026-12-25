@@ -15,6 +15,7 @@ import re
 from typing import Final
 
 from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
 from server.knowledge.domain.vector_copy import keeps_vector_sql
 
 # The partition id of `loom.chunks`, whose key is `toYYYYMM(created_at)`. The mutation
@@ -39,7 +40,7 @@ UNFINISHED = (
 # Rewrites the `embedding` files of the partition's parts that hold such a vector; no
 # skip index of the table names the column. Not waited for.
 CLEAR = (
-    "ALTER TABLE loom.chunks UPDATE embedding = CAST([] AS Array(BFloat16)) "
+    f"ALTER TABLE loom.chunks UPDATE embedding = {EMPTY_VECTOR_SQL} "
     "IN PARTITION ID '{partition}' WHERE " + _DROPPED + " SETTINGS mutations_sync = 0"
 )
 

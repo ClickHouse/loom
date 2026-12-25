@@ -25,6 +25,7 @@ from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors import codes_state
+from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk, embed_input_digest, embedding_text
@@ -689,7 +690,7 @@ def _no_vector_sql() -> str | None:
     clear pass empties it."""
     coded = codes_state.is_coded("loom.chunks", "embedding")
     if coded is False:
-        return "CAST([] AS Array(BFloat16))"
+        return EMPTY_VECTOR_SQL
     width = codes_state.stored_width("loom.chunks", "embedding")
     if coded and width:
         return f"CAST(arrayWithConstant({int(width)}, toBFloat16(0)) AS Array(BFloat16))"

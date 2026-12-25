@@ -74,24 +74,14 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-# Set once this process has seen every live replica of every deployment at
-# `VECTORS_IN_COPY_MIGRATION`: from then on a chunk of a namespace that drops its vector is
-# stored without it. A rollback of the fleet below it is no rolling upgrade.
-_vectors_dropped_seen = False
-
-
 async def vectors_dropped() -> bool:
     """Whether a chunk of a namespace that drops its vector (`vector_copy.drops_vector`)
     is stored without it: every live replica of every deployment runs
-    `VECTORS_IN_COPY_MIGRATION`, so none reads the chunks' vectors. A closed answer is
-    kept `machines.FLEET_CACHE_S`, so writes read the fleet once a period, and an open one
-    for the process; a fleet that cannot be read is closed, which only stores bytes."""
-    global _vectors_dropped_seen
-    if not _vectors_dropped_seen:
-        _vectors_dropped_seen = await machines.fleet_at_cached(
-            vector_copy.VECTORS_IN_COPY_MIGRATION
-        )
-    return _vectors_dropped_seen
+    `VECTORS_IN_COPY_MIGRATION`, so none reads the chunks' vectors. The answer is kept
+    `machines.FLEET_CACHE_S`, so writes read the fleet once a period, and a replica of an
+    older build that comes back closes it again; a fleet that cannot be read is closed,
+    which only stores bytes."""
+    return await machines.fleet_at_cached(vector_copy.VECTORS_IN_COPY_MIGRATION)
 
 
 @asynccontextmanager

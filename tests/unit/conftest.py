@@ -270,9 +270,8 @@ def _served_text_closed() -> Iterator[None]:
 def _vectors_kept_in_chunks() -> Iterator[None]:
     """A chunk write asks whether every replica of every deployment stores no chunk vector
     (`chunk_writes.vectors_dropped`), reading the heartbeats: a unit test has none, so here
-    the answer is no, with no read, and no test carries this process's latch to the next.
-    A test of the gate replaces `chunk_writes.vectors_dropped`. (Not `monkeypatch`, as
-    `_no_usage_meter_state` says.)"""
+    the answer is no, with no read. A test of the gate replaces
+    `chunk_writes.vectors_dropped`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.knowledge.app import chunk_writes
 
     async def kept() -> bool:
@@ -280,10 +279,8 @@ def _vectors_kept_in_chunks() -> Iterator[None]:
 
     real = chunk_writes.vectors_dropped
     chunk_writes.vectors_dropped = kept  # type: ignore[assignment]
-    chunk_writes._vectors_dropped_seen = False
     yield
     chunk_writes.vectors_dropped = real  # type: ignore[assignment]
-    chunk_writes._vectors_dropped_seen = False
 
 
 @pytest.fixture(autouse=True)
@@ -310,11 +307,11 @@ def _copy_rows_need_a_client(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _copy_count_not_due() -> Iterator[None]:
-    """The index worker's pass counts every namespace's copy rows once a day, the first
-    time in a process's first pass (`vector_copy_state.run_once`): here it is never due,
-    so no test's statements depend on which test of the process ran a pass first. A test
-    of the count calls `vector_copy_state.reset()`. (Not `monkeypatch`, as
-    `_no_usage_meter_state` says.)"""
+    """The index worker's pass counts the live chunk rows of every namespace whose vectors
+    are in the copy once a day, the first time in a process's first pass
+    (`vector_copy_state.run_once`): here it is never due, so no test's statements depend
+    on which test of the process ran a pass first. A test of the count calls
+    `vector_copy_state.reset()`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.knowledge.app import vector_copy_state
 
     due = vector_copy_state._due

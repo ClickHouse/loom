@@ -280,13 +280,14 @@ whole from its copy, codes first, or at full precision where its scan is `exact`
 copy's scan, while the copies one search reads this way hold no more rows together than
 `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, the rows a clustered read's probes are cut to
 under the same time limit, taken in the order the request names the namespaces. Each
-namespace's copy rows are counted once a day by the `knowledge_vector_index` worker, and
-at once by an embedding rebuild's publication. The scan ranks the rest, from their copy
-rows too, codes first or at full precision as the scan reads, under the request's
-filters: a namespace not yet counted, and every namespace of a search with a filter other
-than the one that keeps the shared documents, a read at a past time, one that asks for
-hidden chunks or for brute force, or one that asks for a page past the candidate bound,
-and a namespace with a withheld source. The read of the copy applies the caller's label scope
+namespace's live chunk rows of the serving model, which every write copies first, are
+counted once a day by the `knowledge_vector_index` worker, and at once by an embedding
+rebuild's publication. The scan ranks the rest, from their copy rows too, codes first or
+at full precision as the scan reads, under the request's filters: a namespace not yet
+counted, and every namespace of a search with a filter other than the one that keeps the
+shared documents, a read at a past time, one that asks for hidden chunks or for brute
+force, or one that asks for a page past the candidate bound, and a namespace with a
+withheld source. The read of the copy applies the caller's label scope
 before it ranks, so a namespace whose rows the caller may not read is still scored in
 its copy. A search whose whole read of a copy fails or comes back short is answered by
 the scan, and so is each search of that namespace in the next 30 seconds; each names it

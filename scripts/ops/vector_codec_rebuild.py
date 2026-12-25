@@ -149,6 +149,7 @@ from server.core.schema.vector_codec_ddl import (
     CodecSettings,
     statement_settings,
 )
+from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
 from server.knowledge.domain.vector_copy import (
     VECTORS_IN_COPY_MIGRATION,
     VECTORS_IN_COPY_RECORDED,
@@ -204,7 +205,6 @@ PLAIN_KEEP = keeps_vector_sql()
 PLAIN_ONLY = "only chunks moves off the codec: its vectors are in chunk_ivf"
 CHUNKS_STAY_PLAIN = "chunks keeps a plain vector column; use --plain"
 PLAIN_FLEET = "every replica must run this release before chunks gives up its vectors"
-_EMPTY_VECTOR = "CAST([] AS Array(BFloat16))"
 _PARTITION = re.compile(r"[\w-]+")
 
 
@@ -339,7 +339,7 @@ def on_plain(ddl: str, columns: list[str]) -> bool:
 def plain_vector(column: str, keep: str) -> str:
     """A source vector as the `--plain` twin stores it: kept where `keep` holds, else an
     empty array. Pure."""
-    return f"if({keep}, {column}, {_EMPTY_VECTOR})"
+    return f"if({keep}, {column}, {EMPTY_VECTOR_SQL})"
 
 
 def plain_select(columns: list[str], keep: str) -> str:

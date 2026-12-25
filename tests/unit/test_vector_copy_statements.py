@@ -377,7 +377,7 @@ def test_a_key_the_copy_ranks_twice_takes_one_place_of_a_tie_group(shadowed: boo
     params = {"org": "acme", "nss": nss, "model": "m-1", "q": [0.3], "toks": ["a"]}
     ch = _Reads(rows=rows)
     got = asyncio.run(
-        lexical.tie_group(ch, ["org = {org:String}"], params, bits=7, places=2, copy=True)
+        lexical.tie_group(ch, ["org = {org:String}"], params, bits=7, places=2)
     )
     assert [(r["source_uri"], r["distance"]) for r in got] == [("doc://a", 0.1), ("doc://b", 0.2)]
     bound = {"chunk_ivf" if "FROM loom.chunk_ivf" in sql else "chunks": p for sql, p, _ in ch.calls}
@@ -392,6 +392,19 @@ def test_a_statement_that_ranks_nothing_sends_only_the_vectors_it_names() -> Non
     assert source_candidates.unranked(params) == {"org": "acme", "nss": ["kb"]}
     named = "content, cosineDistance(embedding, {q:Array(Float32)}) AS distance"
     assert source_candidates.unranked(params, named) == {"org": "acme", "nss": ["kb"], "q": [0.1]}
+
+
+def test_a_tie_group_over_shadows_alone_sends_no_copy_statement() -> None:
+    """Fails when a tie group whose scope holds only readable shadows, which no copy
+    holds, still sends the copy's statement, which can match nothing."""
+    shadow = naming.shadow_of("kb")
+    params = {"org": "acme", "nss": [shadow], "model": "m-1", "q": [0.3], "toks": ["a"]}
+    ch = _Reads(rows=_tied)
+    got = asyncio.run(lexical.tie_group(ch, ["org = {org:String}"], params, bits=7, places=2))
+    [(sql, bound, _)] = ch.calls
+    assert "FROM loom.chunks WHERE " in sql and f"AND {lexical.IN_SHADOWS} " in sql
+    assert bound["shadows"] == [shadow]
+    assert [(r["namespace"], r["source_uri"]) for r in got] == [(shadow, "doc://s")]
 
 
 def _shadow_readable(monkeypatch: pytest.MonkeyPatch) -> str:

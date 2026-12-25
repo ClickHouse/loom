@@ -183,38 +183,40 @@ def chunks_page(plan, monkeypatch):
     embed.return_value = RebuildBatchResult(rows, 0)
     order = []
     write.side_effect = lambda *a, **k: order.append(("chunks", [dict(r) for r in a[5]]))
-    copied = AsyncMock(side_effect=lambda *a, **k: order.append(("copy", k["after"], k["rows"])))
-    monkeypatch.setattr(page, "write_copy_page", copied)
+
+    def copy(*a, **k):
+        order.append(("copy", a[0].table, a[5], [dict(r) for r in a[6]], k["after"]))
+
+    monkeypatch.setattr(page, "write_copy_page", AsyncMock(side_effect=copy))
     dropped = AsyncMock(return_value=True)
     monkeypatch.setattr(page.chunk_writes, "vectors_dropped", dropped)
     return args, manifest, rows, order, dropped
 
 
 @pytest.mark.asyncio
-async def test_a_chunks_page_writes_its_copy_then_its_chunks_without_the_copied_vectors(
-    chunks_page,
-):
+async def test_a_chunks_page_stages_its_chunks_once_without_the_copied_vectors(chunks_page):
     """Once a live write stores no vector of its own, the twin's chunk of a namespace
-    whose vector is in the copy holds none either, its width kept, and the page writes
-    its copy rows from the vectors before it empties them; a mirror's chunk keeps its."""
+    whose vector is in the copy holds none either, its width kept, and is staged once;
+    the copy rows are written from the page's vectors; a mirror's chunk keeps its."""
     args, manifest, rows, order, _ = chunks_page
     result = await page.rebuild_snapshot_page(*args, after=4, manifest=manifest)
     assert result.cursor == 7
-    assert [step[0] for step in order] == ["chunks", "copy", "chunks"]
-    assert order[0][1] == rows and order[1][1:] == (4, 3)
-    assert [(r["namespace"], r["embedding"], r["embedding_dim"]) for r in order[2][1]] == [
+    assert [step[0] for step in order] == ["chunks", "copy"]
+    assert [(r["namespace"], r["embedding"], r["embedding_dim"]) for r in order[0][1]] == [
         ("docs", [], 2),
         (MIRROR, [0.25, 0.75], 2),
         ("docs", [], 0),
     ]
+    assert order[1][1:] == ("chunk_ivf", args[1].columns, rows, 4)
 
 
 @pytest.mark.asyncio
 async def test_while_a_replica_reads_the_chunks_vectors_the_twin_keeps_them(chunks_page):
-    args, manifest, _, order, dropped = chunks_page
+    args, manifest, rows, order, dropped = chunks_page
     dropped.return_value = False
     await page.rebuild_snapshot_page(*args, after=4, manifest=manifest)
     assert [step[0] for step in order] == ["chunks", "copy"]
+    assert order[0][1] == rows
 
 
 @pytest.mark.asyncio
@@ -223,4 +225,15 @@ async def test_a_page_with_no_vector_in_the_copy_reads_no_fleet(chunks_page):
     rows[0]["namespace"] = MIRROR
     await page.rebuild_snapshot_page(*args, after=4, manifest=manifest)
     assert [step[0] for step in order] == ["chunks", "copy"]
+    assert order[0][1] == rows
     dropped.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_chunks_page_without_its_copys_plan_spends_no_provider_call(chunks_page, plan):
+    args, _, _, order, _ = chunks_page
+    _, _, embed, _ = plan
+    with pytest.raises(ValueError, match="manifest of its copy's twin"):
+        await page.rebuild_snapshot_page(*args, after=4)
+    embed.assert_not_awaited()
+    assert order == []

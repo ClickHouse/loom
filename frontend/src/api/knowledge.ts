@@ -1908,8 +1908,9 @@ export interface VectorCopyStatus {
    *  and `backfilling` are a copy still being filled, which only an older server answers
    *  during a rolling upgrade. */
   state: "waiting" | "queued" | "backfilling" | "ready";
-  /** The rows the copy holds, and the namespace's live chunk rows of the serving model:
-   *  equal once ready. */
+  /** The namespace's live chunk rows of the serving model, which every write copies
+   *  first: both equal once ready. An older server answers fewer `copied` while it fills
+   *  a copy. */
   copied: number;
   total: number;
   /** Whole percent of copied over total, rounded down: the figure the command line

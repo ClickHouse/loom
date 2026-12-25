@@ -2061,7 +2061,7 @@ gate: migration 411 applies only once every namespace's copy is complete
 (`prechecks.copy_backfill_complete`), and the build before it, which serves beside it
 during a rolling upgrade, writes and erases the copy too. Once every live replica of
 every deployment runs migration 411 (`chunk_writes.vectors_dropped`, read through
-`machines.fleet_at_cached` and kept for the process once seen), a chunk row of a
+`machines.fleet_at_cached` at every write), a chunk row of a
 namespace whose vector is in the copy (`vector_copy.drops_vector`: every namespace but
 an access mirror and a derived shadow) stores an empty `embedding` beside its
 `embedding_dim`, and a copy of chunks takes the vectors of its copy and index rows from
@@ -2101,13 +2101,13 @@ the `chunks` rebuild writes the copy rows of its new vectors into the copy's twi
 `vector_centroids` is published empty beside it, and the namespaces' `generation`,
 `copy/documents`, `maintenance` and `recentre` state rows are cleared, so each clustered
 namespace trains again and no split plan or recorded cluster names an id of the old
-copy. Last, after the views are bound again, the copy's rows of the new model are
-counted (`vector_copy_state.recount`), eight state writes at a time and for at most
-`provider_rebuild_backend.RECOUNT_SECONDS`, since writers stay drained until the rebuild
-ends; the daily count writes any row it left. A page of the `chunks` rebuild, once
-every live replica runs migration 411, writes its chunks again without the vectors its
-copy rows hold, as a live write stores them, so the published `chunks` holds no second
-copy of them. A rollback to a build without the table empties it and deletes the same
+copy. Last, after the views are bound again, the live chunk rows of the new model in the
+namespaces whose vectors are in the copy are counted (`vector_copy_state.recount`), eight
+state writes at a time and for at most `provider_rebuild_backend.RECOUNT_SECONDS`, since
+writers stay drained until the rebuild ends; the daily count writes any row it left. A
+page of the `chunks` rebuild, once every live replica runs migration 411, stages its
+chunks without the vectors its copy rows hold, as a live write stores them, so the
+published `chunks` holds no second copy of them. A rollback to a build without the table empties it and deletes the same
 four slots' rows
 ([rollback](../operations/upgrades.md#rollback)).
 
