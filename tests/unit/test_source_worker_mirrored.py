@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from server.knowledge.app import mirrors
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain import access_list
@@ -342,7 +343,6 @@ def test_the_fleet_is_read_once_for_the_claims_and_capabilities_of_a_period(
     once per cache period."""
     import asyncio
 
-    from server.auth import machines
     from server.insights.api.models_ops import OpsCapabilitiesInput
     from server.insights.app.ops import handle_ops_capabilities
 
@@ -352,7 +352,7 @@ def test_the_fleet_is_read_once_for_the_claims_and_capabilities_of_a_period(
         reads.append(migration)
         return True
 
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     _mirrored(world)
     assert ops._claim().status == "claimed"
     assert ops._claim().status == "none"

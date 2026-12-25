@@ -11,9 +11,11 @@ ClickHouse memory. Filtered searches still use brute force.
 
 The set is closed: any other word is refused as an invalid value.
 
-The status also reports each vector class's default method, a platform setting. No
-search reads it: a namespace with no `method` row is searched by brute force. The memory
-default sets the method of a write's conflict check candidate read in such a namespace.
+The status also reports each vector class's default method, a platform setting. A
+document search ranks a namespace with no `method` row by the documents default; a memory
+search and a write's conflict check candidate read rank a scope with no memory `method`
+row by the memory default. Either ranks an `hnsw` default by the class's scan: a graph is
+built only for a namespace whose row says `hnsw`. No search reads the other defaults.
 """
 
 from __future__ import annotations
@@ -92,13 +94,13 @@ class ReplicaWarmth(BaseModel):
 
 
 class VectorClassDefault(BaseModel):
-    """One vector class and its default method, a platform setting no search reads."""
+    """One vector class and its default method, a platform setting."""
 
     # The class: documents, memory, code, conversations, entities, tracker or other.
     vector_class: classes.VectorClass
-    # The class's default method. No search reads it: a namespace with no `method` row is
-    # searched by brute force. The memory default sets the method of a write's conflict
-    # check candidate read in such a namespace.
+    # The class's default method. A search of documents or of memory ranks a namespace
+    # with no `method` row of its class by it, an `hnsw` default by the class's scan; no
+    # search reads the other classes' defaults.
     method: classes.Method
     # The class's tables read exactly although the method is codes_first: their vector
     # column carries no Quantized codec.

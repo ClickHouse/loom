@@ -73,8 +73,6 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import dataclasses
-import hashlib
-import json
 import logging
 import math
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -111,9 +109,6 @@ log = logging.getLogger(__name__)
 
 # The method word the answer's `vector_methods` names a scan by.
 _LEGACY_METHODS: Final[Mapping[str, str]] = {"exact": vi.BRUTE_FORCE, "codes_first": vi.BRUTE_FORCE}
-# How long a filter count of a namespace plans the searches that send the same filters.
-# not a setting: a stale count costs a filtered read its refill or its scan, never a row.
-_SHARE_SECONDS: Final = 60.0
 
 
 @dataclass
@@ -237,7 +232,7 @@ _skips: TtlCache[tuple[str, str], str] = TtlCache(
 # The share of a namespace's index rows the request's filters, or the label removals it
 # does not hold, keep, by (org, namespace, model, digest of the terms and their values).
 _shares: TtlCache[tuple[str, str, str, str], float] = TtlCache(
-    _SHARE_SECONDS, name="knowledge.index_filter_shares", maxsize=10_000
+    vi.FILTER_SHARE_SECONDS, name="knowledge.index_filter_shares", maxsize=10_000
 )
 
 
@@ -275,13 +270,6 @@ def _graph_count(q: search.HybridSearchQuery) -> int | None:
     """The candidates a graph read of the request asks for; None past the ceiling."""
     count = vi.candidate_count(max(int(q.top_k), 1))
     return None if count > settings.vector_index_candidate_ceiling else count
-
-
-def _postfilter_count(base: int) -> int:
-    """The candidates of a graph read under filters, or under removals that hide rows:
-    `vector_filter_fetch_multiplier` times `base`, at most the ceiling."""
-    want = math.ceil(base * settings.vector_filter_fetch_multiplier)
-    return min(want, settings.vector_index_candidate_ceiling)
 
 
 def _rescored(legs: Iterable[LegPlan], count: int = 0) -> float:
@@ -371,7 +359,7 @@ async def _graph_legs(
     out += [leg for leg in legs if leg.method != "hnsw"]
     if _rescored(read) >= vi.RESCORING_BOUND_ROWS:
         return [*out, *(LegPlan(leg.namespace, scan, vi.SKIP_MERGING) for leg in read)]
-    post_count = _postfilter_count(base)
+    post_count = vi.postfilter_count(base)
     cut_reads = sum(leg.count == post_count for leg in read if leg.fallback)
     if cut_reads and post_count == settings.vector_index_candidate_ceiling:
         log.debug(
@@ -465,7 +453,7 @@ async def _leg(
     return LegPlan(
         namespace,
         "hnsw",
-        count=_postfilter_count(base) if filters or share < 1.0 else base,
+        count=vi.postfilter_count(base) if filters or share < 1.0 else base,
         fallback=vi.SKIP_FILTERED if filters else vi.SKIP_PERMISSION,
         share=share,
         rows=rows,
@@ -488,11 +476,8 @@ async def _kept_share(
         return None
     # `since` is counted back from now, a new value at every request: the key takes the
     # request's `since_seconds` in its place.
-    values = sorted(
-        (name, q.since_seconds if name == "since" else value) for name, value in params.items()
-    )
-    text = json.dumps([terms, values], default=str)
-    key = (q.org, namespace, q.embedding_model, hashlib.sha256(text.encode()).hexdigest())
+    values = {name: q.since_seconds if name == "since" else v for name, v in params.items()}
+    key = (q.org, namespace, q.embedding_model, vi.filter_digest(terms, values))
     share = _shares.get(key)
     if share is not None:
         return share
@@ -537,12 +522,14 @@ async def default_search_skip(
     return leg.skipped or vi.SKIP_BUILDING
 
 
-def record(plan: Plan) -> None:
+def record(plan: Plan, *, op: str = "knowledge") -> None:
     """Record how a vector leg was ranked, in the request's report: the path of each
     namespace and the reason of each ranked otherwise than by its method. A skip that is
-    no part of how the method works is named in `degraded`, without counting against a
-    provider: one namespace's index does not mark the deployment. A namespace that read
-    cold is noted for the request's ledger row. Nothing outside `reporting()`."""
+    no part of how the method works is named in `degraded` under `op`, without counting
+    against a provider: one namespace's index does not mark the deployment. A namespace
+    that read cold is noted for the request's ledger row. Nothing outside `reporting()`.
+    Memory search's fact leg records here too (`memory_vector_leg.record`): no request
+    runs a document leg and a memory leg under one report."""
     if any(leg.skipped == vi.SKIP_COLD for leg in plan.legs):
         request_work.note_vector_fallback(vi.SKIP_COLD)
     report = _report.get()
@@ -556,7 +543,7 @@ def record(plan: Plan) -> None:
             report.skipped.pop(leg.namespace, None)
     skipped = {leg.skipped for leg in plan.legs}
     for reason in sorted(vi.NOTED_SKIPS.intersection(skipped)):
-        degradations.partial("knowledge", "vector_index_fallback", reason)
+        degradations.partial(op, "vector_index_fallback", reason)
 
 
 class GraphPage(NamedTuple):

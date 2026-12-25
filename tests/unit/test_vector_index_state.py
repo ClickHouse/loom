@@ -43,11 +43,13 @@ S = index_state.sql(DOCUMENT_INDEX)
 # state module sends the document index's purge requests to them under its authority.
 SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
     # the op that sets a namespace's document method; core's state module sends the
-    # document index's to Postgres under its authority
+    # document index's to Postgres under its authority; the memory index's pass, which
+    # turns an earlier release's selection rows back to the scan
     vi.METHOD: {
         "write_method": {
             "server/core/vectors/index/state.py",
             "server/knowledge/app/vector_search_option.py",
+            "server/memory/app/vector_index_build.py",
         }
     },
     vi.RESET: {
