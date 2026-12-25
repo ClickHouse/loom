@@ -694,6 +694,9 @@ class PostgresDeployment(ReplicatedDeployment):
             **super().base_env(),
             "LOOM_CELL": CELL,
             "LOOM_CELL_ROUTER_URL": f"http://127.0.0.1:{self.router_port}",
+            # The address the cell hands out: its fingerprint must name the host the cell is
+            # prepared at (`--host`), the router's.
+            "LOOM_PUBLIC_BASE_URL": f"http://{self.router_host}",
         }
 
     def pg_dsn(self, port: int | None = None, db: str = "loom") -> str:

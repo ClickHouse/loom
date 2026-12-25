@@ -562,13 +562,13 @@ class Runner:
             admin=True,
         )
         if a.status != 200:
-            raise GateError(f"F4: org.update suspended answered {a.status} {a.code}")
+            raise GateError(f"F4: org.update suspended answered {a}")
         self.wl.stopped_orgs.add(org)
         a = await self.wl.client.call(
             url, "org.delete", {"name": org}, org=schedule.ADMIN_ORG, admin=True
         )
         if a.status != 200:
-            raise GateError(f"F4: org.delete answered {a.status} {a.code}")
+            raise GateError(f"F4: org.delete answered {a}")
         self.deleted.add(org)
 
     async def erase_f4(self) -> None:

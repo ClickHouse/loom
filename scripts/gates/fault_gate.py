@@ -51,13 +51,13 @@ async def _orgs(runner: Runner) -> None:
             url, "org.create", {"name": org}, org=schedule.ADMIN_ORG, admin=True
         )
         if a.status != 200:
-            raise GateError(f"org.create {org} answered {a.status} {a.code}")
+            raise GateError(f"org.create {org} answered {a}")
     for org in schedule.ORGS:
         for namespace in schedule.namespaces(org):
             body = {"org": org, "namespace": namespace, "enabled": True}
             a = await runner.wl.client.call(url, "conversation.set_logging", body, org=org)
             if a.status != 200:
-                raise GateError(f"conversation.set_logging {org}/{namespace} answered {a.status}")
+                raise GateError(f"conversation.set_logging {org}/{namespace} answered {a}")
 
 
 async def _run(runner: Runner, phases: tuple[schedule.Phase, ...]) -> None:
@@ -130,7 +130,7 @@ async def _self_check(runner: Runner) -> list[str]:
     }
     a = await wl.client.call(runner.d.servers["A"].url, "memory.set", body, org=erased.org)
     if a.status != 200:
-        return [f"the cross-org plant answered {a.status} {a.code}"]
+        return [f"the cross-org plant answered {a}"]
     await wl.read(schedule.Op("memory.get", erased.org, namespace, "-", "-", "planted-foreign"))
     leak = wl.ledger.reads[-1]
     runner.phase = "self-check"

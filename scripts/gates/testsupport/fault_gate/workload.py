@@ -52,6 +52,12 @@ class Answer:
     code: str = ""
     committed: bool | None = None
     unknown: bool = False
+    # The client's exception when no answer came (status 0).
+    error: str = ""
+
+    def __str__(self) -> str:
+        said = f"{self.status} {self.code}"
+        return f"{said} ({self.error})" if self.error else said
 
 
 def sign_as_the_servers() -> None:
@@ -107,8 +113,8 @@ class Client:
         headers = {"Authorization": f"Bearer {self.tokens.get(org, admin)}"}
         try:
             r = await self.http.post(f"{url}/v1/{op}", json=body, headers=headers)
-        except httpx.HTTPError:
-            return Answer(0, None, "CONNECTION", unknown=True)
+        except httpx.HTTPError as e:
+            return Answer(0, None, "CONNECTION", unknown=True, error=f"{type(e).__name__}: {e}")
         try:
             data = r.json()
         except ValueError:
@@ -527,7 +533,7 @@ class Workload:
         request = {"org": org, "namespaces": [namespace], "identifiers": {"emails": [PERSON[1]]}}
         a = await self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
         if not 200 <= a.status < 300:
-            raise RuntimeError(f"erasure.speaker_preview answered {a.status} {a.code}")
+            raise RuntimeError(f"erasure.speaker_preview answered {a}")
         body = speaker_request_from_preview(
             {"request": request, "answer": a.body}, requester=REQUESTER, reference=f"fg-{e.id}"
         )
@@ -875,7 +881,7 @@ class Workload:
             await asyncio.sleep(2.0)
             a = await call()
         if a.status == 0 or a.status >= 500 or a.status == 429:
-            raise RuntimeError(f"a read after the quiesce kept failing: {a.status} {a.code}")
+            raise RuntimeError(f"a read after the quiesce kept failing: {a}")
         return a
 
     async def visibility(self, faults: Iterable[float], deleted: set[str]) -> list[str]:
