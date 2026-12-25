@@ -2178,7 +2178,11 @@ entry in the file. The apply tombstones the copy's live version of the key under
 other name below the newest such delete's version, before the key's own, retiring what
 was derived from it as the carry of a delete retires it, with a trace a later export of
 the copy reads as a delete of that key of its own. A version written there since, above
-the delete's version, stays. A delete of a row stored under the shadow retires what was
+the delete's version, stays. Where the copy holds no row of that version, or the store's
+tombstone of it, the search rows and `memory.set` chunks of it that a backup copied
+before the delete are retired within the delete's version and time, as the delete
+retired them. A version the file proves a `memory.delete` of its own key removed is left
+to that entry, and each version takes one tombstone in a run. A delete of a row stored under the shadow retires what was
 derived from it where the store's delete did: its kind's record and its procedure's runs
 under the target, which a write under either name keeps them under, and the summaries
 built from the key under both names. A blacklist sweep closes the records of a swept

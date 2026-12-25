@@ -89,7 +89,7 @@ _REMOVED_ROWS = "only the rows derived from the value it removed: the copy holds
 # The version of a memory.delete's key under the other name of a namespace and its derived
 # shadow, which the delete tombstoned with the one it removed (`_other_name`).
 _OTHER_NAME = "its version under the other name"
-_OTHER_ONLY = "only its version under the other name"
+_OTHER_ROWS = "the rows derived from its version under the other name"
 _UNKEPT = (
     "its tombstone is not kept: the copy's history holds a row at every version below its "
     "head above the one the delete removed, so an export of the copy does not carry it; "
@@ -3037,9 +3037,9 @@ class _Apply:
     failed_keys: set[tuple[str, ...]] = field(default_factory=set)
     # The delete of each key that removed the newest version (`_newest_deletes`).
     newest: dict[tuple[str, ...], tuple[int, int | None]] = field(default_factory=dict)
-    # The version of each key's newest memory.delete, which tombstoned the key's version
-    # under the other name too (`_whole_deletes`).
-    whole: dict[tuple[str, ...], int] = field(default_factory=dict)
+    # The version and time of each key's newest memory.delete, which tombstoned the key's
+    # version under the other name too (`_whole_deletes`).
+    whole: dict[tuple[str, ...], tuple[int, datetime]] = field(default_factory=dict)
     # And the memory id and type of the row it removed, and its sweep's marker.
     newest_rows: dict[tuple[str, ...], tuple[str, str, str]] = field(default_factory=dict)
     # How the record's deletes of each key retired its chunks, a clear's none
@@ -3132,15 +3132,19 @@ async def _audit(
     await emit(op, org=org, namespace=namespace, actor=writer_actor(), subject=subject)
 
 
-def _removing(run: _Apply, e: dict[str, Any]) -> AbstractAsyncContextManager[Any]:
+def _removing(
+    run: _Apply, e: dict[str, Any], *, also: str = ""
+) -> AbstractAsyncContextManager[Any]:
     """The governed removal path a delete entry's carry writes under, as its op wrote: its
     record, filed under the entry's identity by the writing principal, is written before
     the block's first write, a refused one failing the entry (`governance_journal.removal`).
     A backup from before the removal holds none of it. It names what the carry removes,
     the record's newest proven delete of the key, whose tombstone it writes
     (`_newest_deletes`): its memory id, under memory.delete_version with the version it
-    checked, else under memory.delete, a clear's too, whose tables that path's hold. Only
-    a proven entry's carry writes. The dry run writes nothing, and no record."""
+    checked, else under memory.delete, a clear's too, whose tables that path's hold, and
+    `also`, the id of the key's version under the other name its carry tombstones beside
+    it, as the delete's record named both (`handlers._retire_other_names`). Only a proven
+    entry's carry writes. The dry run writes nothing, and no record."""
     from server.core import governance_journal
     from server.memory.app.provenance import writer_actor
     from server.memory.store.rows import identity_key
@@ -3149,7 +3153,7 @@ def _removing(run: _Apply, e: dict[str, Any]) -> AbstractAsyncContextManager[Any
         return nullcontext()
     key = identity_key(e)
     memory_id, checked = run.newest_rows[key][0], run.newest[key][1]
-    body: dict[str, Any] = {"ids": [memory_id]}
+    body: dict[str, Any] = {"ids": list(dict.fromkeys(i for i in (memory_id, also) if i))}
     path = "memory.delete"
     if checked is not None:
         path, body["version"] = "memory.delete_version", int(checked)
@@ -3176,7 +3180,9 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     of it (`_own_tombstone`); and, for an entry whose carry retires the rows derived from
     a value the copy holds no live row of (`_bound`), the bound when the copy may hold
     any (`_derived_held`); and, for a key a memory.delete removed (`_whole_deletes`), the
-    copy's head of the same identity's key under the other name (`_other_name`)."""
+    copy's head of the same identity's key under the other name, and when that is none or
+    a tombstone no apply wrote, the delete's bound of the rows derived from the version
+    there when the copy may hold any (`_paired_bound`, `_other_name`)."""
     import server.memory.store as memory_repo
     from server.core.repo_base import query_all_sliced
 
@@ -3195,17 +3201,48 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             carried[(org, *(str(r[c]) for c in _CARRIED_KEY))] = as_aware_utc(r["last"])
     bounds = [_bound(run, e, h) for e, h in zip(entries, heads, strict=True)]
     bounded = [(e, b) for e, b in zip(entries, bounds, strict=True) if b is not None]
-    held, stale = await _derived_held(run, bounded)
+    others = [by_key.get(_other_name_key(k)) if k in run.whole else None for k in keys]
+    pairs = [_paired_bound(run, e, o) for e, o in zip(entries, others, strict=True)]
+    held, stale = await _derived_held(run, [*bounded, *(p for p in pairs if p is not None)])
     return [
         _KeyHead(
             h,
             h is not None and _row_since_tombstone(carried.get(_carry_key(e)), h),
             derived=b if _entry_at(e) in held else None,
             summarized=(str(e["org"]), str(e["namespace"]), str(e["memory_key"])) in stale,
-            other=by_key.get(_other_name_key(k)) if k in run.whole else None,
+            other=o,
+            other_derived=p[1] if p is not None and _entry_at(p[0]) in held else None,
         )
-        for e, k, h, b in zip(entries, keys, heads, bounds, strict=True)
+        for e, h, b, o, p in zip(entries, heads, bounds, others, pairs, strict=True)
     ]
+
+
+def _paired_bound(
+    run: _Apply, e: dict[str, Any], other: Any
+) -> tuple[dict[str, Any], _Bound] | None:
+    """For an entry the record proves of a key a memory.delete removed (`_whole_deletes`)
+    whose copy holds no row of the same identity's key under the other name, or only a
+    tombstone no apply wrote, the store's: that key as an entry, and the bound of the rows
+    derived from its version that the newest such delete retired with it
+    (`handlers._retire_other_names`), its search rows below the delete's version and its
+    memory.set chunks by its time, which a backup that copied them before the delete and
+    `loom.memory` after holds (`_derived_held`). Its record and runs are the key's, under
+    the target, and the summaries built from it are judged under both names: the entry's
+    own carry retires those. None too when the record's own delete of that key carries
+    them (`_carries_own`)."""
+    from server.memory.domain.delete_marks import restore_carry_copied
+    from server.memory.store.rows import identity_key
+
+    key = identity_key(e)
+    if e.get("unproven") or key not in run.whole or _carries_own(run, _other_name_key(key), other):
+        return None
+    if other is not None and restore_carry_copied(other.source_trace) is not None:
+        return None  # an apply's tombstone, which retired them
+    if other is not None and other.tombstoned_at is None:
+        return None  # a live head: its carry retires them (`_other_name`)
+    version, at = run.whole[key]
+    paired = {**e, "namespace": _other_name_key(key)[1], "version": version}
+    return paired, _Bound(version, False, at, {})
 
 
 def _other_name_key(key: IdentityKey) -> IdentityKey:
@@ -3402,13 +3439,15 @@ class _KeyHead(NamedTuple):
     the bound of its rows the copy may hold (`_bound`), else None; whether the copy
     holds a tombstoned summary built from the key with a live search row; and, for a key a
     memory.delete removed, the copy's head of the key under the other name, tombstoned
-    ones included, or None (`_other_name`)."""
+    ones included, or None, and the bound of the rows derived from the version there the
+    copy may hold when it holds no live row of it (`_paired_bound`, `_other_name`)."""
 
     head: Any
     carried: bool = False
     derived: _Bound | None = None
     summarized: bool = False
     other: Any = None
+    other_derived: _Bound | None = None
 
 
 async def _derived_held(
@@ -3910,30 +3949,31 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
     if not paired or status.startswith("failed"):
         return status
     if status.startswith(("skipped", "not carried")):
-        return f"{ISSUED if run.apply else WOULD}, {_OTHER_ONLY}; {status}"
-    return f"{status}, and {_OTHER_NAME}"
+        return f"{ISSUED if run.apply else WOULD}, only {paired}; {status}"
+    return f"{status}, and {paired}"
 
 
-def _whole_deletes(path: Path) -> dict[tuple[str, ...], int]:
-    """The version of the record's newest memory.delete of each key it proves, by that
-    delete's own tombstone: the op tombstones the key's version under the other name of
-    its namespace's two with the one it is served (`handlers._retire_other_names`),
-    unannounced and with no refusal, so the record holds no entry of it (`_other_name`).
+def _whole_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, datetime]]:
+    """The version and time (naive UTC) of the record's newest memory.delete of each key it
+    proves, by that delete's own tombstone: the op tombstones the key's version under the
+    other name of its namespace's two with the one it is served
+    (`handlers._retire_other_names`), unannounced and with no refusal, so the record holds
+    no entry of it (`_other_name`).
     A memory.delete_version, a clear and a sweep tombstone their own row alone. An apply's
     tombstone stands for none: the one an earlier apply wrote under the other name is an
     entry of that key of its own."""
     from server.memory.store.rows import identity_key
 
-    whole: dict[tuple[str, ...], int] = {}
+    whole: dict[tuple[str, ...], tuple[int, datetime]] = {}
     for e in _read(path, "memory_delete"):
         if e.get("unproven") or e["swept"] or e["checked"] is not None or "removed_types" in e:
             continue
-        key = identity_key(e)
-        whole[key] = max(whole.get(key, 0), int(e["version"]))
+        key, made = identity_key(e), (int(e["version"]), to_naive_utc(_at(e["at"])))
+        whole[key] = max(whole.get(key, made), made)
     return whole
 
 
-async def _other_name(run: _Apply, e: dict[str, Any], held: _KeyHead) -> bool:
+async def _other_name(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
     """For a key a memory.delete removed (`_whole_deletes`), the copy's live version of the
     same identity's key under the other name, below the delete's version (a later one is
     a later write's), tombstoned as the delete tombstoned it with the version it served
@@ -3944,26 +3984,49 @@ async def _other_name(run: _Apply, e: dict[str, Any], held: _KeyHead) -> bool:
     delete of its own key, and what was derived from it retired strictly, as the carry of a
     delete retires it (`carry_tombstone`), the summaries built from the key judged here
     only when the entry's own carry judges none (`_judges_summaries`). One an earlier apply
-    of the record tombstoned is finished while the entry's carry is not. Returns whether it
-    tombstoned one, or in the dry run would."""
+    of the record tombstoned is finished while the entry's carry is not. When the copy
+    holds no row there, or the store's tombstone, the rows derived from that version a
+    backup that copied them before the delete holds are retired within its bound, as the
+    delete retired them (`_paired_bound`, `retire_headless`). The other key is left to its
+    own carry once this run tombstoned it, or when the record proves a delete of it that
+    removes the copy's head there (`_carries_own`). Returns what it removed, for the
+    entry's line, or in the dry run would, or ''."""
     import server.memory.store as memory_repo
     from server.memory.app import handlers
     from server.memory.domain.delete_marks import restore_carry_copied
     from server.memory.store.rows import identity_key
 
     key, other = identity_key(e), held.other
-    taken = ("other name", *key)
-    if other is None or e.get("unproven") or key not in run.whole or taken in run.taken:
-        return False
+    taken, paired = ("other name", *key), _other_name_key(key)
+    if e.get("unproven") or key not in run.whole or taken in run.taken:
+        return ""
     run.taken.add(taken)
+    if paired in run.tombstoned or _carries_own(run, paired, other):
+        return ""
+    if (derived := held.other_derived) is not None:
+        async with _removing(run, e):
+            found = await handlers.retire_headless(
+                paired,
+                {},
+                version=derived.version,
+                before=derived.before,
+                checked=False,
+                apply=run.apply,
+                summaries=False,
+            )
+        return _OTHER_ROWS if found else ""
+    if other is None:
+        return ""
     live = other.tombstoned_at is None
     copied = int(other.version) if live else restore_carry_copied(other.source_trace)
-    if copied is None or (live and copied >= run.whole[key]):
-        return False
+    if copied is None or (live and copied >= run.whole[key][0]):
+        return ""
     if not live and (held.carried or other.source_trace != _trace(run, e, copied)):
-        return False
+        return ""
+    if live:
+        run.tombstoned.add(paired)  # for a later entry of that key (`_key_delete`)
     if not run.apply:
-        return live
+        return _OTHER_NAME if live else ""
     before, types = run.deleted[key]
     kinds = run.swept.get(key, {})
     own = {
@@ -3971,17 +4034,27 @@ async def _other_name(run: _Apply, e: dict[str, Any], held: _KeyHead) -> bool:
         "own_type": not _head_cleared(run, key, copied),
         "summaries": not _judges_summaries(run, e, held),
     }
-    async with _removing(run, e):
+    async with _removing(run, e, also=str(other.memory_id)):
         if not live:
             await handlers.retire_tombstoned(other, before=before, types=types, swept=kinds, **own)
-            return False
+            return ""
         version = (str(other.memory_id), copied)
-        await memory_repo.keep_history_row(_other_name_key(key), *version, ch=run.ch)
+        await memory_repo.keep_history_row(paired, *version, ch=run.ch)
         trace = _trace(run, e, copied)
         await handlers.carry_tombstone(
             other, expire_reason="", trace=trace, before=before, types=types, swept=kinds, **own
         )
-    return True
+    return _OTHER_NAME
+
+
+def _carries_own(run: _Apply, paired: IdentityKey, other: Any) -> bool:
+    """Whether the record proves a memory.delete of `paired`, the other name's key, whose
+    carry removes what the copy holds there as the delete removed it (`_key_delete`): any
+    row but a live head at or above that delete's version, a later write's."""
+    whole = run.whole.get(paired)
+    if whole is None:
+        return False
+    return other is None or other.tombstoned_at is not None or int(other.version) < whole[0]
 
 
 def _judges_summaries(run: _Apply, e: dict[str, Any], held: _KeyHead) -> bool:
@@ -4007,7 +4080,7 @@ async def _key_delete(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
     from server.memory.domain import lock
     from server.memory.store.rows import identity_key
 
-    head, carried, derived, summarized, _other = held
+    head, carried, derived, summarized = held[:4]
     if head is None:
         return await _headless(run, e, derived=derived, summarized=summarized)
     # An unproven entry's bound is above every delete of the key the record proves

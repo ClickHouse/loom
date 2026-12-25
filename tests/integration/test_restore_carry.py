@@ -4294,3 +4294,80 @@ async def test_a_carried_sweep_of_a_decision_in_the_shadow_closes_what_the_store
         assert rc == 0, out
         assert _live_names(ch_client, o.org, key) == ([] if apply else [f"{o.ns}~derived"]), out
         assert _count(ch_client, active, o.org, k=key) == (kept if apply else 1), out
+
+
+@pytest.mark.parametrize("held", ["the store's tombstone", "no row"])
+async def test_a_split_backup_s_search_rows_of_the_other_name_s_deleted_version_go(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    held: str,
+) -> None:
+    """A key is live under a namespace and under its derived shadow, as a rollback can
+    leave it, and a memory.delete is served the shadow's version and tombstones the
+    namespace's with it, retiring its search rows. The backup copied the search rows
+    before the delete and the memory tables after: the copy holds the store's tombstone of
+    the namespace's version, or no row of it, beside its live search rows. The apply
+    retires them, within the delete's bound, as the delete retired them."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"paired-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    await o.set("u", key, _DELETED)
+    _also_in_shadow(ch_client, o.org, o.ns, key, step=1)  # the version the delete is served
+    searched = (
+        "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+        "AND namespace = {ns:String} AND memory_key = {k:String} AND tombstoned_at IS NULL"
+    )
+    assert _count(ch_client, searched, o.org, ns=o.ns, k=key)
+    backup = {"memory_embeddings": _rows(ch_client, o.org, "memory_embeddings")}
+    assert (await o.call("memory.delete", k))["tombstoned"]
+    assert _live_names(ch_client, o.org, key) == []
+    assert not _count(ch_client, searched, o.org, ns=o.ns, k=key)  # the delete retired them
+    backup |= {t: _rows(ch_client, o.org, t) for t in _TABLES if t not in backup}
+    if held == "no row":
+        for t in ("memory", "memory_versions"):
+            cols = backup[t].column_names
+            at = (cols.index("namespace"), cols.index("memory_key"))
+            kept = [r for r in backup[t].result_rows if (r[at[0]], r[at[1]]) != (o.ns, key)]
+            backup[t] = SimpleNamespace(result_rows=kept, column_names=cols)
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    copied = _count(ch_client, searched, o.org, ns=o.ns, k=key)
+    assert copied
+    statuses = []
+    for apply in (False, True, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert _live_names(ch_client, o.org, key) == [], out
+        assert _count(ch_client, searched, o.org, ns=o.ns, k=key) == (0 if apply else copied), out
+        (line,) = [x for x in out.splitlines() if f"memory_delete {o.org}/" in x]
+        statuses.append(line.split(": ", 1)[1])
+    rows = f"only {restore_carry._OTHER_ROWS}; skipped: deleted in the copy"
+    assert statuses == [f"would issue, {rows}", f"issued, {rows}", "skipped: deleted in the copy"]
