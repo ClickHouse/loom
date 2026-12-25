@@ -224,6 +224,8 @@ artifact of the versions it purged only when no live document, open upload or op
 needs it and no stored version of a document under an active hold of the namespace names
 it: the head, an older version whose row is stored, or the head of a deleted document
 (`legal_holds.held_originals`).
+An open job needs the file it was uploaded with, the transcript it reads and the artifact it
+stored.
 Under the Postgres authority the step also keeps an original that a stored version names at
 an address whose head committed in Postgres, published to ClickHouse or not, carries a held
 source's tag.

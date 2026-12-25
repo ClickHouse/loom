@@ -2883,6 +2883,7 @@
 6e62e7e22f2f	SELECT DISTINCT _partition_id AS partition_id, toString(scope) AS scope FROM loom.memory_vectors WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} ORDER BY part
 6e72c0843a33	DELETE FROM loom.chunk_terms WHERE ((org = {org:String} AND namespace IN {ns:Array(String)} AND term != ?) AND (version_id IN {f_v0:Array(UInt64)})) AND ({erasure_mutation_tag:String} = {erasure_mutat
 6ea36b33c114	SELECT namespace, source_uri, title, toString(source_class) AS source_class, description, tags, ingested_at, superseded_at AS deleted_at, toString(doc_id) AS doc_id, blob_path != ? AS has_blob, blob_s
+6ea75c818757	SELECT sha FROM ( SELECT arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND blob_path != ? AND superseded_at IS NULL AND
 6eab0fbd5425	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occur, max(last_seen) AS l
 6eac9c7cf08e	DELETE FROM loom.session_summaries WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync
 6eacdf873248	SELECT count() AS n FROM loom.knowledge_source_stats WHERE org = {org:String} AND namespace IN {ns:Array(String)}
@@ -5365,7 +5366,6 @@ ccfaa5ea396c	SELECT namespace, run_id, name, last_ran_at, failures, last_fail, r
 cd0f0f392add	SELECT count() AS n FROM loom.chunk_terms WHERE org = {org:String} AND user_id = {uid:String} AND NOT (version_id IN (SELECT DISTINCT version_id FROM loom.chunk_terms WHERE org = {org:String} AND name
 cd1a22c05233	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 cd2264958ed3	DELETE FROM loom.chunk_terms WHERE (org = {org:String} AND namespace = {ns:String} AND term != ? AND (version_id, chunk_idx) IN {pairs:Array(Tuple(UInt64, UInt32))} AND namespace NOT IN {f_ns:Array(St
-cd260202d3d6	SELECT sha FROM ( SELECT arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND blob_path != ? AND superseded_at IS NULL AND
 cd3442b6fb64	SELECT org, namespace, clean_up_auto FROM loom.namespaces FINAL WHERE active AND kind = ? AND clean_up_auto != ? AND (org, namespace) > ({o:String}, {n:String}) AND org NOT IN {refused:Array(String)}
 cd360504ce51	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELE
 cd417678bb2f	SELECT count() AS n FROM loom.session_brief_revisions WHERE org = {org:String} AND namespace = {ns:String}

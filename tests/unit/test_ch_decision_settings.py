@@ -1188,6 +1188,55 @@ async def _catalog_walk(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 3  # the bytes rows, the holds, the held heads' originals
 
 
+async def _byte_step(client: _SettingsRecorder) -> None:
+    """The byte step of a user's erasure with no bucket and one original of the user's
+    own: the read of the user's originals, the batch's re-read, the bucket count and the
+    count before each of its three mutations, which decide the originals and the rows
+    deleted. Each count reads 0, so no mutation is sent."""
+    own = {"namespace": "docs", "sha": "a" * 64}
+
+    async def own_original(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        client._record(sql, settings)
+        return [own] if "FROM loom.blob_uploads" in sql else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: False)
+        patch.setattr(steps_memory.settings, "document_s3_bucket", "")
+        patch.setattr(client, "query_all", own_original)
+        await steps_memory.erase_blobs_by_user(
+            "acme",
+            "ana",
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert len(client.sent) == 6
+
+
+async def _own_uploaded_originals(client: _SettingsRecorder) -> None:
+    """Under the Postgres authority, the read of which originals of the user's upload
+    records are still the user's alone, which decides the catalog rows deleted again: one
+    batch, with nothing owed to another writer in Postgres."""
+    own = ("docs", "a" * 64)
+
+    async def uploaded_by(org: str, user_id: str) -> list[tuple[str, str]]:
+        return [own]
+
+    async def none_owed(org: str, user_id: str, pairs: list[Any]) -> set[tuple[str, str]]:
+        return set()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: True)
+        patch.setattr(steps_pg, "uploaded_by", uploaded_by)
+        patch.setattr(steps_memory, "_others_owed_originals", none_owed)
+        await steps_memory.own_uploaded_originals(
+            "acme",
+            "ana",
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert len(client.sent) == 1
+
+
 async def _provisioning_decision(client: _SettingsRecorder) -> None:
     """A name of a token of `acme` decided in `globex` on a cell that requires
     provisioning, as far as the link-time read, whose row refuses the token."""
@@ -1839,6 +1888,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The read by address beside a batch a source's pass rewrites or purges.
     "held documents by address": _held_documents_by_address,
     "erasure catalog walk": _catalog_walk,
+    # The byte step of a user's erasure: its reads and counts decide the originals and the
+    # rows deleted.
+    "erasure byte step": _byte_step,
+    "erasure own uploaded originals under postgres": _own_uploaded_originals,
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
         "00000000-0000-0000-0000-000000000001",

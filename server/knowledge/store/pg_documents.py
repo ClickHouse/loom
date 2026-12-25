@@ -33,7 +33,7 @@ from server.core import (
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
 from server.core.errors import NotFoundError, PreconditionFailedError
 from server.core.seal import SEALED
-from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
+from server.knowledge.domain.owed_originals import JOB_SHAS, NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.domain.removals import NIL_DOC_ID
 from server.knowledge.domain.sealed_documents import (
     CONTENT_BYTES,
@@ -628,19 +628,17 @@ async def release(deliveries: Sequence[Delivery]) -> None:
 async def owed_originals(org: str, namespace: str) -> set[str]:
     """The originals and extraction artifacts the live documents of the namespace's
     unpublished commits name (owed or parked deliveries; a tombstone or an erased
-    original needs none), and the originals and transcripts its open ingestion jobs read: their
-    ClickHouse rows may not have landed, so the originals sweep, which reads ClickHouse,
-    may not see them named."""
+    original needs none), and the originals its open ingestion jobs name, each the file it
+    was uploaded with, the transcript it reads and the artifact it stored: their ClickHouse
+    rows may not have landed, so the originals sweep, which reads ClickHouse, may not see
+    them named."""
     if pg.unstorable([org, namespace]):
         return set()  # no delivery or job holds what Postgres cannot store
     rows = await pg.fetch(
         f"SELECT sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
         f"WHERE org = $1 AND namespace = $2 AND {NEEDS_ORIGINAL} "
-        "UNION SELECT row->>'sha256' FROM loom.knowledge_jobs "
-        f"WHERE org = $1 AND namespace = $2 AND {OPEN_JOB} "
-        "UNION SELECT row->>'transcript_sha256' FROM loom.knowledge_jobs "
-        f"WHERE org = $1 AND namespace = $2 AND {OPEN_JOB} "
-        "AND coalesce(row->>'transcript_sha256', '') <> ''",
+        f"UNION SELECT sha FROM loom.knowledge_jobs, {JOB_SHAS} AS sha "
+        f"WHERE org = $1 AND namespace = $2 AND {OPEN_JOB}",
         org,
         namespace,
     )

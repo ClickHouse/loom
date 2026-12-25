@@ -3926,8 +3926,10 @@ one is written over a revoked one (`agents._granted`, `jit._ever_granted`), an o
 row, which decides its create, update, delete and claim (`local_orgs`), the listing of
 idle bench namespaces, whose names the collector erases without a recheck
 (`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
-lookup of a memory update resend and the read of the instance transfers' org index a
-reconcile after a Postgres restore ends a transfer by
+lookup of a memory update resend, the read of the instance transfers' org index a
+reconcile after a Postgres restore ends a transfer by, and the byte step of a user's
+erasure (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the
+user's own originals and whose counts decide which originals and rows are deleted
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the
