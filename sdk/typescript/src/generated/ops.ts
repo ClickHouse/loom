@@ -23366,6 +23366,42 @@ export interface PersonAliasRemoveOutput {
   removed: boolean;
 }
 
+export interface PersonRemoveInput {
+  /** The org the person leaves: the caller's own. */
+  org: string;
+  /** The person: their subject as admin.users lists it, or an email address their account names. */
+  subject: string;
+  /** Also erase the rows filed under the person's user id across the org, as erasure.request with scope_type user_id does, with a receipt of its own. */
+  erase_rows?: boolean;
+}
+
+export interface PersonRemoveOutput {
+  /** The org. */
+  org: string;
+  /** The person, as the org stores their subject. */
+  subject: string;
+  /** Whether this call revoked the person's org admin row; false when they held none. */
+  org_admin_revoked: boolean;
+  /** The spellings of the person whose tokens and sign-in sessions in the org are revoked: the subject and each one the directory pairs with it. */
+  subjects: string[];
+  /** The sign-in sessions the revocation ends. */
+  sessions: number;
+  /** The tokens the person made, directly or through their tokens, that the revocation ends, each now listed revoked. */
+  tokens: number;
+  /** The grants the person held that this call revoked. */
+  grants_revoked: number;
+  /** The person's own namespaces released: owner, contact email and password cleared and the row deactivated, so the name stays taken. */
+  released: string[];
+  /** The person's own namespaces the first erasure covers: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`) and the one */
+  erased_namespaces: string[];
+  /** One erasure per saga, each with its own receipt (erasure.status): the person's own namespaces when they held any, then, with erase_rows, the rows filed under th */
+  erasure_ids: string[];
+  /** The namespaces, outside the erased ones and those the caller may not read, that hold memories the person wrote under their own account and filed under another u */
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  /** True when more namespaces hold such memories than are listed. */
+  memories_written_left_truncated?: boolean;
+}
+
 export interface PolicyCheckInput {
   reply_chars?: number | null;
   reply_offset?: number | null;
@@ -27590,6 +27626,7 @@ export type OpName =
   | "person.alias_add"
   | "person.alias_confirm"
   | "person.alias_remove"
+  | "person.remove"
   | "policy.check"
   | "policy.decisions"
   | "policy.delete"
@@ -28186,6 +28223,7 @@ export interface OpMap {
   "person.alias_add": { input: PersonAliasAddInput; output: PersonAliasAddOutput };
   "person.alias_confirm": { input: PersonAliasConfirmInput; output: PersonAliasConfirmOutput };
   "person.alias_remove": { input: PersonAliasRemoveInput; output: PersonAliasRemoveOutput };
+  "person.remove": { input: PersonRemoveInput; output: PersonRemoveOutput };
   "policy.check": { input: PolicyCheckInput; output: PolicyCheckOutput };
   "policy.decisions": { input: PolicyDecisionsInput; output: PolicyDecisionsOutput };
   "policy.delete": { input: PolicyDeleteInput; output: PolicyDeleteOutput };
@@ -28782,6 +28820,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "person.alias_add", group: "person", method: "aliasAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "person.alias_confirm", group: "person", method: "aliasConfirm", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "person.alias_remove", group: "person", method: "aliasRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "person.remove", group: "person", method: "remove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, replays: false },
   { name: "policy.check", group: "policy", method: "check", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "policy.decisions", group: "policy", method: "decisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "policy.delete", group: "policy", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },

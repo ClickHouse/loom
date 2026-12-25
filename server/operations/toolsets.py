@@ -195,6 +195,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # that names a proved alias admits the person. Their proof is person.alias_confirm.
         "person.alias_add",
         "person.alias_remove",
+        # A person's removal from the org: their access ends and their own namespaces are
+        # erased.
+        "person.remove",
         # The operators it lets into its namespaces: a platform grant is its admins' call,
         # and grants.revoke ends one.
         "org.platform_grants",

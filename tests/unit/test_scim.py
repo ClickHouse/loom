@@ -22,6 +22,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server.auth import (
+    account_lifecycle,
     grant_claims,
     login,
     oauth,
@@ -341,6 +342,12 @@ class _World:
         self.leases: list[str] = []
         self.holding = 0  # SCIM leases held now
         self.waits: list[float] = []  # what the real `wait_out` sleeps
+        self.grants_revoked: list[tuple[str, str]] = []  # (org, subject), as a delete revokes
+
+        async def revoke_grants(org: str, subject: str, *, by: str) -> int:
+            assert by == "scim"
+            self.grants_revoked.append((org, subject))
+            return 1
 
         async def stale_snapshot(subject: str) -> bool:
             raise AssertionError("SCIM reads the store, not this process's snapshot")
@@ -392,6 +399,7 @@ class _World:
         monkeypatch.setattr(revocation, "revoked_outright", stale_snapshot)
         monkeypatch.setattr(revocation, "refresh", no_refresh)
         monkeypatch.setattr(audit, "emit", emit)
+        monkeypatch.setattr(account_lifecycle, "_grant_revoker", revoke_grants)
 
     def person(self, email: str, *subjects: str) -> None:
         self.accounts[email] = list(subjects)
@@ -1217,6 +1225,37 @@ async def test_a_deleted_user_is_gone_but_stays_deactivated(world) -> None:
     # Created again by the provider: assigned again, so active again.
     again = await scim.create("lee@example.com", "lee@example.com", active=True, emails=[])
     assert again["id"] == uid and again["active"] and world.ours["lee"] is not None
+
+
+async def test_a_delete_revokes_the_grants_a_deactivation_keeps(world, monkeypatch) -> None:
+    """A SCIM delete ends the person's access: their grants go too, in each org the email
+    reaches each account in, and a retry revokes them again. It erases nothing, releases no
+    account and leaves an org admin row, even the org's last one, as it is. Fails when a
+    deactivation alone revokes a grant, when a delete misses an account's org, or when the
+    delete touches an org admin row, a namespace erasure or a release."""
+    from server.core import org_admins
+    from server.erasure.app import handlers as erasure
+    from server.identity.app import claim_release
+
+    async def untouched(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a SCIM delete erases, releases and revokes no org admin")
+
+    monkeypatch.setattr(org_admins, "revoke", untouched)
+    monkeypatch.setattr(erasure, "handle_erasure_request", untouched)
+    monkeypatch.setattr(claim_release, "release_claim", untouched)
+    world.person("lee@example.com", "lee", "lee-globex")
+    world.reached_in["lee-globex"] = ["globex", "initech"]
+    uid = await _create("lee@example.com")
+    await scim.update(uid, active=False)
+    assert world.grants_revoked == []
+    assert await scim.delete(uid)
+    reached = [("acme", "lee"), ("globex", "lee-globex"), ("initech", "lee-globex")]
+    assert world.grants_revoked == reached
+    assert not await scim.delete(uid)  # the provider's retry finishes it again
+    assert world.grants_revoked == reached * 2
+    # Created again, the person is back, as a deactivation leaves them; grants are given anew.
+    again = await scim.create("lee@example.com", "lee@example.com", active=True, emails=[])
+    assert again["active"] and world.grants_revoked == reached * 2
 
 
 async def test_a_retried_delete_finishes_the_token_list_and_still_answers_404(world) -> None:

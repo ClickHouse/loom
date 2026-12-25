@@ -574,6 +574,51 @@ was derived from them: their version history, their verbatim chunks and entity v
 the graph rows extracted from them and the namespace-wide copies promoted from them. It
 deletes the cached `memory.ask` answers and precedents that quoted them too.
 
+### Removing a person
+
+`person.remove` takes a person out of one org in one call. An org admin of the org sends it
+with its own token, never a delegated or scoped one, from **Remove person** on the person's
+row of the dashboard's Users page, with `loom call person.remove` or with an SDK; MCP does
+not serve it. `subject` is the person's subject or another spelling the org's directory
+pairs with it, such as their email. It takes a person only: a service account (`sa:`), an
+end user (`user:`), a group or `everyone` answers 422 `VALIDATION_FAILED`, and a name that
+holds no account or grant in the org answers 404. The steps run in this order:
+
+1. The person's org admin row is revoked, as `org.admin.remove` does. The org's last org
+   admin is refused with 409 `PRECONDITION_FAILED` (`reason: "last_org_admin"`) before
+   anything changes: make another one first.
+2. Every spelling of the person is revoked in the org, as `/v1/admin/revoke_subject` does:
+   their sign-in sessions, every token they made, the service accounts they created and
+   their connected accounts.
+3. Every grant a spelling holds in the org is revoked.
+4. Their own namespaces are erased in one `namespace_list` erasure, external backends
+   included: the account namespace named after them, the `personal-…` namespace Loom made
+   for them and a single sign-on account's `u-…`. A shared namespace they own stays the
+   org's. With `erase_rows: true` a `user_id` erasure of the person follows, which deletes
+   what an app or agent filed under them as an end user across the org.
+5. Their own namespaces are released, as `loom claim-release` releases one: no sign-in
+   reaches the account again.
+
+The erasures run before the release: the release clears the owner that finds the person's
+own namespaces and the address that ties their spellings, so a retry after a failure in
+between still finds both. A call that fails part-way is sent again and finishes the steps
+left; once the removal is done, a repeat answers 404. A person's own namespace that is
+restricted and holds no grant of the caller's is refused with 403 before any step: the org
+admin grants itself access to it, then removes the person.
+
+The answer counts each step (`org_admin_revoked`, `subjects`, `sessions`, `tokens`,
+`grants_revoked`, `released`, `erased_namespaces`) and carries `erasure_ids`: one for the
+namespace erasure, a second with `erase_rows`, none when the person owns no namespace.
+`erasure.status` reads the receipt of each. `memories_written_left` and its `_truncated`
+flag are read at the call whatever `erase_rows` says, as a `user_id` erasure reads them
+([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)),
+without the person's own namespaces: what the person wrote into shared namespaces stays the
+org's. The audit row `person.remove` records the person, the counts and the erasure ids.
+
+A SCIM `DELETE` ends access only: it revokes the person's tokens and grants in the orgs its
+token serves, erases none of their namespaces and releases no account
+([deprovisioning with SCIM](../../operations/sso.md#deprovisioning-with-scim)).
+
 ### One session
 
 A `session` erasure removes one session's raw turns from one namespace: its conversation

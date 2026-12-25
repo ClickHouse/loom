@@ -1,10 +1,11 @@
-"""Namespace-list erasures another domain starts.
+"""Erasures another domain starts.
 
 A domain that retires namespaces (a removed repository index, throwaway bench
-namespaces) calls these instead of building an `erasure.request` input
-itself. Both run the same `namespace_list` saga the op runs, with its
-checkpoints, fail-closed backend steps and residue census; they differ only in
-whether the caller waits for the saga to finish.
+namespaces, a removed person's own namespaces) calls these instead of building an
+`erasure.request` input itself. The namespace-list ones run the same `namespace_list`
+saga the op runs, with its checkpoints, fail-closed backend steps and residue census;
+they differ only in whether the caller waits for the saga to finish. `erase_user` runs
+the op's `user_id` erasure to its end.
 """
 
 from __future__ import annotations
@@ -61,3 +62,13 @@ async def erase_namespaces_detached(
     request = _namespace_list_request(org, namespaces, requester=requester, external=external)
     await hold_waits.require_holds_rollout(org, request.scope_type, request.scope_value)
     return await saga.run_erasure_detached(request)
+
+
+async def erase_user(org: str, user_id: str, *, requester: str) -> ErasureRequestOutput:
+    """Run a `user_id` erasure to its end and return the terminal request, exactly as
+    `erasure.request` does."""
+    from server.erasure.app import handlers
+
+    return await handlers.handle_erasure_request(
+        ErasureRequestInput(org=org, scope_type="user_id", scope_value=user_id, requester=requester)
+    )

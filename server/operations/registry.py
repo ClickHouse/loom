@@ -40,6 +40,7 @@ from server.identity.api import ops_org_owner as org_owner
 from server.identity.api import ops_org_retention as org_retention
 from server.identity.api import ops_org_scim as org_scim
 from server.identity.api import ops_org_sso as org_sso
+from server.identity.api import ops_person as person
 from server.identity.api import ops_platform_grants as platform_grants
 from server.identity.api import ops_policy as policy
 from server.identity.api import ops_skills as skills
@@ -181,6 +182,7 @@ _OPERATION_MODULES = (
     org_domains,
     credentials,
     person_aliases,
+    person,
     delegation,
     members_in,
     facts,

@@ -707,6 +707,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "person.alias_add",
             "person.alias_confirm",
             "person.alias_remove",
+            "person.remove",
             "policy.delete",
             "policy.set",
             "procedure.record_run",

@@ -10386,6 +10386,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "person.alias_add": 1000,
     "person.alias_confirm": 300,
     "person.alias_remove": 1000,
+    # A revocation under each spelling, the grant revokes, and up to two purging erasures
+    # inline, as `erasure.request` runs one.
+    "person.remove": 5000,
     "policy.check": 500,
     "policy.decisions": 300,
     "policy.delete": 400,

@@ -965,6 +965,38 @@ with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`, checked with the org
 locked on Postgres and under the org's lease in ClickHouse, so two org admins removing each
 other cannot leave none, and so does a platform admin's `remove_org_admin`.
 
+#### Removing a person
+
+`person.remove` (`server/identity/app/person_remove.py`) is the org admin's one call that
+takes a person out of its org: their org admin row, then their tokens and sessions under
+every spelling, with their connected accounts and the tokens and service accounts they made
+(`subject_revocation.revoke_in_org`), then every grant a spelling holds, then their own
+namespaces erased in one `namespace_list` erasure (and, with `erase_rows`, a `user_id`
+erasure), then those namespaces released. The caller is an org admin of the org on a token
+its principal uses itself (`authz.org_reach`), as for the org-wide view; a platform admin,
+another org's admin and a scoped or delegated token answer 403, and MCP does not serve the
+op. The person is a name that holds an account or a live grant in the org; a service
+account, an end user, a group or `everyone` is refused, since none is a person whose place
+the steps end. The org's last org admin is refused before any step, as `org.admin.remove`
+refuses it, so a removal never leaves an org without one. A person's own namespace that an
+org-wide read hides from the caller, a restricted one without its grant, is refused before
+any step too: the erasure would cover a namespace the org admin may not read, and its
+receipt would answer the org admin as for an unknown id. The org admin grants itself access
+in the open, then removes the person.
+
+**Why.** Ending a member's place took five to eight calls split across the org admin, the
+platform admin and the identity provider, and only the erasure had a receipt. One call with
+steps that each repeat harmlessly needs no new authority: each step is one an org admin of
+the org already takes alone (`org.admin.remove`, a revocation in its org as above,
+`grants.revoke`, `erasure.request`, the release of an account). The erasures run before the
+release because the release clears the owner that finds the person's own namespaces and the
+address that ties their spellings: a retry after a failure in between finds both. What the
+person wrote into shared namespaces stays, as the namespace's content; the answer counts it
+where the caller may read it (`memories_written_left`). A SCIM `DELETE` ends the person's
+access the same way, grants included (`account_lifecycle.revoke_grants`, bound to
+`person_remove.revoke_grants`), but erases and releases nothing and leaves the org admin
+row: the provider re-creating the user brings the account back, which an erasure would not.
+
 ### The gate
 
 `check_authorized(auth, role, org, namespace)` (`server/auth/authz.py`) runs on every
@@ -2546,7 +2578,14 @@ for an `sa:` subject, so only such a caller writes them: any other answers 403
 (422 otherwise), in a body whose org is active here and admits the caller, with
 nothing written, and 503 while the orgs or a decision cannot be read. An end user's
 key, `<org>/user:<id>`, names its org, so it is decided in that org alone and revoked
-alone, with no spelling of the directory. An `sso.adopt` that applies
+alone, with no spelling of the directory. An org admin of the org writes a revocation there
+too, on a token its principal uses itself (`authz.org_reach`), for a person of its org
+alone: a name that holds an account or a live grant in the org (`grants.listed_subject`),
+never an `sa:` subject. Any other org admin answers 403 and a name nobody in the org holds
+404, with nothing written. The person's tokens of no one org that it also refuses act in
+that org, and the org admin ends the person's place there anyway (`person.remove`, below),
+while a name foreign to the org, such as an operator's, stays out of its reach. An
+`sso.adopt` that applies
 without `keep_tokens` writes a cutoff that holds in every org for each owner it links, so
 only such a caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for
 every body whose org is active here and admits the caller,
@@ -2995,7 +3034,8 @@ change or a delete never reaches another org's user or the cell's, and the group
 answer the token an empty list, as they answer the cell's. A deactivation or a delete
 revokes the subjects the email reaches in that org alone, outright, under the kind
 `org_scim` keyed `<org>/<subject>`, where the first `/` ends the org, as a DNS label holds
-none. It stops their connected accounts in that org and revokes the tokens they made there.
+none. It stops their connected accounts in that org and revokes the tokens they made there,
+and a delete revokes the grants each such subject holds in that org under every spelling.
 Every reader of a subject's revocations for that org takes the row as it takes the subject's
 own (`revocation.scim_org`): the token check, which compares it with the token's org
 (`jwt._check_org_scim`) as it compares an org admin removal, and the sign-in, invite,

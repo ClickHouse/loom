@@ -28,7 +28,7 @@ from server.auth.jwt import TokenError, mint_token, verify_token
 from server.core import org_registry
 from server.core.ch import current_query_tag
 from server.core.errors import GrantBusyError
-from server.identity.app import admin_account_routes
+from server.identity.app import admin_account_routes, grants
 from server.insights.app import admin_routes
 from server.settings import settings
 from tests.unit.revocation_fakes import revocation_read
@@ -226,6 +226,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
 def _client() -> TestClient:
     app = FastAPI()
     app.include_router(admin_account_routes.router)
+    app.include_router(admin_account_routes.org_router)
     return TestClient(app)
 
 
@@ -444,16 +445,19 @@ def test_a_repeat_answers_the_same_and_marks_nothing_more(store: _Store) -> None
     assert [a["subject"]["kept"] for a in store.audits] == [False, True]
 
 
-def test_only_a_platform_admin_revokes_or_lists(store: _Store, monkeypatch) -> None:
+def test_only_a_platform_admin_or_an_org_admin_revokes_and_only_the_first_lists(
+    store: _Store, monkeypatch
+) -> None:
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
     writer = mint_token("lee", "acme", ["lee"], ["writer"])
     org_admin = mint_token("boss", "acme", ["*"], ["org_admin"])
     platform = mint_token("ops", "acme", ["*"], ["platform_admin"])
     c, body = _client(), {"org": "acme", "subject": "kim"}
     assert c.post("/v1/admin/revoke_subject", json=body).status_code == 401
+    auth = {"Authorization": f"Bearer {writer}"}
+    assert c.post("/v1/admin/revoke_subject", json=body, headers=auth).status_code == 403
     for token in (writer, org_admin):
         auth = {"Authorization": f"Bearer {token}"}
-        assert c.post("/v1/admin/revoke_subject", json=body, headers=auth).status_code == 403
         assert c.get("/v1/admin/revocations", headers=auth).status_code == 403
     assert store.revocations == [] and store.audits == []
     auth = {"Authorization": f"Bearer {platform}"}
@@ -462,6 +466,54 @@ def test_only_a_platform_admin_revokes_or_lists(store: _Store, monkeypatch) -> N
     assert store.audits[0]["actor"] == "admin:ops"
     listed = c.get("/v1/admin/revocations", params={"subject": "kim"}, headers=auth)
     assert [row["jti"] for row in listed.json()["revocations"]] == ["kim"]
+
+
+def test_an_org_admin_revokes_a_member_of_its_own_org_on_its_own_token(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org admin ends a member's tokens and sessions in its own org without removing
+    them, though other orgs exist and refuse it: the revocation holds in its org alone.
+    Fails when an org admin of another org, a delegated org admin token, one revoking an
+    `sa:` subject, revoked in every org, or one revoking a name nobody in its org holds
+    writes anything, or when the org admin's own revocation is refused or lands outside its
+    org."""
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    _directory(monkeypatch, "acme", "globex")
+
+    async def listed_subject(org: str, person: str) -> str | None:
+        return person if (org, person) == ("acme", "kim") else None
+
+    monkeypatch.setattr(grants, "listed_subject", listed_subject)
+    acme = mint_token("boss", "acme", ["*"], ["org_admin"])
+    globex = mint_token("gina", "globex", ["*"], ["org_admin"])
+    delegated = mint_token("boss", "acme", ["*"], ["org_admin"], creator="boss")
+    c, body = _client(), {"org": "acme", "subject": "kim"}
+    refused = [
+        (globex, body),
+        (delegated, body),
+        (acme, {"org": "acme", "subject": "sa:acme-ci"}),
+    ]
+    for token, sent in refused:
+        r = c.post("/v1/admin/revoke_subject", json=sent, headers=_bearer(token))
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    # A revocation also refuses the name's tokens of no one org: an org admin ends them
+    # only for a person of its org.
+    r = c.post(
+        "/v1/admin/revoke_subject", json={"org": "acme", "subject": "ops"}, headers=_bearer(acme)
+    )
+    assert r.status_code == 404, r.text
+    assert r.json()["detail"]["code"] == "RESOURCE_NOT_FOUND"
+    assert store.revocations == [] and store.audits == []
+    r = c.post("/v1/admin/revoke_subject", json=body, headers=_bearer(acme))
+    assert r.status_code == 200, r.text
+    assert list(store.revoked()) == [_in_acme("kim")]
+    assert store.revoked()[_in_acme("kim")]["revoked_by"] == "admin:boss"
+    assert [(a["org"], a["actor"]) for a in store.audits] == [("acme", "admin:boss")]
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _two_orgs(store: _Store, monkeypatch: pytest.MonkeyPatch, *refusing: str) -> list[str | None]:

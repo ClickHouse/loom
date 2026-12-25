@@ -600,7 +600,12 @@ def _administration() -> TestClient:
     """The administration routers behind the app's own refusal handler."""
     app = FastAPI()
     register_exception_handler(app)
-    for router in (admin_router, org_admin_router, account_routes.router):
+    for router in (
+        admin_router,
+        org_admin_router,
+        account_routes.router,
+        account_routes.org_router,
+    ):
         app.include_router(router)
     return TestClient(app)
 

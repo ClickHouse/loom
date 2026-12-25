@@ -38,7 +38,7 @@ from server.core import cell, mode_steps, pg
 from server.core.ch import query_tag
 from server.core.datetimes import as_aware_utc
 from server.erasure.store import org_scope
-from server.identity.app import invites
+from server.identity.app import invites, person_remove
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import register_rows, unique_org
@@ -87,6 +87,8 @@ async def admin(monkeypatch: pytest.MonkeyPatch, ch: Any) -> AsyncIterator[Any]:
     monkeypatch.setattr(revocation, "subject_change", unserialized)
     monkeypatch.setattr(revocation, "wait_out", no_wait)
     monkeypatch.setattr(account_lifecycle, "_stopper", stopped)
+    # A delete's grant step, bound as server.main binds it.
+    monkeypatch.setattr(account_lifecycle, "_grant_revoker", person_remove.revoke_grants)
     monkeypatch.setattr(settings, "scim_token", "s" * 40)
     authz._ENDED.clear()
     org_scim_tokens._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)

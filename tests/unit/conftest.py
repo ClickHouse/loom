@@ -104,9 +104,11 @@ def no_blacklisted_values(monkeypatch):
 def auth_account_lifecycle(monkeypatch):
     """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""
     from server.auth import account_lifecycle
+    from server.identity.app.person_remove import revoke_grants
     from server.knowledge.app.connected_accounts import stop_subjects
 
     monkeypatch.setattr(account_lifecycle, "_stopper", stop_subjects)
+    monkeypatch.setattr(account_lifecycle, "_grant_revoker", revoke_grants)
 
 
 @pytest.fixture(autouse=True)

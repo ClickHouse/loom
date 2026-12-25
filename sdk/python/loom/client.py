@@ -4539,6 +4539,14 @@ class PersonOps:
             await self._agent.call("person.alias_remove", body, **options),
         )
 
+    async def remove(
+        self, body: _ops.PersonRemoveBody | None = None, /, **options: Any
+    ) -> _ops.PersonRemoveOutput:
+        """`person.remove`."""
+        return cast(
+            "_ops.PersonRemoveOutput", await self._agent.call("person.remove", body, **options)
+        )
+
 
 class PolicyOps:
     """The `policy.*` operations."""

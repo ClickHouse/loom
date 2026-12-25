@@ -6886,6 +6886,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::AliasConfirmOutput>, crate::CallFailure> {
         self.call("person.alias_confirm", &request, options).await
     }
+    /// Call `person.remove`.
+    pub async fn person_remove(
+        &self,
+        request: crate::PersonRemoveInput,
+    ) -> Result<crate::PersonRemoveOutput, crate::Error> {
+        self.person_remove_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `person.remove` with per-request options and metadata.
+    pub async fn person_remove_with_options(
+        &self,
+        request: crate::PersonRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::PersonRemoveOutput>, crate::CallFailure> {
+        self.call("person.remove", &request, options).await
+    }
     /// Call `delegation.consent_link`.
     pub async fn delegation_consent_link(
         &self,
