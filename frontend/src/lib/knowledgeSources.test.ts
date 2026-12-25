@@ -376,6 +376,13 @@ describe("syncBadge", () => {
       "warn",
       "The connection's tools changed or are no longer allowed: check the connection's tool policy, then approve the mapping again.",
     ],
+    [
+      "blocked",
+      "api_version_changed",
+      "Blocked",
+      "warn",
+      "The upstream reports another API version than the mapping was reviewed for: mount the profile reviewed for the new version beside this one, qualify it, then assign the source its digest.",
+    ],
     ["blocked", "tool_not_allowed", "Blocked", "warn", "This connection is not allowed for this agent."],
     ["blocked", "quota_gone", "Blocked", "warn", "Not synced. Reason: quota_gone."],
     ["revoked", "", "Access withdrawn", "danger", "Access was withdrawn at the provider."],
@@ -2361,6 +2368,8 @@ describe("an assignment typed in Add a source", () => {
       access: "namespace",
       trust: "",
       trustUnit: "hours",
+      ownerWebhook: "",
+      derived: false,
     });
   });
 });

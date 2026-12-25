@@ -157,14 +157,15 @@ Why this order:
   bucket, drawn here: for a token of every org, and for a call with no token that names a
   namespace ([rate limits](failure-and-recovery.md#rate-limits)).
 - **Idempotency after admission.** The replay key is scoped to the caller's org, its
-  subject, the end user its token is pinned to and the op (`server/core/idempotency.py`,
-  `scoped_key`; `gates.idempotency_check` is the one place the key is built). A replay
-  never reaches an anonymous caller, another tenant, another end user of the same subject
-  or another op. A stored answer records each namespace its handler was admitted on by
-  the gate's check, with the role, and is served while the caller holds each of them. The
-  stored answer of a call addressed by a row's id also records the namespace that held
-  the row and is served once the caller holds the op's role there. Otherwise the call
-  runs as one sent with no key.
+  subject, the end user its token is pinned to, each party the call runs through and the
+  op (`server/core/idempotency.py`, `scoped_key`; `gates.idempotency_check` is the one
+  place the key is built). A replay never reaches an anonymous caller, another tenant,
+  another end user of the same subject, a call through another party or another op. A
+  stored answer records each namespace its handler was admitted on by the gate's check,
+  with the role, and is served while the caller holds each of them. The stored answer of
+  a call addressed by a row's id also records the namespace that held the row and is
+  served once the caller holds the op's role there. Otherwise the call runs as one sent
+  with no key.
 
 **Fail-open gates.** Traffic classification is an availability control. When it raises,
 the call is admitted as `interactive` and the failure is counted and logged at most once a

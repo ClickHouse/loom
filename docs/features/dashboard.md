@@ -146,6 +146,15 @@ opens a relation from its name and ticks **Transitive** under Graph rules
 ([team vocabulary](team-vocabulary.md#in-the-dashboard)). **Back to the walk** restores the walk, its selection and the focus
 ([following one transitive relation](entity-graph.md#following-one-transitive-relation)).
 
+The Graph's **Entity type** facet starts closed. Opening it lists the namespace's accepted entity types, each
+subtype after its parent type, with about how many entities each holds. Pick up to 8 types and the walk goes only
+through entities of those types or their subtypes, the seed excepted, and each node's label names its type
+("checkout (microservice)"). With one type picked, **Expand** keeps the neighbours of that type too; with more, and
+in path mode, every type shows, and a line under the chips says which. In the Inspector, a node's **Other end's type**
+keeps the facts whose other end has the chosen type or a subtype. A server that does not apply type filters yet shows
+"Not applied by this server: entity type. Try again after the upgrade." in place of the walk or the list
+([entity-type filters](entity-graph.md#entity-type-filters)).
+
 **Memories** lists and counts memories across the users and sessions your token can
 read. If its [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)
 requires a user or session it does not name, enter the requested **User id** or
@@ -1195,6 +1204,21 @@ Both write the tags `memory.get` serves as `kept_tags`, so the memory reads deci
 or not it is pinned. Adding a tag or changing the expiry writes the memory's own tags and
 decides nothing; removing `decision:proposed` or `source_role:assistant` in the drawer
 changes the stage the server reads from the tags.
+
+### Share a memory or ask for review
+
+In **Add memory**, use a key such as `billing/howto/check-retries`. On a team, turn
+on **Request review** to ask an admin to accept a new fact. If the [namespace
+rule](memory/writing.md#the-review-rule) requires review for you, the button already
+says **Submit proposal**. Teammates can read the proposal in review. Agents recall it
+only after acceptance. Use **Open proposals** to check its progress.
+
+An exact repeat can reuse an existing memory under a different key. Choose **Open
+existing memory** to read the one Loom kept. For a possible duplicate, check the
+original against the new copy. A conflict means the memories may disagree. Similar
+text can describe two different limits or dates. Check both the key and the value
+before choosing which claim still holds. An admin can compare the records in the
+[Review queue](#the-review-queue).
 
 ### Private notes
 

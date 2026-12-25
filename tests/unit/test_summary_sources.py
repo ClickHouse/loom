@@ -55,7 +55,7 @@ async def test_a_summary_without_source_lineage_is_not_retrievable(lineage: Any)
     row = {"summary_text": "unknown fact", "key_facts": ["unknown fact"]}
     if lineage is not None:
         row["derived_from"] = lineage
-    assert await current_summary_sources(None, [row], org="o", namespace="ns") == []
+    assert await current_summary_sources(None, [row], org="o", namespace="ns", scope=None) == []
 
 
 @pytest.mark.parametrize(
@@ -77,7 +77,7 @@ async def test_a_summary_without_source_lineage_is_not_retrievable(lineage: Any)
 async def test_changed_or_unserved_sources_withhold_the_digest(sources: Any, change: Any) -> None:
     row = digest(sources["source"])
     sources["source"] = sources["source"].model_copy(update=change)
-    assert await current_summary_sources(None, [row], org="o", namespace="ns") == []
+    assert await current_summary_sources(None, [row], org="o", namespace="ns", scope=None) == []
 
 
 @pytest.mark.parametrize("field", ["expires_at", "valid_to", "tombstoned_at"])
@@ -86,13 +86,13 @@ async def test_retired_sources_withhold_the_digest(sources: Any, field: str) -> 
     sources["source"] = sources["source"].model_copy(
         update={field: naive_utc_now() - timedelta(seconds=1)}
     )
-    assert await current_summary_sources(None, [row], org="o", namespace="ns") == []
+    assert await current_summary_sources(None, [row], org="o", namespace="ns", scope=None) == []
 
 
 async def test_a_touch_does_not_invalidate_verifiable_unchanged_text(sources: Any) -> None:
     row = digest(sources["source"])
     sources["source"] = sources["source"].model_copy(update={"version": 999, "pinned": True})
-    assert await current_summary_sources(None, [row], org="o", namespace="ns") == [row]
+    assert await current_summary_sources(None, [row], org="o", namespace="ns", scope=None) == [row]
 
 
 @pytest.mark.parametrize(
@@ -113,7 +113,7 @@ async def test_a_pack_is_served_no_digest_of_a_memory_it_leaves_out(
         key_facts=[source.value, other.value],
         summary_text=f"{source.value}\n{other.value}",
     )
-    where = {"org": "o", "namespace": "ns"}
+    where = {"org": "o", "namespace": "ns", "scope": None}
     assert await current_summary_sources(None, [row], **where, rule=rule) == [row]
     sources["other"] = other.model_copy(update={"tags": tags})
     assert await current_summary_sources(None, [row], **where, rule=rule) == []
@@ -156,7 +156,7 @@ async def test_a_missing_source_and_a_forged_sentence_do_not_hide_a_valid_neighb
     missing = digest(sources["source"], derived_from=["missing"])
     forged = digest(sources["source"], summary_text="current fact\nretired fact")
     assert await current_summary_sources(
-        None, [missing, forged, valid], org="o", namespace="ns"
+        None, [missing, forged, valid], org="o", namespace="ns", scope=None
     ) == [valid]
 
 
@@ -218,7 +218,10 @@ async def test_postgres_authority_overrides_a_stale_clickhouse_source(monkeypatc
         pg_memory, "heads_by_keys", AsyncMock(return_value={store.identity_key(source): rejected})
     )
     ch = SimpleNamespace(query_all=AsyncMock(side_effect=AssertionError("must read the authority")))
-    assert await current_summary_sources(ch, [digest(source)], org="o", namespace="ns") == []
+    assert (
+        await current_summary_sources(ch, [digest(source)], org="o", namespace="ns", scope=None)
+        == []
+    )
     ch.query_all.assert_not_awaited()
 
 
@@ -234,7 +237,7 @@ async def test_encoded_source_size_does_not_drop_a_complete_fact(monkeypatch, fa
 
     monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
     row = digest(source)
-    assert await current_summary_sources(None, [row], org="o", namespace="ns") == [row]
+    assert await current_summary_sources(None, [row], org="o", namespace="ns", scope=None) == [row]
 
 
 @pytest.mark.parametrize("count", [6, 50])
@@ -260,7 +263,9 @@ async def test_many_sources_are_qualified_in_one_exact_key_read(monkeypatch, cou
     if retired_last:
         sources[-1] = sources[-1].model_copy(update={"status": "superseded"})
     expected = [] if retired_last else [row]
-    assert await current_summary_sources(None, [row], org="o", namespace="ns") == expected
+    assert (
+        await current_summary_sources(None, [row], org="o", namespace="ns", scope=None) == expected
+    )
     assert len(calls) == 1 and len(calls[0]) == count
 
 
@@ -373,3 +378,32 @@ def test_an_entity_summary_hit_keeps_its_class_on_the_wire() -> None:
         "imported",
         None,
     )
+
+
+async def test_a_digest_with_a_source_the_readers_scope_hides_is_withheld_whole(
+    sources: Any,
+) -> None:
+    """A source carrying a removal the reader does not hold (its rule lapsed) withholds the
+    digest; a reader who holds it is served the digest."""
+    from server.core.label_scope import LabelScope
+
+    entry = "r#5:public"
+    sources["source"] = sources["source"].model_copy(update={"reach_removed": [entry]})
+    row = digest(sources["source"])
+    outsider = LabelScope(targets=("ns",), unheld={"ns": (entry,)})
+    holder = LabelScope(targets=("ns",))
+    assert await current_summary_sources(None, [row], org="o", namespace="ns", scope=outsider) == []
+    assert await current_summary_sources(None, [row], org="o", namespace="ns", scope=holder) == [
+        row
+    ]
+
+
+async def test_a_digest_with_a_source_that_carries_removals_feeds_no_derivation(
+    sources: Any,
+) -> None:
+    """A worker's check (no reader scope) withholds a digest whose source carries a
+    removal: what the worker derives from it would not carry the removal."""
+    row = digest(sources["source"])
+    assert await current_summary_sources(None, [row], org="o", namespace="ns", scope=None) == [row]
+    sources["source"] = sources["source"].model_copy(update={"reach_removed": ["r#5:public"]})
+    assert await current_summary_sources(None, [row], org="o", namespace="ns", scope=None) == []

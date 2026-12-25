@@ -125,6 +125,11 @@ proxy and no ingress rule: it listens to nothing. It runs as UID/GID `10001`
 with no Linux capabilities and a read-only root filesystem, and writes no file.
 
 - `sync.image`: the worker image, an `@sha256:` reference.
+- `sync.memoryLimit` (optional): the container's memory limit, `<n>Mi` or
+  `<n>Gi`, 512Mi by default and at least the container's 128Mi request. Each of
+  the worker's `turn_concurrency` turns holds its own uploads waiting for a
+  batch, up to 16 MiB, and the answer its reader is reading, up to 64 MiB from a
+  table: raise it with the turns.
 - `sync.inputs.configMap`: `config.json`, the worker's settings, and the CA
   roots when `loom_ca_file` names them. Read-only at
   `/etc/loom-source-sync/settings`, so the settings name
@@ -197,9 +202,9 @@ Record the exact chart revision, tool versions, CNI, image digests and checks.
 
 - **Missing input object, missing key, bad token permissions or invalid proxy TLS.** No ready endpoints. No fallback listener or credentials.
 - **Runtime mounts.** Worker socket directory `10001:10001` mode `0700`, socket `0600`, Vault file mode `0440`; no token in proxy or Loom and no service-account token in either container.
-- **Approved caller, trusted client certificate and valid signed grant.** Bodyless HTTP/1.1 `POST /v1/live`, `POST /v1/check-access`, `POST /v1/list` and `POST /v1/capabilities` work; of the two reads only the live response has content. `POST /v1/watch` with a JSON array of ids as `application/json` works. With `inputs.enrollmentKeySecret` and enrollment on, `POST /v1/enroll` with the body `{}` returns a statement. For a worker whose profile has an authorization block, the bodyless `POST /v1/authorize/start`, `POST /v1/authorize/finish` and `POST /v1/authorize/revoke` work. Responses carry `Cache-Control: no-store`.
+- **Approved caller, trusted client certificate and valid signed grant.** Bodyless HTTP/1.1 `POST /v1/live`, `POST /v1/check-access`, `POST /v1/list` and `POST /v1/capabilities` work; of the two reads only the live response has content. `POST /v1/watch` with a JSON array of ids as `application/json` works. With `inputs.enrollmentKeySecret` and enrollment on, `POST /v1/enroll` with the body `{}` returns a statement. For a worker whose profile has an authorization block, the bodyless `POST /v1/authorize/start`, `POST /v1/authorize/finish` and `POST /v1/authorize/revoke` work. The chart mounts no live profile, so the worker answers `POST /v1/live-op` with `404`. Responses carry `Cache-Control: no-store`.
 - **No or untrusted client certificate; wrong server name or CA; plaintext; forged or missing grant.** No protected result; no caller TLS bypass or plaintext route.
-- **Extra headers, a read body, an enrollment body other than two bytes, a watch body with no length or past 524,288 bytes, transfer encoding or unlisted method/path.** Proxy forwards only the grant and fixed upstream Host, plus the type and length of the enrollment body and of the watch body; rejects disallowed requests without an upstream read.
+- **Extra headers, a read body, an enrollment body other than two bytes, a watch or live operation body with no length or past 524,288 bytes, transfer encoding or unlisted method/path.** Proxy forwards only the grant and fixed upstream Host, plus the type and length of the enrollment body, the watch body and the live operation body; rejects disallowed requests without an upstream read.
 - **Same labels in a different namespace, wrong caller labels, unapproved TCP destination/port, and unauthorized DNS.** Policy blocks them. The approved DNS, Vault and MCP destinations still work.
 - **Log, volume and restart inspection.** Synthetic body and token markers absent from proxy and worker logs, termination messages and proxy temp files. No stale socket route after worker restart; readiness and mTLS recover after restart and reviewed rotation.
 

@@ -620,6 +620,21 @@ documents; the next turn goes on from its checkpoint and sends batches again. Up
 the worker binary before a settings file names `batch_entries`: a worker release without
 the key stops at start on a key it does not know.
 
+## Table walks and turns at once in source workers
+
+A source worker's table reader lists a full walk newest first and writes a checkpoint
+the worker release before does not read. The first turn of each table source after the
+upgrade walks its table once from the newest row; the rows whose copies have their
+revision upload nothing. A release that meets a checkpoint it does not read starts its
+listing over, so a source whose turns alternate between workers of two releases starts
+over at each change of release: upgrade every worker that syncs a source together.
+
+`turn_concurrency` (1 by default, 16 at most) runs that many turns of one worker process
+at once, each for a source of its own. It needs nothing of the server, whose turn lease
+already holds a source to one claim. As with `batch_entries`, upgrade the worker binary
+before a settings file names `turn_concurrency`. The memory a process needs grows with
+its turns; the chart's `sync.memoryLimit` sets the sync Pod's limit, 512 MiB by default.
+
 ## The permission bound's cap
 
 `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, the cap on how long a mirrored
@@ -3718,14 +3733,16 @@ upstream ids and mirrors).
 
 ### Rolling back below the label releases
 
-Three releases are named by their migrations: the release that reads labels (migration
-350), the release that writes them (migration 394) and the release that reads a
-working-memory block in a shadow (migration 408). A build below the block release reads a
-block under its namespace alone; a build below the writing release stores a bot's write
-without the label its reads call for; a build below the reading release serves labelled
-rows to every reader of the namespace. Before any rollback, run the check on the build you
-roll back from, with the target build's schema version (its `loom doctor --json` prints
-`schema_version`):
+Four releases are named by their migrations: the release that reads labels (migration
+350), the release that writes them (migration 394), the release that reads a
+working-memory block in a shadow (migration 408) and the release whose derived rows carry
+removals (migration 420). A build below the derived release serves a thread title, a
+link, a facet or a derivation record that carries removals to every reader of its
+namespace; a build below the block release reads a block under its namespace alone; a
+build below the writing release stores a bot's write without the label its reads call
+for; a build below the reading release serves labelled rows to every reader of the
+namespace. Before any rollback, run the check on the build you roll back from, with the
+target build's schema version (its `loom doctor --json` prints `schema_version`):
 
 ```bash
 loom doctor --rollback-to 340
@@ -3763,6 +3780,11 @@ Follow its lines:
   drops the block's earlier text. Roll forward instead, or delete those blocks
   (`working_memory.delete`) first. On ClickHouse it waits up to
   `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
+- `rollback_derived_state`, below the derived release, fails while a derived row in
+  ClickHouse, or a thread head in Postgres under its authority, carries removals. Title
+  those threads again with `conversation.update`, which stores a title with no removals,
+  declassify or erase the documents the other rows came from, or roll forward instead. Its
+  ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
@@ -3771,6 +3793,12 @@ Ledger rows for private namespaces may be absent; the audit rows of `memory.set`
 `knowledge.upsert` cover those writes, and the registered-bot warning lists every bot that
 could still write. On a build at or above the reading release, labelled rows stay hidden
 from every read until the roll-forward.
+
+A `namespace.snapshot` payload taken once every live process ran migration 420 holds each
+labelled memory with its label fields. A build below the derived release ignores them: its
+`namespace.restore` writes every row of the payload into the target unlabelled, readable
+by every reader of the target. No check sees a payload a client keeps, so restore such a
+snapshot only on a build at or above the derived release.
 
 ### Downgrading an installer install
 

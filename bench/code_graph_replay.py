@@ -33,11 +33,10 @@ from bench.code_graph import (
     Row,
     bundle,
     neighborhood,
-    personalized,
     project,
-    support,
 )
 from bench.swebench_localization import file_metrics, ranked_files
+from server.code.domain.connectivity import blend, personalized, support
 from server.code.domain.units import estimate_json_tokens
 
 ARMS = ("baseline", "baseline_delivery", "connections", "ppr", "weighted", "connections_delivery")
@@ -96,34 +95,14 @@ def rank(
             values = {u: walk[u] for u in values}
     if not values and not delivery:
         return base, info
-    return blend(c, nodes, base, values, info, delivery=delivery), info
-
-
-def blend(
-    c: Capture,
-    nodes: dict[str, Definition],
-    base: list[str],
-    values: dict[str, float],
-    info: Row,
-    *,
-    delivery: bool,
-) -> list[str]:
-    peak = max(values.values(), default=1.0)
-    weights = {u: 1 / (i + 1) for i, u in enumerate(base)}
-    exact = [u for u in base if nodes[u].exact]
-    candidates = (weights.keys() | values.keys()) - set(exact)
-    scores = {u: weights.get(u, 0) + 0.65 * values.get(u, 0) / peak for u in candidates}
+    exact = {u for u in base if nodes[u].exact}
+    discounts = {}
     if delivery:
-        for u in candidates:
+        for u in (set(base) | values.keys()) - exact:
             if fraction := overlap(c, nodes[u]):
-                scores[u] *= 1 - 0.3 * fraction
-                info["discounted"] += 1
-    ordered = sorted(candidates, key=lambda u: (-scores[u], -weights.get(u, 0), u))
-    if not values:
-        # The delivery-only arm changes only the relative order of non-exact hits.
-        remaining = iter(ordered)
-        return [u if nodes[u].exact else next(remaining) for u in base]
-    return exact + ordered
+                discounts[u] = fraction
+        info["discounted"] = len(discounts)
+    return blend(base, exact, values, discounts), info
 
 
 def pack(nodes: dict[str, Definition], order: list[str], budget: int) -> tuple[list[Row], int]:

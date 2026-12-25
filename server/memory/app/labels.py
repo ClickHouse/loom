@@ -60,7 +60,6 @@ from server.core.errors import (
 from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule, entry_namespace
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
-from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.memory.api.models_labels import LABELS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -273,24 +272,21 @@ class Declared:
         return cls(labels=(), implicit=True)
 
 
-def source_derived(source: KnowledgeSource) -> bool:
-    """Whether a source carries content built from Loom reads: the `derived` of the
-    options its worker registration stored; False when absent, and for a source with no
-    worker registration."""
-    history = source.worker_history
-    return history is not None and json_object(history.options_json).get("derived") is True
+def declares(entry: Declares) -> bool:
+    """Whether `entry` sends its own `labels` or `derived_from_run`: its source's
+    `derived` flag then changes nothing (`source_entry_declaration`)."""
+    return entry.labels is not None or bool(entry.derived_from_run)
 
 
-def source_entry_declaration(source: KnowledgeSource, entry: Declares) -> Declared:
-    """The declaration an entry `source` carries in is labelled from: its own `labels` and
+def source_entry_declaration(entry: Declares, *, derived: bool) -> Declared:
+    """The declaration an entry a source carries in is labelled from: its own `labels` and
     `derived_from_run` when it sends either. One that sends neither takes the implicit
-    `labels: []`, unless the source carries content built from Loom reads
-    (`source_derived`), which refuses it (422 `derivation_required`, cause
-    `derived_source`)."""
-    if entry.labels is not None or entry.derived_from_run:
+    `labels: []`, unless the source carries content built from Loom reads (`derived`, its
+    card's flag), which refuses it (422 `derivation_required`, cause `derived_source`)."""
+    if declares(entry):
         sent = None if entry.labels is None else tuple(entry.labels)
         return Declared(labels=sent, derived_from_run=entry.derived_from_run)
-    if source_derived(source):
+    if derived:
         raise DerivationRequiredError(DERIVED_SOURCE_TEXT, cause="derived_source")
     return Declared.implicit_empty()
 
@@ -1216,3 +1212,89 @@ def bulk_audit_fields(
     if declared:
         out["labels"] = declared
     return out
+
+
+# --- Derived rows ------------------------------------------------------------------------
+
+
+async def derivation_gated() -> bool:
+    """Whether every live build carries a derived row's removals
+    (`label_scope.DERIVED_LABEL_MIGRATION`); an unread fleet answers False. Read once per
+    pass: before it, a row that carries removals feeds no derivation."""
+    return await machines.fleet_at_cached(label_scope.DERIVED_LABEL_MIGRATION)
+
+
+def derive_from[R: Mapping[str, Any]](worker: str, rows: Sequence[R], *, gated: bool) -> list[R]:
+    """The rows of `rows` `worker` may derive from (`rules.derivable`), the rest counted in
+    `loom.labels.derivation_skipped`."""
+    kept, skipped = rules.derivable(rows, gated=gated)
+    if skipped:
+        metrics.count_labels_derivation_skipped(worker, skipped)
+        log.debug(
+            "%s: %d labelled or removal-carrying row(s) left out of a derivation", worker, skipped
+        )
+    return kept
+
+
+# --- Erasure of a label namespace -------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Reached:
+    """What an erasure of a label namespace reaches in one other namespace: its rows of a
+    label set naming it, and those carrying a removal entry naming it."""
+
+    label_set_ids: tuple[int, ...] = ()
+    entries: tuple[str, ...] = ()
+
+
+async def label_reached_rows(org: str, names: Sequence[str], *, before: int) -> dict[str, Reached]:
+    """What an erasure of the label namespaces `names` reaches outside them and their
+    shadows, which the namespace steps erase: each shadow holding a label set with an entry
+    naming one of them, and each target (and its shadow) whose summary holds a removal
+    entry naming one, at every incarnation below `before`, so a later erasure of a name
+    still reaches rows an earlier one left. A row of namespace `n` is reached when
+    `label_set_id IN sets OR hasAny(reach_removed, entries)` holds for `n`'s `Reached`."""
+    shadows = [naming.shadow_of(n) for n in names]
+    store = label_sets_pg if pg.enabled() else label_sets
+    sets: dict[str, set[int]] = {}
+    entries: dict[str, set[str]] = {}
+    for shadow, set_id in await store.sets_naming(org, names, shadows, before):
+        sets.setdefault(shadow, set()).add(set_id)
+    for target, entry in await store.entries_naming(org, names, before):
+        for n in (target, naming.shadow_of(target)):
+            entries.setdefault(n, set()).add(entry)
+    return {
+        n: Reached(tuple(sorted(sets.get(n, ()))), tuple(sorted(entries.get(n, ()))))
+        for n in sorted({*sets, *entries} - {*names, *shadows})
+    }
+
+
+async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]:
+    """Which of `reached` the current request may erase, taken at request time, since a
+    saga step runs with no token: every row (`"org"`) with auth off or for an org-wide
+    admin; else, for each reached namespace whose target the caller administers, the label
+    set ids of its rows the caller's label scope admits (0 for a target's unlabelled rows,
+    a shadow's readable sets), at most `label_removals_max` of them. A row the plan leaves
+    out stays, counted as outside the erasure's scope."""
+    from server.auth import authz
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    if auth is None or authz.org_wide_admin(auth, org):
+        return {"label_reach": "org"}
+    plan: dict[str, list[int]] = {}
+    room = settings.label_removals_max
+    for target in sorted({naming.target_of(n) for n in reached}):
+        if room <= 0 or not await authz.row_in_scope(org, target, Role.ADMIN, hides_answer=False):
+            continue
+        scope = await label_scope.scope(org, [target])
+        for n in (target, naming.shadow_of(target)):
+            if (r := reached.get(n)) is None:
+                continue
+            readable = {0} if n == target else set(scope.shadows.get(n, ()))
+            # A row reached by a removal entry may carry any set the caller reads.
+            ids = readable if r.entries else readable & set(r.label_set_ids)
+            plan[n] = sorted(ids)[:room]
+            room -= len(plan[n])
+    return {"label_reach": plan}

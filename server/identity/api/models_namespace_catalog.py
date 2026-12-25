@@ -604,6 +604,8 @@ class NamespaceListOntologyInput(ReplyResume, PerItemInput, AudienceInput):
     names: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
         default_factory=list, max_length=NAMES_FILTER_MAX
     )
+    # Also count the entities of each accepted entity type.
+    counts: bool = False
 
 
 class VocabularyDelivery(BaseModel):
@@ -635,6 +637,10 @@ class NamespaceListOntologyOutput(AudienceEcho):
     # Problems with the vocabulary as a whole: types_over_offer when more entity types are
     # accepted than extraction offers per input.
     section_warnings: list[TermWarning] = Field(default_factory=list)
+    # With `counts`, the entities of each accepted entity type, approximate (each entity
+    # under the type most of its rows give it); null without `counts` or when the count
+    # failed.
+    type_counts: dict[str, int] | None = None
 
 
 _ValidateSeverity = Literal["error", "warning", "info"]

@@ -30,10 +30,12 @@ aggregate function included):
 
 Excluded: the graph tables `chunk_vectors` and `memory_vectors` (copies of a class's
 column), `embedding_cache` (provider embeddings kept by text, which no search ranks),
-`events.embedding` (the request telemetry stream, whose rows record that a call ran; no
-writer fills the column and no search ranks it), and lists of scores or confidences that
-are not vectors (`search_trace_log.returned_scores`, `code_search_trace.returned_scores`,
-`discussion_turns.turn_confidence`, `events.scores`).
+`vector_centroids.centroid` (the means of a clustered copy's vectors, read whole into the
+process to route a query), `knowledge_catalog_index.embedding` (catalogue card lines,
+compared whole), `events.embedding` (the request telemetry stream, whose rows record that
+a call ran; no writer fills the column and no search ranks it), and lists of scores or
+confidences that are not vectors (`search_trace_log.returned_scores`,
+`code_search_trace.returned_scores`, `discussion_turns.turn_confidence`, `events.scores`).
 
 ## Methods
 

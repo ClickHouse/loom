@@ -56,8 +56,8 @@ operations has an index line of its own, so `search.query` (`loom_search`) finds
 operation by what it does. An operation's hit has `type: "operation"`, its address as
 `name`, its `kind`, the first sentence of its description, the source's `state`, and
 `probe_state`, what its last golden-parameter probe found (`ok`, `failing` or `unknown`).
-Its `next` is a `live.query` call with the spec's golden parameters, which can be sent
-unchanged:
+Its `next` is a `live.query` call with the spec's golden parameters, and with the
+`audience` the search named when it named one, which can be sent unchanged:
 
 ```json
 {
@@ -305,16 +305,22 @@ to a role or a subject (`role:writer`, `role:admin`, `subject:<s>`), whatever yo
 role: the audience reads as a viewer and is no subject. Close matches, handle pages and
 the search operations a search runs follow the same rule. A call to a source that reads a
 person's account (`connected` or `obo`) answers `skipped` with reason `audience`: that
-account reads for its person alone. Its leg keeps the answer's `coverage` incomplete, and
-the summary does not name it.
+account reads for its person alone, and close matches list none of its operations. Its leg
+keeps the answer's `coverage` incomplete, and the summary does not name it.
 
 Every `next` the answer names (a cut's next page, a reduction's wider plan, an expired
 handle's call made again) carries the audience. A handle is paged only for the audience
 its call was cut for; for another, or for none, it answers `handle_not_found`. Under an
-audience a search lists no operation hit, since an operation's hit calls it with no
-audience; its live leg still runs the search operations the audience may read. A token
-pinned to one user (`read_user_id`) is refused `live.query`, with an audience or without
-one.
+audience, a search lists the hit of each operation the audience may call, and the
+source's card lists those operations alone: none of a source that reads a person's
+account, whose calls answer `skipped: audience`, none its spec keeps to a role or a
+subject, and none in a namespace the audience does not read, such as a bot's working
+namespace in its delegated or strict run, whose calls answer `not_found`. The hit's
+`next` and the card's example call of each operation carry the audience, so a call made
+from either reads for it too, and the hit's `audience_label` is its namespace's as read
+for the audience ([result labels](../architecture/security.md#result-labels)). The
+search's live leg runs the search operations the audience may read. A token pinned to
+one user (`read_user_id`) is refused `live.query`, with an audience or without one.
 
 ## Estimates and ceilings
 

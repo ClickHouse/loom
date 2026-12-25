@@ -653,7 +653,7 @@ async def test_a_tracker_document_is_read_by_its_own_state(
     got = await _verify(_tracker_copy(link, doc, at(10)))
     assert isinstance(got, Fresh)
     assert (got.state, got.changed, got.permalink) == ("present", False, link)
-    assert [r["op"] for r in tracker.requests] == ["DocumentState"]
+    assert [r["op"] for r in tracker.requests] == ["DocumentReach"]
     assert asked == []
 
 

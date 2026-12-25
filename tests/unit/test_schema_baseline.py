@@ -511,6 +511,13 @@ def test_the_journal_files() -> None:
         "411_writer_proposals.sql",
         "412_record_turn_source_class.sql",
         "413_code_chunks_lexeme_tokens.sql",
+        "414_capture_demote_days.sql",
+        "415_bot_thread_controls.sql",
+        "416_grant_expiry.sql",
+        "417_code_invocation_ranges.sql",
+        "418_knowledge_source_card_owner.sql",
+        "419_document_removal_version.sql",
+        "420_derived_label_columns.sql",
     ]
 
 

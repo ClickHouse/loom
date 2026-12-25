@@ -10,6 +10,7 @@ from server.core.ch import get_client
 from server.core.vectors.private_first import each
 from server.core.vectors.search_settings import vector_search_settings
 from server.embedding.bound import bounded_embed
+from server.memory.app import graph_support
 from server.observability import degradations
 from server.observability.otel import traced
 
@@ -31,7 +32,8 @@ async def _ann_entity_boosts(
 
     For each query entity, embed it and run cosineDistance against the
     entity_vectors table, in the namespaces `namespaces_of` gives it (every one of
-    `namespaces` when it gives none). Matches above a 0.5 similarity threshold
+    `namespaces` when it gives none), less those whose graph the request reads none of
+    (`graph_support.withheld`). Matches above a 0.5 similarity threshold
     contribute boost weighted by similarity, attenuated when a query
     entity links to many memories (the spread factor).
 
@@ -41,6 +43,7 @@ async def _ann_entity_boosts(
     if not query_entities:
         return {}
     ch = get_client()
+    withheld = await graph_support.withheld(org, namespaces)
 
     from server.settings import settings as _s
 
@@ -48,7 +51,7 @@ async def _ann_entity_boosts(
     max_pairs = int(_s.memory_search_entity_boost_max_pairs)
 
     async def _one_entity(entity: str) -> list[tuple[str, str, float]]:
-        scoped = (namespaces_of or {}).get(entity, namespaces)
+        scoped = [ns for ns in (namespaces_of or {}).get(entity, namespaces) if ns not in withheld]
         if not scoped:
             return []
         # Two stages, because `loom.entity_vectors` stores one row per
@@ -122,7 +125,9 @@ async def _ann_entity_boosts(
                 )
         except Exception as e:  # noqa: BLE001 — entity boost is optional; search runs without it
             degradations.partial("memory.search", "entity_boost_dropped", e)
-            log.warning("entity boost failed for %r: %s", entity, e)
+            # The entity's length, not its name: an entity-follow search names one drawn
+            # from rows' text.
+            log.warning("entity boost failed for an entity of %d characters: %s", len(entity), e)
             return []
         return [
             (str(r["namespace"]), str(r["memory_key"]), sim)

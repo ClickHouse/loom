@@ -43,7 +43,7 @@ server/code/app/grep.py::_extra_related_source::timeout::1                      
 server/code/app/grep_bodies.py::definitions_for::timeout::1                            deadline  # cut at what the caller's deadline_ms left; definitions_partial says so
 server/code/app/grep_dependencies.py::add_dependencies::timeout::1                     deadline  # cut at what the caller's deadline_ms left; partial_reason names the lookup
 server/code/app/grep_dependencies.py::forwarded_dependency::timeout::1                 deadline  # cut at what the caller's deadline_ms left; partial_reason names the lookup
-server/code/app/grep_source.py::recover_page_context::timeout::1                       deadline  # cut at what the caller's deadline_ms left; the budget records the cut
+server/code/app/grep_source.py::_read_verified::timeout::1                             deadline  # cut at what the caller's deadline_ms left; the budget records the cut
 server/code/app/grep_source.py::recover_source_chunks::timeout::1                      deadline  # cut at what the caller's deadline_ms left; the summary and its warning stay
 server/code/app/index/audience_config.py::_apply_all::1                                logged_only_nonanswer  # one operator entry's grants in the refresher's application: counted as an error, the other entries applied, and this one applied again at the next registry read
 server/code/app/index/audience_config.py::apply_once::1                                logged_only_nonanswer  # the code-repos refresher's application of the operator entries' audience grants: counted as an error and applied again at the next registry read, while the reader narrows by the entry at once
@@ -124,6 +124,7 @@ server/code/app/review_brief.py::_mark_found_nothing::1                         
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
+server/code/app/search/connectivity.py::_bounded_ranking::timeout::1                   deadline  # cut at the walk's time bound; the search keeps its baseline ranking and connectivity_gap names the deadline
 server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)
 server/code/app/search/handler.py::_embedding_model_name::1                            full_answer_fallback
 server/code/app/search/rerank.py::_cause_stage::timeout::1                             deadline  # cut at what the search's deadline left; partial_reason names the cause
@@ -141,6 +142,7 @@ server/code/app/spans.py::code_span::1                                          
 server/code/app/spans.py::current_otel_ids::1                                          telemetry
 server/code/app/spans.py::set_code_span_attributes::1                                  telemetry
 server/code/app/spans.py::span_attrs::1                                                telemetry
+server/code/app/symbol/flow.py::edit_flow::timeout::1                                  deadline  # cut at what the op's budget left; the flow answers status and stop `deadline`
 server/code/app/symbol/symbol.py::_read_edit_targets::1                                answer  # the batch fails with the read's own error, raised once the example-read group has closed, so the group neither wraps it nor raises it in place of a cancel
 server/code/app/unit_risk.py::read_rows::1                                             cache_fallback
 server/code/app/watches.py::notify_once::1                                             logged_only_nonanswer
@@ -227,7 +229,7 @@ server/knowledge/app/ingest.py::_queue_media::timeout::1                        
 server/knowledge/app/ingest_lane.py::_decided::1                                       answer  # one entry's failure ends the batch: that entry answers its error and each later one not_attempted
 server/knowledge/app/ingest_lane.py::_put_batch::1                                     answer  # one entry's failure ends the batch: that entry answers its error and each later one not_attempted
 server/knowledge/app/ingest_lane.py::_put_batch::2                                     fail_closed  # an unreadable keep-out list writes nothing: the first planned entry answers its error and the rest not_attempted
-server/knowledge/app/ingest_lane.py::_screened::1                                      fail_closed  # a screen that cannot run writes nothing: the first entry answers its error and the rest not_attempted
+server/knowledge/app/ingest_lane.py::_screened::1                                      fail_closed  # a screen that cannot run writes nothing: the first entry to screen answers its error and the rest not_attempted
 server/knowledge/app/ingest_lane.py::_write::1                                         answer  # the write is whole or absent: its first entry answers the error and the rest not_attempted
 server/knowledge/app/ingest_run.py::_map_published::1                                  logged_only_nonanswer  # the ingest worker's turn-map step for a published transcript: the job ends ready and its document reads its 5-minute sections
 server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
@@ -434,7 +436,7 @@ server/knowledge/app/vector_ivf_maintenance.py::_count::1                       
 server/knowledge/app/vector_ivf_maintenance.py::run_once::1                            logged_only_nonanswer  # the index worker's ivf maintenance: one namespace's failure is noted on the pass and counted, and its clusters stay as they are
 server/knowledge/app/vector_reuse.py::_lookup::1                                       cache_fallback  # stored vectors a write reuses: a lookup that cannot answer embeds every input it did not find, and loom.embed.reuse counts them `lookup_failed`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
-server/knowledge/app/writes.py::_bulk_write::refused::1                                answer  # a source worker's batch answers status refused for each entry to write, as its put would; nothing is written
+server/knowledge/app/writes.py::_bulk_write::refused::1                                answer  # a source worker's batch answers each entry to write `refused` with MODEL_CALL_REFUSED, which put_batch answers over_budget as a put does; nothing is written
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
 server/knowledge/app/writes.py::_remove_hidden::1                                      write  # a hidden document's removal; the delete answers as without it
@@ -750,6 +752,7 @@ server/memory/app/read_receipts.py::note_window::1                              
 server/memory/app/recall_credit.py::consumer_closed_loop::1                            telemetry
 server/memory/app/record_publish.py::send_held::2                                      write  # a job whose release failed is due again once its lease ends
 server/memory/app/record_publish.py::send_held::3                                      write  # the rows are in; a job left undeleted is sent again once its lease ends
+server/memory/app/reextract.py::load_sessions::1                                       fail_closed  # unread classes of the facts extracted from turns stored with none: those turns replay as imported, the strictest class
 server/memory/app/reextract.py::replay.one::1                                          logged_only_nonanswer
 server/memory/app/reminders.py::run::1                                                 logged_only_nonanswer  # the reminder worker's pass: the namespace gets no reminder in this pass, its failure is noted on the pass and counted in the pass's outcome
 server/memory/app/rerank.py::_host_of::1                                               telemetry
@@ -819,6 +822,7 @@ server/memory/app/triple_projections.py::_close_planned::2                      
 server/memory/app/triple_projections.py::_write_stated_relations::1                    write
 server/memory/app/triple_projections.py::_write_stated_relations::2                    write
 server/memory/app/triple_projections.py::reconcile_row_facts::1                        write
+server/memory/app/type_filter.py::LabelBudget._vote::1                                 noted_by_caller  # past its row cap the budget is exhausted: _run_out notes entity_types_capped under the op with degradations.partial and the facts reads answer truncated; any other failure refuses (entity_types_unread)
 server/memory/app/upstream.py::_published::1                                           noted_by_caller  # False keeps the namespace's rows unknown; notes_for_rows notes projection_lag
 server/memory/app/upstream.py::_read_notes::1                                          noted_by_caller  # returns the failure's kind; notes_for_rows notes it in upstream_unavailable
 server/memory/app/upstream_worklist.py::evaluate::1                                    deadline  # cut at the slice of the op's budget: the worklist answers capped and memory.health a lower_bound

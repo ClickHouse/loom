@@ -2208,11 +2208,51 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   remote's, a fork's parent's or the one `code_repo` names; it also looks up a checkout
   whose entry has lapsed. `--config prompt_pack=off`, or `LOOM_PROMPT_PACK=off`, sends no
   prompt to the code index: the agent still has the code tools, and
-  [the instruction block](#the-instruction-block) says when to search. The hook has only
-  the prompt's text to search with, and no rule it can apply tells a list that names the
-  code a task changes from one that does not, so the pointers are candidates to check.
+  [the instruction block](#the-instruction-block) says when to search. The pointers are candidates to check.
   A pipeline with no plugin builds the same block with the SDK or `loom pointers`
   ([the recipe](../../guides/issue-code-pointers.md)).
+- **Compact code pointers.** Set `LOOM_PROMPT_PLAN=compact` to try a smaller automatic
+  lookup in either coding plugin. The code hook skips ordinary conversation, requests
+  about earlier sessions and self-contained fenced snippets. A request such as
+  `Fix src/cart.py:80` asks for one definition without its body. A named caller or
+  impact request reads one hop. `Trace the call path from checkout to persist`
+  asks for a static path and points at its first call site if the server returns one.
+  A code question without a clear target can still run a search with an embedding.
+  The search asks for one candidate without a model pick or a cause sentence.
+  The hook omits the test command and drops an answer over 480 UTF-8 bytes.
+  This cap applies to the added code context, excluding hook framing and separate
+  memory recall. Explicit tool calls keep their own budgets. Leave the variable
+  unset for the usual behavior. The existing scope and off switches still apply.
+- **Active files in compact searches.** Set `LOOM_PROMPT_FOCUS=on` with
+  `LOOM_PROMPT_PLAN=compact` to let recent reads and edits break close ties. Both
+  plugins send up to eight repository-relative source paths in `code.search`'s
+  `focus_paths`. Only the checkout's own index qualifies, even with
+  `LOOM_PROMPT_PACK=on`. The hook needs a cached `code.index_status` answer for
+  the indexed commit both when recording a path and when using it. Git must have
+  the file at that revision. The hook skips paths that need redaction, files
+  outside the indexed prefixes and calls by subagents. For a shell read, it
+  compares the output locally with files up to 256 KiB and needs a matching
+  source line. For a Codex patch, only added or modified files in the tool's
+  success message qualify.
+  A private file under the temporary directory keeps the paths, file metadata,
+  timestamps, read ranges and hashes of the call and scope. It holds no source or
+  command output. Entries expire after ten minutes and stop matching after an
+  edit or change of checkout, revision, server, namespace or token. Off-record
+  calls leave earlier hints alone. A session start, compaction or session end
+  clears the list.
+  For a bare edit request such as `Fix src/cart.py:80`, the hook can skip its
+  automatic location lookup when the last inline `Read` result contains that
+  line. It checks the numbered range against the unchanged file, its Git blob
+  and the last 128 KiB of the session transcript, including the assistant turn
+  that follows the result. A missing transcript, a cut result, a shell read
+  or a request to check again keeps the lookup. Explicit tools still run.
+- **Graph ranking in compact searches.** Set `LOOM_PROMPT_CONNECTIVITY` to
+  `support`, `pagerank` or `weighted` with `LOOM_PROMPT_PLAN=compact` to try
+  graph ranking on structural questions such as “Which functions connect
+  checkout to order dispatch?” The server needs independent matches to start
+  the walk. A partial search keeps its label. The result is a candidate to
+  inspect. Use the call path request above for a directed path. Both compact
+  search options are off by default and work independently.
 - **The search starts no model call but the query's embedding and, for a bug report,
   the pick and its cause sentence.** The request names `llm_legs: "none"` and, for a
   prompt that does not read as a bug report, `rerank: "none"`, as

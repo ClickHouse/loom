@@ -1,6 +1,6 @@
 """The read condition of a labelled table: the lapse rule, the condition's SQL forms for
-ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `hides`, `every_row` and
-`present`."""
+ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `hides`, `every_row`,
+`present` and `judged_rows`."""
 
 from __future__ import annotations
 
@@ -282,6 +282,45 @@ def test_present_names_the_target_of_a_shadow() -> None:
     assert naming.is_mirror_name(mirror) and naming.is_store_name(store)
     for name in ("c", "acme-docs", mirror, store):
         assert label_scope.present(name) == name
+
+
+# One key's newest row under the target and under its shadow, in that order.
+_TARGET_LIVE = {"namespace": "c", "version": 3, "gone": None}
+_TARGET_GONE = {"namespace": "c", "version": 3, "gone": "2026-01-02 00:00:00"}
+_SHADOW_LIVE = {"namespace": "c~derived", "version": 2, "gone": None}
+_SHADOW_GONE = {"namespace": "c~derived", "version": 4, "gone": "2026-01-03 00:00:00"}
+_SHADOW_GONE_TIED = {**_SHADOW_GONE, "version": 3}
+
+
+@pytest.mark.parametrize(
+    ("rows", "judged"),
+    [
+        ([], []),
+        ([_TARGET_LIVE, _SHADOW_LIVE], [_TARGET_LIVE, _SHADOW_LIVE]),
+        ([_TARGET_GONE, _SHADOW_LIVE], [_SHADOW_LIVE]),
+        ([_TARGET_LIVE, _SHADOW_GONE], [_TARGET_LIVE]),
+        ([_TARGET_GONE, _SHADOW_GONE], [_SHADOW_GONE]),
+        ([_SHADOW_GONE, _TARGET_GONE], [_SHADOW_GONE]),
+        ([_TARGET_GONE, _SHADOW_GONE_TIED], [_SHADOW_GONE_TIED]),
+    ],
+    ids=[
+        "empty",
+        "both-live",
+        "live-shadow",
+        "live-target",
+        "all-deleted",
+        "all-deleted-reversed",
+        "tie",
+    ],
+)
+def test_a_key_is_judged_by_its_live_rows_else_its_newest_deleted_one(
+    rows: list[dict[str, Any]], judged: list[dict[str, Any]]
+) -> None:
+    """Fails when a live row under either name is not judged, when a deleted row is judged
+    beside a live one, or when, with every row deleted, any but the newest is judged: of
+    two at one version, the later in the rows read, the shadow's, as each caller reads the
+    target first (`naming.key_names`)."""
+    assert label_scope.judged_rows(rows, deleted_column="gone") == judged
 
 
 async def test_without_a_loader_a_scope_is_the_plain_filter() -> None:

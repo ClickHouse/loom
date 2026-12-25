@@ -1498,6 +1498,15 @@ no address, tool name or credential. An item id is the host's opaque id and is s
 every reader of the namespace, so never put a secret in one. The assignment writes no
 document and starts no sync.
 
+Binding a source to a profile is a person's act: over MCP, an assignment whose
+`profile_digest` is not the one the source is already assigned, a new source's included,
+is refused with `OP_NOT_ON_MCP` naming `profile_digest`. The digest is compared again
+under the source's lease, so the call is refused too when a person rebinds or removes the
+source while it waits. HTTP, an SDK and the CLI serve it, and the dashboard creates an
+assignment: **Add a source**, with **Account** set to **A worker subject's connection**.
+An agent may still change an assignment's other fields by sending the digest it holds.
+Approving a worker profile (`knowledge.source.worker_approve`) is not on MCP at all.
+
 ```bash
 loom knowledge source assign --namespace fleet-scout --name notes \
   --worker-subject sa:fleet:scout --reader pages --ref notes-1 --generation 1 \
@@ -1530,10 +1539,16 @@ Nothing was written.
 
 The preview makes every check the assignment makes and answers the same refusal.
 Otherwise it answers `created` and `changed` as the assignment would, the `access_rule`
-the source would then show, `stores_copy`, `includes_later_matches` and `item_count`.
-It holds nothing between the two calls, so the assignment checks again. Against a
-server that does not know the operation the command prints "This server cannot preview;
-nothing was written." and exits 2.
+the source would then show, `stores_copy`, `includes_later_matches` and `item_count`,
+and `spec`: what the profile's spec is proven to do, from the newest qualification
+report of that digest on a source of this namespace (its API version, its transport, its
+data sets with their declared words and their capability ceiling, and when it ran),
+null when no source here holds one. Its ceiling is judged for the source as the
+assignment would store it, its access included. `knowledge.source.worker_profiles`
+answers a `spec` for each profile from the same report, its ceiling judged for the
+source that stored it. The preview holds nothing between the two calls, so the
+assignment checks again. Against a server that does not know the operation the command
+prints "This server cannot preview; nothing was written." and exits 2.
 
 - An agent's source lives only in that agent's own namespace, and a source of any
   other worker subject only in a shared namespace; every reader of the namespace reads
@@ -1883,6 +1898,7 @@ An assigned source's `sync.status` says who acts next:
 | `needs_reconnect`   |                                                                           | Reconnect the account where it was connected, then assign the source again or run `sync_now`.                                                                                                                                                                          |
 | `blocked`           | `server_off`                                                              | The connection was turned off for this agent: turn it on, then run `sync_now`.                                                                                                                                                                                         |
 | `blocked`           | `mapping_changed`                                                         | The connection's tools changed or are no longer allowed: check the connection's tool policy, approve the mapping again, then run `sync_now`.                                                                                                                           |
+| `blocked`           | `api_version_changed`                                                     | The upstream reports another API version than the mapping was reviewed against (`sync.api_version_held`): mount the profile reviewed for it beside the assigned one, qualify it with `sync_now` (`qualify`, `profile_digest`), then assign the source its digest.      |
 | `blocked`           | `tool_not_allowed`                                                        | The connection is not allowed for this agent: allow it, then run `sync_now`.                                                                                                                                                                                           |
 | `blocked`           | `exclusions_unreadable`                                                   | The source's exclusion list cannot be decoded, so no turn starts: write it again with [`knowledge.source.exclude`](#excluding-documents-from-a-source).                                                                                                                |
 | `failed`            | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Retried by itself, each wait twice the last up to six hours (`sync.next_due_at`); `sync_now` retries at once.                                                                                                                                                          |
@@ -1895,6 +1911,20 @@ or is paused. `sync.cut_reason` is `reader_bound` after a listing that stopped p
 `rate_limited` after a turn that failed on a rate limit, `absence_check` after a turn
 whose time ended inside the absence check of its complete listing, and empty otherwise
 ([which bound cut a turn](../architecture/document-sources.md#which-bound-cut-a-turn)).
+
+`sync.failed_reasons` says why the last turn's `failed` documents failed, documents by
+reason: the fetch's code (`protocol`, `denied`, `not_found`, `upstream_unavailable`,
+`timeout`), `follow_up_failed` when a follow-up call of the fetch failed, `invalid_text`
+for a text that is not UTF-8, or Loom's refusal of the upload (`checks_required`,
+`source_address_taken`, `validation_failed`). It is empty for a worker that does not
+report reasons and for a mirrored source, whose counts are shown to none. A document
+whose fetch, or a follow-up call of it, failed with `upstream_unavailable` or `timeout`
+may read at the next pass, so the worker lists its page again at the next turn, a minute
+later, three turns in a row at most, and the source shows `importing` meanwhile. A full
+listing kept on any page but its first that way spans turns, so that pass retires no
+copy its listing left unnamed. Three such failures in a row end the turn `failed` with
+that code, a follow-up's counted under `follow_up_failed`
+([what is counted](../architecture/source-mapping.md#the-engines-turn)).
 
 #### Identity turns
 
@@ -1973,6 +2003,22 @@ Markdown sources are read from, whether one redirect on the site is followed and
 a leading note is removed, then every other option the reader reported as
 `name: value`. Before a sync reports them it says that they are shown after the first
 sync, for a reader that reports them.
+
+#### What converted HTML left out
+
+A worker reader that converts HTML, the sitemap reader, a mapping whose fetch is
+`text/html` and the table reader for an `html` row, keeps headings, nested lists, code
+blocks and tables, and leaves out scripts, styles, navigation, images and embedded media
+([HTML conversion](../architecture/source-mapping.md#html-conversion)). Once the
+conversion of a page the turn fetched left an element out, each commit of the turn
+carries the turn's total so far, by kind, and `knowledge.source.list` and `inspect`
+answer the last commit's counts as `sync.dropped_elements`, such as
+`{"script": 3, "img": 12}`. A page whose `<lastmod>` or revision did not change is not
+fetched, and counts nothing. A table inside a table cell counts as `table_in_cell`: the
+cell keeps its text. The map is empty for a turn that fetched no page or whose pages
+left nothing out, for a worker that does not count, and for a mirrored source, whose
+counts are shown to none. A commit that names a kind Loom does not count answers 422 and
+records nothing.
 
 #### What a worker's field profile lets leave
 
@@ -2699,32 +2745,33 @@ connection's), the entries that fit, each measured as dumped with a live operati
 over HTTP with no `reply_chars` it is the whole answer up to 5,000 entries. A cut page
 is `truncated`: `cut` names why (`reply_budget`, `transport_ceiling`, or `cap` at 5,000
 entries) and how many entries remain, and `next`, the same call as `cut.next`, reads on
-with the request's own fields and a `cursor`. A page takes the entries after the cursor
-in order and stops at the first that does not fit, so following `next` to the end serves
-each entry once while no page says `set_changed` (below). An entry too long for a
-cursor to name, such as a pushed set whose tag runs to thousands of characters, is left
-out of every answer. An item or waiting channel whose card the page does not serve
+with the request's own fields, the `audience` the request named by its field, the
+`X-Loom-Audience` header or its token, and a `cursor`. A page takes the entries after
+the cursor in order and stops at the first that does not fit, so following `next` to the
+end serves each entry once while no page says `set_changed` (below). An entry too long
+for a cursor to name, such as a pushed set whose tag runs to thousands of characters, is
+left out of every answer. An item or waiting channel whose card the page does not serve
 brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
 `state`, every other field left at its default, and `continued: true`, so a client adds
 the entries to the card an earlier page served. Every page reads the counts its first
-page read, so the order holds while the catalogue refreshes, and serves of them only what
-the newest refresh still holds: an item, a document set, or the copies under an access
-list, gone since, is left out, so a later page shows nothing a new read would hide. A
-page whose entries differ from the first page's, such as after a source was added or an
-entry was left out this way, or after a card's description, tags, authority, examples,
-archive date or replacements or an item's description or tags changed, says
+page read, so the order holds while the catalogue refreshes, and serves of them only
+what the newest refresh still holds: an item, a document set, or the copies under an
+access list, gone since, is left out, so a later page shows nothing a new read would
+hide. A page whose entries differ from the first page's, such as after a source was
+added or an entry was left out this way, or after a card's description, tags, authority,
+examples, archive date or replacements or an item's description or tags changed, says
 `set_changed: true`. It still takes the entries after the cursor, placed as they read
 now, and a card row keeps no earlier version: an item whose description was added or
 removed since moves between the described and the other items, so that chain may serve
 it a second time or not at all. A client that needs every entry exactly once starts
-again without the cursor when a page says `set_changed`. A cursor is bound
-to its request and its caller: sent with other filters or by another caller it is
-refused `CURSOR_FILTERS_CHANGED`. One the server did not make, or one whose first page
-read the catalogue more than an hour before its newest refresh, is refused
-`CURSOR_INVALID`: start again without it. A budget too small for the first entry is
-refused with `reply_budget_too_small`, which names `sources`, `kinds`, `fields` and
-`include_items` to narrow by; sent back as `reply_chars`, its `min_reply_chars` serves
-the first page.
+again without the cursor when a page says `set_changed`. A cursor is bound to its
+request, its caller and the audience it was read for: sent with other filters, by
+another caller, or for another audience or none, it is refused `CURSOR_FILTERS_CHANGED`.
+One the server did not make, or one whose first page read the catalogue more than an
+hour before its newest refresh, is refused `CURSOR_INVALID`: start again without it. A
+budget too small for the first entry is refused with `reply_budget_too_small`, which
+names `sources`, `kinds`, `fields` and `include_items` to narrow by; sent back as
+`reply_chars`, its `min_reply_chars` serves the first page.
 
 An item of a source shown to every reader of its namespace shows in full to each of them.
 An item of a mirrored source shows as its copies' access lists allow:
@@ -2838,9 +2885,10 @@ release that adds them.
   ([find an operation](live-queries.md#find-an-operation)). `description` is the first
   sentence of the card's or the item's; an item a namespace admin sees by name alone
   carries no description and no mode. An operation's hit also holds `probe_state`, what
-  its last golden-parameter probe found, and its `next` calls it through `live.query`. A
-  card, an item or an operation the reader is not shown is no hit, and is counted
-  nowhere. `ref` (`card:` and 24 hex digits) is the same for the card on every search,
+  its last golden-parameter probe found, and its `next` calls it through `live.query`,
+  for the `audience` the search named when it named one. A card, an item or an
+  operation the reader is not shown is no hit, and is counted nowhere. `ref` (`card:`
+  and 24 hex digits) is the same for the card on every search,
   and `exclude` takes it. `matched_by` is `key` for a card the question names exactly,
   else `meaning`, with `words` when its line holds a word of the question. `evidence` is
   `discovery`: a hit says where to look, not what is true.
@@ -3045,13 +3093,17 @@ Another caller's `include_pending` is answered the approved versions alone, and 
 names the field.
 
 Each approved composite read is a catalogue card of type `composite`, at
-`catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call
-that runs it, and a line of the catalogue index, so a `loom_search` for its name finds
-it. Each text is linted again at every read with the phrases and operation names in
-force: a description or a parameter's description that a refusing finding holds is left
-out, and so is a parameter's default that holds one. The card and the line serve only to
-readers of its namespace; a card whose namespace grant cannot be verified is left out,
-and the answer says so in `degraded` (`identity: composite_reach_unverified`).
+`catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the
+call that runs it, and a line of the catalogue index, so a `loom_search` for its name
+finds it. The card's `example` that `knowledge.catalog` returns is one call item (`op`
+and `params`), an entry of a `live.query` request's `calls`, and names no audience; the
+whole `live.query` request that `knowledge.get` renders for the card carries the
+`audience` the read of the card named. Each text is linted again at every read with the
+phrases and operation names in force: a description or a parameter's description that a
+refusing finding holds is left out, and so is a parameter's default that holds one. The
+card and the line serve only to readers of its namespace; a card whose namespace grant
+cannot be verified is left out, and the answer says so in `degraded`
+(`identity: composite_reach_unverified`).
 `live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
 answers as an operation that does not exist. Each version is a row of
 `loom.knowledge_composites` that names no person: who set, approved or removed it is in
@@ -4202,8 +4254,8 @@ true`, sent alone, and resumes it with `paused: false`; a crawl source takes eit
 its current operator too. Beside another change of a source Loom syncs itself, `paused`
 is refused with 422 `BAD_CONFIG` and `reason: "paused_alone"`, or with the other
 change's own refusal when that change is also one set alone: 422 `VALIDATION_FAILED`
-`screening_alone` beside `secret_policy`, `secret_allow_patterns` or `exclude_authors`,
-and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
+`screening_alone` beside `secret_policy`, `secret_allow_patterns`, `exclude_authors` or
+`bot_threads`, and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
 `reads_as`, `discovery_alone` beside `discover_org_wide`, `recheck_alone` beside
 `recheck_after_s` and `rate_alone` beside `rate_budget`, except on a crawl source, which
 takes no `rate_budget` and answers 422 `BAD_CONFIG` `rate_budget` first. A pause is meant
@@ -9559,7 +9611,8 @@ With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
 purges a deleted transcript that held the person, `credential_revoked`, as a Slack
 source whose token stayed revoked purges its copies, or `excluded_author`, as a chat
-source removes a thread only authors it leaves out wrote), `purged_at` when it
+source removes a thread only authors it leaves out wrote, or one no person wrote in under
+its bot thread rule), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
 removed document. Restore answers it whether or not the purge has run yet,
 and before `not_found` when no row is left. A removal a legal hold deferred answers

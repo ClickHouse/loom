@@ -863,9 +863,14 @@ go on. Such a session says so when it starts:
   The pick, for a bug report on a server that names a pick model, and the
   pick model's second call for the cause sentence after a pick that said
   `high` are the only other model calls (below).
-  The hook has only the prompt's text to search with, and no rule it can
-  apply tells a list that names the code a task changes from one that does
-  not: the pointers are candidates.
+- **Compact pointers.** With `LOOM_PROMPT_PLAN=compact`, set `LOOM_PROMPT_FOCUS=on`
+  to let up to eight recently read or edited source paths break search ties in the
+  checkout's own index. The hook keeps relative paths and read metadata in a
+  private temporary file. A verified inline read can save an automatic lookup
+  for an edit at that exact line. Set `LOOM_PROMPT_CONNECTIVITY=support`,
+  `pagerank` or `weighted` for graph ranking on structural questions.
+  [What a prompt gets](https://loom.clickhouse.com/docs/features/integrations/claude-code/#what-a-prompt-gets)
+  covers the scope and expiry checks. Both options are off by default.
 - **`/clickhouse-loom:loom-status` says why pointers do or do not arrive.** Its
   `pointers` line gives the mode, the option as set, whether this Loom holds
   the checkout's own repository, whether the token reads that index, the
@@ -1090,7 +1095,7 @@ path.
 | `LOOM_SESSION_MEMORY_IDLE_MINUTES` | `30` | A `Stop` also hands off two or more turns once the last hand-off (or, before the first, the session's first turn) is this old; `0` turns the time rule off. |
 | `LOOM_PLUGIN_SCRATCHPAD` | unset | `1` appends each turn's one-line conclusion to the run's `scratchpad` block (`working_memory.append`, `run_id = cc-<session_id>`); `memory.search`/`memory.ask`/`context.pack` calls carrying the run_id read it back. A write per turn, so opt-in. |
 | `LOOM_CHECK_COMMANDS` | unset | Comma-separated command prefixes, each 1 to 80 characters, whose exit status the run reports as a check named by the prefix past a leading `npx`, `uv run` or the like (`npx playwright test` is `playwright test`), beside the built-in `go test`, `cargo test`, `npm test`, `make lint` and the like: `LOOM_CHECK_COMMANDS="just test,./scripts/check.sh"`. |
-| `LOOM_PLUGIN_RUN_RETAIN` | unset | `keep` \| `demote` \| `expire`: what `run.complete` does to the memory rows the session wrote. Unset = the server default (`keep`). `demote` lowers their confidence at SessionEnd; `expire` sets a 7-day expiry with `on_expire=demote` so the expiry sweep does it when the expiry passes. Pinned, verified, promoted, locked, `episodic` and `reflection` rows are always kept, and no mode deletes a row. A fact the SessionEnd hand-off extracts after the run closed takes the same mode when it is written. |
+| `LOOM_PLUGIN_RUN_RETAIN` | unset | `keep` \| `demote` \| `expire`. Unset uses the server default (`keep`). `demote` lowers confidence at SessionEnd. `expire` sets an expiry so the sweep lowers confidence later (by default after 7 days). SessionEnd skips pinned, verified, promoted, locked, episodic and reflection rows. It also covers facts extracted after the run closes. With `expire` the hook also requests a single confidence reduction for each tool observation, even without a run. `observe.record` reports the days from receipt in `capture_demote_days` after the server upgrade. This leaves any deletion schedule unchanged. |
 
 <!-- prettier-ignore-end -->
 

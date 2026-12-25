@@ -44,7 +44,7 @@ from server.settings import settings
 
 # The format this build writes and reads. A change to a record model, to the header or to
 # the shape's keys is another number (tests/unit/snapshots/path_snapshot_format.json).
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 # The longest payload, as text. A client chooses its part size under it.
 # not a setting: the cap on a request is LOOM_MAX_REQUEST_BYTES
 MAX_PART_CHARS = 4 * 1024 * 1024
@@ -335,7 +335,19 @@ class SymbolRecord(_Strict):
         return self.symbol_id
 
 
-class EdgeRecord(_PathRow):
+class _Sites(_PathRow):
+    site_ranges: list[tuple[_U32, _U32]] = []
+
+    @model_validator(mode="after")
+    def _ordered_sites(self) -> Self:
+        if any(a >= b for a, b in self.site_ranges) or self.site_ranges != sorted(
+            set(self.site_ranges)
+        ):
+            raise ValueError("expected distinct ordered nonempty invocation ranges")
+        return self
+
+
+class EdgeRecord(_Sites):
     """A parser-tier `loom.code_edges` row."""
 
     edge_kind: EdgeKind
@@ -348,7 +360,7 @@ class EdgeRecord(_PathRow):
     indexed_commit: str = ""
 
 
-class MissRecord(_PathRow):
+class MissRecord(_Sites):
     """A `loom.code_call_sites_unresolved` row."""
 
     callee_name: str
@@ -588,6 +600,7 @@ def _symbol_record(row: dict[str, Any]) -> SymbolRecord:
 
 def _edge_record(row: dict[str, Any]) -> EdgeRecord:
     return EdgeRecord(
+        site_ranges=row.get("site_ranges", []),
         edge_kind=cast(EdgeKind, _text(row.get("edge_kind"))),
         to_symbol_id=_text(row.get("to_symbol_id")),
         from_symbol_id=_text(row.get("from_symbol_id")),
@@ -601,6 +614,7 @@ def _edge_record(row: dict[str, Any]) -> EdgeRecord:
 
 def _miss_record(row: dict[str, Any]) -> MissRecord:
     return MissRecord(
+        site_ranges=row.get("site_ranges", []),
         callee_name=_text(row.get("callee_name")),
         line=int(row.get("line") or 0),
         from_symbol_id=_text(row.get("from_symbol_id")),

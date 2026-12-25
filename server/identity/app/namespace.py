@@ -53,6 +53,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.governance_fields import WRITER_PROPOSALS_MIGRATION
+from server.core.grant_sql import UNENDED_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import (
     RESERVED_REFUSED,
@@ -208,6 +209,8 @@ async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: st
                 "granted_at": now,
                 "granted_by": grantee,
                 "revoked_at": None,
+                "expires_at": None,
+                "reason": "",
                 "version": time.time_ns(),
             }
         ],
@@ -2234,7 +2237,7 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     if pg.enabled():
         rows = await pg.fetch_rows(
             "SELECT namespace, role, status FROM loom.namespace_grants"
-            " WHERE org = $1 AND lower(subject) = ANY($2) AND revoked_at IS NULL",
+            f" WHERE org = $1 AND lower(subject) = ANY($2) AND {UNENDED_GRANT}",
             org,
             subjects,
         )
@@ -2244,8 +2247,8 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
         SELECT namespace, role, ifNull(status, '') AS status
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND lower(subject) IN {subjects:Array(String)}
-          AND revoked_at IS NULL
-        """,
+          AND {unended}
+        """.replace("{unended}", UNENDED_GRANT),
             params={"org": org, "subjects": subjects},
         )
     out: dict[str, tuple[_Standing, str]] = {}
@@ -2410,7 +2413,7 @@ async def _clickhouse_browse(f: _BrowseFilter) -> list[dict[str, Any]]:
         LEFT JOIN (
             SELECT org, namespace, count(DISTINCT subject) AS member_count
             FROM loom.namespace_grants FINAL
-            WHERE revoked_at IS NULL
+            WHERE {UNENDED_GRANT}
             GROUP BY org, namespace
         ) AS g
         ON g.org = n.org AND g.namespace = n.namespace
@@ -2474,7 +2477,7 @@ async def _pg_browse(f: _BrowseFilter) -> list[dict[str, Any]]:
         LEFT JOIN (
             SELECT namespace, count(DISTINCT subject) AS member_count
             FROM loom.namespace_grants
-            WHERE org = {org} AND revoked_at IS NULL
+            WHERE org = {org} AND {UNENDED_GRANT}
             GROUP BY namespace
         ) AS g ON g.namespace = n.namespace
         WHERE {" AND ".join(where)}

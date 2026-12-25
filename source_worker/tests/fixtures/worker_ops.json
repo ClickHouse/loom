@@ -38,6 +38,16 @@
           "minItems": 1,
           "type": "array"
         },
+        "name": {
+          "default": "",
+          "maxLength": 64,
+          "type": "string"
+        },
+        "namespace": {
+          "default": "",
+          "maxLength": 256,
+          "type": "string"
+        },
         "org": {
           "type": "string"
         },
@@ -197,6 +207,12 @@
               "default": "",
               "type": "string"
             },
+            "cursor_hold_left": {
+              "default": 0,
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
             "excluded": {
               "items": {
                 "type": "string"
@@ -222,12 +238,45 @@
             "namespace": {
               "type": "string"
             },
+            "page_retries": {
+              "default": 6,
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "page_size_floor": {
+              "default": 1,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
             "permission_lag_bound_s": {
               "default": 0,
               "type": "integer"
             },
             "profile_digest": {
               "type": "string"
+            },
+            "proven": {
+              "items": {
+                "enum": [
+                  "listing",
+                  "search",
+                  "revisions",
+                  "removal_evidence",
+                  "subscriptions",
+                  "list_changes",
+                  "complete_enumeration",
+                  "document_permissions",
+                  "identities",
+                  "service_auth",
+                  "live_ops",
+                  "relations",
+                  "facets"
+                ],
+                "type": "string"
+              },
+              "type": "array"
             },
             "qualify": {
               "anyOf": [
@@ -858,10 +907,32 @@
           "default": false,
           "type": "boolean"
         },
+        "dropped_elements": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxProperties": 16,
+          "propertyNames": {
+            "maxLength": 32
+          },
+          "type": "object"
+        },
         "error": {
           "default": "",
           "maxLength": 32,
           "type": "string"
+        },
+        "failed_reasons": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxProperties": 16,
+          "propertyNames": {
+            "maxLength": 32
+          },
+          "type": "object"
         },
         "fields_digest": {
           "anyOf": [
@@ -874,6 +945,10 @@
             }
           ],
           "default": null
+        },
+        "held": {
+          "default": false,
+          "type": "boolean"
         },
         "link_pattern": {
           "anyOf": [
@@ -918,6 +993,12 @@
             "$ref": "#/$defs/KnowledgeSourceWorkerObservation"
           },
           "type": "array"
+        },
+        "observed_api_version": {
+          "default": "",
+          "maxLength": 64,
+          "pattern": "^[\\x21-\\x7e]*$",
+          "type": "string"
         },
         "org": {
           "type": "string"

@@ -1,4 +1,5 @@
-"""Which functions of the server read a labelled table, and which take the read's namespace
+"""Which functions of the server read a labelled table (a head, a dependent, a labelled
+history, or a derived table that carries removals), and which take the read's namespace
 condition from `label_scope`.
 
 A function reads a table when one of its strings names it after `FROM` or `JOIN`, directly
@@ -11,8 +12,10 @@ a `label_scope` condition (`where`, `where_pg`, `terms`, `fill`, `filled`,
 `namespaces_sql`, `pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a
 labelled org scope (`resolve_org_scope` or `every_namespace_scope` with `labelled=True`),
 calls a guarded function that reads no labelled table itself (a condition builder, in its
-module or imported), or is nested in a guarded function. A function that takes the plain
-filter (`label_scope.every_row`), or builds a `LabelScope` by hand, is marked too.
+module or imported), or is nested in a guarded function. A function that applies `admits`
+to rows it is handed (`ROW_FILTERS`) builds no condition: a call to it guards no read of
+its caller. A function that takes the plain filter (`label_scope.every_row`), or builds a
+`LabelScope` by hand, is marked too.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ TABLES = frozenset(
     for t in label_scope.LABELLED_TABLES
     | label_scope.DEPENDENT_TABLES
     | label_scope.LABELLED_HISTORY.keys()
+    | label_scope.CARRYING_DERIVED
 ) | {"memory_current"}
 _FROM = re.compile(r"\b(?:FROM|JOIN)\s+loom\.(\w+)\b", re.IGNORECASE)
 _FROM_NAME = re.compile(r"\b(?:FROM|JOIN)\s+\{(\w+)\}", re.IGNORECASE)
@@ -60,6 +64,10 @@ _CONDITIONS = frozenset(
     }
 )
 _ORG_SCOPES = frozenset({"resolve_org_scope", "every_namespace_scope"})
+# (module, function) of each function that tests rows it is handed with `admits`: the
+# summary verifier's test of a digest's sources. A worker that calls the verifier reads
+# its own rows with no condition, which its exemption names.
+ROW_FILTERS = frozenset({("server.memory.store.summary_sources", "_usable")})
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
@@ -305,7 +313,11 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
             if not fn.guarded and (
                 fn.direct
                 or (fn.parent is not None and fn.parent.guarded)
-                or any(g.guarded and not g.tables for g in callees[id(fn)])
+                or any(
+                    g.guarded and not g.tables
+                    for g in callees[id(fn)]
+                    if (g.module, g.name) not in ROW_FILTERS
+                )
             ):
                 fn.guarded = True
                 changed = True

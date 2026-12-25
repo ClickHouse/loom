@@ -9,7 +9,8 @@ rules below hold for every request and no profile key, setting or variable relax
   the reader; a second redirect is refused.
 - The origin's name is resolved once a turn, and every request of the turn goes to
   that one address, which must be public.
-- One request is open at a time, with the profile's delay before the next.
+- One request of a turn is open at a time, with the profile's delay before the next;
+  turns that run at once over one origin each keep that pace.
 - An answer is read in pieces up to its bound and cut there; a compressed answer is
   refused, so the bound counts the bytes that are parsed.
 - A sitemap with a document type declaration or an entity declaration is refused
@@ -26,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -39,19 +39,26 @@ from xml.parsers import expat
 import httpx
 from pydantic import Field, model_validator
 
-from .. import budget
-from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
+from .._mcp_transport import resolve_public_address
 from .._startup import Strict
-from .._syntax import MAX_METADATA_BYTES, https_origin, visible_ascii
+from .._syntax import MAX_METADATA_BYTES, https_origin
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
-from .html_text import to_markdown
+from ..upstream_http import (
+    AGENT,
+    Answer,
+    PinnedOrigin,
+    Resolver,
+    SiteTransport,
+    charset,
+    is_path,
+    media_type,
+)
+from .html_text import Converted, to_markdown
 
 if TYPE_CHECKING:
     from ..service_backend import Profile
 
-# The reader's name in `User-Agent`, and the agent `robots.txt` rules are read for.
-AGENT = "loom-source-worker"
 # The bytes read of one sitemap file and the entries taken from it: the bounds the
 # sitemap protocol sets on a file.
 MAX_SITEMAP_BYTES = 50 * 1024 * 1024
@@ -65,13 +72,11 @@ FILES_PER_CALL = 50
 PAGE_ITEMS = 100
 # The shortest delay a profile may set between two requests, in milliseconds.
 MIN_DELAY_MS = 200
-# How long a request waits for a connection, and for the next bytes of an answer.
-REQUEST_TIMEOUT_S = 30.0
 # The characters of a tag a put stores at most; an upload with a longer one is refused.
 MAX_TAG_CHARS = 64
 # The `Accept` header of every request but a Markdown source's, and of that one.
-_ACCEPT = "text/html, application/xml, text/xml, text/plain"
-_MARKDOWN_ACCEPT = "text/markdown, text/x-markdown"
+_PLAIN = {"accept": "text/html, application/xml, text/xml, text/plain"}
+_MARKDOWN = {"accept": "text/markdown, text/x-markdown"}
 # The media types a page and a page's Markdown source are read as.
 _HTML_TYPES = frozenset({"text/html"})
 MARKDOWN_TYPES = frozenset({"text/markdown", "text/x-markdown"})
@@ -98,18 +103,6 @@ COUNTERS = (
 )
 # A Markdown link's target: `](target)`, `](<target>)` or `](target "title")`.
 _LINK_RE = re.compile(r"\]\(\s*<?([^()<>\s]+)>?(?:\s+\"[^\"]*\")?\s*\)")
-# The character sets a page may declare; any other is not decoded.
-_CHARSETS = {
-    "utf-8": "utf-8",
-    "utf8": "utf-8",
-    "us-ascii": "ascii",
-    "iso-8859-1": "iso-8859-1",
-    "latin1": "iso-8859-1",
-    "windows-1252": "cp1252",
-}
-
-_Address = ipaddress.IPv4Address | ipaddress.IPv6Address
-Resolver = Callable[[str], Awaitable[_Address | None]]
 
 
 class _MarkdownAlternate(Strict):
@@ -158,17 +151,6 @@ class _Config(Strict):
         if self.drop_leading_blockquote_prefix is not None and self.markdown_alternate is None:
             raise ValueError("drop_leading_blockquote_prefix needs markdown_alternate")
         return self
-
-
-def _is_path(value: str) -> bool:
-    """Whether `value` is a request path at an origin: one `/`, then visible ASCII
-    with no backslash, no fragment and, once decoded, no `.` or `..` segment."""
-    if not visible_ascii(value, MAX_METADATA_BYTES) or not value.startswith("/"):
-        return False
-    if value.startswith("//") or "\\" in value or "#" in value:
-        return False
-    decoded = unquote(value.split("?", 1)[0])
-    return "\\" not in decoded and not {".", ".."} & set(decoded.split("/"))
 
 
 @dataclass(frozen=True)
@@ -363,23 +345,6 @@ def _path_tags(path: str, count: int) -> tuple[str, ...]:
     return tuple(dict.fromkeys(tag for tag in tags if len(tag) <= MAX_TAG_CHARS))
 
 
-def _media_type(headers: httpx.Headers) -> str:
-    declared: str = headers.get("content-type", "")
-    return declared.split(";", 1)[0].strip().lower()
-
-
-def _charset(headers: httpx.Headers) -> str:
-    """The codec of a page's declared character set, UTF-8 when it declares none."""
-    for parameter in headers.get("content-type", "").split(";")[1:]:
-        name, _, value = parameter.partition("=")
-        if name.strip().lower() == "charset":
-            codec = _CHARSETS.get(value.strip().strip("\"'").lower())
-            if codec is None:
-                raise ReaderError("protocol")
-            return codec
-    return "utf-8"
-
-
 def _h1(line: str) -> str | None:
     """The text of `line` when it is an ATX level-one heading, without a closing run of
     `#`; else None."""
@@ -456,180 +421,6 @@ def _fitting(options: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@dataclass(frozen=True, repr=False)
-class _Answer:
-    """One answer: its status and headers, and for a 200 the bytes read of its body.
-    `cut` says that the body is longer than the bound it was read to."""
-
-    status: int
-    headers: httpx.Headers
-    body: bytes = b""
-    cut: bool = False
-
-    def pace(self) -> None:
-        """Raise for an answer that asks for a wait, which ends the turn."""
-        if self.status == 429 or (self.status == 503 and "retry-after" in self.headers):
-            raise ReaderError(
-                "rate_limited", observation=budget.observation(self.status, self.headers)
-            )
-
-    def refuse(self) -> None:
-        """Raise for an answer that ends the turn: the origin asks for a wait, or fails."""
-        self.pace()
-        if self.status >= 500:
-            raise ReaderError("upstream_unavailable")
-
-
-class _Origin:
-    """The requests of one turn: a GET of a path at the profile's origin, one at a
-    time. The origin's name is resolved before the first, and each request goes to
-    that address under the origin's name, so the certificate is verified for the name
-    and a later answer of the name server changes nothing. A failure raises
-    `ReaderError`."""
-
-    def __init__(
-        self,
-        origin: str,
-        transport: httpx.AsyncBaseTransport,
-        resolve: Resolver,
-        sleep: Callable[[float], Awaitable[None]],
-        delay_s: float,
-    ) -> None:
-        self.origin = origin
-        self._url = httpx.URL(origin)
-        self._transport, self._resolve, self._sleep = transport, resolve, sleep
-        self._delay_s = delay_s
-        self._pinned: httpx.URL | None = None
-        self._asked = False
-        self._one = asyncio.Lock()
-
-    def path_of(self, link: str) -> str | None:
-        """The path and query of `link` when it is a page of this origin, else None."""
-        link = link.strip()
-        if not visible_ascii(link, MAX_METADATA_BYTES) or "\\" in link:
-            return None
-        try:
-            url = httpx.URL(link)
-        except httpx.InvalidURL:
-            return None
-        if (url.scheme, url.host, url.port, url.userinfo) != (
-            "https",
-            self._url.host,
-            self._url.port,
-            b"",
-        ):
-            return None
-        path = url.raw_path.decode("ascii")
-        return path if _is_path(path) else None
-
-    def foreign(self, link: str) -> bool:
-        """Whether `link` is an http or https link to another origin: another scheme,
-        host or port than this origin's."""
-        try:
-            url = httpx.URL(link.strip())
-        except httpx.InvalidURL:
-            return False
-        own = self._url
-        return url.scheme in ("http", "https") and (url.scheme, url.host, url.port) != (
-            own.scheme,
-            own.host,
-            own.port,
-        )
-
-    async def get(
-        self,
-        path: str,
-        *,
-        limit: int,
-        deadline: float,
-        media_types: frozenset[str] = frozenset(),
-        accept: str = _ACCEPT,
-        feed: Callable[[bytes], bool] | None = None,
-    ) -> _Answer:
-        """The answer to a GET of `path`, asked with `accept`. A 200 body is read up to
-        `limit` bytes: into the answer, or into `feed` until it answers False. With
-        `media_types`, a body of another type is not read. `deadline` is on the running
-        loop's clock."""
-        if not _is_path(path):
-            raise ReaderError("protocol")
-        try:
-            async with asyncio.timeout_at(deadline), self._one:
-                if self._asked:
-                    await self._sleep(self._delay_s)
-                self._asked = True
-                return await self._send(path, limit, media_types, accept, feed)
-        except (TimeoutError, httpx.TimeoutException):
-            raise ReaderError("timeout") from None
-        except AddressResolutionError as error:
-            code: Literal["timeout", "upstream_unavailable"] = (
-                "timeout" if error.code == "timeout" else "upstream_unavailable"
-            )
-            raise ReaderError(code) from None
-        except (httpx.HTTPError, OSError):
-            raise ReaderError("upstream_unavailable") from None
-
-    async def _pin(self) -> httpx.URL:
-        """The origin at the one address this turn asks."""
-        if self._pinned is None:
-            address = await self._resolve(self._url.host)
-            # A name with no address and a name with an address inside a private
-            # network are both no origin to ask.
-            if address is None or not _is_public(address):
-                raise ReaderError("upstream_unavailable")
-            self._pinned = self._url.copy_with(host=str(address))
-        return self._pinned
-
-    async def _send(
-        self,
-        path: str,
-        limit: int,
-        media_types: frozenset[str],
-        accept: str,
-        feed: Callable[[bytes], bool] | None,
-    ) -> _Answer:
-        request = httpx.Request(
-            "GET",
-            (await self._pin()).copy_with(raw_path=path.encode("ascii")),
-            headers={
-                "host": self._url.netloc.decode("ascii"),
-                "user-agent": AGENT,
-                "accept": accept,
-                "accept-encoding": "identity",
-            },
-            extensions={
-                "timeout": dict.fromkeys(("connect", "read", "write", "pool"), REQUEST_TIMEOUT_S),
-                "sni_hostname": self._url.host,
-            },
-        )
-        response = await self._transport.handle_async_request(request)
-        try:
-            headers = response.headers
-            if response.status_code != 200 or (
-                media_types and _media_type(headers) not in media_types
-            ):
-                return _Answer(response.status_code, headers)
-            if headers.get("content-encoding", "identity").strip().lower() != "identity":
-                raise ReaderError("protocol")
-            if not isinstance(response.stream, httpx.AsyncByteStream):
-                raise ReaderError("protocol")
-            declared = headers.get("content-length", "")
-            if feed is None and declared.isdecimal() and int(declared) > limit:
-                return _Answer(200, headers, cut=True)
-            body, read = bytearray(), 0
-            async for chunk in response.stream:
-                within = chunk[: limit - read]
-                read += len(chunk)
-                if feed is None:
-                    body += within
-                elif within and not feed(within):
-                    break
-                if read > limit:
-                    return _Answer(200, headers, bytes(body), cut=True)
-            return _Answer(200, headers, bytes(body))
-        finally:
-            await response.aclose()
-
-
 class SitemapReader:
     """One turn of one sitemap source. What it listed and read is its evidence."""
 
@@ -638,7 +429,7 @@ class SitemapReader:
     absence_retires = True
 
     def __init__(
-        self, config: _Config, origin: _Origin, *, files_per_call: int = FILES_PER_CALL
+        self, config: _Config, origin: PinnedOrigin, *, files_per_call: int = FILES_PER_CALL
     ) -> None:
         self._config, self._origin, self._files_per_call = config, origin, files_per_call
         self._rules: list[_Rule] | None = None
@@ -692,8 +483,8 @@ class SitemapReader:
         """The origin's rules for this reader, read once a turn. A `robots.txt` that
         is not found sets none; one that cannot be read ends the turn."""
         if self._rules is None:
-            answer = await self._origin.get(
-                "/robots.txt", limit=MAX_ROBOTS_BYTES, deadline=deadline
+            answer = await self._origin.request(
+                "GET", "/robots.txt", limit=MAX_ROBOTS_BYTES, deadline=deadline, headers=_PLAIN
             )
             answer.refuse()
             rules: list[_Rule] = []
@@ -716,7 +507,7 @@ class SitemapReader:
         this reader."""
         decoded = unquote(path)
         return (
-            _is_path(path)
+            is_path(path)
             and any(decoded.startswith(prefix) for prefix in self._config.include_prefixes)
             and not any(decoded.startswith(prefix) for prefix in self._config.exclude_prefixes)
             and robots_allows(rules, path)
@@ -728,8 +519,13 @@ class SitemapReader:
         if not robots_allows(await self._robots(deadline), path):
             raise ReaderError("protocol")
         sitemap = _Sitemap(probe=probe)
-        answer = await self._origin.get(
-            path, limit=MAX_SITEMAP_BYTES, deadline=deadline, feed=sitemap.feed
+        answer = await self._origin.request(
+            "GET",
+            path,
+            limit=MAX_SITEMAP_BYTES,
+            deadline=deadline,
+            headers=_PLAIN,
+            feed=sitemap.feed,
         )
         answer.refuse()
         sitemap.finish(read=answer.status == 200 and not answer.cut)
@@ -807,17 +603,23 @@ class SitemapReader:
             # The sitemap names fewer files than the checkpoint passed: nothing is left.
             yield Page([], [], "", False)
 
-    async def _page(self, document_id: str, limit: int, deadline: float) -> _Answer:
+    async def _page(self, document_id: str, limit: int, deadline: float) -> Answer:
         """The answer of the page `document_id`, which the profile and the origin's
         rules must leave to this reader."""
         if not self._admits(document_id, await self._robots(deadline)):
             raise ReaderError("protocol")
-        answer = await self._origin.get(
-            document_id, limit=limit, deadline=deadline, media_types=_HTML_TYPES
+        answer = await self._origin.request(
+            "GET",
+            document_id,
+            limit=limit,
+            deadline=deadline,
+            headers=_PLAIN,
+            media_types=_HTML_TYPES,
         )
         # A 500 is the page's own failure: the origin answered, and the pages after
-        # this one may be read. Any other answer that asks for a wait or reports an
-        # outage ends the turn.
+        # this one may be read. An answer that asks for a wait ends the turn, and one
+        # that reports an outage is `upstream_unavailable`, which the turn counts for
+        # the page until such pages in a row read as the origin's outage.
         if answer.status != 500:
             answer.refuse()
         return answer
@@ -836,12 +638,12 @@ class SitemapReader:
             raise ReaderError("too_large")
         # A redirect not followed, a not-found answer and a page that is not HTML are
         # no document; `removed` is the call that reports the page gone.
-        if read.status != 200 or _media_type(read.headers) != "text/html":
+        if read.status != 200 or media_type(read.headers) != "text/html":
             raise ReaderError("protocol")
-        title, text = to_markdown(read.body.decode(_charset(read.headers), "replace"))
+        converted = to_markdown(read.body.decode(charset(read.headers), "replace"))
         if self._config.markdown_alternate is not None:
             self._count("markdown_fallback")
-        return self._document(path, title, text)
+        return self._document(path, converted)
 
     async def locate(self, document_id: str, *, deadline: float) -> str | None:
         """The path the page `document_id` moved to, as `fetch` follows its redirect,
@@ -856,9 +658,9 @@ class SitemapReader:
     async def _follow(
         self,
         page: str,
-        read: Callable[[str], Awaitable[SyncDocument | _Answer]],
+        read: Callable[[str], Awaitable[SyncDocument | Answer]],
         deadline: float,
-    ) -> tuple[str, SyncDocument | _Answer]:
+    ) -> tuple[str, SyncDocument | Answer]:
         """The path the page `page` is read at, and what `read` answered there. With
         `follow_redirects: same_origin` a page that redirects is read once more, at the
         path its redirect names and the same pinned address, which `_moved` records
@@ -866,7 +668,7 @@ class SitemapReader:
         self._moved.pop(page, None)
         answer = await read(page)
         if not (
-            isinstance(answer, _Answer)
+            isinstance(answer, Answer)
             and answer.status in REDIRECT_STATUSES
             and self.follows_moves()
         ):
@@ -875,7 +677,7 @@ class SitemapReader:
         # Named before the read, so a read that raises still says where the page moved.
         self._moved[page] = target
         answer = await read(target)
-        status = answer.status if isinstance(answer, _Answer) else 200
+        status = answer.status if isinstance(answer, Answer) else 200
         if status in REDIRECT_STATUSES or status in _NOT_FOUND:
             del self._moved[page]
         if status in REDIRECT_STATUSES:
@@ -884,7 +686,7 @@ class SitemapReader:
         self._count("redirects_followed")
         return target, answer
 
-    async def _read(self, path: str, deadline: float) -> SyncDocument | _Answer:
+    async def _read(self, path: str, deadline: float) -> SyncDocument | Answer:
         """The document of the page at `path` from its Markdown source, with
         `markdown_alternate` and a source to read, else the page's own answer. The
         profile and the origin's rules must leave the page to this reader."""
@@ -901,22 +703,23 @@ class SitemapReader:
                     text, stripped = _strip_leading_note(text, prefix)
                     if stripped:
                         self._count("leading_notes_stripped")
-                return self._document(path, title, text)
+                return self._document(path, Converted(title, text, ()))
         return await self._page(path, self._config.max_page_bytes, deadline)
 
-    def _document(self, path: str, title: str, text: str) -> SyncDocument:
+    def _document(self, path: str, page: Converted) -> SyncDocument:
         """The document of the page at `path`, linked to the page itself. Its revision
         is the page's own `<lastmod>`, else its text's hash."""
         lastmod = self._listed.get(path, "")
         return SyncDocument(
             id=path,
-            title=title or path,
-            text=text,
+            title=page.title or path,
+            text=page.text,
             link=self._origin.origin + path,
-            revision=lastmod or hashlib.sha256(text.encode()).hexdigest(),
+            revision=lastmod or hashlib.sha256(page.text.encode()).hexdigest(),
             modified_at=_modified(lastmod),
             tags=_path_tags(path, self._config.path_tag_segments),
             mime_type="text/markdown",
+            dropped=page.dropped,
         )
 
     async def _alternate(
@@ -940,15 +743,16 @@ class SitemapReader:
             other = page[:-1] + alternate.suffix if in_dir else f"{page}/{alternate.root_document}"
             if path not in self._linked and other in self._linked:
                 path = other
-        if not _is_path(path) or not robots_allows(await self._robots(deadline), path):
+        if not is_path(path) or not robots_allows(await self._robots(deadline), path):
             return None
         try:
-            answer = await self._origin.get(
+            answer = await self._origin.request(
+                "GET",
                 path,
                 limit=self._config.max_page_bytes,
                 deadline=deadline,
+                headers=_MARKDOWN,
                 media_types=MARKDOWN_TYPES,
-                accept=_MARKDOWN_ACCEPT,
             )
         except ReaderError as error:
             # A compressed source is not read, so the page is.
@@ -958,10 +762,10 @@ class SitemapReader:
         # As for a page: its own 500 leaves the turn going.
         if answer.status != 500:
             answer.refuse()
-        if answer.status != 200 or answer.cut or _media_type(answer.headers) not in MARKDOWN_TYPES:
+        if answer.status != 200 or answer.cut or media_type(answer.headers) not in MARKDOWN_TYPES:
             return None
         try:
-            text = answer.body.decode(_charset(answer.headers), "replace")
+            text = answer.body.decode(charset(answer.headers), "replace")
         except ReaderError:
             return None
         return _markdown_title(text), text
@@ -985,11 +789,12 @@ class SitemapReader:
             return True
 
         try:
-            answer = await self._origin.get(
+            answer = await self._origin.request(
+                "GET",
                 index_path,
                 limit=MAX_INDEX_BYTES,
                 deadline=deadline,
-                accept=_MARKDOWN_ACCEPT,
+                headers=_MARKDOWN,
                 feed=keep,
             )
         except ReaderError as error:
@@ -1015,7 +820,7 @@ class SitemapReader:
                 linked.add(path)
         return linked
 
-    async def _target(self, page: str, answer: _Answer, deadline: float) -> str:
+    async def _target(self, page: str, answer: Answer, deadline: float) -> str:
         """The path the redirect `answer` of `page` names. A redirect without a
         `Location`, to another origin or to a page the reader may not read raises
         `protocol`."""
@@ -1060,10 +865,11 @@ class SitemapSite:
     file or with a key or value outside `_Config` raises `ValueError`.
 
     `transport`, `resolve` and `sleep` are what the requests are sent with, the name
-    resolved with and the delay waited with; `files_per_call` is the sitemap files one
-    call reads. The worker passes none, so every profile gets a transport that reads
-    no proxy setting, the resolver that answers public addresses only, the loop's own
-    sleep and FILES_PER_CALL; a test passes its own."""
+    resolved with and the delay waited with; not `paced`, a request waits for no delay;
+    `files_per_call` is the sitemap files one call reads. The worker passes none, so
+    every profile gets a transport that reads no proxy setting, the resolver that
+    answers public addresses only, the loop's own sleep, the profile's delay and
+    FILES_PER_CALL; a test passes its own."""
 
     def __init__(
         self,
@@ -1072,13 +878,14 @@ class SitemapSite:
         transport: httpx.AsyncBaseTransport | None = None,
         resolve: Resolver = resolve_public_address,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        paced: bool = True,
         files_per_call: int = FILES_PER_CALL,
     ) -> None:
         upstream = profile.upstream
         # The profile parser also admits http at a loopback address; this reader asks
         # https only.
         if upstream is None or upstream.sends_credential or not https_origin(upstream.origin):
-            raise ValueError("a sitemap profile names an https origin and no credential file")
+            raise ValueError("a sitemap profile names an https origin and no credential")
         self._config = _Config.model_validate_json(json.dumps(dict(profile.config)))
         alternate = self._config.markdown_alternate
         paths = (
@@ -1087,29 +894,19 @@ class SitemapSite:
             *self._config.exclude_prefixes,
             *((alternate.index_path,) if alternate else ()),
         )
-        if not all(map(_is_path, paths)):
+        if not all(map(is_path, paths)):
             raise ValueError("a sitemap profile's paths start with one slash")
         self._origin = upstream.origin
-        self._transport, self._resolve, self._sleep = transport, resolve, sleep
-        # Whether the transport is this class's to build and to close.
-        self._owns_transport = transport is None
+        self._transport = SiteTransport(transport)
+        self._resolve, self._sleep = resolve, sleep
+        self._delay_s = self._config.delay_ms / 1000 if paced else 0.0
         self._files_per_call = files_per_call
 
     async def aclose(self) -> None:
-        """Close the transport this class built. One it was given stays open."""
-        if self._owns_transport and self._transport is not None:
-            transport, self._transport = self._transport, None
-            await transport.aclose()
+        await self._transport.aclose()
 
     def reader(self, binding: SyncBinding) -> SourceReader:
-        if self._transport is None:
-            # Built on the first turn: `--check` opens nothing.
-            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
-        origin = _Origin(
-            self._origin,
-            self._transport,
-            self._resolve,
-            self._sleep,
-            self._config.delay_ms / 1000,
+        origin = PinnedOrigin(
+            self._origin, self._transport.get(), self._resolve, self._sleep, self._delay_s
         )
         return SitemapReader(self._config, origin, files_per_call=self._files_per_call)

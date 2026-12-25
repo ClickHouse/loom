@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 from server.auth import (
     namespace_labels,
@@ -33,7 +33,7 @@ from server.core import label_scope, pg, pg_code_repos, pg_grants, pg_namespace_
 from server.core.ch import decision_reads, decision_settings, sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
-from server.core.naming import shadow_of
+from server.core.naming import SHADOW_SUFFIX, shadow_of
 from server.core.shielded import in_thread
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.store import outside_rows
@@ -585,20 +585,6 @@ _BY_NAME = "(--namespace, or namespaces in instance.export)"
 _LEAVE_IT = f"Export any others by name {_BY_NAME} and leave this namespace on the source."
 
 
-def refuse_labelled(row: Mapping[str, Any], org: str, ns: str, kind: str) -> None:
-    """A memory or document that carries a label, a removal or a cited run refuses the
-    export: the bundle carries none of them, so the target would serve the row to readers
-    the source refuses it, or without the run it was derived in. A write whose label is
-    empty is stored in its target, with its removals and the run it cites; one whose label
-    holds an entry, a namespace or a person, is stored in the target's derived shadow,
-    which `refuse_labelled_shadows` checks (`labels.store_namespace`)."""
-    if label_scope.is_labelled(row):
-        raise TransferRefused(
-            f"{org}/{ns} holds a {kind} with a label, a removal or a cited run, which a "
-            f"bundle of this release does not carry. {_LEAVE_IT}"
-        )
-
-
 async def refuse_label_settings(
     selected: Mapping[str, Sequence[str]],
     content: Mapping[str, Sequence[str]],
@@ -642,93 +628,49 @@ async def refuse_label_settings(
 _NAMESPACE_SCOPES = ("identity", "erased_identity", "namespace")
 
 
-class _ShadowProbe(NamedTuple):
-    """A read of a derived shadow's rows of one kind: those of `table` whose `column` names
-    the shadow and that `where` keeps, and under the Postgres authority those of `pg_table`
-    that `pg_where` keeps. Every such row refuses, an end user's document and a synced copy
-    included. The bundle leaves those behind when the namespace itself holds them, and the
-    manifest counts them for it (`_LEFT_BEHIND`); no count names them for the namespace
-    whose shadow holds them."""
-
-    kind: str
-    column: str
-    table: str
-    where: str
-    pg_table: str
-    pg_where: str
-
-
 _IN_NAMESPACE_SCOPES = "scope_kind IN ({})".format(", ".join(f"'{s}'" for s in _NAMESPACE_SCOPES))
-_SHADOW_PROBES = (
-    _ShadowProbe(
-        kind="memory",
-        column="namespace",
-        table="loom.memory FINAL",
-        where="tombstoned_at IS NULL",
-        pg_table="loom.memory_current",
-        pg_where="row->>'tombstoned_at' IS NULL",
-    ),
-    _ShadowProbe(
-        kind="document",
-        column="namespace",
-        table="loom.documents FINAL",
-        where="superseded_at IS NULL",
-        pg_table="loom.knowledge_heads",
-        pg_where="NOT deleted",
-    ),
-    # A deletion that refuses a labelled memory's value again, as `memory.delete` does,
-    # records its refusal under the shadow, and so does a namespace or user erasure of the
-    # shadow's memories: each keeps a deleted value from being written there again. The
-    # scopes are those `_deletion_refusals` reads for the namespace itself.
-    _ShadowProbe(
-        kind="deletion refusal",
-        column="scope_value",
-        table="loom.memory_refusals",
-        where=_IN_NAMESPACE_SCOPES,
-        pg_table="loom.memory_refusals",
-        pg_where=_IN_NAMESPACE_SCOPES,
-    ),
-)
 
 
-async def refuse_labelled_shadows(ch: Any, content: Mapping[str, Sequence[str]]) -> None:
-    """Refuse when the derived shadow of a namespace in `content` holds a live memory or
-    document, or a deletion refusal, naming each such namespace and what its shadow holds.
-    A write whose label holds an entry is stored there (`labels.store_namespace`), which no
-    registry row names and no bundle carries. One row per table and namespace is read from
-    the memory authority: under Postgres its own tables, since ClickHouse may lag a commit."""
-    held = []
-    for org, names in content.items():
-        for ns in names:
-            shadow = shadow_of(ns)
-            kinds = [p.kind for p in _SHADOW_PROBES if await _holds(ch, org, shadow, p)]
-            if kinds:
-                held.append(f"{org}/{ns} ({', '.join(kinds)})")
+async def refuse_shadow_refusals(ch: Any, content: Mapping[str, Sequence[str]]) -> None:
+    """Refuse when the derived shadow of a namespace in `content` holds a deletion refusal,
+    naming each such namespace. A deletion that refuses a labelled memory's value again, as
+    `memory.delete` does, records its refusal under the shadow, and so does a namespace or
+    user erasure of the shadow's memories: each keeps a deleted value from being written
+    there again. The bundle carries the shadow's memories (`_memories`) but the refusals of
+    the namespace alone (`_deletion_refusals`, for the scopes it reads). One row per
+    namespace is read from the memory authority: under Postgres its own table, since
+    ClickHouse may lag a commit."""
+    held = [
+        f"{org}/{ns}"
+        for org, names in content.items()
+        for ns in names
+        if await _holds_refusal(ch, org, shadow_of(ns))
+    ]
     if held:
         total = sum(len(names) for names in content.values())
         # The count and the instruction come first: a job keeps the first 2000 characters.
         raise TransferRefused(
             "derived shadows, where writes whose label names a namespace or a person are "
-            "stored, hold rows a bundle of this release does not carry for "
+            "stored, hold deletion refusals a bundle of this release does not carry for "
             f"{len(held)} of the {total} namespaces to export. Export any others by name "
             f"{_BY_NAME} and leave these on the source: {', '.join(held)}."
         )
 
 
-async def _holds(ch: Any, org: str, namespace: str, probe: _ShadowProbe) -> bool:
-    """Whether `namespace` holds a row that `probe` keeps. The answer decides whether rows
-    exist, so the condition cache is off."""
+async def _holds_refusal(ch: Any, org: str, namespace: str) -> bool:
+    """Whether `namespace` holds a deletion refusal of the scopes a write into it checks.
+    The answer decides whether rows exist, so the condition cache is off."""
     if pg.enabled():
         found = await pg.fetch_rows(
-            f"SELECT 1 FROM {probe.pg_table} WHERE org = $1 AND {probe.column} = $2 "
-            f"AND {probe.pg_where} LIMIT 1",
+            "SELECT 1 FROM loom.memory_refusals WHERE org = $1 AND scope_value = $2 "
+            f"AND {_IN_NAMESPACE_SCOPES} LIMIT 1",
             org,
             namespace,
         )
         return bool(found)
     rows = await ch.query_all(
-        f"SELECT 1 FROM {probe.table} WHERE org = {{org:String}} "
-        f"AND {probe.column} = {{ns:String}} AND {probe.where} LIMIT 1",
+        "SELECT 1 FROM loom.memory_refusals WHERE org = {org:String} "
+        f"AND scope_value = {{ns:String}} AND {_IN_NAMESPACE_SCOPES} LIMIT 1",
         params={"org": org, "ns": namespace},
         settings=decision_settings(),
     )
@@ -738,9 +680,11 @@ async def _holds(ch: Any, org: str, namespace: str, probe: _ShadowProbe) -> bool
 async def _memories(
     w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
 ) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
-    """Every live head of each namespace, as the snapshot payload's rows plus their org
-    and namespace; returns each (org, user id) of an end user they name, and each (org,
-    subject) of a verifier or locker."""
+    """Every live head of each namespace and of its derived shadow, as the snapshot
+    payload's rows (a labelled row with its entries, which place it on import) plus their
+    org and namespace, then the namespaces their entries name (`_labels`); returns each
+    (org, user id) of an end user they name, and each (org, subject) of a verifier or
+    locker."""
     from server.core.naming import is_anonymous_user
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows as snap
@@ -748,11 +692,11 @@ async def _memories(
     keep = _SnapshotMemoryRow.model_fields
     users: set[tuple[str, str]] = set()
     actors: set[tuple[str, str]] = set()
+    named: dict[str, dict[str, set[str]]] = {}  # org → named namespace → exported ones
     with w.section("memories") as sink:
         for org, names in selected.items():
-            for ns in names:
-                async for r in memory_heads(ch, org, ns):
-                    refuse_labelled(r, org, ns, "memory")
+            for ns, stored in ((n, s) for n in names for s in (n, shadow_of(n))):
+                async for r in memory_heads(ch, org, stored):
                     sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
                     _count(counts, org, ns, "memories")
                     if not is_anonymous_user(user := str(r.get("user_id") or "")):
@@ -760,7 +704,35 @@ async def _memories(
                     for col in ("verified_by", "locked_by"):
                         if who := subject_of(str(r.get(col) or "")):
                             actors.add((org, who))
+                    for name in _named(r):
+                        named.setdefault(org, {}).setdefault(name, set()).add(ns)
+    await _labels(w, named)
     return users, actors
+
+
+def _named(row: Mapping[str, Any]) -> set[str]:
+    """The namespaces a head's label entries and removals name; a person entry names none."""
+    entries = (*(row.get("input_namespaces") or ()), *(row.get("reach_removed") or ()))
+    return {label_scope.entry_namespace(e) for e in entries if not label_scope.is_person_entry(e)}
+
+
+async def _labels(w: BundleWriter, named: Mapping[str, Mapping[str, set[str]]]) -> None:
+    """Each namespace the exported rows' label entries and removals name, per org, with
+    its incarnation now and the exported namespaces whose rows name it: an import moves an
+    entry at that incarnation to the namespace's landing, and leaves a row with an entry of
+    an earlier one, which no reader holds here, behind."""
+    with w.section("labels") as sink:
+        for org, by_name in sorted(named.items()):
+            facts = await namespace_labels.facts(org, sorted(by_name))
+            for name, of in sorted(by_name.items()):
+                sink.write(
+                    {
+                        "org": org,
+                        "namespace": name,
+                        "incarnation": facts[name].incarnation,
+                        "named_by": sorted(of),
+                    }
+                )
 
 
 async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
@@ -808,15 +780,15 @@ async def _documents(
                 # An end user's document stays behind: the writer takes its user from the
                 # caller's token only, so the target could not erase it as theirs. So does
                 # a synced copy while a source of its namespace writes it again or retires it
-                # (`_RESYNCED`).
+                # (`_RESYNCED`), and one that carries removals, which the writer would store
+                # with none (`_NO_REMOVALS`).
                 async for d in stream_rows(
                     ch,
                     "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
                     "AND namespace = {ns:String} AND superseded_at IS NULL AND user_id = '-' "
-                    f"AND NOT ({synced})",
+                    f"AND NOT ({synced}) AND {_NO_REMOVALS}",
                     {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR, "orgs": [org], **resynced},
                 ):
-                    refuse_labelled(d, org, ns, "document")
                     if d.get("blob_path") and not d.get("blob_erased_at"):
                         originals.append((org, ns, str(d["blob_path"]), str(d["source_uri"])))
                     sink.write(d)
@@ -885,10 +857,11 @@ def _owed_refusal(
             f"with no record that finds them: export {_each(unjudged)} once an admin whose "
             "reach holds it has confirmed the person's erasure again with the identifiers its "
             "first request gave (`erasure.list` with `person_email` finds a person's erasures "
-            "by an email; an org admin's confirmation reaches every namespace). A preview lists "
-            "the copies an erasure by upstream ids alone left only where it matches one of "
-            "those ids in a namespace it searches, as one holding a source of the id's kind, "
-            "or for a login a repository, does."
+            "by an email; an org admin's confirmation reaches every namespace). Copies left by "
+            "an erasure that named the person by upstream ids alone are listed only by a "
+            "preview that matches one of those ids in a namespace it searches, such as a "
+            "namespace that holds a source of the id's kind, or a repository namespace for a "
+            "login."
         )
     if set(owed) & set(unjudged):
         said.append(
@@ -1020,6 +993,20 @@ _COMPOSITES = (
     "(SELECT DISTINCT org, namespace, name FROM loom.knowledge_composites FINAL "
     f"WHERE {_SCOPE} AND {composites.LIVE})"
 )
+# A document the import writes: `knowledge.upsert` labels the import's own write, so a
+# document that carries removals (namespaces its readers lose) would land with none.
+_NO_REMOVALS = "empty(reach_removed)"
+# Stands for the derived shadows `_SHADOW_DOCUMENTS` reads: those of the exported
+# namespaces, or every shadow of the selected orgs (`_shadow_scope`).
+_SHADOW_SCOPE = "<shadow_scope>"
+# The documents of the selected derived shadows, each under its target's name: a labelled
+# document would land with no label, so none is exported. The inner read renames the
+# stored name, since an alias `namespace` would stand for the column in its own WHERE.
+_SHADOW_DOCUMENTS = (
+    f"(SELECT org, substring(shadow, 1, length(shadow) - {len(SHADOW_SUFFIX)}) AS namespace, "
+    "superseded_at FROM (SELECT org, namespace AS shadow, superseded_at FROM loom.documents "
+    f"FINAL WHERE {_SHADOW_SCOPE}))"
+)
 # What the import does not write, counted per namespace: (kind, table, its live rows).
 # `_SCOPE` in either stands for the count's scope. A test ties each table holding an org's
 # rows to a section of the bundle, to a count here, or to why it is neither
@@ -1072,6 +1059,12 @@ _LEFT_BEHIND = (
     # link to a row that states it, which no import writes: an upper bound.
     ("graph_relations", "loom.entity_triple_rows FINAL", "true"),
     ("documents_of_end_users", "loom.documents FINAL", "superseded_at IS NULL AND user_id != '-'"),
+    (
+        "documents_with_removals",
+        "loom.documents FINAL",
+        f"superseded_at IS NULL AND user_id = '-' AND NOT ({_RESYNCED}) AND NOT {_NO_REMOVALS}",
+    ),
+    ("documents_labelled", _SHADOW_DOCUMENTS, "superseded_at IS NULL"),
     (
         "documents_of_sources",
         "loom.documents FINAL",
@@ -1254,12 +1247,13 @@ async def _left_behind(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_RESYNCED, synced)} "
         "GROUP BY org, namespace"
-        for kind, table, live in _left_behind_legs(scope, heads=heads)
+        for kind, table, live in _left_behind_legs(scope, _shadow_scope(only), heads=heads)
         if kind not in moved
     )
     # Only the Postgres authority's join takes settings; ClickHouse-only sends none.
     joined = {"settings": turn_liveness.GONE_JOIN_SETTINGS} if heads else {}
-    rows = await ch.query_all(legs, params=p, **joined)
+    shadows = [(o, shadow_of(n)) for o, names in (only or {}).items() for n in names]
+    rows = await ch.query_all(legs, params={**p, "shadows": shadows}, **joined)
     rows += await _skills(ch, scope, p)
     for kind, table in moved.items():
         counted = await _pg_counts(table, orgs, None if only is None else keys)
@@ -1281,11 +1275,24 @@ async def _skills(ch: Any, scope: str, p: dict[str, Any]) -> list[dict[str, Any]
     return [{"kind": "skills", "org": o, "namespace": n, "n": c} for (o, n), c in counted.items()]
 
 
-def _left_behind_legs(scope: str, *, heads: bool) -> list[tuple[str, str, str]]:
-    """`_LEFT_BEHIND` within `scope`, where under the Postgres authority (`heads`) the
-    conversations leave out the turns the projection tombstoned within it."""
+def _shadow_scope(only: dict[str, list[str]] | None) -> str:
+    """The derived shadows `_SHADOW_DOCUMENTS` reads: with `--namespace` those of the
+    exported namespaces (the `shadows` pairs), else every shadow of the selected orgs."""
+    if only is not None:
+        return (
+            "org IN {orgs:Array(String)} "
+            "AND (org, namespace) IN {shadows:Array(Tuple(String, String))}"
+        )
+    return f"org IN {{orgs:Array(String)}} AND endsWith(namespace, '{SHADOW_SUFFIX}')"
+
+
+def _left_behind_legs(scope: str, shadows: str, *, heads: bool) -> list[tuple[str, str, str]]:
+    """`_LEFT_BEHIND` within `scope`, the derived shadows' documents within `shadows`
+    (`_shadow_scope`), where under the Postgres authority (`heads`) the conversations
+    leave out the turns the projection tombstoned within it."""
     legs = [
-        (k, t.replace(_SCOPE, scope), live.replace(_SCOPE, scope)) for k, t, live in _LEFT_BEHIND
+        (k, t.replace(_SCOPE, scope).replace(_SHADOW_SCOPE, shadows), live.replace(_SCOPE, scope))
+        for k, t, live in _LEFT_BEHIND
     ]
     if not heads:
         return legs
@@ -1374,7 +1381,7 @@ async def _export(
     if missing:
         raise TransferRefused(f"no memory namespace to export: {', '.join(missing)}")
     await refuse_label_settings(selected, content, rows, grants)
-    await refuse_labelled_shadows(ch, content)
+    await refuse_shadow_refusals(ch, content)
     await refuse_unpublished_documents(content)
     await _refuse_owed_deletions(ch, content)
     async with BundleWriter(out) as w:

@@ -354,14 +354,15 @@ async def _listed(reader: Any, *, between: Any = None) -> list[Any]:
 async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
     password: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a snapshot listing reads the count other than with its first page and
-    once after its last, reports a listing complete while a row was added or removed as
-    it was read, or does not log the counts of one that changed."""
-    table = Table(_rows(5))
+    """Fails when a snapshot listing reads the count other than with its walk's first
+    page and once after its last page, reports a listing complete while a row was added
+    or removed as it was read, or does not log the counts of one that changed."""
+    table = Table(_rows(5, apart_ms=100_000))
     pages = await _listed(table.reader(profile(password, page_rows=1)))
     assert pages[-1].complete and len(_ids(pages)) == 5
-    assert table.kinds() == ["readonly", *["listing"] * 6, "count"]
-    listings = [statement for kind, statement, _ in table.sent if kind == "listing"]
+    # The walk, then the listing by change after its first row.
+    assert table.kinds() == ["readonly", *["walk"] * 6, "listing", "count"]
+    listings = [statement for kind, statement, _ in table.sent if kind in ("walk", "listing")]
     assert ") AS total FROM" in listings[0]
     assert all(" AS total" not in statement for statement in listings[1:])
 
@@ -369,7 +370,7 @@ async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
         table.rows.append(Row("row-9", START_MS + 9000))
 
     def drop() -> None:
-        del table.rows[4]
+        del table.rows[0]
 
     for change, counted in ((add, "total=5 ended=6 seen=6"), (drop, "total=5 ended=4 seen=4")):
         table.rows = _rows(5)
@@ -382,12 +383,12 @@ async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
             in caplog.text
         )
 
-    # A row added and another dropped past the cursor leave the counts as they were: the
-    # listing named the table as it ended.
+    # A row added above the walk's first and another dropped below its cursor leave the
+    # counts as they were: the listing named the table as it ended.
     table.rows = _rows(5)
 
     def swap() -> None:
-        table.rows[4] = Row("row-8", START_MS + 8000)
+        table.rows[0] = Row("row-8", START_MS + 8000)
 
     pages = await _listed(table.reader(profile(password, page_rows=2)), between=swap)
     assert pages[-1].complete and _ids(pages)[-1] == "row-8"
@@ -418,7 +419,7 @@ async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(passwor
     resumed listing reads a count."""
     table = Table([*_rows(3), Row("row-2", START_MS + 2000)])
     pages = await _listed(table.reader(profile(password)))
-    assert _ids(pages) == ["row-1", "row-2", "row-3"] and not pages[-1].complete
+    assert _ids(pages) == ["row-3", "row-2", "row-1"] and not pages[-1].complete
 
     table = Table(_rows(3))
     reader = table.reader(profile(password, page_rows=1), pages_per_call=1)
@@ -472,12 +473,14 @@ async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> 
 async def test_a_row_names_its_own_body_format(
     password: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an HTML row is sent as HTML, a row's format is not the media type it
-    is sent with, a row without one is not sent in the profile's, a row of a format the
-    contract does not name is sent or ends the turn, or such rows are logged more than
-    once a turn or with their format."""
+    """Fails when an HTML row is sent as HTML or its commit does not count what its
+    conversion left out, a row's format is not the media type it is sent with, a row
+    without one is not sent in the profile's, a row of a format the contract does not
+    name is sent or ends the turn, or such rows are logged more than once a turn or with
+    their format."""
+    plan = "<h1>Plan</h1><p>Ship <b>it</b>.</p><img src='/plan.png'>"
     rows = [
-        Row("html", START_MS + 1, body="<h1>Plan</h1><p>Ship <b>it</b>.</p>", body_format="html"),
+        Row("html", START_MS + 1, body=plan, body_format="html"),
         Row("md", START_MS + 2, body="# Plan", body_format="markdown"),
         Row("text", START_MS + 3, body="Plan.", body_format="text"),
         Row("default", START_MS + 4, body="# Plan"),
@@ -496,11 +499,15 @@ async def test_a_row_names_its_own_body_format(
         "text": ("Plan.", "text/plain"),
         "default": ("# Plan", "text/markdown"),
     }
+    assert loom.sent("commit")[-1]["dropped_elements"] == {"img": 1}
     logged = [r.getMessage() for r in caplog.records if "unknown body format" in r.getMessage()]
-    assert logged == ["table source row names an unknown body format: source='team/wiki' length=15"]
+    # The newest of the two, which the walk lists first.
+    assert logged == ["table source row names an unknown body format: source='team/wiki' length=3"]
 
     # HTML whose Markdown passes the text bound is too large, as any other row's text.
-    monkeypatch.setattr(table_reader, "to_markdown", lambda html: Converted("", "x" * 4_000_001))
+    monkeypatch.setattr(
+        table_reader, "to_markdown", lambda html: Converted("", "x" * 4_000_001, ())
+    )
     reader = table.reader(held)
     assert await _refused(reader.fetch("html", deadline=_soon())) == "too_large"
 

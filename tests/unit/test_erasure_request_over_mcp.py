@@ -206,7 +206,7 @@ def test_the_refusal_says_who_asks_for_each_wide_scope_and_where(scope_type: str
     the closing line every refusal ends with."""
     given = ErasureRequestInput.model_validate(_body(scope_type))
 
-    refused = mcp_call._person_field_refusal(1, OP, given, {}, "req-1")
+    refused = asyncio.run(mcp_call._person_field_refusal(1, OP, given, {}, "req-1"))
 
     assert refused is not None
     instead = refused["result"]["structuredContent"]["instead"]
@@ -221,7 +221,7 @@ def test_the_refusal_says_who_asks_for_each_wide_scope_and_where(scope_type: str
     assert "scope_type session is served" in instead
     assert instead.endswith(mcp_op._NO_WORKAROUND)
     session = ErasureRequestInput.model_validate(_body("session"))
-    assert mcp_call._person_field_refusal(1, OP, session, {}, "req-1") is None
+    assert asyncio.run(mcp_call._person_field_refusal(1, OP, session, {}, "req-1")) is None
 
 
 def test_the_compact_description_keeps_the_guard_on_an_explicit_request() -> None:

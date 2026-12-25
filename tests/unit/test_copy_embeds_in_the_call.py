@@ -272,11 +272,8 @@ async def test_a_copy_into_another_namespace_never_labels_the_destination(
 ) -> None:
     """Fails when a labelled source is copied, when an unlabelled one is refused, or when
     a copy into another namespace is written with a label column, which would make the
-    destination refuse `namespace.snapshot` (`labels_not_in_release`) and an instance
-    export that selects it, for no reader's benefit."""
-    from server.cli.instance_export import refuse_labelled
-    from server.memory.app.snapshot_rows import snapshot_fields
-
+    destination refuse `namespace.snapshot` during an upgrade (`labels_not_in_release`),
+    for no reader's benefit."""
     writes.source = _row("A").model_copy(update=label)
     if refused:
         with pytest.raises(LabelledCopyRefusedError):
@@ -288,8 +285,6 @@ async def test_a_copy_into_another_namespace_never_labels_the_destination(
     assert row["namespace"] == "b" and not label_scope.is_labelled(row)
     assert (row["derived_from_run"], row["label_set_id"], list(row["reach_removed"])) == ("", 0, [])
     assert (document["label_set_id"], list(document["reach_removed"])) == (0, [])
-    snapshot_fields(row, keep=set())
-    refuse_labelled(row, "o", "b", "memory")
 
 
 @pytest.mark.asyncio
