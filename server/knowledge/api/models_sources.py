@@ -54,8 +54,8 @@ from server.knowledge.api.models_source_progress import (
     KnowledgeSourcePass,
     KnowledgeSourceProgress,
 )
-from server.knowledge.api.models_worker_setup import WorkerSpecSummary
 from server.knowledge.api.models_source_unread import UNREAD_DESCRIPTION, KnowledgeSourceUnread
+from server.knowledge.api.models_worker_setup import WorkerSpecSummary
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
     MAX_ASSIGNED_DOCUMENTS,

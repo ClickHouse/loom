@@ -50,6 +50,13 @@ DRIVE = _src("drive", "21111111-2222-4333-8444-555555555555", access=MIRRORED_AC
 DECKS = _src("decks", "41111111-2222-4333-8444-555555555555", access=MIRRORED_ACCESS)
 # Mirrored copies, its listing in the namespace row.
 PAGES = _src("pages", "31111111-2222-4333-8444-555555555555", kind="notion", access=MIRRORED_ACCESS)
+# Private channels whose copies every reader of the namespace reads: no channel id is theirs.
+CHAT = _src(
+    "chat",
+    "51111111-2222-4333-8444-555555555555",
+    kind="slack",
+    kind_options={"private_channels": {"access": "namespace"}},
+)
 
 
 def _detail(private: Part | None = None, *, shared: Part = SHARED) -> dict[str, Any]:
@@ -128,7 +135,9 @@ async def _answers(
     async def administers(src: KnowledgeSource) -> bool:
         return admin
 
-    side = await source_passes.mirror_side("acme", "handbook", srcs, platform_admin=platform_admin)
+    side = await source_passes.mirror_side(
+        "acme", "handbook", srcs, mirror_figures_shown=platform_admin
+    )
     return await source_unread.answers(
         srcs,
         details,
@@ -177,14 +186,15 @@ async def test_an_admin_is_told_a_private_source_s_record_is_for_platform_admins
 ) -> None:
     """Fails when an admin below platform admin is answered an empty record, which reads as
     every item read, for a source whose every item is private, or when that answer reads
-    or depends on the record."""
-    srcs, details = [DRIVE, PAGES], {"pages": _private_detail()}
+    or depends on the record: a mirrored source, and one that reads private channels."""
+    srcs = [DRIVE, PAGES, CHAT]
+    details = {"pages": _private_detail(), "chat": _private_detail()}
     world["states"] = {DRIVE.source_id: _private_detail()}
     with_entries = _dump(await _answers(srcs, details, rows=True))
     world["states"], world["fail"] = {}, True
     assert _dump(await _answers(srcs, {}, rows=True)) == with_entries
     assert world["reads"] == []
-    for name in ("drive", "pages"):
+    for name in ("drive", "pages", "chat"):
         out = json.loads(with_entries[name])
         assert out["private_only"] is True
         assert (out["listing_id"], out["at"], out["counts"], out["items"]) == ("", "", {}, [])

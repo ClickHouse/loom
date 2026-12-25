@@ -579,11 +579,11 @@ def test_a_platform_admin_reads_a_mirrored_sources_progress_from_its_mirror(
     assert rows.params["nss"] == sorted([NS, "mirror-1"])
 
 
-def test_coverage_takes_the_mirror_the_request_read_and_never_shows_it_below_platform_admin(
+def test_coverage_takes_the_mirror_the_request_read_and_shows_it_only_with_its_figures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when coverage reads the mirror again beside the read the request made for the
-    unread record (`mirror_side`), or shows a caller below platform admin a mirror's
+    unread record (`mirror_side`), or shows a caller not shown a mirror's figures the
     listing it was handed."""
     from server.knowledge.app import mirrors
 
@@ -597,14 +597,14 @@ def test_coverage_takes_the_mirror_the_request_read_and_never_shows_it_below_pla
     listing = passes.ListingProgress(T0, "", None, 40, None)
     side = app.MirrorSide("mirror-1", {"sid-private": {passes.LISTING: listing.stored()}})
 
-    def covered(platform_admin: bool) -> Any:
+    def covered(figures_shown: bool) -> Any:
         found = asyncio.run(
             app.coverage(
                 ORG,
                 NS,
                 [mirrored],
                 {"private": {}},
-                platform_admin=platform_admin,
+                mirror_figures_shown=figures_shown,
                 op="knowledge.source.list",
                 sync_block_shown=(),
                 side=side,

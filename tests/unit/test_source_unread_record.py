@@ -2,8 +2,9 @@
 not stored: past the sample's bound across reasons, in the private part of a source with
 no mirror, and before every live replica runs the table's migration; a part whose every
 noted address is stored is not. A mirrored source's record holds what its listing noted,
-in the mirror, and counts no copy under `acl_stale`. A reason the listing could not note
-whole is uncounted in both parts."""
+in the mirror, and counts no copy under `acl_stale`, and a source that reads private
+channels notes every item private. A reason the listing could not note whole is uncounted
+in both parts, and a listing that noted no address reads no fleet mark."""
 
 from __future__ import annotations
 
@@ -88,6 +89,32 @@ async def test_a_part_whose_every_address_is_stored_is_not_truncated(
 ) -> None:
     summary = await _record(_src(), {"excluded": _pages("excluded", 3)})
     assert len(world["rows"]) == 3 and not summary.shared.truncated
+
+
+async def test_a_listing_that_noted_no_address_asks_nothing_of_the_fleet(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a listing with nothing to store reads the fleet's migration mark."""
+
+    async def fleet_at_cached(migration: int) -> bool:
+        raise AssertionError("no row to store")
+
+    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    summary = await _record(_src(), {})
+    assert world["rows"] == [] and summary.shared == summary.private == Part()
+
+
+async def test_a_source_that_reads_private_channels_notes_every_item_private(
+    world: dict[str, Any],
+) -> None:
+    """Fails when a channel of a Slack source that reads private channels, whose ids no
+    reader of the namespace learns from it, reaches the shared part, though its copies
+    are shown to every reader of the namespace."""
+    chat = _src(kind="slack", kind_options={"private_channels": {"access": "namespace"}})
+    summary = await _record(chat, {"not_member": ["slack://T0123/G0123456/"]})
+    assert summary.shared == Part()
+    assert summary.private.counts == {"not_member": 1} and summary.private.truncated
+    assert world["rows"] == []  # no mirror holds a private row
 
 
 async def test_a_mirrored_source_s_record_holds_what_its_listing_noted_and_no_stale_copy(

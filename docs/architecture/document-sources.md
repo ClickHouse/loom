@@ -373,8 +373,8 @@ document the turn did not fetch, past the source's or the org's document bound, 
 the count.
 
 An entry is private when every item of its source is a private entry (a source whose copies
-are not shown to every reader of its namespace, or live in the mirror: `all_private`), or
-when the item itself is private (a private channel). `knowledge.source.list` and
+are not shown to every reader of its namespace, live in the mirror, or that reads private
+chat channels: `all_private`), or when the item itself is private (a private channel). `knowledge.source.list` and
 `knowledge.source.inspect` answer `unread` to a namespace admin alone (`answers`): a
 platform admin sees both parts summed, and any other admin the shared part alone,
 byte-identical whether or not the listing noted private entries, so nothing such an admin

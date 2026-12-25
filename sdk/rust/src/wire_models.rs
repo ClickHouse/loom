@@ -75453,6 +75453,43 @@ pub struct KnowledgeSourcePass {
     pub withheld: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UnreadItem {
+    pub reason: String,
+    #[serde(default = "default_unread_item_address")]
+    pub address: String,
+    #[serde(default = "default_unread_item_rule_id")]
+    pub rule_id: String,
+    #[serde(default = "default_unread_item_item_key")]
+    pub item_key: String,
+    #[serde(default = "default_unread_item_seen_at")]
+    pub seen_at: String,
+    #[serde(default = "default_unread_item_entry_id")]
+    pub entry_id: String,
+    #[serde(default = "default_unread_item_created_at")]
+    pub created_at: String,
+    #[serde(default = "default_unread_item_count")]
+    pub count: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceUnread {
+    pub listing_id: String,
+    pub at: String,
+    #[serde(default = "default_knowledge_source_unread_counts")]
+    pub counts: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_source_unread_uncounted")]
+    pub uncounted: Vec<String>,
+    #[serde(default = "default_knowledge_source_unread_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_knowledge_source_unread_items")]
+    pub items: Vec<UnreadItem>,
+    #[serde(default = "default_knowledge_source_unread_private_only")]
+    pub private_only: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceInspectOutputLinkFieldRuleTo {
@@ -76366,43 +76403,6 @@ pub struct UnfurlView {
     pub active: bool,
     #[serde(default = "default_unfurl_view_stored")]
     pub stored: Option<UnfurlStoredView>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct UnreadItem {
-    pub reason: String,
-    #[serde(default = "default_unread_item_address")]
-    pub address: String,
-    #[serde(default = "default_unread_item_rule_id")]
-    pub rule_id: String,
-    #[serde(default = "default_unread_item_item_key")]
-    pub item_key: String,
-    #[serde(default = "default_unread_item_seen_at")]
-    pub seen_at: String,
-    #[serde(default = "default_unread_item_entry_id")]
-    pub entry_id: String,
-    #[serde(default = "default_unread_item_created_at")]
-    pub created_at: String,
-    #[serde(default = "default_unread_item_count")]
-    pub count: Integer,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct KnowledgeSourceUnread {
-    pub listing_id: String,
-    pub at: String,
-    #[serde(default = "default_knowledge_source_unread_counts")]
-    pub counts: std::collections::HashMap<String, Integer>,
-    #[serde(default = "default_knowledge_source_unread_uncounted")]
-    pub uncounted: Vec<String>,
-    #[serde(default = "default_knowledge_source_unread_truncated")]
-    pub truncated: bool,
-    #[serde(default = "default_knowledge_source_unread_items")]
-    pub items: Vec<UnreadItem>,
-    #[serde(default = "default_knowledge_source_unread_private_only")]
-    pub private_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

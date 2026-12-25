@@ -4602,9 +4602,10 @@ then a sample of the addresses, at most 500 a part, drawn evenly across the reas
 `truncated` says the sample leaves out an address the listing noted. A worker source
 records its counts only, with no address.
 
-A mirrored source's items and a private channel's are private entries: a platform admin
-sees them summed with the rest, and every other admin sees the answer as if the listing
-had noted none of them. For a source whose every item is private, such an admin gets
+A mirrored source's items, those of a Slack source that reads private channels and a
+private channel's are private entries: a platform admin sees them summed with the rest,
+and every other admin sees the answer as if the listing had noted none of them. For a
+source whose every item is private, such an admin gets
 `private_only: true` and no counts, never a record that reads as nothing missed. A Slack
 listing spans many turns, and its `excluded` counts only what the turn that ended it kept
 out; when that turn could not list every channel of the follow item, `excluded` is in

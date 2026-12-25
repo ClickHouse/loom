@@ -8,7 +8,7 @@ import {
   type KnowledgeSourceUnread,
 } from "../../lib/sourceUnread";
 import { axeViolations } from "../../test/axe";
-import { renderAsRoles, ROLE_NAMESPACE } from "../../test/renderAsRoles";
+import { renderAsRoles, ROLE_NAMESPACE, type TestRole } from "../../test/renderAsRoles";
 import { cleanup, render, screen, within } from "../../test/rtl";
 import { SourceDetailsDialog } from "../SourceDetailsDialog";
 import { Coverage } from "./Coverage";
@@ -359,24 +359,31 @@ describe("Coverage, Not read, in a source's details", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  // Fails when the Not read section makes a request of its own, or an admin's details read
-  // more than a viewer's to draw it.
-  it("reads the one inspect answer for a viewer as for an admin, and nothing else", async () => {
-    inspected = { ...DETAIL, unread: UNREAD };
-    for (const [role, caller] of [
-      ["viewer", READER],
-      ["admin", ADMIN],
-    ] as const) {
+  // Fails when the Not read section makes a request of its own, or is drawn for a viewer:
+  // an admin's details read the same with an unread record as without one, and each
+  // reader's the one inspect answer.
+  it("draws from the one inspect answer, adds no request and is an admin's alone", async () => {
+    const cases: [string, TestRole, SourceCaller, KnowledgeSourceDetail][] = [
+      ["viewer", "viewer", READER, { ...DETAIL, unread: UNREAD }],
+      ["admin, no record", "admin", ADMIN, DETAIL],
+      ["admin", "admin", ADMIN, { ...DETAIL, unread: UNREAD }],
+    ];
+    const made: Record<string, string[]> = {};
+    for (const [key, role, caller, answer] of cases) {
+      inspected = answer;
       fetchMock.mockClear();
       await renderAsRoles(details(caller), [role], async (_role, view) => {
         await view.findByRole("heading", { name: "Coverage" });
-        expect(view.queryByRole("heading", { name: /Not read/ }) !== null, role).toBe(role === "admin");
-        expect(
-          fetchMock.mock.calls.map(([path]) => path),
-          role,
-        ).toEqual([INSPECT]);
+        expect(view.queryByRole("heading", { name: /Not read/ }) !== null, key).toBe(key === "admin");
+        made[key] = fetchMock.mock.calls.map(([path]) => path).sort();
       });
     }
+    expect(made.admin).toEqual(made["admin, no record"]);
+    for (const key of ["viewer", "admin"])
+      expect(
+        made[key].filter((path) => path === INSPECT),
+        key,
+      ).toEqual([INSPECT]);
   });
 
   // Fails when a failed inspect loses its request id, or draws a Not read section.

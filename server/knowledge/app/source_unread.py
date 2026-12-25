@@ -58,7 +58,7 @@ from server.knowledge.domain.source_unread import (
     person_lines,
     sample,
 )
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, private_slack
 from server.knowledge.store import source_unread as store
 from server.observability import degradations, metrics
 
@@ -102,8 +102,9 @@ class Collector:
 
 def all_private(src: KnowledgeSource) -> bool:
     """Whether every item of `src` is a private entry: its copies are not shown to every
-    reader of its namespace, or they live in the mirror."""
-    return src.access != NAMESPACE_ACCESS or passes.copies_in_mirror(src)
+    reader of its namespace, they live in the mirror, or it reads private chat channels,
+    whose ids no reader of the namespace learns from it (`private_slack`)."""
+    return src.access != NAMESPACE_ACCESS or passes.copies_in_mirror(src) or private_slack(src)
 
 
 _CURRENT: ContextVar[Collector | None] = ContextVar("source_unread", default=None)
@@ -183,9 +184,8 @@ async def flush(col: Collector, *, listing_id: str, mirror: str) -> Summary:
 
 async def _insert(col: Collector, listing_id: str, mirror: str, now: datetime) -> tuple[int, int]:
     """Store each part's sample once every live replica runs the table's migration, the
-    private one only in `mirror`; how many rows the shared and the private part stored."""
-    if not await machines.fleet_at_cached(store.UNREAD_MIGRATION):
-        return 0, 0
+    private one only in `mirror`; how many rows the shared and the private part stored. A
+    listing that noted no address asks nothing of the fleet."""
     src = col.src
     shared = [
         store.unread_row(src, listing_id, e, namespace=src.namespace, at=now)
@@ -199,6 +199,8 @@ async def _insert(col: Collector, listing_id: str, mirror: str, now: datetime) -
         if mirror
         else []
     )
+    if not (shared or private) or not await machines.fleet_at_cached(store.UNREAD_MIGRATION):
+        return 0, 0
     await store.insert([*shared, *private])
     return len(shared), len(private)
 
