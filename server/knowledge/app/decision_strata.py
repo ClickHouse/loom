@@ -16,6 +16,12 @@ item of the namespace through the op's role, a per-item item through the checked
 read every knowledge read runs. The rest are counted in `hidden_items`. A per-item item
 reads as the namespace with `access: per_item`, never as its mirror.
 
+A report scores the task against the decision quality gate, per origin and per source:
+precision from the people's reviews of the precision sample, recall from the labelled
+documents' settled gold, each figure with its interval. Its latest is stored with the task
+and read back by `get`. It writes nothing else: whether mining stays on is the admin's
+call.
+
 Every write waits until every live process runs `DECISION_STRATA_MIGRATION`: an older
 process's erasure and privacy purge have no step for the table.
 """
@@ -27,6 +33,7 @@ import json
 import secrets
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import Any, Final
@@ -36,7 +43,7 @@ from server.auth.context import current_auth
 from server.core import leases
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds, to_naive_utc
-from server.core.decision_origins import STRATUM_ORIGINS
+from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGINS
 from server.core.errors import (
     NotFoundError,
     OverloadedError,
@@ -46,13 +53,16 @@ from server.core.errors import (
 from server.knowledge.api.models_decision_strata import (
     DecisionSampleInput,
     DecisionSampleOutput,
+    OriginFigures,
     OriginProgress,
     SampledItemOut,
     SampleRuleIn,
+    SourceFigures,
 )
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app.document_reads import checked_knowledge_list
 from server.knowledge.domain import addresses, kinds
+from server.knowledge.domain import decision_strata as ds
 from server.knowledge.domain import sources as source_rules
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.decision_strata import (
@@ -69,9 +79,11 @@ from server.knowledge.domain.decision_strata import (
     rule_to_json,
     sampled_id,
 )
+from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import decision_strata as store
 from server.knowledge.store import documents
+from server.knowledge.store.discussion_turns import turn_maps_many
 from server.knowledge.store.mirrors import mirrors_of
 from server.knowledge.store.sources import list_sources
 from server.memory.app import decision_sample
@@ -102,7 +114,11 @@ async def handle_decision_sample(input: DecisionSampleInput) -> DecisionSampleOu
         return await draw(input)
     row = await _named_task(input)
     if row is None:
-        return DecisionSampleOutput(state="none")
+        return DecisionSampleOutput(
+            state="none", public_default_origins=list(RELEASED_DEFAULT_ORIGINS)
+        )
+    if input.action == "report":
+        return await report(input, row)
     if input.action == "close":
         row = await close(input.org, input.namespace, row)
     return await get(input, row)
@@ -458,11 +474,21 @@ def _drawn_at(row: Mapping[str, Any]) -> datetime:
     return expires - timedelta(days=TASK_DAYS)
 
 
-async def get(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSampleOutput:
-    """The task `row` reads, its progress per origin and, with `include_items`, a page of
-    the items the caller's own read admits."""
+async def get(
+    input: DecisionSampleInput,
+    row: dict[str, Any],
+    *,
+    outcomes: Mapping[tuple[str, str], str] | None = None,
+) -> DecisionSampleOutput:
+    """The task `row` reads, its progress per origin, its stored latest report and, with
+    `include_items`, a page of the items the caller's own read admits. `outcomes`: the
+    sampled decisions' reviews when the caller read them already."""
     rule = rule_from_json(row["body"])
     task_id = str(row["task_id"])
+    origins, stored = await asyncio.gather(
+        _progress(input.org, input.namespace, task_id, rule, outcomes),
+        store.stored_report(input.org, input.namespace, task_id),
+    )
     out = DecisionSampleOutput(
         task_id=task_id,
         state=row["state"],
@@ -470,8 +496,11 @@ async def get(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSample
         rule=SampleRuleIn.model_validate_json(row["body"]),
         rule_text=rule_text(rule),
         drawn_at=_drawn_at(row),
-        origins=await _progress(input.org, input.namespace, task_id, rule),
+        origins=origins,
+        public_default_origins=list(RELEASED_DEFAULT_ORIGINS),
     )
+    if stored is not None:
+        _with_report(out, stored)
     if not input.include_items:
         return out
     page = await store.items_page(
@@ -486,27 +515,52 @@ async def get(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSample
     return out
 
 
+def _with_report(out: DecisionSampleOutput, stored: Mapping[str, Any]) -> None:
+    """Fill `out` with the stored report `stored` as it was computed."""
+    body = json.loads(stored["body"])
+    out.figures = {o: OriginFigures.model_validate(f) for o, f in body["figures"].items()}
+    out.by_source = {s: SourceFigures.model_validate(f) for s, f in body["by_source"].items()}
+    out.below_gate = list(body["below"])
+    at: datetime = stored["ts"]
+    out.reported_at = at.replace(tzinfo=UTC) if at.tzinfo is None else at
+
+
 async def _progress(
-    org: str, namespace: str, task_id: str, rule: SampleRule
+    org: str,
+    namespace: str,
+    task_id: str,
+    rule: SampleRule,
+    outcomes: Mapping[tuple[str, str], str] | None = None,
 ) -> dict[str, OriginProgress]:
     """Per origin of the rule: what was drawn, what the draw found short of the rule, how
-    far labelling got, and the items whose address holds no live document now, by one head
-    read per namespace."""
+    far labelling and review got, and the items whose address holds no live document now,
+    by one head read per namespace."""
     rows, marks = await asyncio.gather(
         store.progress(org, namespace, task_id), store.marks(org, namespace, task_id)
     )
     by_namespace: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         by_namespace[r["item_namespace"]].update(r["uris"])
-    live = {
-        (ns, uri)
-        for ns, uris in by_namespace.items()
-        for uri in await documents.revision_heads(org, ns, sorted(uris))
-    }
+    refs = [(str(r["item_namespace"]), str(m)) for r in rows for m in r["memory_ids"]]
+    head_reads = asyncio.gather(
+        *(documents.revision_heads(org, ns, sorted(uris)) for ns, uris in by_namespace.items())
+    )
+    reviewed: Mapping[tuple[str, str], str]
+    if outcomes is None:
+        heads, reviewed = await asyncio.gather(
+            head_reads, decision_sample.review_outcomes(org, refs)
+        )
+    else:
+        heads, reviewed = await head_reads, outcomes
+    live = {(ns, uri) for ns, found in zip(by_namespace, heads, strict=True) for uri in found}
     out = {origin: OriginProgress() for origin in rule.origins}
     for r in rows:
         p = out.setdefault(r["origin"], OriginProgress())
         p.precision_drawn += int(r["precision_drawn"])
+        p.precision_reviewed += sum(
+            reviewed.get((str(r["item_namespace"]), str(m)), "pending") != "pending"
+            for m in r["memory_ids"]
+        )
         p.documents_drawn += int(r["documents_drawn"])
         p.linked_drawn += int(r["linked_drawn"])
         p.left += sum((r["item_namespace"], uri) not in live for uri in r["uris"])
@@ -565,4 +619,272 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
         )
         seen = {r.source_uri for r in listed.output.rows if r.namespace == namespace}
         out.update(i for uri in part if uri in seen for i in by_uri[uri])
+    return out
+
+
+# --- report ---------------------------------------------------------------------------------
+
+
+async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSampleOutput:
+    """Score the task `row` reads, open or closed, store the result as its latest report,
+    and answer as `get` does. Every figure is a count over items, so no reply names a
+    per-item item's address, and nothing but the report row is written."""
+    await require_fleet()
+    org, namespace, task_id = input.org, input.namespace, str(row["task_id"])
+    rule = rule_from_json(row["body"])
+    rows = await store.task_sets(org, namespace, task_id)
+    items = [r for r in rows if r["row_kind"] == "item"]
+    precision = [r for r in items if r["item_kind"] == "precision"]
+    heads = await live_heads(
+        org, ({"namespace": ns, "source_uri": uri} for ns, uri in map(_address, items))
+    )
+    reviews, scored = await asyncio.gather(
+        decision_sample.reviews(org, [_decision(r) for r in precision]),
+        _scored(org, namespace, rows, heads),
+    )
+    reviewed = [_reviewed(r, reviews[_decision(r)]) for r in precision if _address(r) in heads]
+    by_origin = ds.report_figures(
+        ds.precision_figures(reviewed, checked=decision_sample.CHECKED_PEOPLE),
+        scored.labelled,
+        scored.lineage,
+        rule.origins,
+    )
+    by_source = ds.source_figures(reviewed, scored.recalled)
+    body = ds.report_to_json(by_origin, by_source, ds.below_gate(by_origin))
+    await store.insert_rows(
+        [
+            {
+                "org": org,
+                "namespace": namespace,
+                "task_id": task_id,
+                "row_kind": "report",
+                "item_id": "",
+                "labeller": "",
+                "body": body,
+                "state": "",
+                **written_by(),
+                "expires_at": row["expires_at"],
+            }
+        ]
+    )
+    outcomes = {ref: r.outcome for ref, r in reviews.items()}
+    return await get(input, row, outcomes=outcomes)
+
+
+def _address(row: Mapping[str, Any]) -> tuple[str, str]:
+    return str(row["item_namespace"]), str(row["source_uri"])
+
+
+def _decision(row: Mapping[str, Any]) -> tuple[str, str]:
+    return str(row["item_namespace"]), str(row["memory_id"])
+
+
+def _reviewed(row: Mapping[str, Any], review: decision_sample.Review) -> ds.Reviewed:
+    """A precision item with its review; its body says which people fields the mined
+    version stated at the draw."""
+    stated = json.loads(row["body"]) if row["body"] else {}
+    return ds.Reviewed(
+        origin=str(row["origin"]),
+        source=str(row["source_name"]),
+        outcome=review.outcome,
+        stated=frozenset(k for k, v in stated.items() if v),
+        corrected=review.corrected,
+    )
+
+
+@dataclass(slots=True)
+class _LabelSet:
+    """One labelling set's rows as a report scores them: its live items that did not
+    drift, and every claim, label and adjudication on them."""
+
+    items: dict[str, dict[str, Any]] = field(default_factory=dict)
+    claims: list[ds.ClaimRow] = field(default_factory=list)
+    # item id -> labeller -> their label, and their adjudication
+    labels: dict[str, dict[str, ds.Label]] = field(default_factory=lambda: defaultdict(dict))
+    adjudications: dict[str, dict[str, ds.Label]] = field(default_factory=lambda: defaultdict(dict))
+
+
+def _label_sets(
+    rows: Iterable[Mapping[str, Any]], heads: Mapping[tuple[str, str], documents.RevisionHead]
+) -> dict[str, _LabelSet]:
+    """The task's labelling sets. An item whose address holds no live document is in none
+    of them; nor is one that drifted: marked so, or moved past its pinned revision with a
+    label by a labeller who holds its set, which the next labelling action marks. An item
+    that moved with no such label stays, unsettled, until labelling pins it again."""
+    sets: dict[str, _LabelSet] = defaultdict(_LabelSet)
+    for r in rows:
+        if r["item_kind"] != "labelling":
+            continue
+        s, item_id, who = sets[str(r["set_id"])], str(r["item_id"]), str(r["labeller"])
+        match r["row_kind"]:
+            case "item":
+                if _address(r) in heads and r["state"] != "drifted":
+                    s.items[item_id] = dict(r)
+            case "claim":
+                s.claims.append(ds.ClaimRow(who, r["state"] == "held", r["ts"]))
+            case "label":
+                s.labels[item_id][who] = ds.label_from_json(str(r["body"]))
+            case "adjudication":
+                s.adjudications[item_id][who] = ds.label_from_json(str(r["body"]))
+    for s in sets.values():
+        held = set(ds.holders(s.claims))
+        for item_id, r in list(s.items.items()):
+            marked = set(s.labels.get(item_id, ())) | set(s.adjudications.get(item_id, ()))
+            if heads[_address(r)].revision != int(r["revision"]) and marked & held:
+                del s.items[item_id]
+        s.labels = {i: by for i, by in s.labels.items() if i in s.items}
+        s.adjudications = {i: by for i, by in s.adjudications.items() if i in s.items}
+    return sets
+
+
+class _Names:
+    """Who a gold span names in its item at the pinned revision: a whole turn's speaker,
+    from the item's turn map, or a span's characters, from its text, read only for the
+    spans asked."""
+
+    def __init__(
+        self, org: str, rows: Mapping[str, Mapping[str, Any]], maps: Mapping[str, TurnMap]
+    ) -> None:
+        self.org, self.rows, self.maps = org, rows, maps
+        self.texts: dict[str, str] = {}
+
+    async def read(self, asked: Iterable[tuple[str, ds.Span]]) -> None:
+        """Read the text of each item a span of characters among `asked` needs, once."""
+        wanted = {i for i, span in asked if not span.whole_turn and i not in self.texts}
+        by_namespace: dict[str, list[str]] = defaultdict(list)
+        for i in wanted:
+            ns, uri = _address(self.rows[i])
+            by_namespace[ns].append(uri)
+        found = await asyncio.gather(
+            *(documents.get_many_by_uris(self.org, ns, uris) for ns, uris in by_namespace.items())
+        )
+        texts = {(d.namespace, d.source_uri): d.content for docs in found for d in docs}
+        self.texts |= {i: texts.get(_address(self.rows[i]), "") for i in wanted}
+
+    def turns(self, item_id: str) -> Sequence[Turn] | None:
+        tm = self.maps.get(item_id)
+        return tm.turns if tm is not None else None
+
+    def __call__(self, item_id: str, span: ds.Span) -> str:
+        return ds.person_named(span, self.texts.get(item_id, ""), self.turns(item_id))
+
+
+def _nobody(item_id: str, span: ds.Span) -> str:
+    return ""
+
+
+@dataclass(frozen=True, slots=True)
+class _Scored:
+    """The labelling sample's half of a report."""
+
+    # Every figure over the items with settled gold; the report takes their recall.
+    labelled: dict[str, dict[str, ds.Figure]]
+    # Every figure over the sets whose every item has settled gold; the report takes their
+    # lineage figures.
+    lineage: dict[str, dict[str, ds.Figure]]
+    # Each settled gold decision's source, and whether a mined decision pairs with it.
+    recalled: list[tuple[str, bool]]
+
+
+async def _scored(
+    org: str,
+    namespace: str,
+    rows: Sequence[Mapping[str, Any]],
+    heads: Mapping[tuple[str, str], documents.RevisionHead],
+) -> _Scored:
+    """Score the mined decisions that quote the labelled documents against their settled
+    gold. A quote's offsets count in its revision's whole text, so each is made relative
+    to the turn holding its start before it is matched."""
+    sets = _label_sets(rows, heads)
+    by_item = {i: r for s in sets.values() for i, r in s.items.items()}
+    keys = {i: (*_address(r), int(r["revision"])) for i, r in by_item.items()}
+    maps = await turn_maps_many(org, list(keys.values()))
+    names = _Names(org, by_item, {i: maps[k] for i, k in keys.items() if k in maps})
+    await names.read(set().union(*(ds.settling_people(s.claims, s.labels) for s in sets.values())))
+    settled: dict[str, tuple[ds.GoldDecision, ...]] = {}
+    for s in sets.values():
+        settled |= ds.settled_set(s.claims, s.labels, s.adjudications, person=names)
+    items = {
+        i: ds.label_item(
+            i,
+            origin=str(by_item[i]["origin"]),
+            set_id=str(by_item[i]["set_id"]),
+            scope=i if by_item[i]["per_item"] else str(by_item[i]["item_namespace"]),
+            turns=names.turns(i),
+            text_chars=0,
+        )
+        for i in settled
+    }
+    # A label's refs are its own; the item's id keeps them apart across the task.
+    gold = [replace(g, ref=f"{i}/{g.ref}") for i, golds in settled.items() for g in golds]
+    mined = await _mined(org, namespace, {i: by_item[i] for i in settled}, items, names)
+    m = ds.match(items, gold, mined)
+    await names.read(ds.figure_people(items, gold, mined, m))
+    missed = set(m.missed)
+    complete = {
+        set_id for set_id, s in sets.items() if s.items and s.items.keys() <= settled.keys()
+    }
+    whole = {i: item for i, item in items.items() if item.set_id in complete}
+    whole_gold = [g for g in gold if g.item in whole]
+    per_set = _per_set(mined, whole)
+    return _Scored(
+        labelled=ds.figures(items, gold, mined, m, person=names),
+        lineage=ds.figures(
+            whole, whole_gold, per_set, ds.match(whole, whole_gold, per_set), person=_nobody
+        ),
+        recalled=[(str(by_item[g.item]["source_name"]), g.ref not in missed) for g in gold],
+    )
+
+
+async def _mined(
+    org: str,
+    namespace: str,
+    rows: Mapping[str, Mapping[str, Any]],
+    items: Mapping[str, ds.Item],
+    names: _Names,
+) -> list[ds.MinedDecision]:
+    """The mined decisions of the namespace and of the items' namespaces that quote the
+    items at their pinned revisions, each quote placed in its item's turns; a quote no
+    turn holds is left out, and so is a decision with none left."""
+    at = {_address(r): i for i, r in rows.items()}
+    found = await decision_sample.mined_on_items(
+        org,
+        sorted({namespace, *(ns for ns, _ in at)}),
+        [(*_address(r), int(r["revision"])) for r in rows.values()],
+    )
+    out: list[ds.MinedDecision] = []
+    for d in found:
+        quotes = tuple(
+            (i, span)
+            for ns, uri, start, end in d.quotes
+            if (i := at.get((ns, uri))) is not None
+            and (span := ds.revision_span(names.turns(i), start, end)) is not None
+        )
+        if quotes:
+            origin = items[quotes[0][0]].origin
+            out.append(
+                ds.MinedDecision(
+                    f"{d.namespace}/{d.memory_key}",
+                    origin,
+                    quotes,
+                    maker=d.maker,
+                    owner=d.owner,
+                    due=d.due,
+                )
+            )
+    return out
+
+
+def _per_set(
+    mined: Sequence[ds.MinedDecision], items: Mapping[str, ds.Item]
+) -> list[ds.MinedDecision]:
+    """Each mined decision's quotes on the items of one set as a decision of its own: gold
+    pairs items within a set only, so only a pair of one set's items can be judged."""
+    out: list[ds.MinedDecision] = []
+    for d in mined:
+        by_set: dict[str, list[tuple[str, ds.Span]]] = defaultdict(list)
+        for i, span in d.quotes:
+            if i in items:
+                by_set[items[i].set_id].append((i, span))
+        out += [replace(d, id=f"{d.id}#{s}", quotes=tuple(q)) for s, q in by_set.items()]
     return out

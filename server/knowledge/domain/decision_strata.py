@@ -23,8 +23,9 @@ import hashlib
 import json
 import re
 import unicodedata
+from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time
@@ -957,3 +958,210 @@ def label_item(
     its whole text's length when it has none."""
     chars = tuple(t.char_end - t.char_start for t in turns) if turns else (text_chars,)
     return Item(item_id, cast(Origin, origin), set_id, scope, chars, bool(turns))
+
+
+# --- a deployment stratum's report ----------------------------------------------------------
+
+# not a setting: the fewest items a deployment figure counts before it is compared with the
+# gate. Over fewer, none included, it reads `too_few` and never raises the alert, so a fresh
+# task raises nothing.
+ALERT_MIN_N: Final = 30
+# The figures each half of a deployment stratum gives. Precision comes from the reviewed
+# precision sample alone: a labelled document's mined decisions are not a random sample of
+# mined decisions. Recall comes from the labelled documents' settled gold, lineage from the
+# sets whose every item has it.
+REVIEWED_KEYS: Final = ("decision_precision", "maker_precision", "owner_precision", "due_precision")
+LABELLED_KEYS: Final = ("decision_recall", "owner_recall")
+LINEAGE_KEYS: Final = ("lineage_precision", "lineage_recall")
+SOURCE_KEYS: Final = ("decision_precision", "decision_recall")
+# A precision item's people fields, as its body names them, each with its figure.
+PEOPLE_PRECISION: Final[Mapping[str, str]] = {
+    "maker": "maker_precision",
+    "owner": "owner_precision",
+    "due": "due_precision",
+}
+ReviewOutcome = Literal["correct", "wrong", "pending"]
+
+
+@dataclass(frozen=True, slots=True)
+class Reviewed:
+    """A sampled mined decision as a person's standing review leaves it."""
+
+    origin: str
+    source: str  # the source of the item it was first said in
+    outcome: ReviewOutcome
+    stated: frozenset[str] = frozenset()  # the people fields its mined version stated
+    corrected: frozenset[str] = frozenset()  # of them, those a person's correction changed
+
+
+def precision_figures(
+    reviewed: Iterable[Reviewed], *, checked: Collection[str]
+) -> dict[str, dict[str, Figure]]:
+    """The precision sample's figures per origin of `STRATUM_ORIGINS` (`REVIEWED_KEYS`):
+    decision precision, correct / (correct + wrong), and each people field's precision over
+    the correct decisions whose mined version stated it, kept / (kept + corrected). A people
+    field outside `checked`, which no review can correct, counts nothing; a pending decision
+    counts nowhere."""
+    t = _Tally()
+    for r in reviewed:
+        if r.outcome == "pending":
+            continue
+        t.add((r.origin,), "decision_precision", r.outcome == "correct")
+        if r.outcome == "correct":
+            for name in r.stated:
+                if name in checked:
+                    t.add((r.origin,), PEOPLE_PRECISION[name], name not in r.corrected)
+    return {o: {k: figs[k] for k in REVIEWED_KEYS} for o, figs in t.figures().items()}
+
+
+def report_figures(
+    reviewed: Mapping[str, Mapping[str, Figure]],
+    labelled: Mapping[str, Mapping[str, Figure]],
+    lineage: Mapping[str, Mapping[str, Figure]],
+    origins: Sequence[str],
+) -> dict[str, dict[str, Figure]]:
+    """Per origin of `origins`, every figure from the half that measures it, in
+    `FIGURE_KEYS` order, gated with `ALERT_MIN_N`."""
+    half = {
+        **dict.fromkeys(REVIEWED_KEYS, reviewed),
+        **dict.fromkeys(LABELLED_KEYS, labelled),
+        **dict.fromkeys(LINEAGE_KEYS, lineage),
+    }
+    return {o: gate({k: half[k][o][k] for k in FIGURE_KEYS}, min_n=ALERT_MIN_N) for o in origins}
+
+
+def below_gate(figures_by_origin: Mapping[str, Mapping[str, Figure]]) -> list[str]:
+    """The origins with a figure that fails the gate, in their order."""
+    return [
+        o for o, figs in figures_by_origin.items() if any(f.state == "fail" for f in figs.values())
+    ]
+
+
+def source_figures(
+    reviewed: Iterable[Reviewed], recalled: Iterable[tuple[str, bool]]
+) -> dict[str, dict[str, Figure]]:
+    """Decision precision per source a reviewed decision was first said in, and decision
+    recall per source of a settled gold decision's document (`recalled`: its source and
+    whether a mined decision pairs with it), each gated with `ALERT_MIN_N`, by source
+    name."""
+    counts: dict[str, dict[str, list[int]]] = defaultdict(
+        lambda: {key: [0, 0] for key in SOURCE_KEYS}
+    )
+    for r in reviewed:
+        if r.outcome != "pending":
+            cell = counts[r.source]["decision_precision"]
+            cell[0] += r.outcome == "correct"
+            cell[1] += 1
+    for source, hit in recalled:
+        cell = counts[source]["decision_recall"]
+        cell[0] += hit
+        cell[1] += 1
+    return {
+        source: gate({k: figure(k, h, n) for k, (h, n) in keys.items()}, min_n=ALERT_MIN_N)
+        for source, keys in sorted(counts.items())
+    }
+
+
+def figure_people(
+    items: Mapping[str, Item],
+    gold: Sequence[GoldDecision],
+    mined: Sequence[MinedDecision],
+    m: Matching,
+) -> set[tuple[str, Span]]:
+    """Every `(item, span)` that `figures(items, gold, mined, m, ...)` asks `person` to
+    name, so a caller reads the names of those alone."""
+    asked: set[tuple[str, Span]] = set()
+
+    def anyone(item: str, span: Span) -> str:
+        asked.add((item, span))
+        return ""
+
+    figures(items, gold, mined, m, person=anyone)
+    return asked
+
+
+def settling_people(
+    claims: Sequence[ClaimRow], labels: Mapping[str, Mapping[str, Label]]
+) -> set[tuple[str, Span]]:
+    """Every `(item, span)` that `settled_set(claims, labels, ...)` may ask `person` to
+    name, so a caller reads the names of those alone."""
+    seated = claimants(claims, kind="labelling")
+    asked: set[tuple[str, Span]] = set()
+    for by in labels.values():
+        effective = effective_labels(seated, by)
+        if len(effective) == 2:
+            asked |= compared_people(effective[0][1].decisions, effective[1][1].decisions)
+    return asked
+
+
+def settled_set(
+    claims: Sequence[ClaimRow],
+    labels: Mapping[str, Mapping[str, Label]],
+    adjudications: Mapping[str, Mapping[str, Label]],
+    *,
+    person: Callable[[str, Span], str],
+) -> dict[str, tuple[GoldDecision, ...]]:
+    """The settled gold of each item of one labelling set that has it (`settled_gold`):
+    its adjudication by the set's seated third, else the first of its two labellers'
+    labels when they agree. `labels` and `adjudications` map each item to its labels by
+    labeller."""
+    seated = claimants(claims, kind="labelling")
+    pairs = {item: effective_labels(seated, by) for item, by in labels.items()}
+    if any(disputed(effective, person=person) for effective in pairs.values()):
+        seated = claimants(claims, kind="labelling", disputed=True)
+    third = seated[2] if len(seated) > 2 else ""
+    out: dict[str, tuple[GoldDecision, ...]] = {}
+    for item in sorted(labels.keys() | adjudications.keys()):
+        adjudication = adjudications.get(item, {}).get(third) if third else None
+        gold = settled_gold(pairs.get(item, []), adjudication, person=person)
+        if gold is not None:
+            out[item] = gold
+    return out
+
+
+def revision_span(turns: Sequence[Turn] | None, char_start: int, char_end: int) -> Span | None:
+    """A lineage quote's offsets, which count in the whole text of its revision, as a span
+    of the item's own turns: within the turn holding `char_start`, clipped at that turn's
+    end, or of the whole text for an item with no turn map (turn 0). None for an empty
+    range or a start no turn holds."""
+    if not 0 <= char_start < char_end:
+        return None
+    if not turns:
+        return Span(0, char_start, char_end)
+    i = bisect_right(turns, char_start, key=lambda t: t.char_start) - 1
+    if i < 0 or char_start >= turns[i].char_end:
+        return None
+    turn = turns[i]
+    return Span(i + 1, char_start - turn.char_start, min(char_end, turn.char_end) - turn.char_start)
+
+
+def figure_to_json(f: Figure) -> dict[str, Any]:
+    """A figure as a report stores and answers it: its counts, value, interval and state."""
+    low, high = f.ci if f.ci is not None else (None, None)
+    return {
+        "hits": f.hits,
+        "n": f.n,
+        "value": f.value,
+        "ci_low": low,
+        "ci_high": high,
+        "state": f.state,
+    }
+
+
+def report_to_json(
+    figures_by_origin: Mapping[str, Mapping[str, Figure]],
+    by_source: Mapping[str, Mapping[str, Figure]],
+    below: Sequence[str],
+) -> str:
+    """A report row's body: every figure per origin and per source, and `below`, the
+    origins below the gate, which the alert's gauge reads."""
+
+    def side(figs: Mapping[str, Mapping[str, Figure]]) -> dict[str, dict[str, Any]]:
+        return {
+            name: {k: figure_to_json(f) for k, f in keyed.items()} for name, keyed in figs.items()
+        }
+
+    return json.dumps(
+        {"figures": side(figures_by_origin), "by_source": side(by_source), "below": list(below)},
+        separators=(",", ":"),
+    )

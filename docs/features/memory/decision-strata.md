@@ -64,13 +64,18 @@ and its state, never an item.
   open task, until that task is closed. A window that is empty or wider than 366 days is
   422 `window`; a source the namespace does not hold is 422 `unknown_source`.
 - `get` reads a task: the latest when `task_id` is `''` (the open one, else the newest
-  closed one). With `include_items` it lists the sampled items, a page at a time. A
-  namespace that never drew answers `state: "none"`.
-- `close` closes the task and keeps its rule and expiry. Closing a closed task answers it
-  unchanged.
+  closed one), with its stored [report](#the-report). With `include_items` it lists the
+  sampled items, a page at a time. A namespace that never drew answers `state: "none"`.
+- `report` computes the task's figures, open or closed, stores them as its latest report
+  and answers as `get` does.
+- `close` closes the task and keeps its rule, expiry and report. Closing a closed task
+  answers it unchanged.
 
-Each origin's progress reads the decisions and documents drawn, the linked documents
-joined to sets, `short`, and `left`: the items whose address holds no live document now.
+Each origin's progress reads the decisions drawn and those a person's review stands on
+(`precision_reviewed`), the documents drawn, the linked documents joined to sets, `short`,
+and `left`: the items whose address holds no live document now. Every answer, `none`
+included, names in `public_default_origins` the origins whose public stratum passed the
+gate, the ones Loom ships decision mining on for.
 
 ## What the measurement owner sees
 
@@ -144,6 +149,44 @@ reads a suite back keeps the admin role. Each origin's progress also counts the 
 labeller holds, those both labellers labelled, and those the set's third holder wrote an
 adjudication of, which still count if the two labels later agree.
 
+## The report
+
+`report` scores the task against the decision quality gate, per drawn origin, and answers
+every figure with its counts (`hits` of `n`), its value, its Wilson 95% interval
+(`ci_low`, `ci_high`) and its state:
+
+| Figure                                                | Measured on                                                                                                 | Gate                        |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `decision_precision`                                  | the reviewed precision sample: decisions a person kept (confirmed or corrected) of those a review stands on | interval's low bound ≥ 0.85 |
+| `maker_precision`, `owner_precision`, `due_precision` | the kept decisions whose mined version stated the field: those a correction left as they were               | ≥ 0.90                      |
+| `decision_recall`                                     | the labelled documents' settled gold decisions a mined decision pairs with                                  | ≥ 0.60                      |
+| `owner_recall`                                        | the paired gold decisions that name an owner, whose mined owner is that person                              | ≥ 0.60                      |
+| `lineage_precision`                                   | the pairs of a set's documents a mined decision quotes together that state one decision                     | ≥ 0.90                      |
+| `lineage_recall`                                      | the pairs of a set's documents whose gold states one decision, that one mined decision quotes together      | ≥ 0.70                      |
+
+Precision comes from the precision sample alone: the mined decisions of a labelled
+document are not a random sample of mined decisions. A people field counts only once
+`decision.review` can correct it; until then its figure counts nothing. Recall counts the
+documents with settled gold, live and not drifted; the lineage figures count only the sets
+whose every such document has it. A mined decision pairs with a gold decision when one of
+its quotes overlaps one of the gold decision's support spans: a quote's offsets, which count
+in the whole text of the pinned revision, are first made relative to the turn that holds
+their start.
+
+A figure is `pass`, `fail` (below the gate), `too_few` or `not_measured`. A figure over
+fewer than 30 items, none included, reads `too_few` and never fails, so a fresh task, or an
+origin with no reviews or settled labels, is below nothing. `below_gate` lists the origins
+with a figure that fails, and `by_source` gives decision precision and recall per source,
+gated the same way. A per-item document counts in the figures and is never named.
+
+The latest report is stored with the task, and `get` answers it as it was computed, with
+`reported_at`; before the first report the figures are empty and `reported_at` is null.
+Neither action changes a setting, a source or a default: whether a namespace keeps mining
+an origin is its admin's call. Per origin, the gauge `loom.decision.stratum.below_gate`
+counts the namespaces whose open task's latest report has that origin below the gate, and
+[LoomDecisionQualityBelowGate](../../operations/alerts.md#loomdecisionqualitybelowgate)
+fires on it; closing the task takes its namespace out of the count.
+
 ## Expiry, erasure and privacy removal
 
 A task's rows expire 180 days after its draw. An erasure of a user removes the tasks they
@@ -154,8 +197,8 @@ document deletes the rows pinned to its address, its claims and labels among the
 partial removal deletes the rows pinned to a removed revision only. The erasure census
 counts the rows before and after.
 
-`draw`, `close` and every labelling action answer 503 `rollout_incomplete` until every
-live server runs the migration that adds the table: an older server's erasure and
+`draw`, `report`, `close` and every labelling action answer 503 `rollout_incomplete` until
+every live server runs the migration that adds the table: an older server's erasure and
 privacy removal would miss it. `get` answers throughout.
 
 ## Where to use it
@@ -163,7 +206,7 @@ privacy removal would miss it. `get` answers throughout.
 - `knowledge.suites.decision_sample`
   ([reference](../../reference/operations/knowledge.md#knowledgesuitesdecision_sample)):
   over HTTP, an SDK, or `loom call knowledge.suites.decision_sample` with the namespace
-  and the action; it is not offered over MCP.
+  and the action (`draw`, `get`, `report` or `close`); it is not offered over MCP.
 - `knowledge.suites.decision_label`
   ([reference](../../reference/operations/knowledge.md#knowledgesuitesdecision_label)):
   over HTTP, an SDK, or `loom call knowledge.suites.decision_label` with the namespace

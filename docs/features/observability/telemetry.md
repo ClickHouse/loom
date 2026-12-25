@@ -843,6 +843,12 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's `pipeline_errors`.
 
+### Decision quality
+
+| Metric                             | Type  | Meaning                                                                                                                                                                                                                                                                                    |
+| ---------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `loom.decision.stratum.below_gate` | gauge | namespaces whose open [deployment decision stratum](../memory/decision-strata.md#the-report) task's latest report has a figure below the decision quality gate, by `origin`, 0 for an origin none has; read from the store every five minutes by the process that holds the workers' lease |
+
 ### Run coordination
 
 | Metric                     | Type    | Meaning                                                                                                                                                                                                                                                                                                             |

@@ -16,6 +16,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch_errors import error_code
+from server.core.decision_origins import STRATUM_ORIGINS
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
@@ -718,6 +719,43 @@ def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
     }
 
 
+# The open decision stratum tasks whose latest report has a figure below the decision
+# quality gate, each with its org, namespace and the origins below: the runbook of
+# LoomDecisionQualityBelowGate starts with this query.
+DECISION_STRATA_BELOW = """
+SELECT org, namespace, task_id, JSONExtract(body, 'below', 'Array(String)') AS below
+FROM loom.decision_strata FINAL
+WHERE row_kind = 'report'
+  AND (org, namespace, task_id) IN (
+      SELECT org, namespace, task_id FROM loom.decision_strata FINAL
+      WHERE row_kind = 'task' AND state = 'open')"""
+# Per origin, the namespaces among them that have it below the gate: a count, never a name.
+# A task's rows share one partition.
+_DECISION_STRATA_SQL = f"""
+SELECT origin, uniqExact(org, namespace) AS namespaces
+FROM ({DECISION_STRATA_BELOW})
+ARRAY JOIN below AS origin
+WHERE origin IN {{origins:Array(String)}}
+GROUP BY origin
+SETTINGS do_not_merge_across_partitions_select_final = 1"""
+
+
+def _probe_decision_strata() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """Per origin, the namespaces whose open decision stratum task's latest report has
+    that origin below the gate, 0 for each origin none has; cached five minutes."""
+    rows = (
+        _probe_client()
+        .query(_DECISION_STRATA_SQL, parameters={"origins": list(STRATUM_ORIGINS)})
+        .result_rows
+    )
+    counts = {str(origin): float(n) for origin, n in rows}
+    return {
+        "decision_strata_below_gate": [
+            (counts.get(origin, 0.0), {"origin": origin}) for origin in STRATUM_ORIGINS
+        ]
+    }
+
+
 def _state_gauge_probes() -> dict[str, Any]:
     """The probe callables `register_state_gauges` wires, named once."""
     # The fast probe (per-replica counters, 30 s) runs in every process; the whole-table
@@ -737,6 +775,7 @@ def _state_gauge_probes() -> dict[str, Any]:
         "slack_follow_probe": (
             _slack_follow_reading if pg.enabled() else _census_only(_probe_slack_follow)
         ),
+        "decision_strata_probe": _census_only(_probe_decision_strata),
     }
 
 

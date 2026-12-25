@@ -613,6 +613,7 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 "documents_drawn": 1,
                 "linked_drawn": 2,
                 "uris": ["doc://a", "doc://gone"],
+                "memory_ids": ["m1", "m2", "m3"],
             },
             {
                 "origin": "meeting",
@@ -621,6 +622,7 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 "documents_drawn": 2,
                 "linked_drawn": 0,
                 "uris": ["doc://p1#src", "doc://p2#src"],
+                "memory_ids": [],
             },
         ]
 
@@ -650,6 +652,14 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def revision_heads(org: str, namespace: str, uris: list[str]) -> dict:
         return {u: RevisionHead(3, 1, 10) for u in uris if u != "doc://gone"}
 
+    async def review_outcomes(org: str, refs: list[tuple[str, str]]) -> dict:
+        seen["reviewed"] = refs
+        outcomes = {"m1": "correct", "m2": "wrong"}
+        return {(ns, m): outcomes.get(m, "pending") for ns, m in refs}
+
+    async def stored_report(org: str, namespace: str, task_id: str) -> None:
+        return None
+
     async def checked_knowledge_list(input: Any) -> Any:
         seen["listed"].append(input)
         rows = [SimpleNamespace(namespace="policies", source_uri="doc://p1")]
@@ -658,7 +668,9 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(app.store, "items_page", items_page)
     monkeypatch.setattr(app.store, "progress", progress)
     monkeypatch.setattr(app.store, "marks", marks)
+    monkeypatch.setattr(app.store, "stored_report", stored_report)
     monkeypatch.setattr(app.documents, "revision_heads", revision_heads)
+    monkeypatch.setattr(app.decision_sample, "review_outcomes", review_outcomes)
     monkeypatch.setattr(app, "checked_knowledge_list", checked_knowledge_list)
     return seen
 
@@ -671,11 +683,15 @@ async def test_get_reads_the_rule_and_each_origins_progress(task_store: dict[str
     assert out.drawn_at == datetime(2027, 4, 1, tzinfo=UTC)
     meeting, chat = out.origins["meeting"], out.origins["chat"]
     assert (meeting.precision_drawn, meeting.documents_drawn, meeting.linked_drawn) == (3, 3, 2)
+    # One sampled decision confirmed, one marked wrong: a review stands on two.
+    assert meeting.precision_reviewed == 2
+    assert task_store["reviewed"] == [("policies", "m1"), ("policies", "m2"), ("policies", "m3")]
     assert (meeting.left, meeting.short) == (1, 1)
     assert (meeting.claimed, meeting.labelled_twice, meeting.adjudicated) == (2, 1, 1)
     assert (chat.precision_drawn, chat.short) == (0, 6)
     assert (chat.claimed, chat.labelled_twice, chat.adjudicated) == (0, 0, 0)
     assert out.items == [] and "page" not in task_store
+    assert (out.figures, out.below_gate, out.reported_at) == ({}, [], None), "no report yet"
 
 
 async def test_get_lists_the_items_the_callers_read_admits(task_store: dict[str, Any]) -> None:

@@ -62,6 +62,8 @@ CLOSED = {
     # The transcriber queue-age gauge's format and route: audio or video, up or down.
     "format",
     "route",
+    # The decision stratum gauge's origin: meeting, chat, email, issue or document.
+    "origin",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another
@@ -147,6 +149,7 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str
             agent_trusts_probe=dict,
             index_cache_probe=dict,
             slack_follow_probe=dict,
+            decision_strata_probe=dict,
         )
         yield meter.made
     finally:

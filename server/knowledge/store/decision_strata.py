@@ -1,6 +1,6 @@
 """loom.decision_strata: a namespace's measurement tasks of mined decisions
-(`server.knowledge.app.decision_strata` draws them, `server.knowledge.app.decision_labels`
-labels them; docs/features/memory/decision-strata.md).
+(`server.knowledge.app.decision_strata` draws and reports them,
+`server.knowledge.app.decision_labels` labels them; docs/features/memory/decision-strata.md).
 
 Every statement of the table is here, and the two reads a draw takes its documents by:
 `document_candidates` over the live documents a list scans, and `linked_addresses` over
@@ -94,24 +94,32 @@ _ITEMS: Final = (
     f"{_TASK_ROWS} task_id = {{task:String}} AND row_kind = 'item' AND item_id > {{after:String}}"
     " ORDER BY item_id LIMIT {lim:UInt32}"
 )
-# Per origin and storing namespace: the items drawn of each kind, and every item's address.
+# Per origin and storing namespace: the items drawn of each kind, every item's address and
+# each sampled decision's memory id.
 _PROGRESS: Final = f"""
 SELECT origin, item_namespace,
        countIf(item_kind = 'precision') AS precision_drawn,
        countIf(item_kind = 'labelling' AND set_id = item_id) AS documents_drawn,
        countIf(item_kind = 'labelling' AND set_id != item_id) AS linked_drawn,
-       groupArray(source_uri) AS uris
+       groupArray(source_uri) AS uris,
+       groupArrayIf(memory_id, item_kind = 'precision') AS memory_ids
 FROM {TABLE} FINAL
 WHERE {_SCOPE} AND task_id = {{task:String}} AND row_kind = 'item'
 GROUP BY origin, item_namespace"""
-# Every row of the sets: their items, claims, labels and adjudications, each with when it
-# was written (a claim's seat is by its time).
-_SET_ROWS: Final = (
+# Every item, claim, label and adjudication row of the task, each with when it was written
+# (a claim's seat is by its time): a report reads them all.
+_TASK_SETS: Final = (
     f"SELECT {', '.join(COLUMNS)}, ts FROM {TABLE} FINAL WHERE {_SCOPE}"
     " AND task_id = {task:String} AND row_kind IN ('item', 'claim', 'label', 'adjudication')"
-    " AND set_id IN "
 )
+# Those rows of the named sets.
+_SET_ROWS: Final = f"{_TASK_SETS} AND set_id IN "
 _SETS: Final = "{sets:Array(String)}"
+# The task's latest report: its body and when it was written.
+_REPORT: Final = (
+    f"SELECT body, ts FROM {TABLE} FINAL WHERE {_SCOPE} AND task_id = {{task:String}}"
+    " AND row_kind = 'report' AND item_id = '' AND labeller = '' LIMIT 1"
+)
 # The set of one item, by the item's row.
 _SET_OF_ITEM: Final = (
     f"(SELECT set_id FROM {TABLE} FINAL WHERE {_SCOPE} AND task_id = {{task:String}}"
@@ -203,7 +211,8 @@ async def items_page(
 
 async def progress(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
     """Per origin and storing namespace: `precision_drawn`, `documents_drawn`,
-    `linked_drawn`, and `uris`, the address of every item."""
+    `linked_drawn`, `uris`, the address of every item, and `memory_ids`, the memory id of
+    every sampled decision."""
     return await ch.get_client().query_all(
         _PROGRESS, {"org": org, "ns": namespace, "task": task_id}, settings=dict(FINAL_SETTINGS)
     )
@@ -331,3 +340,21 @@ async def marks(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
     return await ch.get_client().query_all(
         _MARKS, {"org": org, "ns": namespace, "task": task_id}, settings=dict(FINAL_SETTINGS)
     )
+
+
+async def task_sets(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
+    """Every item, claim, label and adjudication row of the task, each with its `ts`: what
+    a report scores."""
+    return await ch.get_client().query_all(
+        _TASK_SETS, {"org": org, "ns": namespace, "task": task_id}, settings=dict(FINAL_SETTINGS)
+    )
+
+
+async def stored_report(org: str, namespace: str, task_id: str) -> dict[str, Any] | None:
+    """The task's latest report row, `body` and `ts`; None before the first. It sees a
+    report this caller just wrote."""
+    with ch.own_write_reads():
+        rows = await ch.get_client().query_all(
+            _REPORT, {"org": org, "ns": namespace, "task": task_id}, settings=dict(FINAL_SETTINGS)
+        )
+    return rows[0] if rows else None
