@@ -12,6 +12,8 @@ import math
 import shutil
 import stat
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +84,13 @@ def report(out: Path) -> dict[str, Any]:
 
 def rows(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def judgements(out: Path) -> list[dict[str, Any]]:
+    """The rows of `out`'s judged file after its first, which names the phase alone."""
+    phase, *made = rows(out / "judged.jsonl")
+    assert phase.keys() == bj._NAMED
+    return made
 
 
 def gate(block: dict[str, Any], cls: str, metric: str) -> dict[str, Any]:
@@ -273,7 +282,7 @@ def test_the_pool_is_the_union_by_link(srv: ParityServer, judge: Judge, tmp_path
         qid = body["source_uri"].removeprefix("doc:").split("-", 1)[0]
         stamp = recorded_at[qid].isoformat(timespec="milliseconds").replace("+00:00", "Z")
         assert (body["known_as_of"], body["consumer"]) == (stamp, replay.CONSUMER), body
-    graded = {(r["query_id"], r["link"].removeprefix(LINK)) for r in rows(out / "judged.jsonl")}
+    graded = {(r["query_id"], r["link"].removeprefix(LINK)) for r in judgements(out)}
     assert ("s2", "s2-x") in graded and ("s2", "s2-c") not in graded
     # A document edited since its query's time is judged on the passages of that time.
     assert ("s1", EDITED.removeprefix("doc:")) in graded
@@ -352,7 +361,7 @@ def test_a_judge_error_breaks_the_query_in_both_arms(
     Judge(lambda address: replies.get(address, by_suffix(address))).install(monkeypatch)
     out = tmp_path / "out"
     assert judged(out) == 0
-    errors = {r["link"].removeprefix(LINK): r["error"] for r in rows(out / "judged.jsonl")}
+    errors = {r["link"].removeprefix(LINK): r["error"] for r in judgements(out)}
     assert errors["s2-x"] == "call_failed: HTTPStatusError" and errors["s3-b"] == "unparsed"
     block = report(out)["judged"]
     assert {r["id"]: r["outcome"] for r in block["rows"]} == {
@@ -373,10 +382,11 @@ def test_a_judge_error_breaks_the_query_in_both_arms(
 def ask(
     judge: Judge,
     call: Callable[[httpx.AsyncClient], Awaitable[Any]],
-    failures: Sequence[int | None] = (),
+    failures: Sequence[int | httpx.Response | None] = (),
 ) -> tuple[Any, int]:
     """`call`'s result over a client whose first sends fail as `failures` says (a status,
-    or None for a timeout) and whose later ones `judge` answers, and the sends made."""
+    a failed answer, or None for a timeout) and whose later ones `judge` answers, and the
+    sends made."""
     sent = 0
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -384,9 +394,11 @@ def ask(
         sent += 1
         if sent > len(failures):
             return await judge.handler(request)
-        if (status := failures[sent - 1]) is None:
+        if (failure := failures[sent - 1]) is None:
             raise httpx.ReadTimeout("slow", request=request)
-        return httpx.Response(status, json={"error": {"message": "busy"}})
+        if isinstance(failure, httpx.Response):
+            return failure
+        return httpx.Response(failure, json={"error": {"message": "busy"}})
 
     async def asked() -> Any:
         async with REAL_CLIENT(transport=httpx.MockTransport(handler)) as client:
@@ -395,7 +407,9 @@ def ask(
     return asyncio.run(asked()), sent
 
 
-def test_a_call_the_provider_failed_is_sent_again(judge: Judge) -> None:
+def test_a_call_the_provider_failed_is_sent_again(
+    judge: Judge, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def grade(client: httpx.AsyncClient) -> Awaitable[tuple[int | None, str]]:
         return bj.grade_one(client, MODEL, "q", "doc:s1-a. text")  # graded 2
 
@@ -415,6 +429,26 @@ def test_a_call_the_provider_failed_is_sent_again(judge: Judge) -> None:
         ('{"grade": "3"}', (None, "unparsed")),
     ):
         assert ask(Judge(lambda address, reply=reply: reply), grade) == (want, 1)
+    # A failed answer's Retry-After sets the wait before the next send; without one the
+    # wait doubles from JUDGE_BACKOFF_S.
+    backoff = bj._backoff
+    waits: list[float] = []
+
+    def recorded(attempt: int, failed: httpx.Response | None) -> float:
+        waits.append(backoff(attempt, failed))
+        return 0.0
+
+    monkeypatch.setattr(bj, "JUDGE_BACKOFF_S", 1.0)
+    monkeypatch.setattr(bj, "_backoff", recorded)
+    limited = httpx.Response(429, headers={"Retry-After": "30"}, json={"error": {}})
+    assert ask(judge, grade, [limited, 503, None]) == ((2, ""), bj.JUDGE_ATTEMPTS)
+    assert waits == [30.0, 2.0, 4.0]
+    # An HTTP date reads as the seconds until it, a past one as none; the wait is capped,
+    # and a header that is neither falls back to the doubling backoff.
+    later = format_datetime(datetime.now(UTC) + timedelta(hours=1), usegmt=True)
+    past = format_datetime(datetime(2000, 1, 1, tzinfo=UTC), usegmt=True)
+    for retry_after, wait in (("600", 60.0), (later, 60.0), (past, 0.0), ("soon", 1.0)):
+        assert backoff(0, httpx.Response(429, headers={"Retry-After": retry_after})) == wait
 
 
 def test_the_audit_sample_is_seeded_and_blind(
@@ -581,7 +615,11 @@ def test_pairwise_runs_both_orders_length_matched(
 
 
 def test_from_judged_reuses_and_checks_one_fingerprint(
-    srv: ParityServer, judge: Judge, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    srv: ParityServer,
+    judge: Judge,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     out = tmp_path / "out"
     assert judged(out, "--pairwise") == 0
@@ -637,6 +675,21 @@ def test_from_judged_reuses_and_checks_one_fingerprint(
         assert line in capsys.readouterr().err
         assert not (tmp_path / name).exists()
 
+    # A phase that judged nothing still names its judge, its replay and its share, so its
+    # second step reads back as one, where an empty file names no judge.
+    async def no_text(*_: Any) -> dict[str, dict[str, str]]:
+        return {}
+
+    monkeypatch.setattr(bj, "read_texts", no_text)
+    nothing = tmp_path / "nothing"
+    assert judged(nothing) == 0
+    assert judgements(nothing) == []
+    reread = argv(tmp_path / "reread", "--from-judged", str(nothing / "judged.jsonl"))
+    assert baseline_replay.main(reread) == 0
+    first = report(nothing)["judged"]
+    assert report(tmp_path / "reread")["judged"] == {**first, "judge_model": ""}
+    assert first["audit"]["drawn"] == 0 and first["gates"] == []
+
 
 @pytest.mark.parametrize("interrupt", [asyncio.CancelledError, KeyboardInterrupt])
 def test_an_interrupted_judged_phase_keeps_its_judgements_and_the_replays_report(
@@ -657,7 +710,7 @@ def test_an_interrupted_judged_phase_keeps_its_judgements_and_the_replays_report
     Judge(grade).install(monkeypatch)
     out = tmp_path / "out"
     assert judged(out, "--judge-workers", "1") == 130
-    *made, last = rows(out / "judged.jsonl")
+    *made, last = judgements(out)
     assert last == {"stopped": True, "judge": FP, "replay": made[0]["replay"], "audit_share": 0.2}
     kept = {r["link"].removeprefix(LINK) for r in made}
     assert {a.removeprefix("doc:") for a in asked[:2]} <= kept

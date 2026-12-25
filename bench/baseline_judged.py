@@ -14,9 +14,10 @@ on request: it spends one judge call per pooled document, two per compared query
    the query's principal's token at the query's time (for a document edited since, the
    passages of that time), 0, 1 or 2 against the query, at temperature 0 and in sorted
    (query, link) order; a request the provider fails (a 429, a 5xx, a transport error)
-   is sent again with backoff, up to `JUDGE_ATTEMPTS` sends, before it counts as a judge
-   error. Every grade goes to `--judged-out` with the judge's fingerprint and the
-   replay's identity, also from a phase stopped part way; `--from-judged` reads a whole
+   is sent again after the answer's `Retry-After`, else with a doubling backoff, up to
+   `JUDGE_ATTEMPTS` sends, before it counts as a judge error. Every grade goes to
+   `--judged-out` with the judge's fingerprint and the replay's identity, also from a
+   phase stopped part way or one that judged nothing; `--from-judged` reads a whole
    phase's back instead of calling the judge, for the same replay only.
 3. Audit. `--human-audit-share` of the pooled documents with text, drawn with `--seed`
    over the sorted pool, go to `--human-audit-out` without the judge's grades, so people
@@ -71,7 +72,7 @@ from loom.errors import LoomError
 from loom.parity.measures import mean, rounded
 from loom.parity.recording import RecordedQuery
 from loom.parity.thresholds import CLASSES
-from loom.transport import Transport, checked_base_url
+from loom.transport import Transport, checked_base_url, parse_retry_after
 
 from bench import _gate, judges
 from bench.beir_knowledge import graded_ndcg, graded_recall
@@ -90,9 +91,11 @@ PAIRWISE_SYSTEM = (
 )
 JUDGE_MAX_TOKENS = 20
 # Sends of one judge request: a 429, a 5xx or a transport error is the provider's, not the
-# judgement, so the request goes again after JUDGE_BACKOFF_S, doubled before each next send.
+# judgement, so the request goes again after the answer's Retry-After, at most
+# JUDGE_RETRY_AFTER_MAX_S, or without one after JUDGE_BACKOFF_S, doubled before each next send.
 JUDGE_ATTEMPTS = 4
 JUDGE_BACKOFF_S = 1.0
+JUDGE_RETRY_AFTER_MAX_S = 60.0
 # Characters of a document's text the judge reads, from its start.
 JUDGE_DOC_CHARS = 6_000
 # Characters of a result list the order-swapped comparison shows, both lists cut to one.
@@ -107,6 +110,9 @@ AUDIT_ID_CHARS = 16
 # A labeler is a pseudonymous key, never a name.
 LABELER_MAX_CHARS = 128
 FINGERPRINT_NAME = "baseline_judged"
+# What every row of a judged file names; its first row holds these alone, so the file of a
+# phase that judged nothing still names its judge, its replay and its audit share.
+_NAMED = frozenset({"judge", "replay", "audit_share"})
 REFUSED_GATE = (
     "the judged pool's grades are a model's; label the human audit sample ({labelled} of "
     "{drawn} labelled) before --gate"
@@ -193,8 +199,8 @@ def _reply(text: str) -> dict[str, Any]:
 
 
 async def _ask(client: httpx.AsyncClient, model: str, system: str, prompt: str) -> str:
-    """The judge's reply to one request. A 429, a 5xx or a transport error sends it again,
-    up to JUDGE_ATTEMPTS sends in all, and the last send's error raises."""
+    """The judge's reply to one request. A 429, a 5xx or a transport error sends it again
+    after `_backoff`, up to JUDGE_ATTEMPTS sends in all, and the last send's error raises."""
     send = functools.partial(
         judges.achat,
         client,
@@ -205,23 +211,27 @@ async def _ask(client: httpx.AsyncClient, model: str, system: str, prompt: str) 
         json_object=True,
     )
     for attempt in range(JUDGE_ATTEMPTS - 1):
+        failed: httpx.Response | None = None
         try:
             reply, _ = await send()
             return reply
         except httpx.HTTPStatusError as e:
             if e.response.status_code != 429 and e.response.status_code < 500:
                 raise
+            failed = e.response
         except httpx.TransportError:
             pass
-        await _backoff(attempt)
+        await asyncio.sleep(_backoff(attempt, failed))
     reply, _ = await send()
     return reply
 
 
-async def _backoff(attempt: int) -> None:
-    """The wait before a failed judge request's next send. It is no part of the judgement,
-    so the judge's fingerprint leaves it out."""
-    await asyncio.sleep(JUDGE_BACKOFF_S * 2**attempt)
+def _backoff(attempt: int, failed: httpx.Response | None) -> float:
+    """Seconds before a failed judge request's next send: the failed answer's Retry-After
+    (seconds or an HTTP date), at most JUDGE_RETRY_AFTER_MAX_S, else JUDGE_BACKOFF_S doubled
+    per send. The wait is no part of the judgement, so the judge's fingerprint leaves it out."""
+    asked = parse_retry_after(failed.headers.get("retry-after")) if failed is not None else None
+    return JUDGE_BACKOFF_S * 2**attempt if asked is None else min(asked, JUDGE_RETRY_AFTER_MAX_S)
 
 
 async def grade_one(
@@ -546,72 +556,53 @@ def _text(answer: Mapping[str, Any]) -> str:
     return str(content or "")[:JUDGE_DOC_CHARS]
 
 
-class _Texts:
-    """The text of each pooled document Loom holds, read under its query's principal's
-    token at the query's time, through the replay's reader of each label
-    (`replay.reader_labels`), so each token reads a document once per namespace and time."""
-
-    def __init__(
-        self,
-        replayed: replay.Replayed,
-        labels: Iterable[str],
-        digest: str,
-        stack: contextlib.AsyncExitStack,
-    ) -> None:
-        server = checked_base_url(replayed.server)  # the replay checked it
-        self.digest = digest
-        token_of = {
-            label: replay.token_for(label, replayed.tokens, replayed.default_token)
-            for label in labels
-        }
-        self.readers = replay.reader_labels(token_of)
-        self.transports: dict[str, Transport] = {}
-        for reader in sorted(set(self.readers.values())):
-            self.transports[reader] = Transport(server, token_of[reader], consumer=replay.CONSUMER)
-            stack.push_async_callback(self.transports[reader].close)
-
-    async def read(
-        self, reader: str, namespace: str, address: str, as_of: str, query_id: str
-    ) -> str:
-        """The text the judge reads (`_text`); '' when Loom holds none. A read at a past
-        time answers the whole text: it takes no `chars`, so it has no next page."""
-        body = {"namespace": namespace, "source_uri": address, "known_as_of": as_of}
-        key = f"{namespace}|{address}|{as_of}"
-        rid = replay.request_id(self.digest, "judged-get", reader, key)
-        transport = self.transports[reader]
-        answer, _ = await replay.call(transport, reader, "knowledge.get", body, rid, query_id)
-        if not answer or answer.get("found") is not True:
-            return ""
-        return _text(answer)
-
-
 async def read_texts(
     replayed: replay.Replayed,
     queries: Sequence[RecordedQuery],
     pools: Mapping[str, list[PoolItem]],
     digest: str,
 ) -> dict[str, dict[str, str]]:
-    """Query id -> link -> the text the judge reads, for each pooled document Loom holds.
+    """Query id -> link -> the text the judge reads (`_text`), for each pooled document Loom
+    holds, read under its query's principal's token at the query's time, through the
+    replay's reader of each label (`replay.reader_labels`), so each token reads a document
+    once per namespace and time. A read at a past time answers the whole text: it takes no
+    `chars`, so it has no next page.
 
     A baseline document's read repeats the one the coverage phase sent, under its own
     request id (`judged-get`): the replay keeps no document text, so phases 1 and 2 hold
     none in memory for a run that never judges, and the request ledger tells the judged
     phase's reads apart. The repeats number at most k per query, beside the paid judge calls."""
+    server = checked_base_url(replayed.server)  # the replay checked it
     options = replayed.result.options
+    token_of = {
+        label: replay.token_for(label, replayed.tokens, replayed.default_token)
+        for label in {replay.label_of(q) for q in queries}
+    }
+    readers = replay.reader_labels(token_of)
+    # (reader, namespace, address, time) -> the (query id, link) of each pooled item it reads.
+    wanted: defaultdict[tuple[str, str, str, str], list[tuple[str, str]]] = defaultdict(list)
+    for q in queries:
+        reader, as_of = readers[replay.label_of(q)], replay.known_as_of(q, options)
+        for item in pools[q.query_id]:
+            if item.address:
+                wanted[reader, item.namespace, item.address, as_of].append((q.query_id, item.link))
+    read: dict[tuple[str, str, str, str], str] = {}
     async with contextlib.AsyncExitStack() as stack:
-        texts = _Texts(replayed, {replay.label_of(q) for q in queries}, digest, stack)
-        wanted: defaultdict[tuple[str, str, str, str], list[tuple[str, str]]] = defaultdict(list)
-        for q in queries:
-            reader = texts.readers[replay.label_of(q)]
-            as_of = replay.known_as_of(q, options)
-            for item in pools[q.query_id]:
-                if item.address:
-                    key = (reader, item.namespace, item.address, as_of)
-                    wanted[key].append((q.query_id, item.link))
-        read: dict[tuple[str, str, str, str], str] = {}
+        transports: dict[str, Transport] = {}
+        for reader in sorted(set(readers.values())):
+            transports[reader] = Transport(server, token_of[reader], consumer=replay.CONSUMER)
+            stack.push_async_callback(transports[reader].close)
 
         async def fetch(_: int, key: tuple[str, str, str, str]) -> None:
-            read[key] = await texts.read(*key, wanted[key][0][0])
+            reader, namespace, address, as_of = key
+            body = {"namespace": namespace, "source_uri": address, "known_as_of": as_of}
+            rid = replay.request_id(
+                digest, "judged-get", reader, "|".join((namespace, address, as_of))
+            )
+            answer, _ = await replay.call(
+                transports[reader], reader, "knowledge.get", body, rid, wanted[key][0][0]
+            )
+            read[key] = _text(answer) if answer and answer.get("found") is True else ""
 
         await replay.each(sorted(wanted), fetch)
     by_query: defaultdict[str, dict[str, str]] = defaultdict(dict)
@@ -648,9 +639,10 @@ async def judge(
 ) -> _Judged:
     """Grade every pooled document with text and, with `--pairwise`, compare each query's
     lists in both orders. Every judgement made goes to `--judged-out` with the judge's
-    fingerprint, `of`, the replay's (`replay_id`), and the audit sample's share, also when
-    the phase stops before the last one, since each was paid for; the file of a stopped
-    phase ends in a `stopped` row, which `--from-judged` refuses."""
+    fingerprint, `of`, the replay's (`replay_id`), and the audit sample's share (`_NAMED`),
+    after a row of those alone, also when the phase stops before the last one, since each
+    was paid for; the file of a stopped phase ends in a `stopped` row, which
+    `--from-judged` refuses."""
     model = args.judge_model
     workers = args.judge_workers
     texts = await read_texts(replayed, queries, pools, of)
@@ -683,7 +675,9 @@ async def judge(
                 await replay.each(lists, compared, workers)
         stopped = False
     finally:
-        rows: list[dict[str, Any]] = [
+        # The phase's row, _NAMED alone, so the file of a phase that judged nothing reads back.
+        rows: list[dict[str, Any]] = [{}]
+        rows += [
             {"query_id": qid, "link": link, "grade": g, "error": err}
             for (qid, link), (g, err) in sorted(graded.items())
         ]
@@ -718,6 +712,8 @@ def reuse(
     orders: Orders = {}
     judged: defaultdict[str, list[str]] = defaultdict(list)
     for n, row in enumerate(rows, 1):
+        if row.keys() <= _NAMED:  # the phase's row, which holds no judgement
+            continue
         qid, link, grade, order = (
             row.get("query_id"),
             row.get("link"),

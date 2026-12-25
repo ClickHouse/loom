@@ -2807,8 +2807,9 @@ never runs it.
 A document Loom holds no text of for the query's principal, such as an unmapped, excluded or
 missing one, is unjudged: the report counts it per system and never grades it 0, which would
 reward the system that missed it. A judge request the provider fails with a 429, a 5xx or a
-transport error is sent again with backoff, up to four sends; one that still fails, or a reply
-that is no grade, is a judge error. A judge error breaks its query in both systems, and past
+transport error is sent again, up to four sends: after the answer's `Retry-After` (seconds or
+an HTTP date, at most 60 s), or without one after 1 s, doubled before each next send. One that
+still fails, or a reply that is no grade, is a judge error. A judge error breaks its query in both systems, and past
 `--gate-failure-limit` the class's gate is withheld. A query whose pool holds nothing graded
 above 0 has no measure and counts as `no_relevant`. A comparison whose verdict changes with
 the order is a tie; a failed comparison is a judge error, never a tie.
@@ -2829,13 +2830,17 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
 ```
 
 The first step writes every judgement, with the judge's fingerprint, the replay's
-identity and the audit share, to `--judged-out` (default `<out>/judged.jsonl`), and the
+identity and the audit share, to `--judged-out` (default `<out>/judged.jsonl`), after a first
+line of those alone, so the file of a step that judged nothing reads back as one, and the
 sample to `--human-audit-out` (default `<out>/audit.jsonl`): a line per drawn document with
 `audit_id`, `query_id`, the query, `address` and `link`. People grade each document as the
 judge does, a line per label: `{"audit_id", "grade", "labeler"}`, where `labeler` is a
 pseudonymous key of at most 128 characters, which the report never prints. Several labels
 of one document take the majority, and a tie leaves it unlabelled. The same seed draws the
-same sample, and a label of a document it did not draw refuses the file.
+same sample, and a label of a document it did not draw refuses the file with exit 2 and no
+report. That check needs the replay's pool, so it comes after the replay, and with `--judge`
+after the judge calls too: their judgements stay in `--judged-out` for a `--from-judged` run
+with corrected labels.
 
 `--from-judged` calls no model, so `--judged-out`, `--human-audit-out` and
 `--judge-workers` are refused beside it. It draws the sample again with the share the file
