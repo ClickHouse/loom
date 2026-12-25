@@ -30,7 +30,7 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80, "content": 75}
+JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80, "content": 105}
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -235,15 +235,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
         ),
         Phase("quiesce 1", 10, (Step("quiesce"),)),
         Phase("oracle 1", 9, (Step("oracle"),)),
-        Phase(
-            "leakage",
-            17,
-            (
-                Step("restart_bc", args={"workers": "off"}),
-                Step("leakage"),
-                Step("restart_bc", args={"workers": "auto"}),
-            ),
-        ),
+        _leakage(),
         _f4(registry=True),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
         Phase("oracle 2", 10, (Step("oracle"),)),
@@ -311,14 +303,16 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
 
 def _content(_: int) -> tuple[Phase, ...]:
     """The registered content cases on the Postgres deployment with content shards, whose
-    containers setup starts too. The gate's own faults run in the postgres profile, and none
-    reaches a shard."""
+    containers setup starts too, then the leakage file against the shards the cases left.
+    The gate's own faults run in the postgres profile, and none reaches a shard."""
     return (
         Phase("setup", 22),
         Phase("preload", 8, (Step("preload"), Step("workload_start"))),
         *(case.phase for case in content_cases.CASES.values()),
         Phase("quiesce", 10, (Step("quiesce"),)),
-        Phase("oracle", 10, (Step("oracle"),)),
+        Phase("oracle 1", 10, (Step("oracle"),)),
+        _leakage(),
+        Phase("oracle 2", 10, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
@@ -412,6 +406,20 @@ def _f4(*, registry: bool) -> Phase:
             Step("restart_killed", closes="F4.kill"),
             Step("restart_bc_reclaim", after="org_d_left_wait"),
             Step("wait_f4_done"),
+        ),
+    )
+
+
+def _leakage() -> Phase:
+    """tests/integration/test_cross_principal_leakage.py whole, with no workers on B and C
+    while it runs, as in the tenant-isolation job."""
+    return Phase(
+        "leakage",
+        17,
+        (
+            Step("restart_bc", args={"workers": "off"}),
+            Step("leakage"),
+            Step("restart_bc", args={"workers": "auto"}),
         ),
     )
 

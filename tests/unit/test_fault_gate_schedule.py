@@ -106,7 +106,7 @@ def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile
 
 @pytest.mark.parametrize(
     ("profile", "minutes"),
-    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 52)],
+    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 79)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
@@ -115,20 +115,26 @@ def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> 
 
 def test_each_profile_has_a_job_with_its_timeout_and_profile() -> None:
     """The replicated profiles are entries of one matrix job, each with its timeout; Lite
-    has a job of its own. The content profile runs its self-check alone, on a pull request,
-    until a content case is registered."""
+    has a job of its own. Until a content case is registered, the content profile runs its
+    self-check alone, in a job of its own that runs only on a pull request, with the
+    replicated job's steps."""
     workflow = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/fault-gate.yml").read_text())
-    replicated, lite = workflow["jobs"]["replicated"], workflow["jobs"]["lite"]
-    entries = replicated["strategy"]["matrix"]["include"]
+    jobs = workflow["jobs"]
+    replicated, lite = jobs["replicated"], jobs["lite"]
+    matrices = [replicated]
+    if cases.CASES:
+        assert "content" not in jobs
+    else:
+        content = jobs["content"]
+        assert content["if"] == "github.event_name == 'pull_request'"
+        assert (content["env"], content["steps"]) == (replicated["env"], replicated["steps"])
+        matrices.append(content)
+    entries = [e for job in matrices for e in job["strategy"]["matrix"]["include"]]
     timeouts = {e["profile"]: e["timeout"] for e in entries}
-    assert replicated["timeout-minutes"] == "${{ matrix.timeout }}"
+    assert all(job["timeout-minutes"] == "${{ matrix.timeout }}" for job in matrices)
     assert any('--profile "$PROFILE"' in s.get("run", "") for s in replicated["steps"])
     assert any("--profile lite" in s.get("run", "") for s in lite["steps"])
     assert {**timeouts, "lite": lite["timeout-minutes"]} == schedule.JOB_TIMEOUT_MIN
-    self_check_only = [e["profile"] for e in entries if e.get("self_check_only")]
-    assert self_check_only == ([] if cases.CASES else ["content"])
-    skip = "!matrix.self_check_only || github.event_name == 'pull_request'"
-    assert all(skip in s.get("if", "") for s in replicated["steps"])
 
 
 def test_each_profile_covers_the_faults_its_timeline_opens_and_its_oracles_checks() -> None:
@@ -149,19 +155,20 @@ def test_the_content_timeline_runs_each_registered_case_between_preload_and_quie
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Setup, which starts the shards too, the preload, each registered content case's phase,
-    then the quiesce and the oracle; none of the gate's own faults."""
+    then the quiesce and the oracle, the leakage file as the postgres profile runs it and the
+    oracle again; none of the gate's own faults."""
+    after = ("quiesce", "oracle 1", "leakage", "oracle 2", "teardown")
     names = [p.name for p in schedule.timeline(7, "content")]
-    assert names == ["setup", "preload", "quiesce", "oracle", "teardown"]
+    assert names == ["setup", "preload", *after]
+    assert _phase("content", "leakage") == _phase("postgres", "leakage")
     phase = schedule.Phase("warm-up-killed", 6, (schedule.Step("kill_warmer"),))
     case = cases.Case(
         "warm-up-killed", "resident-vector-search", "a warm-up killed", ("process",), phase
     )
     monkeypatch.setattr(cases, "CASES", cases.registry((case,)))
     content = schedule.timeline(7, "content")
-    assert [p.name for p in content] == [
-        *("setup", "preload", "warm-up-killed", "quiesce", "oracle", "teardown")
-    ]
-    assert schedule.total_budget_min(content) == 52 + 6
+    assert [p.name for p in content] == ["setup", "preload", "warm-up-killed", *after]
+    assert schedule.total_budget_min(content) == 79 + 6
     assert "warm-up-killed" not in [p.name for p in schedule.timeline(7, "postgres")]
 
 

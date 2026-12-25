@@ -160,7 +160,7 @@ class Case:
 
     name: str
     owner: str
-    checks: str
+    shows: str
     targets: tuple[str, ...]
     phase: Phase
     tables: tuple[str, ...] = ()

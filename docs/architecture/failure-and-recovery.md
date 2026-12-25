@@ -1685,8 +1685,8 @@ erasures sent with it have their saga rows, then starts it again on its director
 profiles that delete an org, setup holds every enabled worker's pass deadline at 900 s,
 lowering its max-pass setting or turning it off, so the org stop wait ends within the run.
 The `content` profile runs setup, the preload, each registered content case (below), a
-quiesce and the oracle. The gate's own faults run in the `postgres` profile, and none
-reaches a shard.
+quiesce and the oracle, then the leakage file, with the shards the cases left, and the
+oracle again. The gate's own faults run in the `postgres` profile, and none reaches a shard.
 
 The gate passes on zero violations of these checks:
 
@@ -1741,11 +1741,14 @@ case, names a profile the gate does not run or a case its profile's timeline doe
 or an unlogged Postgres table, a delivery table or an erasure scope type has no row, so a
 change that adds a mechanism adds its row and its case. A row may instead state why no case
 is needed. On content shards the census also lists each table the content-shard schema
-creates, each lease kind a content module declares in its `LEASE_KINDS` tuple, which a
-content module that imports `server/core/leases.py` must assign, and each worker of
-`server/workers/registry.py` whose module is a content module or imports one. A content
-module is one that imports the content directory. Each needs a content case that covers it
-or a row; a row may name the change whose case will cover it until that case replaces it.
+creates, each worker of `server/workers/registry.py` whose module is a content module or
+imports one, and each lease kind in the `LEASE_KINDS` tuple a content module must assign
+when it imports `server/core/leases.py`, as must each module of its package it imports,
+where a lease helper sits. A content module imports the content directory, or a content
+module of its own package under `server/` (such as `server/knowledge/`), at any depth: a
+worker sits a few imports above the store module that reads a shard. Each needs a content
+case that covers it or a row; a row may name the change whose case will cover it, and only a
+case of that change replaces it.
 
 `scripts/gates/testsupport/fault_gate/cases.py` registers the content cases. Each case has
 one owner, the change that adds the mechanism it faults, and lands with that change; the
@@ -1754,11 +1757,11 @@ case its owner's plan does not hold and a case that does not name what its fault
 The `content` profile runs the registered cases on local containers.
 
 The full timelines run each night and on dispatch, from about one hour on Lite to about
-three under the Postgres authority; the `content` profile's joins them once a content case
-is registered. A pull request that changes the gate runs `--self-check` on each profile,
-which plants a violation of each invariant and of the store comparison the profile checks,
-a cold search included on content shards, and passes only when the gate names each of them
-and nothing else.
+three under the Postgres authority; the `content` profile's timeline joins them in the
+change that registers the first content case. A pull request that changes the gate runs
+`--self-check` on each profile, which plants a violation of each invariant and of the store
+comparison the profile checks, a cold search included on content shards, and passes only
+when the gate names each of them and nothing else.
 
 ### Hosted rungs
 

@@ -7,9 +7,11 @@ ClickHouse-only documents, which its profile checks in its place.
 
 Content shards: a planted shard table, content lease kind or content worker fails until a
 content case lists it or a row names it, and a content module that imports the leases
-declares its lease kinds in a tuple the census reads. A row its owner's case covers must go,
-a case of another owner does not replace it, and a mechanism the plan gives one owner needs
-that owner's case or row, beside which other owners' cases may list it."""
+declares its lease kinds in a tuple the census reads. A module that imports a content module
+of its own domain is one too, and a lease helper a content module imports declares its
+kinds; the closure stops at the domain. A row its owner's case covers must go, a case of
+another owner does not replace it, and a mechanism the plan gives one owner needs that
+owner's case or row, beside which other owners' cases may list it."""
 
 from __future__ import annotations
 
@@ -155,10 +157,13 @@ def _plant_table(tree: Path, table: str) -> None:
     )
 
 
+def _plant(tree: Path, path: str, text: str) -> None:
+    (tree / path).parent.mkdir(parents=True, exist_ok=True)
+    (tree / path).write_text(text)
+
+
 def _plant_module(tree: Path, body: str) -> None:
-    path = tree / PLANTED
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"from server.core import content_directory, leases\n\n{body}")
+    _plant(tree, PLANTED, f"from server.core import content_directory, leases\n\n{body}")
 
 
 def _plant_worker(
@@ -216,14 +221,55 @@ def test_planted_content_mechanisms_fail_for_want_of_a_case_or_row(tree: Path) -
     assert census.check(tree, registered=(covering,)) == []
 
 
-def test_a_worker_whose_module_imports_a_content_module_is_a_content_worker(tree: Path) -> None:
-    _plant_module(tree, "LEASE_KINDS = ()\n")
-    path = tree / "server/knowledge/workers/planted_pass.py"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("from server.knowledge.app import planted_content\n")
-    _plant_worker(tree, "planted_pass", "server.knowledge.workers.planted_pass")
+def test_a_worker_and_a_lease_helper_a_few_imports_from_the_directory_count(tree: Path) -> None:
+    """The layering the census follows: a store module reads the shard, an app module uses
+    it and a worker runs the app module; the writer takes its lease through a helper."""
+    _plant(
+        tree, "server/knowledge/store/shard_rows.py", "from server.core import content_directory\n"
+    )
+    _plant(
+        tree, "server/knowledge/app/masking.py", "from server.knowledge.store import shard_rows\n"
+    )
+    _plant(
+        tree,
+        "server/knowledge/workers/content_masking.py",
+        "from server.knowledge.app import masking\n",
+    )
+    _plant_worker(tree, "content_masking", "server.knowledge.workers.content_masking")
+    helper = "server/knowledge/app/writer_lease.py"
+    _plant(tree, helper, "from server.core import leases\n")
+    _plant(
+        tree,
+        "server/knowledge/app/writer.py",
+        "from server.core import content_directory\nfrom server.knowledge.app import writer_lease\n",
+    )
     assert census.check(tree, registered=()) == [
-        "worker planted_pass has no fault case or census row"
+        f"{helper} imports server.core.leases and assigns no LEASE_KINDS",
+        "worker content_masking has no fault case or census row",
+    ]
+    _plant(tree, helper, 'from server.core import leases\n\nLEASE_KINDS = ("content-writer",)\n')
+    assert census.check(tree, registered=()) == [
+        "lease content-writer has no fault case or census row",
+        "worker content_masking has no fault case or census row",
+    ]
+
+
+def test_the_import_closure_stops_at_the_domain(tree: Path) -> None:
+    """Across domains nearly every module reaches every other, so a module of another
+    domain that imports a content module is no content module, and a lease module of another
+    domain a content module imports is not asked for its kinds. A worker's own module may
+    import a content module of any domain."""
+    _plant_module(tree, "LEASE_KINDS = ()\nfrom server.memory.app import other_lease\n")
+    _plant(tree, "server/memory/app/other_lease.py", "from server.core import leases\n")
+    _plant(
+        tree, "server/memory/app/reader.py", "from server.knowledge.app import planted_content\n"
+    )
+    _plant(tree, "server/memory/workers/reader.py", "from server.memory.app import reader\n")
+    _plant_worker(tree, "memory_reader", "server.memory.workers.reader")
+    assert census.check(tree, registered=()) == []
+    _plant_worker(tree, "content_reader", "server.memory.app.reader")
+    assert census.check(tree, registered=()) == [
+        "worker content_reader has no fault case or census row"
     ]
 
 
@@ -236,30 +282,49 @@ def test_a_worker_whose_module_imports_a_content_module_is_a_content_worker(tree
     ],
 )
 def test_a_content_module_that_imports_leases_declares_its_kinds(tree: Path, imports: str) -> None:
-    path = tree / PLANTED
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"{imports}\n")
+    _plant(tree, PLANTED, f"{imports}\n")
     assert census.check(tree, registered=()) == [
         f"{PLANTED} imports server.core.leases and assigns no LEASE_KINDS"
     ]
-    path.write_text(f"{imports}\nLEASE_KINDS: tuple[str, ...] = ()\n")
+    _plant(tree, PLANTED, f"{imports}\nLEASE_KINDS: tuple[str, ...] = ()\n")
     assert census.check(tree, registered=()) == []
 
 
 @pytest.mark.parametrize(
-    "declared", ['["planted-a"]', "(KIND,)", '("planted-a:x",)', '("",)', "tuple(KINDS)"]
+    "declared",
+    [
+        '["planted-a"]',
+        '"planted-a"',
+        '("planted-a:x",)',
+        '("",)',
+        "tuple(KINDS)",
+        "(OTHER,)",
+        "(COUNT,)",
+    ],
 )
 def test_a_lease_kinds_declaration_the_census_cannot_read_fails(tree: Path, declared: str) -> None:
-    _plant_module(tree, f'KIND = "planted-a"\nLEASE_KINDS = {declared}\n')
+    _plant_module(tree, f'KIND = "planted-a"\nLEASE_KINDS = {declared}\nCOUNT = 2\n')
     assert census.check(tree, registered=()) == [
         f"{PLANTED}:4: LEASE_KINDS is not a tuple of lease kinds"
     ]
 
 
+def test_a_lease_kind_may_name_the_constant_its_lease_names_are_built_from(tree: Path) -> None:
+    _plant_module(
+        tree,
+        'WRITER = "planted-writer"\nWARM: str = "planted-warm"\nLEASE_KINDS = (WRITER, WARM)\n\n\n'
+        "async def run_pass(ns: str) -> None:\n"
+        '    async with leases.holding(f"{WRITER}:{ns}", ttl_s=30):\n'
+        "        pass\n",
+    )
+    assert census.check(tree, registered=()) == [
+        "lease planted-warm has no fault case or census row",
+        "lease planted-writer has no fault case or census row",
+    ]
+
+
 def test_a_content_module_without_leases_needs_no_declaration(tree: Path) -> None:
-    path = tree / PLANTED
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("from server.core import content_directory\n")
+    _plant(tree, PLANTED, "from server.core import content_directory\n")
     assert census.check(tree, registered=()) == []
 
 
@@ -316,17 +381,23 @@ def test_an_owned_mechanism_passes_only_on_its_owners_case(
     reason = _row("planted", **{f"{'shard_table' if kind == 'table' else kind}s": (name,)})
     rows = (replace(reason, reason="planted"),)
     assert census.check(tree, census.MECHANISMS + rows, registered=()) == [
-        f"{what}: row planted must name {owner}, whose case covers it"
+        f"{what}: row planted must name {owner}, which owns it"
     ]
     other = "content-writers" if owner != "content-writers" else "access-groups"
     stray = _case("writer-takeover-mid-batch", other, **covers)
     assert census.check(tree, registered=(stray,)) == [
-        f"{what}: {owner} owns it and no case of {owner} covers it"
+        f"{what}: {owner} owns it and has no case or row for it"
     ]
     owners = _case(case, owner, **covers)
     assert census.check(tree, registered=(owners,)) == []
-    # Another owner's case may list it too, beside one of its owner's.
+    # Another owner's case may list it too, beside its owner's case or row.
     assert census.check(tree, registered=(owners, stray)) == []
+    owed = replace(reason, owner=owner)
+    assert census.check(tree, census.MECHANISMS + (owed,), registered=(stray,)) == []
+    # Its owner's case replaces the row, whatever it names.
+    assert census.check(tree, census.MECHANISMS + rows, registered=(owners,)) == [
+        f"{what}: covered by a case, so row planted goes"
+    ]
 
 
 def test_two_owners_cases_may_fault_the_writer_lease() -> None:
@@ -336,7 +407,7 @@ def test_two_owners_cases_may_fault_the_writer_lease() -> None:
     )
     assert census.check(ROOT, registered=(writer, revocation)) == []
     assert census.check(ROOT, registered=(revocation,)) == [
-        "lease content-writer: content-writers owns it and no case of content-writers covers it"
+        "lease content-writer: content-writers owns it and has no case or row for it"
     ]
 
 
@@ -354,11 +425,31 @@ def test_a_table_named_only_by_its_owners_row_passes_until_a_case_replaces_it(
 
 
 def test_a_case_of_another_owner_does_not_replace_an_owner_row(tree: Path) -> None:
+    """Whichever change lands first lists every table its case exercises; the rows of the
+    tables' owners stay until the owners' cases land."""
     _plant_table(tree, "heads")
-    owed = (_row("shard table heads", shard_tables=("heads",), owner="content-writers"),)
-    stray = _case("shard-restored", "content-backup-restore", tables=("heads",))
-    assert census.check(tree, census.MECHANISMS + owed, registered=(stray,)) == [
-        "table heads: content-writers owns it and no case of content-writers covers it"
+    _plant_migration(
+        tree,
+        "002_vector_codes.sql",
+        "CREATE TABLE {database}.vector_codes (list UInt16) ENGINE = MergeTree ORDER BY list;\n",
+    )
+    owed = (
+        _row("shard table heads", shard_tables=("heads",), owner="content-writers"),
+        _row(
+            "shard table vector_codes",
+            shard_tables=("vector_codes",),
+            owner="resident-vector-search",
+        ),
+    )
+    stray = _case(
+        "restored-vectors-of-erased-document",
+        "content-backup-restore",
+        tables=("vector_codes", "heads"),
+    )
+    assert census.check(tree, census.MECHANISMS + owed, registered=(stray,)) == []
+    writers = _case("crash-before-sync-entries", "content-writers", tables=("heads",))
+    assert census.check(tree, census.MECHANISMS + owed, registered=(stray, writers)) == [
+        "table heads: covered by a case, so row shard table heads goes"
     ]
 
 

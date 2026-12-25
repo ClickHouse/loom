@@ -14,16 +14,18 @@ change. Org move has no row: it has no design yet (docs/architecture/cells.md, "
 in its cell").
 
 Content shards add three triggers: every table the content-shard schema's migrations create
-and no later one drops, every lease kind a content module declares in its `LEASE_KINDS`
-tuple, which a content module that imports server/core/leases.py must assign, and every
-worker of server/workers/registry.py whose module is a content module or imports one. A
-content module is a module of server/ that imports the content directory, which every path
-to a shard reads. Each needs a fault case of the content profile that lists it (cases.py),
-or a row: one naming the change whose case will cover it (`owner`), or one saying why no
-case is needed (`reason`). A case of the owner replaces an owner row. A mechanism the plan
-gives to one owner (cases.OWNED) needs that owner's case or row, and other owners' cases
-may list it too. Several passes hold no lease of their own, so the worker list is what
-makes them visible.
+and no later one drops, every worker of server/workers/registry.py whose module is a content
+module or imports one, and every lease kind in the `LEASE_KINDS` tuple a content module must
+assign when it imports server/core/leases.py, as must each module of its domain it imports,
+where a lease helper sits. A content module imports the content directory, which every path
+to a shard reads, or a content module of its own domain (its package under server/, such as
+server/knowledge/), since a worker or an app module sits a few imports above the store
+module that reads a shard. Each mechanism needs a fault case of the content profile that
+lists it (cases.py), or a row: one naming the change whose case will cover it (`owner`), or
+one saying why no case is needed (`reason`). A case of the owner replaces an owner row, and
+any case a reason row. A mechanism the plan gives to one owner (cases.OWNED) needs that
+owner's case or row, and other owners' cases may list it too. Several passes hold no lease
+of their own, so the worker list is what makes them visible.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from scripts.gates.testsupport.fault_gate import cases as content_cases
 from scripts.gates.testsupport.fault_gate import schedule
@@ -399,11 +402,12 @@ def scope_types(root: Path) -> set[str]:
 
 
 CONTENT_MIGRATIONS = "schemas/content_migrations"
-# The content directory: a module of server/ that imports it is a content module.
+# The content directory, which every path to a shard reads.
 CONTENT_DIRECTORY = "server.core.content_directory"
 _LEASES = "server.core.leases"
-# A content module that imports server/core/leases.py assigns this name a tuple of the lease
-# kinds it takes, each a lease name's text before its first ':'.
+# A module the census reads lease kinds from assigns this name a tuple of the kinds it
+# takes, each a lease name's text before its first ':', written as a string or as the name
+# of a string the module assigns.
 LEASE_KINDS = "LEASE_KINDS"
 _COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
 _SHARD_DDL = re.compile(
@@ -427,8 +431,26 @@ def shard_tables(root: Path) -> set[str]:
     return found
 
 
+class _Source(NamedTuple):
+    path: Path
+    tree: ast.Module
+    imports: set[str]
+
+
+def _source(path: Path, text: str) -> _Source:
+    tree = ast.parse(text)
+    return _Source(path, tree, _imports(tree))
+
+
 def _module(root: Path, path: Path) -> str:
-    return ".".join(path.relative_to(root).with_suffix("").parts)
+    """A module's dotted name; a package's is its __init__.py's."""
+    parts = path.relative_to(root).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def _domain(module: str) -> str:
+    """The package of server/ a module belongs to, such as server.knowledge."""
+    return ".".join(module.split(".")[:2])
 
 
 def _imports(tree: ast.Module) -> set[str]:
@@ -457,44 +479,64 @@ def _assigned(tree: ast.Module, name: str) -> ast.expr | None:
     return None
 
 
-def content_modules(root: Path) -> dict[str, tuple[Path, ast.Module]]:
-    """The modules of server/ that import the content directory, by dotted name."""
-    found: dict[str, tuple[Path, ast.Module]] = {}
-    for path in sorted((root / "server").rglob("*.py")):
+def _reach(start: Iterable[str], edges: Mapping[str, Iterable[str]]) -> set[str]:
+    """`start` and every module reached from it along `edges`."""
+    seen: set[str] = set()
+    todo = list(start)
+    while todo:
+        module = todo.pop()
+        if module not in seen:
+            seen.add(module)
+            todo.extend(edges.get(module, ()))
+    return seen
+
+
+def content_sources(root: Path) -> dict[str, _Source]:
+    """Every module of each domain (a package of server/, such as server/knowledge/) where a
+    module imports the content directory, by dotted name."""
+    domains: set[str] = set()
+    for path in (root / "server").rglob("*.py"):
         text = path.read_text()
         # Only a module that names the directory can import it; most are not parsed.
-        if "content_directory" not in text:
-            continue
-        tree = ast.parse(text)
-        if CONTENT_DIRECTORY in _imports(tree):
-            found[_module(root, path)] = (path, tree)
-    return found
+        if "content_directory" in text and CONTENT_DIRECTORY in _source(path, text).imports:
+            domains.add(_domain(_module(root, path)))
+    sources: dict[str, _Source] = {}
+    for domain in sorted(domains):
+        base = root / Path(*domain.split("."))
+        for path in sorted(base.rglob("*.py")) if base.is_dir() else [base.with_suffix(".py")]:
+            sources[_module(root, path)] = _source(path, path.read_text())
+    return sources
 
 
-def lease_kinds(
-    root: Path, modules: Mapping[str, tuple[Path, ast.Module]]
-) -> tuple[set[str], list[str]]:
-    """The lease kinds `modules` declare in LEASE_KINDS, and what is wrong with a module's
+def _lease_kind(tree: ast.Module, node: ast.expr) -> str | None:
+    """An element of LEASE_KINDS as a kind: a string, or the name of a string the module
+    assigns; None for anything else."""
+    if isinstance(node, ast.Name):
+        node = _assigned(tree, node.id) or node
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        if node.value and ":" not in node.value:
+            return node.value
+    return None
+
+
+def lease_kinds(root: Path, sources: Iterable[_Source]) -> tuple[set[str], list[str]]:
+    """The lease kinds `sources` declare in LEASE_KINDS, and what is wrong with a module's
     declaration: missing where it imports server/core/leases.py, or not a tuple of kinds."""
     kinds: set[str] = set()
     problems: list[str] = []
-    for path, tree in modules.values():
+    for path, tree, imports in sources:
         where = path.relative_to(root)
         value = _assigned(tree, LEASE_KINDS)
         if value is None:
-            if _LEASES in _imports(tree):
+            if _LEASES in imports:
                 problems.append(f"{where} imports {_LEASES} and assigns no {LEASE_KINDS}")
             continue
-        try:
-            declared = ast.literal_eval(value)
-        except ValueError:
-            declared = None
-        if not isinstance(declared, tuple) or not all(
-            isinstance(k, str) and k and ":" not in k for k in declared
-        ):
+        elements = value.elts if isinstance(value, ast.Tuple) else [value]
+        declared = [_lease_kind(tree, e) for e in elements]
+        if not isinstance(value, ast.Tuple) or None in declared:
             problems.append(f"{where}:{value.lineno}: {LEASE_KINDS} is not a tuple of lease kinds")
             continue
-        kinds.update(declared)
+        kinds.update(k for k in declared if k)
     return kinds, problems
 
 
@@ -509,7 +551,7 @@ def workers(root: Path) -> dict[str, str]:
     return {str(ast.literal_eval(e.args[0])): str(ast.literal_eval(e.args[1])) for e in rows}
 
 
-def content_workers(root: Path, modules: Mapping[str, tuple[Path, ast.Module]]) -> set[str]:
+def content_workers(root: Path, modules: set[str]) -> set[str]:
     """The workers whose module is one of `modules` or imports one."""
     found: set[str] = set()
     for name, module in workers(root).items():
@@ -517,16 +559,33 @@ def content_workers(root: Path, modules: Mapping[str, tuple[Path, ast.Module]]) 
             found.add(name)
             continue
         path = root / Path(*module.split(".")).with_suffix(".py")
-        if path.is_file() and _imports(ast.parse(path.read_text())) & set(modules):
+        if path.is_file() and _imports(ast.parse(path.read_text())) & modules:
             found.add(name)
     return found
 
 
 def content_mechanisms(root: Path) -> tuple[set[tuple[str, str]], list[str]]:
-    """The content mechanisms in the tree as (kind, name), and what is wrong with a content
-    module's lease kinds."""
-    modules = content_modules(root)
-    kinds, problems = lease_kinds(root, modules)
+    """The content mechanisms in the tree as (kind, name), and what is wrong with a module's
+    lease kinds.
+
+    A content module imports the content directory, or a content module of its own domain:
+    a worker or an app module sits a few imports above the store module that reads a shard.
+    The closure stays within a domain, since across domains nearly every module reaches
+    every other. Lease kinds come from the content modules and from the modules of their
+    domain they import, at any depth, where a lease helper they call sits."""
+    sources = content_sources(root)
+    # Each module's imports of its own domain's modules, and the reverse.
+    below = {
+        m: {n for n in s.imports if n in sources and _domain(n) == _domain(m)}
+        for m, s in sources.items()
+    }
+    above: dict[str, set[str]] = defaultdict(set)
+    for module, names in below.items():
+        for name in names:
+            above[name].add(module)
+    seeds = [m for m, s in sources.items() if CONTENT_DIRECTORY in s.imports]
+    modules = _reach(seeds, above)
+    kinds, problems = lease_kinds(root, [sources[m] for m in sorted(_reach(modules, below))])
     found = {("table", t) for t in shard_tables(root)}
     found |= {("lease", k) for k in kinds}
     found |= {("worker", w) for w in content_workers(root, modules)}
@@ -549,8 +608,8 @@ def check_content(
     registered: Iterable[content_cases.Case],
 ) -> list[str]:
     """What the content census lacks: a content mechanism with no case or row, an owner row
-    that stands for no content mechanism, a row a case replaced, and an owner (the plan's
-    or the one its row names) with no case covering its mechanism."""
+    that stands for no content mechanism, a row a case replaced, and a mechanism the plan
+    gives one owner listed by other owners' cases while that owner has no case or row."""
     found, problems = content_mechanisms(root)
     by_case: dict[tuple[str, str], list[content_cases.Case]] = defaultdict(list)
     for case in registered:
@@ -574,17 +633,19 @@ def check_content(
         covering = by_case.get(key, [])
         rows = by_row.get(key, [])
         owner = content_cases.OWNED.get(key)
+        case_owners = {c.owner for c in covering}
         for row in rows:
-            if owner and row.owner != owner:
-                problems.append(f"{what}: row {row.name} must name {owner}, whose case covers it")
-        # Other owners' cases may list the mechanism too, beside one of its owner's.
-        owners = {owner} if owner else {row.owner for row in rows if row.owner}
-        if covering:
-            missing = sorted(o for o in owners if all(c.owner != o for c in covering))
-            problems += [f"{what}: {o} owns it and no case of {o} covers it" for o in missing]
-            if not missing:
-                problems += [f"{what}: covered by a case, so row {r.name} goes" for r in rows]
-        elif key in found and not rows:
+            # A case of the mechanism's owner (the plan's, else the row's) replaces the row,
+            # and any case a reason row on a mechanism nobody owns. Other owners' cases may
+            # list it while the row stands.
+            replaced_by = owner or row.owner
+            if covering and (not replaced_by or replaced_by in case_owners):
+                problems.append(f"{what}: covered by a case, so row {row.name} goes")
+            elif owner and row.owner != owner:
+                problems.append(f"{what}: row {row.name} must name {owner}, which owns it")
+        if covering and owner and owner not in case_owners and all(r.owner != owner for r in rows):
+            problems.append(f"{what}: {owner} owns it and has no case or row for it")
+        if key in found and not covering and not rows:
             problems.append(f"{what} has no fault case or census row")
     return problems
 
