@@ -20409,7 +20409,7 @@ in ClickHouse as before.
      by a process of the build that stored it, and runs its handler again on a process of
      the other, as a retry after the answer expired does, until the answers the other
      build stored have expired (24 hours); this includes the writes that record their key
-     with what they write (`memory.update`, `memory.update_by_id`, and `memory.set`,
+     with what they write (`memory.update` and `memory.update_by_id`, and `memory.set`,
      `memory.bulk_set` and `memory.append_batch` under the Postgres memory authority). A
      rollback leaves N's stored answers, which expire.
      `tests/unit/test_stored_answer_by_acting_party.py` and
