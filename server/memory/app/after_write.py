@@ -143,8 +143,8 @@ async def drain(timeout_s: float = 10.0) -> int:
     rows."""
     live = [t for t in _TASKS if not t.done()]
     if live:
-        _, running = await asyncio.wait(live, timeout=timeout_s)
-        late = [t for t in running if t in _CANCELLED_AT_DRAIN]
+        _, still_running = await asyncio.wait(live, timeout=timeout_s)
+        late = [t for t in still_running if t in _CANCELLED_AT_DRAIN]
         for t in late:
             t.cancel()
         if late:
@@ -170,4 +170,12 @@ async def settle(org: str, namespace: str, *, timeout_s: float) -> int:
     return len(live)
 
 
-__all__ = ["await_followups", "drain", "index_late_rows", "pending", "schedule", "settle"]
+__all__ = [
+    "await_followups",
+    "drain",
+    "index_late_rows",
+    "pending",
+    "running",
+    "schedule",
+    "settle",
+]

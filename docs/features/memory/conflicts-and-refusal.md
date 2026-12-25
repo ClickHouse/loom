@@ -256,11 +256,16 @@ Who waits:
 - A `memory.set` a model calls over MCP waits, as the `loom_memory_set` tool and through
   `loom_op`: a model acts on the reply in the same turn and does not read the row again.
   `wait_for_verdict=false` gets the answer above; no tool listing names the argument.
+- The save tools a model calls over HTTP send `wait_for_verdict` for the same reason:
+  `loom_remember` of the SDKs and the Hermes provider, and Remember of the Dify plugin and
+  the n8n node. So does `loom: save "<sentence>"` of the coding plugins, whose line tells
+  the person whether Loom kept the text.
 - A revision, a write with `relations`, a write stored in a shadow, a pinned or proposed
   write (one a namespace's review rule makes a proposal included), a precondition, a dry
   run, `memory.bulk_set` and every write under the Postgres authority always answer the
   verdict. A coalesced SDK set travels as `memory.bulk_set`. Loom's own writes that act on
-  the verdict, such as `memory.move` and `loom okf import`, ask for it.
+  the verdict, such as `memory.move`, `loom okf import` and the promotion of a reviewed
+  learning, ask for it.
 - A write that arrives while its process already runs `LOOM_MEMORY_SET_VERDICT_STEPS_MAX`
   (64) of these checks waits too, which slows a writer faster than the checks. At 0 every
   write waits.
@@ -274,8 +279,10 @@ writer may read it), and a close pinned row, whether the writer may read it or n
 the row `conflicted` with the pinned row in `conflict_with`, leaving the pinned row as it
 is. The answer of such a write names no row a refinement retired;
 [`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
-lists it, and `memory.restore` brings it back. A canonical row deleted or ended since the
-check, or an idea nobody decided that the row restates as decided, leaves the row as it is.
+lists it, and `memory.restore` brings it back. When the canonical row was itself marked a
+duplicate since the check, the row it duplicates takes its place. A canonical row deleted or
+ended since the check, or an idea nobody decided that the row restates as decided, leaves
+the row as it is.
 A row replaced, retired or deleted before its search document is stored is owed nothing
 more. A walk of the graph (`facts.traverse`) in the same process waits for the step, at most
 `LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before then, or a process

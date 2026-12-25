@@ -11,7 +11,9 @@ After the answer (`after_write.schedule`, step `loom-set-verdict`) the write emb
 writes its search document, then reaches its verdict and lands it on the row while the row
 still holds the content judged (`conflicts.judged_write`); the status mirror carries it to
 the document. A step that fails records a `set.verdict` drop (`step_failed`), and one
-cancelled at shutdown records one too (`cancelled`).
+cancelled at shutdown records one too (`cancelled`). What the step spends is a
+`worker.set_verdict` ledger row under the write's identity: the request's own row took its
+total when it answered.
 
 The check judges only the rows written before its own (`check_on_commit`'s `inserted`): of
 two close writes that both answer before their verdict, the later is judged against the
@@ -32,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import logging
+import time
 from typing import Any
 
 import server.memory.store as memory_repo
@@ -61,10 +64,11 @@ from server.memory.domain import memory_stage
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store.conflict_resolver import OWED_MARK, stamp_judged
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.rows import build_memory_version_row
-from server.observability import degradations
+from server.memory.store.rows import MemoryRow, build_memory_version_row
+from server.observability import cost_accumulator, degradations
 from server.observability.otel import traced
 from server.settings import settings
+from server.workers.cost_event import emit_worker_cost_event_for
 
 log = logging.getLogger(__name__)
 
@@ -150,6 +154,8 @@ async def judge_after_answer(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any
     input = w.input
     outcome = "created"
     owed = True  # the row's search document, until it is written or owed no more
+    started = time.monotonic()
+    cost_accumulator.begin_op()
     try:
         await _set_embed(w, embedder)
         head = await _live_head(w)
@@ -178,6 +184,16 @@ async def judge_after_answer(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any
         )
         record_drop(input.org, input.namespace, "set.verdict", "step_failed", item=input.memory_key)
     finally:
+        emit_worker_cost_event_for(
+            org=input.org,
+            namespace=input.namespace,
+            operation="worker.set_verdict",
+            started=started,
+            agent=input.agent,
+            user_id=input.user_id,
+            session_id=input.session_id,
+            run_id=input.run_id,
+        )
         if owed:
             await embed_queue.queue_written([w.memory_row], ch=ch)
         count_write(outcome)
@@ -244,22 +260,20 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any) -> str:
 
 
 async def _land_duplicate(w: _SetWrite, ch: Any, cfg: Any, result: Any, canonical: str) -> str:
-    """Mark the row a duplicate of `canonical`. It stays as it is when the canonical is no
-    longer served (its end passed since the check included), or is an idea nobody decided
+    """Mark the row a duplicate of `canonical`, or of the row that one was itself marked a
+    duplicate of since the check. It stays as it is when that row is no longer served (its
+    end passed since the check included), is the row itself, or is an idea nobody decided
     that the row restates as decided (`restates_open_idea`). A merge also reinforces the
     canonical when the writer may read it, as the merge of a write that waits does; it
     counts as a duplicate, since its row is stored."""
     input = w.input
-    canonical_row = await memory_repo.get_by_id(
-        canonical,
-        org=input.org,
-        namespace=input.namespace,
-        scope=WHOLE_NAMESPACE,
-        fresh=True,
-        strong=True,
-    )
+    canonical_row = await _stored(w, canonical)
+    if canonical_row is not None and canonical_row.status == "duplicate":
+        canonical = str(canonical_row.duplicate_of or "")
+        canonical_row = await _stored(w, canonical) if canonical else None
     if (
         canonical_row is None
+        or canonical == w.memory_id
         or canonical_row.status not in SERVED_STATUSES
         or memory_stage.row_ended(canonical_row)
         or restates_open_idea(w, canonical_row)
@@ -282,15 +296,7 @@ async def _land_duplicate(w: _SetWrite, ch: Any, cfg: Any, result: Any, canonica
 async def _live_head(w: _SetWrite) -> dict[str, Any] | None:
     """The row as it is now, while a read still serves it with the content written; None once
     a later write or a delete replaced or retired it."""
-    input = w.input
-    row = await memory_repo.get_by_id(
-        w.memory_id,
-        org=input.org,
-        namespace=input.namespace,
-        scope=WHOLE_NAMESPACE,
-        fresh=True,
-        strong=True,
-    )
+    row = await _stored(w, w.memory_id)
     if (
         row is None
         or row.status not in SERVED_STATUSES
@@ -298,6 +304,18 @@ async def _live_head(w: _SetWrite) -> dict[str, Any] | None:
     ):
         return None
     return build_memory_version_row(row)
+
+
+async def _stored(w: _SetWrite, memory_id: str) -> MemoryRow | None:
+    """The row `memory_id` of the write's namespace as last written, whoever may read it."""
+    return await memory_repo.get_by_id(
+        memory_id,
+        org=w.input.org,
+        namespace=w.input.namespace,
+        scope=WHOLE_NAMESPACE,
+        fresh=True,
+        strong=True,
+    )
 
 
 async def _write_search_document(w: _SetWrite, ch: Any, cfg: Any, head: dict[str, Any]) -> bool:

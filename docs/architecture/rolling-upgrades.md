@@ -20301,6 +20301,7 @@ in ClickHouse as before.
      as on N-1. A rollback is the full stop's restore. No gate holds the rollout.
      `tests/unit/test_grant_expiry.py` and `tests/unit/test_grant_expiry_census.py` check
      N's side; the mixed-version gate does not check this rule.
+
 841. **The fence reads a record of class `unknown` by the record that holds it** (no
      migration; no wire field added or removed). A use guidance names `unknown`
      (`use_guidance.source_class`) for a row that stores no class or a class its build

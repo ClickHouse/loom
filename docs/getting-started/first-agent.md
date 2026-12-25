@@ -241,6 +241,7 @@ const bot = new Agent("dev", "local", "support-bot", {
 await bot.remember("support/pref/seat", "Prefers an aisle seat on long flights.", {
   userId: USER,
   tags: ["travel"],
+  wait_for_verdict: true, // so the search below finds it
 });
 
 const hits = await bot.recall("which seat should I book?", { userId: USER, top_k: 3 });

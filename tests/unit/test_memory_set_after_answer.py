@@ -10,9 +10,10 @@ from types import SimpleNamespace as NS
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.core.errors import ProviderUnavailableError
-from server.memory.app import after_write, embed_queue, set_after_answer
+from server.memory.app import after_write, embed_queue, learnings, set_after_answer
 from server.memory.app import conflicts as cf
 from server.memory.app import write as write_mod
 from server.memory.domain import review_policy
@@ -20,8 +21,17 @@ from server.memory.domain.conflicts import ConflictResult, WriteConfig
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.labels import LabelSet
 from server.memory.store import MemoryRow, review_gate
+from server.observability import cost_accumulator
 from server.settings import settings
-from tests.unit.test_memory_set_verdict import _NOW, _PEER_ID, _existing_row, _input, _peer, _wire
+from tests.unit.test_memory_set_verdict import (
+    _NOW,
+    _PEER_ID,
+    _Embedder,
+    _existing_row,
+    _input,
+    _peer,
+    _wire,
+)
 
 _CHECK = cf.check_on_commit  # `_wire` replaces it with a fixed verdict
 
@@ -409,6 +419,84 @@ async def test_a_merge_into_no_decided_row_leaves_the_row_as_it_is(
     assert outcomes == ["created"]
     [(_, [document])] = [i for i in ch.inserts if i[0] == "loom.memory_embeddings"]
     assert document["status"] == "active"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held_by", ["another_row", "the_row_itself"])
+async def test_a_canonical_marked_a_duplicate_gives_way_to_the_row_it_duplicates(
+    monkeypatch, held_by: str
+) -> None:
+    """Of three near copies saved together, the third's check can pick the second before that
+    one is marked a duplicate of the first: the third duplicates the first, so one copy is
+    served. A canonical marked a duplicate of the row itself leaves the row served."""
+    ch, _ = _wire(monkeypatch, _duplicate("duplicate"))
+    marks = _judged(monkeypatch)
+    outcomes = _counted(monkeypatch)
+    out = await write_mod.handle_memory_set(_new())
+    another = held_by == "another_row"
+    held = {"status": "duplicate", "duplicate_of": "m-first" if another else out.memory_id}
+    first = _existing_row().model_copy(update={"memory_id": "m-first"})
+    _heads(monkeypatch, ch, first, _existing_row().model_copy(update=held))
+    await _steps_ran()
+    assert [m["update"](NS())["duplicate_of"] for m in marks] == (["m-first"] if another else [])
+    assert outcomes == ["duplicate" if another else "created"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True], ids=["lands", "check_fails"])
+async def test_the_step_books_its_embed_on_a_worker_row_of_the_write(
+    monkeypatch, fails: bool
+) -> None:
+    """The request's row took its total when it answered, so the embed after the answer is
+    on a row of its own, however the step ends, and never on both."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _heads(monkeypatch, ch)
+    embed_many = _Embedder.embed_many
+
+    async def billed(self: Any, texts: Any) -> Any:
+        cost_accumulator.report_embed("text-embedding-3-large", 40)
+        return await embed_many(self, texts)
+
+    async def refused(**_: Any) -> None:
+        raise RuntimeError("the check failed")
+
+    monkeypatch.setattr(_Embedder, "embed_many", billed)
+    if fails:
+        monkeypatch.setattr(cf, "check_on_commit", refused)
+    events: list[Any] = []
+    monkeypatch.setattr("server.observability.events.get_emitter", lambda: NS(emit=events.append))
+    with cost_accumulator.isolated_op() as request:
+        await write_mod.handle_memory_set(_new(user_id="ana", session_id="s1", run_id="r1"))
+        await _steps_ran()
+    assert request.embed_tokens == 0
+    [row] = events
+    assert (row.operation, row.kind, row.embedding_tokens) == ("worker.set_verdict", "worker", 40)
+    assert (row.org, row.namespace, row.agent) == ("test", "personal", "cursor")
+    assert (row.user_id, row.session_id, row.run_id) == ("ana", "s1", "r1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_kind", ["conversation_seeder", "assistant_turn"])
+async def test_a_reviewed_candidate_close_to_a_pinned_row_is_refused(
+    monkeypatch, source_kind: str
+) -> None:
+    """The promotion waits for its verdict: the refusal reaches the review, which leaves the
+    candidate pending, and no row is stored."""
+    verdict = ConflictResult(
+        verdict="rejected", peers=[_peer(pinned=True)], pinned_blocker_id=_PEER_ID
+    )
+    ch, _ = _wire(monkeypatch, verdict)
+    candidate = {
+        "candidate_id": "c-1",
+        "source_kind": source_kind,
+        "memory_key": "release_day",
+        "proposed_value": '"Deploys happen on Thursday"',
+    }
+    with pytest.raises(HTTPException) as refusal:
+        await learnings._do_promote("test", "personal", candidate, "ana", "seen twice")
+    assert refusal.value.status_code == 409
+    assert refusal.value.detail["code"] == "PINNED_CONFLICT"
+    assert ch.inserts == [] and after_write.pending() == 0
 
 
 @pytest.mark.asyncio

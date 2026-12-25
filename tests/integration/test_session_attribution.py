@@ -1,7 +1,8 @@
-"""The background work of a session is booked to that session: the passes that read its
-capture, distil its tool calls, embed its memories, look for links between them and name
-their entities each write what they spent under the session, or under the run of the MCP
-connection only it used, and its receipt adds them up.
+"""The background work of a session is booked to that session: the step that embeds a save
+after its answer, and the passes that read its capture, distil its tool calls, embed its
+memories, look for links between them and name their entities each write what they spent
+under the session, or under the run of the MCP connection only it used, and its receipt adds
+them up.
 
 The fake providers report no spend. Here they report it, at a price, and a list of bills
 stands beside the ledger to compare. The real operations, gates, handlers and passes, in this
@@ -176,10 +177,11 @@ async def _work_on_memories(org: str, ch_client: Any) -> None:
 
 
 async def _worker_rows(desk: Desk) -> list[Row]:
+    """The oldest first."""
     await desk.landed()
     found = await get_client().query_all(
         "SELECT operation, session_id, run_id, toFloat64(upstream_cost_usd) AS usd "
-        "FROM loom.agent_events WHERE org = {org:String} AND kind = 'worker'",
+        "FROM loom.agent_events WHERE org = {org:String} AND kind = 'worker' ORDER BY ts",
         params={"org": desk.org},
     )
     return [Row(**row) for row in found]
@@ -237,7 +239,11 @@ async def test_each_pass_books_its_spend_to_the_session_it_worked_for(
         fact |= {"namespace": WEB, "agent": "dev", "memory_type": "semantic"}
         named = {"session_id": session} if session else {}
         await desk.post("memory.set", {**fact, **named})
-    await desk.landed()
+    # Each save over HTTP answered before it embedded.
+    saves = await _worker_rows(desk)
+    assert {row.operation for row in saves} == {"worker.set_verdict"}
+    saved = {session: _usd([r for r in saves if r.session_id == session]) for session in (S, T)}
+    assert min(saved.values()) > 0
     billed.clear()  # what is left are the calls of the passes
     await _run(
         extraction_queue.run_pass(extraction_queue.ExtractionQueueConfig(org_filter=desk.org)),
@@ -245,7 +251,7 @@ async def test_each_pass_books_its_spend_to_the_session_it_worked_for(
     )
     await _work_on_memories(desk.org, ch_client)
 
-    rows = await _worker_rows(desk)
+    rows = (await _worker_rows(desk))[len(saves) :]
     near = len(rows) * MICRO_USD
     total = _usd(rows)
     assert total == pytest.approx(sum(bill.usd for bill in billed), abs=near)
@@ -273,11 +279,11 @@ async def test_each_pass_books_its_spend_to_the_session_it_worked_for(
     cost = (await desk.receipt())["cost"]
     lines = [cost[line]["usd"] for line in ("agent_model", "loom_requests", "loom_background")]
     assert cost["total"]["usd"] == pytest.approx(sum(lines), abs=MICRO_USD) and min(lines) > 0
-    assert lines[2] == pytest.approx(_usd(mine), abs=MICRO_USD)
+    assert lines[2] == pytest.approx(saved[S] + _usd(mine), abs=MICRO_USD)
     assert cost["partial"] == []
     cost = (await desk.receipt(session_id=T))["cost"]
     assert (cost["total"], cost["partial"][0]) == (None, "no_agent_turns")
-    assert cost["loom_background"]["usd"] == pytest.approx(_owed(billed, T), abs=near)
+    assert cost["loom_background"]["usd"] == pytest.approx(saved[T] + _owed(billed, T), abs=near)
 
 
 async def test_a_connection_two_sessions_shared_is_billed_to_neither(
