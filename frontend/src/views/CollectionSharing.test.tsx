@@ -33,6 +33,7 @@ const invites = vi.hoisted(() => ({
     url: "",
     expires_at: null,
     emailed: false,
+    signs_up: false,
   })),
 }));
 vi.mock("../api/invites", async (importOriginal) => ({

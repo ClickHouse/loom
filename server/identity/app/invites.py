@@ -2,22 +2,22 @@
 an invitation link (`signup_through`), and the email a namespace.join request sends its
 admins (`tell_admins`).
 
-`grants.invite` gives a person a role by what an admin knows of them. A handle that owns
-an active namespace of the org (an account's own, or one registered for that owner) or
-holds a live grant there, or an email verified for an account, is granted at once.
-An email no account holds gets an invitation link, of which Loom keeps only the
-secret's hash. The link gives its role once, to whoever opens it: under the account they
-sign in with, or under the account they make through it (`POST /v1/auth/self-signup` with
-`invite`) where the link admits a sign-up (`_signs_up`): an org admin's does, in its org,
+`grants.invite` gives a person a role by what an admin knows of them. A handle that owns an
+active namespace of the org (an account's own, or one registered for that owner) or holds a
+live grant there, or an email verified for an account, is granted at once. An email no
+account holds gets an invitation link, of which Loom keeps only the secret's hash. The link
+gives its role once, to whoever opens it: under the account they sign in with, or under the
+account they make through it (`POST /v1/auth/self-signup` with `invite`) where the link
+admits a sign-up (`_signs_up`, the answer's `signs_up`): an org admin's does, in its org,
 whatever self-signup's settings say. Where the server sends mail, it emails a link that
 admits a sign-up to the invited address, and any link to an address a password account of
-the org signs in with. A password account's email is never verified, so this is how a
-person is reached by email on a server without single sign-on. Where sign-in is single
-sign-on only (`oauth_login_provider = "oidc"`), every account's email is verified by the
-identity provider, so the email is granted as typed and reaches that person at their first
-sign-in, with no link to pass on. Any other handle is refused, so a typo is never kept as a
-grant for whoever signs up under it later. A request with no token, which only auth off
-serves, grants such a handle or email as typed.
+the org signs in with. A password account's email is never verified, so this is how a person
+is reached by email on a server without single sign-on. Where sign-in is single sign-on only
+(`oauth_login_provider = "oidc"`), every account's email is verified by the identity
+provider, so the email is granted as typed and reaches that person at their first sign-in,
+with no link to pass on. Any other handle is refused, so a typo is never kept as a grant for
+whoever signs up under it later. A request with no token, which only auth off serves, grants
+such a handle or email as typed.
 
 An invitation stands on its maker as a delegated token stands on its creator
 (`_maker_stands`): grants that make them admin there, read as the gate reads them, or a
@@ -386,12 +386,10 @@ async def _invite(
     # from the inviter, so a namespace admin cannot have mail sent to people Loom knows
     # nothing of. Asked before the row: a read or a limit that fails fails the invitation,
     # not a link left listed that nobody was given.
+    signs_up = await _signs_up(input.org, maker)
     may_mail = (
         mail.can_send()
-        and (
-            await _signs_up(input.org, maker)
-            or await namespaces_repo.holds_login_email(input.org, email)
-        )
+        and (signs_up or await namespaces_repo.holds_login_email(input.org, email))
         and await _may_mail(input.org, maker, email)
     )
     await invites_repo.put(invite)
@@ -414,6 +412,7 @@ async def _invite(
         url=url,
         expires_at=datetime.fromtimestamp(invite.expires_at, UTC),
         emailed=emailed,
+        signs_up=signs_up,
     )
 
 
@@ -603,9 +602,9 @@ async def signup_through(
             invite, role, _ = await _live(org, namespace, invite_id)
             await _refuse_unless_open(invite)
             if not await _signs_up(org, invite.created_by):
-                raise self_signup.signup_off(
-                    "sign-up is off and this invitation's maker is no org admin here, so it "
-                    "adds an account that exists: sign in and open the link again, or ask an "
+                raise self_signup.signup_disabled(
+                    "this invitation's maker is no org admin of this org, so the link adds no "
+                    "new account: sign in with an existing account to accept it, or ask an "
                     "org admin to invite you"
                 )
             spent = invite

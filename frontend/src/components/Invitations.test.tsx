@@ -26,6 +26,7 @@ const sent = {
   url: "",
   expires_at: "2026-12-11T12:00:00Z",
   emailed: false,
+  signs_up: false,
 };
 
 describe("InviteLinks", () => {
@@ -52,6 +53,19 @@ describe("InviteLinks", () => {
   it("says until when the link works, in UTC", () => {
     render(<InviteLinks links={[{ email: "pat@example.com", result: sent }]} />);
     expect(screen.getByText(/^It works once, until Dec 11, 2026, 12:00 UTC:/)).toBeInTheDocument();
+  });
+
+  it("says whether someone with no account can sign up through the link", () => {
+    const { unmount } = render(
+      <InviteLinks links={[{ email: "pat@example.com", result: { ...sent, signs_up: true } }]} />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("someone with no account signs up through it.");
+    unmount();
+    render(<InviteLinks links={[{ email: "pat@example.com", result: sent }]} />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "It makes no new account, so it is for someone who already has one in this org.",
+    );
+    expect(screen.getByRole("status")).not.toHaveTextContent("signs up through it");
   });
 
   it("keeps Copy link in the link's row, not placed over the dialog", () => {

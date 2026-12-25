@@ -214,7 +214,7 @@ def use_invites(invites: SignupInvite) -> None:
     _invites = invites
 
 
-def signup_off(message: str) -> HTTPException:
+def signup_disabled(message: str) -> HTTPException:
     """The refusal of a sign-up self-signup does not admit."""
     return HTTPException(
         status_code=404, detail={"code": "SELF_SIGNUP_DISABLED", "message": message}
@@ -242,7 +242,7 @@ def _signup_gate(*, invited: bool = False) -> None:
             },
         )
     if not invited and not settings.self_signup_served():
-        raise signup_off(
+        raise signup_disabled(
             "self-signup is off; ask the operator to set "
             "LOOM_SELF_SIGNUP=open or to mint you a token via the CLI"
         )

@@ -13483,6 +13483,11 @@ fn grants_invite() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "grants.invite:emailed"
     );
+    assert_eq!(
+        encoded["signs_up"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.invite:signs_up"
+    );
 }
 #[test]
 fn grants_list_invites() {

@@ -444,11 +444,12 @@ async def test_an_email_no_account_holds_gets_a_link_kept_only_as_its_hash(world
 
 @pytest.mark.asyncio
 async def test_an_org_admins_link_is_mailed_to_an_address_no_account_holds(world: World) -> None:
-    """The person signs up through it: the mail is how the link reaches them, under the mail
-    limits; past one the link is still made, and the inviter passes it on."""
+    """The person signs up through it, as the answer says: the mail is how the link reaches
+    them, under the mail limits; past one the link is still made, and the inviter passes it
+    on."""
     world.org_admins = {"admin-ann"}
     out = await invite("Stranger@Example.net")
-    assert (out.outcome, out.emailed) == ("invited", True)
+    assert (out.outcome, out.emailed, out.signs_up) == ("invited", True, True)
     assert [m["to"] for m in world.mail] == ["stranger@example.net"]
     assert world.mail_asked == [("o", "admin-ann", "stranger@example.net")]
     world.may_mail = False
@@ -467,15 +468,16 @@ async def test_a_namespace_admins_link_is_mailed_only_to_an_address_an_account_s
     link signs its person up, and is mailed to any address."""
     world.login_emails = {"contractor@gmail.example"}
     out = await invite("Contractor@Gmail.example")
-    assert (out.outcome, out.emailed) == ("invited", True)
+    assert (out.outcome, out.emailed, out.signs_up) == ("invited", True, False)
     assert [m["to"] for m in world.mail] == ["contractor@gmail.example"]
     out = await invite("stranger@example.net")
-    assert (out.outcome, out.emailed, out.invite_id in world.invites) == ("invited", False, True)
+    assert (out.outcome, out.emailed, out.signs_up) == ("invited", False, False)
+    assert out.invite_id in world.invites
     assert len(world.mail) == 1 and len(world.mail_asked) == 1
     monkeypatch.setattr(settings, "self_signup", "open")
     monkeypatch.setattr(settings, "self_signup_org", "o")
     out = await invite("stranger@example.net")
-    assert (out.outcome, out.emailed) == ("invited", True)
+    assert (out.outcome, out.emailed, out.signs_up) == ("invited", True, True)
 
 
 @pytest.mark.asyncio
@@ -526,11 +528,14 @@ async def test_a_notice_whose_namespace_cannot_be_read_counts_no_mail_limit(worl
 
 
 @pytest.mark.asyncio
-async def test_a_server_that_sends_no_mail_reads_no_membership(world: World) -> None:
-    """Nor counts a mail limit, for a link or for a grant's notice."""
+async def test_a_server_that_sends_no_mail_reads_no_login_email(world: World) -> None:
+    """Nor counts a mail limit, for a link or for a grant's notice; the answer still says
+    whether the link signs someone up."""
     world.can_send = False
+    world.org_admins = {"admin-ann"}
     out = await invite("robin@example.com")
     assert (out.outcome, out.emailed, out.invite_id in world.invites) == ("invited", False, True)
+    assert out.signs_up
     out = await invite("sso@example.com")
     assert (out.outcome, out.emailed) == ("granted", False)
     assert world.login_reads == [] and world.mail_asked == []
@@ -2349,7 +2354,7 @@ async def test_a_namespace_admins_link_admits_a_sign_up_only_where_self_signup_d
     secret = secret_of((await invite("jo@example.com")).link_path)
     refused = await signup_refusal(secret)
     assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_DISABLED")
-    assert "maker is no org admin here" in refused["message"]
+    assert "maker is no org admin of this org" in refused["message"]
     monkeypatch.setattr(settings, "self_signup", "open")
     refused = await signup_refusal(secret)  # into `self_signup_org` only, which is another
     assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_DISABLED")

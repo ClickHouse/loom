@@ -47,6 +47,7 @@ it("names the handle the server granted, not what was typed", async () => {
     url: "",
     expires_at: null,
     emailed: false,
+    signs_up: false,
   });
   const user = userEvent.setup();
   render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
@@ -67,6 +68,7 @@ it("says a person granted by email was emailed", async () => {
     url: "",
     expires_at: null,
     emailed: true,
+    signs_up: false,
   });
   const user = userEvent.setup();
   render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
@@ -98,6 +100,7 @@ const invited = {
   url: "",
   expires_at: "2026-12-11T12:00:00Z",
   emailed: false,
+  signs_up: false,
 };
 
 it("makes one invitation for a submit while one is in flight", async () => {

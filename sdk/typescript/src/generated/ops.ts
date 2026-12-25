@@ -7789,6 +7789,7 @@ export interface GrantsInviteOutput {
   url?: string;
   expires_at?: string | null;
   emailed?: boolean;
+  signs_up?: boolean;
 }
 
 export interface GrantsListInput {

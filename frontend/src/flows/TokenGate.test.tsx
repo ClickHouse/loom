@@ -95,6 +95,31 @@ describe("TokenGate", () => {
     }
   });
 
+  it("turns to Sign in when the server says the link adds no new account", async () => {
+    window.__LOOM_SELF_SIGNUP = false;
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=acme&namespace=alerts");
+    vi.mocked(selfSignup).mockRejectedValueOnce(
+      new ApiError({ status: 404, code: "SELF_SIGNUP_DISABLED", message: "this invitation's maker is no org admin" }),
+    );
+    try {
+      render(<TokenGate onLogin={() => undefined} />);
+      await userEvent.click(screen.getByRole("tab", { name: "Sign up" }));
+      await userEvent.type(screen.getByLabelText("Pick a name"), "jo");
+      await userEvent.type(screen.getByLabelText("Password"), "a-long-password");
+      await userEvent.click(screen.getByRole("button", { name: "Sign up" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "This invitation adds no new account. Sign in with an existing account to accept it",
+      );
+      expect(screen.getByRole("alert")).not.toHaveTextContent("ask your operator");
+      expect(screen.getByRole("tab", { name: "Sign in" })).toHaveAttribute("aria-selected", "true");
+      // The link stays in the address, for the account that signs in to accept.
+      expect(window.location.hash).toBe("#invite=s3cret&org=acme&namespace=alerts");
+    } finally {
+      delete window.__LOOM_SELF_SIGNUP;
+      history.replaceState(null, "", "/");
+    }
+  });
+
   it("shows no sign-up tab with sign-up off and no invitation link", () => {
     window.__LOOM_SELF_SIGNUP = false;
     try {

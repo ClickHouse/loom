@@ -39,7 +39,8 @@ export function InviteLinks({
   );
 }
 
-/** What an invitation by email did: the link, and whether the server emailed it. */
+/** What an invitation by email did: the link, whether the server emailed it, and whether
+ *  someone with no account can sign up through it. */
 function InviteSent({ email, result }: { email: string; result: InviteResult }) {
   const link = inviteLink(result);
   return (
@@ -55,7 +56,10 @@ function InviteSent({ email, result }: { email: string; result: InviteResult }) 
       </div>
       <p className="text-xs text-text-muted">
         It works once, until {listTimeTitle(result.expires_at)}: whoever opens it signed in gets the role, under the
-        account they sign in with, and someone with no account signs up through it.
+        account they sign in with
+        {result.signs_up
+          ? ", and someone with no account signs up through it."
+          : ". It makes no new account, so it is for someone who already has one in this org."}
       </p>
     </div>
   );

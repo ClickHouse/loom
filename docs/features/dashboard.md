@@ -719,21 +719,23 @@ namespace and holds no live grant is refused. An email is granted at once only w
 is verified for an account; any other email gets an
 [invitation](namespaces-and-sharing.md#membership-and-grants). The add shows its link to
 copy, and each link stays shown through later adds while the members dialog or the
-Access tab stays open, until its invitation is cancelled: Loom keeps only its hash. When the
-server sends mail, it emails an org admin's link to the invited address, any other link to
-an address an account of the org signs in with, and a notice to a person granted by a
-verified email. Someone with no account signs up through an org admin's link. The members
-dialog and a repository's Access tab list each open invitation under **Invited**, with who
-made it and **Cancel**, until it is accepted, cancelled or expired. One whose maker's admin,
-account or tokens no longer stand behind it admits nobody now and is marked stopped while
-that lasts; it stays listed until it is cancelled or expires. Where sign-in is single
-sign-on only, the email is granted instead and reaches that person at their first sign-in.
-With auth off, any other handle, or an email no account has verified, is granted as typed
-instead. Whoever opens the link signed in accepts it on Namespaces in your org, which then
-switches to the namespace; a collection opens in Documents, a repository in Repositories and
-a tracker namespace on its bug board, none of them saved as the namespace a visit starts in.
-With sign-in on, **Settings** › **Tokens** links to Namespaces in your org for giving a
-person access: a token is for a tool, agent or script.
+Access tab stays open, until its invitation is cancelled: Loom keeps only its hash. The add
+also says whether someone with no account can sign up through the link
+([which links do](namespaces-and-sharing.md#membership-and-grants)); otherwise only an
+account accepts it. When the server sends mail, it emails a link that admits a sign-up to
+the invited address, any other link only to an address a password account of the org signs
+in with, and a notice to a person granted by a verified email. The members dialog and a
+repository's Access tab list each open invitation under **Invited**, with who made it and
+**Cancel**, until it is accepted, cancelled or expired. One whose maker's admin, account or
+tokens no longer stand behind it admits nobody now and is marked stopped while that lasts;
+it stays listed until it is cancelled or expires. Where sign-in is single sign-on only, the
+email is granted instead and reaches that person at their first sign-in. With auth off, any
+other handle, or an email no account has verified, is granted as typed instead. Whoever
+opens the link signed in accepts it on Namespaces in your org, which then switches to the
+namespace; a collection opens in Documents, a repository in Repositories and a tracker
+namespace on its bug board, none of them saved as the namespace a visit starts in. With
+sign-in on, **Settings** › **Tokens** links to Namespaces in your org for giving a person
+access: a token is for a tool, agent or script.
 
 A collection's **Share**, and the members of a namespace or a repository, tell whoever can
 change the members what a change does to the documents imported there, one sentence per

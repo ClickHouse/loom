@@ -320,11 +320,15 @@ org. A link from an admin of the namespace who is no org admin signs a person up
 a member of the whole org; otherwise an account accepts it. A Postgres deployment with no
 router keeps no org admin rows, so there every link follows those settings. Single sign-on
 admits no sign-up, and there an email no account holds is granted as typed instead.
+`grants.invite` answers `signs_up: true` for a link that admits a sign-up, and the
+dashboard's add says which a link is. A sign-up through any other link is refused
+(`SELF_SIGNUP_DISABLED`), and the dashboard's gate turns to Sign in, keeping the link to
+accept.
 
-The server emails an org admin's link to the invited address, whoever holds it, and any
-other link only to an address a password account of the org signs in with; a person granted
-at once by a verified email is told where the role is, and a namespace's admins (at most
-four, the first in address order) are told of a new request to join it, or a member's
+The server emails a link that admits a sign-up to the invited address, whoever holds it, and
+any other link only to an address a password account of the org signs in with; a person
+granted at once by a verified email is told where the role is, and a namespace's admins (at
+most four, the first in address order) are told of a new request to join it, or a member's
 request for a higher role, at their accounts' addresses. Neither an invited address nor a
 password account's address is checked; the mail limits bound what an address gets. To send
 mail, set `LOOM_SMTP_URL` (`smtps://user:password@host:465`, or `smtp://…:587` with

@@ -10,7 +10,7 @@ import { TabTrigger } from "../components/ui/TabTrigger";
 import { selfSignup, setToken, loginWithPassword } from "../api";
 import { SIGN_IN_FROM, markSignInStarted, type TokenClaims } from "../lib/boot";
 import { goToSso } from "../lib/navigation";
-import { errorRequestId } from "../lib/errors";
+import { ApiError, errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { invitedNamespace, linkInAddress } from "../lib/inviteLink";
 import type { GateReason } from "../lib/state";
@@ -32,9 +32,10 @@ interface TokenGateProps {
  *
  * Sign in takes an email or namespace plus a password. The Sign up tab
  * shows while self-signup is open (the server's `__LOOM_SELF_SIGNUP`
- * boot flag), or when the page was opened from an invitation link: an org
- * admin's admits the sign-up in its own org and gives the new account its
- * role. No token surfaces: the server mints the JWT and the client
+ * boot flag), or when the page was opened from an invitation link. The
+ * server decides whether the link admits a sign-up, which makes the account
+ * in the link's org with its role; one that admits none turns the gate to
+ * Sign in. No token surfaces: the server mints the JWT and the client
  * stores it without showing it. Operators who need a raw token use the
  * `loom mint-token` CLI, which is not exposed here.
  *
@@ -215,6 +216,10 @@ function GateShell({ title, description, children }: { title: string; descriptio
   );
 }
 
+/** An invitation link whose sign-up the server refused: its maker adds no account to the org. */
+const NO_NEW_ACCOUNT =
+  "This invitation adds no new account. Sign in with an existing account to accept it, or ask an org admin to invite you.";
+
 function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   // Sign-in fields
@@ -231,8 +236,9 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [errRequestId, setErrRequestId] = useState<string>("");
-  // An org admin's invitation link in the address admits a sign-up whatever the server's
-  // sign-up says, and gives the account its email; the server refuses any other's.
+  // An invitation link in the address offers a sign-up whatever the server's sign-up says,
+  // with the account's email the invitation's. Whether the link admits one is the server's
+  // call (`self_signup` with `invite`).
   const [invite] = useState(linkInAddress);
   // Read availability off the boot snippet the dashboard handler templates in. The server knows
   // the answer; probing with a real signup for a throwaway namespace would be a read that
@@ -296,6 +302,12 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
       setToken(r.token);
       onLogin();
     } catch (e) {
+      if (invite && e instanceof ApiError && e.code === "SELF_SIGNUP_DISABLED") {
+        // The link is for an account that exists: it stays in the address to accept.
+        setMode("signin");
+        setErr(NO_NEW_ACCOUNT);
+        return;
+      }
       setErr(humanizeError(e));
       setErrRequestId(errorRequestId(e));
     } finally {

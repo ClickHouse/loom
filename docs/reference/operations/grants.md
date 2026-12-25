@@ -113,6 +113,7 @@ Give a person a role on a namespace by login handle or email.
 | `url` | `str` | On "invited": `link_path` on the server's public_base_url; "" when that is unset. |
 | `expires_at` | `datetime \| None` | On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made. |
 | `emailed` | `bool` | True when the mail server took an email to `to`: the link, on "invited", or a notice of the grant, on "granted" by a verified email. |
+| `signs_up` | `bool` | On "invited": whether someone with no account can sign up through the link, as its maker and the settings stand now: the maker is an org admin of the org, or self-signup makes accounts there. |
 
 ## `grants.list`
 
