@@ -17,10 +17,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
-from scripts.gates.testsupport.fault_gate import child, oracle, schedule
+from scripts.gates.testsupport.fault_gate import child, cold_reads, oracle, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
     CH_PORTS,
     ROOT,
+    ContentDeployment,
     Deployment,
     GateError,
     PostgresDeployment,
@@ -52,6 +53,8 @@ class Runner:
         self.deleted: set[str] = set()
         self.background: list[asyncio.Task[Any]] = []
         self.violations: list[oracle.Violation] = []
+        # The spans in which a content shard's member may read a scanned part cold (I4).
+        self.windows: list[cold_reads.Window] = []
         self.sender: Any = None
         self.phase = ""
         # The ledger's erasures before this phase's.
@@ -714,6 +717,9 @@ class Runner:
             self.deleted,
             two_stores=self.d.two_stores,
         )
+        if isinstance(self.d, ContentDeployment):
+            statements, reads = await self.blocking(self.d.cold_reads)
+            cold_reads.judge(statements, reads, self.windows, report)
         marks = [t for _, _, t in self.marks]
         for line in await wl.visibility(marks, self.deleted):
             report.add("I1", "search", line)
@@ -724,6 +730,7 @@ class Runner:
                 "phase": self.phase,
                 "violations": [str(v) for v in report.violations],
                 "derived": report.derived,
+                "notes": report.notes,
                 "markers": snap.markers,
             }
         )

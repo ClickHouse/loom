@@ -1,28 +1,39 @@
 """The fault gate's census of mechanisms (scripts/gates/testsupport/fault_gate/census.py):
 it holds against this tree, and in a temporary copy a planted UNLOGGED table, delivery table
-or erasure scope type fails for want of a row, as do a row with no case, a row whose code or
-test anchor is gone, a row naming a profile the gate does not run and a row claiming a case
-its profile's timeline does not run. The rows name the weaker guarantee ClickHouse-only
-documents, which its profile checks in its place."""
+or erasure scope type fails for want of a row, as do a row with no case and no reason, a row
+whose code or test anchor is gone, a row naming a profile the gate does not run and a row
+claiming a case its profile's timeline does not run. The rows name the weaker guarantee
+ClickHouse-only documents, which its profile checks in its place.
+
+Content shards: a planted shard table, content lease kind or content worker fails until a
+content case lists it or a row names it; a row a case covers must go, and a mechanism the
+plan gives one owner passes only on that owner's case or row."""
 
 from __future__ import annotations
 
 import shutil
 from dataclasses import replace
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
 from scripts.gates.testsupport.fault_gate import census, schedule
+from scripts.gates.testsupport.fault_gate.cases import Case
+from server.erasure.api.erasure import ScopeType
 
 ROOT = Path(__file__).resolve().parents[2]
+REGISTRY = "server/workers/registry.py"
+# A content module: it imports the content directory, so its leases and workers are content
+# mechanisms.
+PLANTED = "server/knowledge/app/planted_content.py"
 
 
 @pytest.fixture
 def tree(tmp_path: Path) -> Path:
     """The parts of the tree the census reads, copied."""
     paths = {a.partition("::")[0] for m in census.MECHANISMS for a in (*m.code, *m.tests)}
-    paths |= {"server/erasure/api/erasure.py"}
+    paths |= {"server/erasure/api/erasure.py", REGISTRY}
     for path in paths:
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / path, tmp_path / path)
@@ -115,3 +126,179 @@ def test_every_profile_covers_rows_and_the_clickhouse_only_bound_is_named() -> N
     assert by_name["write fence"].cases["lite"] == ("F5", "I1")
     replica = by_name["one replica per deployment"]
     assert replica.cases == {"clickhouse": ("F8a", "F8b", "I1", "R")}
+
+
+def _row(name: str, **fields: object) -> census.Mechanism:
+    base = census.Mechanism(name=name, protects="-", code=(), tests=(), cases={})
+    return replace(base, **fields)  # type: ignore[arg-type]
+
+
+def _case(name: str, owner: str, **covers: tuple[str, ...]) -> Case:
+    return Case(name, owner, ("process",), schedule.Phase(name, 1), **covers)
+
+
+def _plant_table(tree: Path, table: str) -> None:
+    migrations = tree / census.CONTENT_MIGRATIONS
+    migrations.mkdir(parents=True, exist_ok=True)
+    (migrations / f"001_{table}.sql").write_text(
+        f"CREATE TABLE IF NOT EXISTS {{database}}.{table} (org_id UInt64) ENGINE = MergeTree"
+        " ORDER BY org_id;\n"
+    )
+
+
+def _plant_module(tree: Path, body: str) -> None:
+    path = tree / PLANTED
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"from server.core import content_directory, leases\n\n{body}")
+
+
+def _plant_worker(
+    tree: Path, name: str, module: str = "server.knowledge.app.planted_content"
+) -> None:
+    path = tree / REGISTRY
+    text = path.read_text()
+    head = "_WORKERS: tuple[_Worker, ...] = (\n"
+    assert head in text
+    path.write_text(text.replace(head, f"{head}    _Worker({name!r}, {module!r}, None, 60),\n", 1))
+
+
+def test_a_row_with_a_reason_and_no_case_passes_and_one_with_neither_fails(tree: Path) -> None:
+    first = census.MECHANISMS[0]
+    reasoned = (replace(first, cases={}, reason="it holds nothing"), *census.MECHANISMS[1:])
+    assert census.check(tree, reasoned) == []
+    neither = (replace(first, cases={}), *census.MECHANISMS[1:])
+    assert census.check(tree, neither) == ["memory journal: no case of the gate covers it"]
+
+
+def test_the_census_takes_scope_types_from_scope_type() -> None:
+    assert census.scope_types(ROOT) == set(get_args(ScopeType))
+
+
+def test_planted_content_mechanisms_fail_for_want_of_a_case_or_row(tree: Path) -> None:
+    _plant_table(tree, "planted_rows")
+    _plant_module(
+        tree,
+        'LEASE = "planted-writer"\n\n\n'
+        "async def run_pass() -> None:\n"
+        '    async with leases.cluster_lease(f"{LEASE}:{1}", ttl_s=30):\n'
+        "        pass\n",
+    )
+    _plant_worker(tree, "planted_pass")
+    assert census.check(tree, registered=()) == [
+        "lease planted-writer has no fault case or census row",
+        "table planted_rows has no fault case or census row",
+        "worker planted_pass has no fault case or census row",
+    ]
+    covering = _case(
+        "writer-takeover-mid-batch",
+        "content-writers",
+        tables=("planted_rows",),
+        leases=("planted-writer",),
+        workers=("planted_pass",),
+    )
+    assert census.check(tree, registered=(covering,)) == []
+
+
+def test_a_worker_whose_module_imports_a_content_module_is_a_content_worker(tree: Path) -> None:
+    _plant_module(tree, "")
+    path = tree / "server/knowledge/workers/planted_pass.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("from server.knowledge.app import planted_content\n")
+    _plant_worker(tree, "planted_pass", "server.knowledge.workers.planted_pass")
+    assert census.check(tree, registered=()) == [
+        "worker planted_pass has no fault case or census row"
+    ]
+
+
+def test_every_lease_call_shape_is_read_or_named_unreadable(tree: Path) -> None:
+    _plant_module(
+        tree,
+        "from server.core.leases import take_free\n\n"
+        'KIND = "planted-a"\n\n\n'
+        "def lease_name(org: str) -> str:\n"
+        '    return f"planted-b:{org}"\n\n\n'
+        "async def run_pass(org: str, names: list[str]) -> None:\n"
+        "    await leases.take(KIND + org, ttl_s=30)\n"
+        "    await leases.take(lease_name(org), ttl_s=30)\n"
+        '    await take_free([f"planted-c:{n}" for n in names], ttl_s=30)\n'
+        '    await leases.live_rows("planted-d:")\n'
+        "    await leases.take(names[0], ttl_s=30)\n",
+    )
+    rows = tuple(
+        _row(f"lease {k}", leases=(k,), reason="planted")
+        for k in ("planted-a", "planted-b", "planted-c", "planted-d")
+    )
+    assert census.check(tree, census.MECHANISMS + rows, registered=()) == [
+        f"lease name the census cannot read: {PLANTED}:17: names[0]"
+    ]
+
+
+@pytest.mark.parametrize("worker", ["content_space", "content_metering", "content_retired_purge"])
+def test_the_reason_rows_pass_their_workers(tree: Path, worker: str) -> None:
+    _plant_module(tree, "")
+    _plant_worker(tree, worker)
+    (row,) = [m for m in census.MECHANISMS if worker in m.workers]
+    assert row.reason and not any(row.cases.values())
+    assert census.check(tree, registered=()) == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "owner", "case"),
+    [
+        ("worker", "content_recount", "postings-per-namespace", "recount-killed-midway"),
+        ("worker", "content_masking", "content-erasure-scopes", "masking-killed"),
+        ("worker", "content_compaction", "content-erasure-scopes", "compaction-killed"),
+        ("worker", "content_warmth", "resident-vector-search", "warm-up-killed"),
+        ("lease", "content-warm", "resident-vector-search", "warm-up-killed"),
+        ("table", "hold_waits", "legal-holds-on-content-shards", "hold-after-erasure"),
+        ("table", "pass_sets", "content-erasure-scopes", "masking-killed-after-staging"),
+    ],
+)
+def test_an_owned_mechanism_passes_only_on_its_owners_case(
+    tree: Path, kind: str, name: str, owner: str, case: str
+) -> None:
+    if kind == "table":
+        _plant_table(tree, name)
+    elif kind == "lease":
+        _plant_module(tree, f'LEASE = "{name}"\nleases.take(LEASE, ttl_s=30)\n')
+    else:
+        _plant_module(tree, "")
+        _plant_worker(tree, name)
+    covers = {"tables": (name,)} if kind == "table" else {f"{kind}s": (name,)}
+    what = f"{kind} {name}"
+    assert census.check(tree, registered=()) == [f"{what} has no fault case or census row"]
+    reason = _row("planted", **{f"{'shard_table' if kind == 'table' else kind}s": (name,)})
+    rows = (replace(reason, reason="planted"),)
+    assert census.check(tree, census.MECHANISMS + rows, registered=()) == [
+        f"{what}: row planted must name {owner}, whose case covers it"
+    ]
+    other = "content-writers" if owner != "content-writers" else "access-groups"
+    stray = _case("writer-takeover-mid-batch", other, **covers)
+    assert census.check(tree, registered=(stray,)) == [
+        f"{what}: case writer-takeover-mid-batch of {other}; {owner} owns it"
+    ]
+    assert census.check(tree, registered=(_case(case, owner, **covers),)) == []
+
+
+def test_a_table_named_only_by_its_owners_row_passes_until_a_case_replaces_it(
+    tree: Path,
+) -> None:
+    _plant_table(tree, "heads")
+    owed = (_row("shard table heads", shard_tables=("heads",), owner="content-writers"),)
+    assert census.check(tree, census.MECHANISMS + owed, registered=()) == []
+    covering = _case("crash-before-sync-entries", "content-writers", tables=("heads",))
+    assert census.check(tree, census.MECHANISMS + owed, registered=(covering,)) == [
+        "table heads: covered by a case, so row shard table heads goes"
+    ]
+    assert census.check(tree, registered=(covering,)) == []
+
+
+def test_a_row_naming_an_owner_outside_the_plan_or_two_answers_fails(tree: Path) -> None:
+    rows = (
+        _row("planted owner", shard_tables=("planted",), owner="no-such-change"),
+        _row("planted both", shard_tables=("other",), owner="content-writers", reason="x"),
+    )
+    assert census.check(tree, census.MECHANISMS + rows, registered=()) == [
+        "planted owner: owner no-such-change has no cases in the plan",
+        "planted both: names both an owner and a reason",
+    ]

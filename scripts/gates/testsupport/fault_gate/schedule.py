@@ -3,9 +3,10 @@ of each fault with the heal that ends it, the seeded op sequence of the workload
 setup rule that holds every enabled worker's pass deadline at 900 s, so the org stop wait
 of F4 (`org_delete.stop_bound_s`) ends within the run.
 
-Three profiles, each a timeline of the faults its mode has: `postgres` (the Postgres
+Four profiles, each a timeline of the faults its mode has: `postgres` (the Postgres
 authority beside two ClickHouse replicas), `clickhouse` (ClickHouse-only on the same two
-replicas) and `lite` (Loom Lite, one process on embedded chDB).
+replicas), `lite` (Loom Lite, one process on embedded chDB) and `content` (the Postgres
+authority with its content shards, whose timeline adds the content cases, cases.py).
 
 Pure: no I/O. The gate records the timeline and the seed in its artifact with the build.
 """
@@ -17,12 +18,18 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-PROFILES = ("postgres", "clickhouse", "lite")
-# The gate's cases: the faults, the three invariants and the two-store reconciliation.
-CASES = ("F1a", "F1b", "F2", "F3", "F4", "F5", "F6", "F7", "F8a", "F8b", "I1", "I2", "I3", "R")
+from scripts.gates.testsupport.fault_gate import cases as content_cases
+
+PROFILES = ("postgres", "clickhouse", "lite", "content")
+# The gate's cases: the faults, the invariants (I4 on content shards alone) and the
+# two-store reconciliation.
+CASES = (
+    *("F1a", "F1b", "F2", "F3", "F4", "F5", "F6", "F7", "F8a", "F8b"),
+    *("I1", "I2", "I3", "I4", "R"),
+)
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80}
+JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80, "content": 205}
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -35,6 +42,7 @@ CHECKS = {
     "postgres": ("I1", "I2", "I3", "R"),
     "clickhouse": ("I1", "I2", "I3", "R"),
     "lite": ("I1", "I2", "I3"),
+    "content": ("I1", "I2", "I3", "I4", "R"),
 }
 
 ORGS = ("fg-a", "fg-b", "fg-c", "fg-d")
@@ -83,20 +91,23 @@ _REPLICATED_ENV: dict[str, str] = {
     "LOOM_ORG_DELETE_GRACE_DAYS": "0",
     "LOOM_ORG_DELETE_INTERVAL_SECONDS": "600",
 }
+_POSTGRES_ENV: dict[str, str] = {
+    **_REPLICATED_ENV,
+    "LOOM_STORAGE_AUTHORITY": "postgres",
+    "LOOM_PG_POOL_MAX_SIZE": "2",
+    "LOOM_PG_DEDICATED_MAX_SESSIONS": "1",
+    "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS": "1",
+    "LOOM_PG_ACQUIRE_WAIT_MS": "5000",
+    "LOOM_PG_DURABILITY": "synchronous",
+    "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
+    "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
+    "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
+}
 _PROFILE_ENV: dict[str, dict[str, str]] = {
-    "postgres": {
-        **_REPLICATED_ENV,
-        "LOOM_STORAGE_AUTHORITY": "postgres",
-        "LOOM_PG_POOL_MAX_SIZE": "2",
-        "LOOM_PG_DEDICATED_MAX_SESSIONS": "1",
-        "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS": "1",
-        "LOOM_PG_ACQUIRE_WAIT_MS": "5000",
-        "LOOM_PG_DURABILITY": "synchronous",
-        "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
-        "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
-        "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
-    },
+    "postgres": _POSTGRES_ENV,
     "clickhouse": {**_REPLICATED_ENV, "LOOM_STORAGE_AUTHORITY": "clickhouse"},
+    # The shards are containers beside the Postgres profile's deployment (deployment.py).
+    "content": _POSTGRES_ENV,
     # The Lite launcher sets LOOM_STORAGE=chdb; the one process runs the workers.
     "lite": {},
 }
@@ -297,6 +308,17 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
     )
 
 
+def _content(victim: int) -> tuple[Phase, ...]:
+    """The Postgres timeline on the deployment with content shards, whose three containers
+    setup starts first, and each registered content case's phase after F8, so a case meets
+    shards the gate's own faults have already reached."""
+    phases = list(_postgres(victim))
+    phases[0] = Phase("setup", 22)
+    at = next(i for i, p in enumerate(phases) if p.name == "quiesce 1")
+    phases[at:at] = [case.phase for case in content_cases.CASES.values()]
+    return tuple(phases)
+
+
 def _lite(_: int) -> tuple[Phase, ...]:
     """Loom Lite: one process, killed mid-write once the quiet erasures' sagas are
     registered, then started again on its directory. Its workers resume a saga the kill cut
@@ -390,7 +412,12 @@ def _f4(*, registry: bool) -> Phase:
     )
 
 
-_TIMELINES = {"postgres": _postgres, "clickhouse": _clickhouse, "lite": _lite}
+_TIMELINES = {
+    "postgres": _postgres,
+    "clickhouse": _clickhouse,
+    "lite": _lite,
+    "content": _content,
+}
 
 
 def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:

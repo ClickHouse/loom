@@ -11,6 +11,10 @@ I2 no resurrected erased row: no row of an erasure's scope holds a write it cove
 that began after the erasure completed returns one, quiet scopes count zero and no saga
 fails for good.
 I3 no cross-org read: every result carries only its reader's org's sentinels.
+A document read a content shard served, during faults too, returns the revision
+acknowledged before it began or a later one, never a head a restore replayed over a later
+revision, and never a document a narrowing took from the read's audience (I1, I2);
+cold_reads.py judges I4.
 R the stores agree: every Postgres head is in ClickHouse at its version on every replica.
 Under ClickHouse-only, with one store: every replica holds replica 1's rows of what the
 workload wrote.
@@ -39,6 +43,8 @@ Ident = tuple[str, str, str, str, str, str]
 MEMORY_WRITES = ("memory.set", "memory.update_by_id", "memory.delete", "memory.bulk_set")
 # A document's revision, or a line of a seeded meeting, its key the document's address.
 DOCUMENT_WRITES = ("knowledge.upsert", "meeting")
+# The document writes that replace its whole text: a later read holds the newest one.
+REVISIONS = ("knowledge.upsert",)
 # Statuses a write stores and a read must answer as stored.
 FLAGGED = ("duplicate", "conflicted", "proposed")
 # Verdicts that store nothing at the entry's key.
@@ -88,6 +94,9 @@ class Write:
     # False when a 2xx answer said nothing was stored (a turn while its namespace records no
     # conversations): no write.
     stored: bool = True
+    # A document revision's audiences (`group:<id>`, `user:<person>`); empty: everyone in
+    # its org who reads the namespace.
+    readers: tuple[str, ...] = ()
 
     def acknowledged(self) -> bool:
         return self.stored and (200 <= self.status < 300 or self.pending())
@@ -168,6 +177,10 @@ class Read:
     found: bool = True
     # The coverage block reported a shortfall, or memory.search listed `degraded`.
     short: bool = False
+    # The audience the answer was served for; empty: the caller's own reach.
+    audience: str = ""
+    # Served by a content shard, whose document reads hold the head (replayed_documents).
+    content: bool = False
 
 
 @dataclass
@@ -604,6 +617,48 @@ def during_reads(
         _monotonic(r, ref, by_ident, erasures, report)
 
 
+def replayed_documents(reads: Sequence[Read], writes: Sequence[Write], report: Report) -> None:
+    """A document a content shard's read returns holds the revision acknowledged before the
+    read began, a revision still open then, or a later one, so no head a restore replayed
+    serves over a later write; and none whose newest revision then left out the read's
+    audience, unless a write sent since may have let it back in."""
+    by_doc: dict[tuple[str, str, str], list[Write]] = defaultdict(list)
+    by_sentinel: dict[str, Write] = {}
+    for w in writes:
+        if w.op in REVISIONS and w.sentinel:
+            by_doc[(w.org, w.namespace, w.key)].append(w)
+            by_sentinel[w.sentinel] = w
+    for r in reads:
+        if not r.content or not 200 <= r.status < 300 or r.short:
+            continue
+        served = {
+            by_sentinel[s].id: by_sentinel[s]
+            for h in r.hits
+            for s in h.sentinels
+            if s in by_sentinel
+        }
+        for _, w in sorted(served.items()):
+            ws = by_doc[(w.org, w.namespace, w.key)]
+            acked = [u for u in ws if u.acknowledged() and u.answered < r.sent]
+            if not acked:
+                continue
+            floor = max(acked, key=lambda u: u.sent)
+            # Any revision still open when the newest was sent may be the one that landed.
+            newest = [u for u in acked if u.answered >= floor.sent] + open_after(ws, floor)
+            since = [u for u in ws if floor.sent < u.sent < r.answered]
+            if w.id not in {u.id for u in (*newest, *since)}:
+                report.add(
+                    "I1", read_ref(r), f"served {w.sentinel} of {w.key} after {floor.sentinel}"
+                )
+            if r.audience and not any(_reaches(u, r.audience) for u in (*newest, *since)):
+                detail = f"served {w.key} to {r.audience} after {floor.sentinel} narrowed it"
+                report.add("I2", read_ref(r), detail)
+
+
+def _reaches(w: Write, audience: str) -> bool:
+    return not w.readers or audience in w.readers
+
+
 def _covered_after_done(
     r: Read,
     ref: str,
@@ -911,6 +966,7 @@ def judge(
     report = Report()
     invariant_1(writes, readback, docs, snapshot, erasures, deleted, report, two_stores=two_stores)
     during_reads(reads, writes, erasures, report)
+    replayed_documents(reads, writes, report)
     invariant_2(writes, erasures, snapshot, deleted, report)
     kept = [w for w in writes if w.org not in deleted]
     keys = {w.ident() for w in kept if w.op in MEMORY_WRITES}

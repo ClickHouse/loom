@@ -1,11 +1,11 @@
 """The fault gate's schedule (scripts/gates/testsupport/fault_gate/schedule.py): one seed
 gives one op sequence and one timeline per profile, every fault heals before the next
 starts, the phases keep the order the faults depend on, the budgets fit the job, each
-profile runs only the faults its mode has, and setup's worker rule holds every enabled
-worker's pass deadline at 900 s under each profile's settings. A hosted rung offers its
-row's load (rungs.py) over orgs each run names anew, names a phase short of that load or a
-cell short of its documents, and is refused without a row or its timed budgets, and the
-hosted timeline heals every fault in turn."""
+profile runs only the faults its mode has, the content profile runs each registered content
+case, and setup's worker rule holds every enabled worker's pass deadline at 900 s under each
+profile's settings. A hosted rung offers its row's load (rungs.py) over orgs each run names
+anew, names a phase short of that load or a cell short of its documents, and is refused
+without a row or its timed budgets, and the hosted timeline heals every fault in turn."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from scripts.gates.testsupport.fault_gate import oracle, rungs, schedule
+from scripts.gates.testsupport.fault_gate import cases, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
     ClickHouseDeployment,
     PostgresDeployment,
@@ -105,7 +105,8 @@ def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile
 
 
 @pytest.mark.parametrize(
-    ("profile", "minutes"), [("postgres", 173), ("clickhouse", 157), ("lite", 58)]
+    ("profile", "minutes"),
+    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 175)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
@@ -125,7 +126,8 @@ def test_each_profile_has_a_job_with_its_timeout_and_profile() -> None:
 
 
 def test_each_profile_covers_the_faults_its_timeline_opens_and_its_oracles_checks() -> None:
-    assert schedule.cases("postgres") == set(schedule.CASES)
+    assert schedule.cases("content") == set(schedule.CASES)
+    assert schedule.cases("postgres") == set(schedule.CASES) - {"I4"}
     assert schedule.cases("clickhouse") == {
         *("F2", "F4", "F5", "F6", "F8a", "F8b"),
         *("I1", "I2", "I3", "R"),
@@ -134,6 +136,25 @@ def test_each_profile_covers_the_faults_its_timeline_opens_and_its_oracles_check
     assert schedule.erased_during("postgres") == ("F1a", "F2", "F3", "F8a")
     assert schedule.erased_during("clickhouse") == ("F2", "F8a")
     assert schedule.erased_during("lite") == ("F5",)
+    assert schedule.erased_during("content") == schedule.erased_during("postgres")
+
+
+def test_the_content_timeline_runs_each_registered_case_after_the_faults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Postgres timeline with a longer setup for the shards, and each registered content
+    case's phase once F8 healed, before the first quiesce."""
+    postgres = schedule.timeline(7, "postgres")
+    content = schedule.timeline(7, "content")
+    assert content[0] == schedule.Phase("setup", 22)
+    assert content[1:] == postgres[1:]
+    phase = schedule.Phase("warm-up-killed", 6, (schedule.Step("kill_warmer"),))
+    case = cases.Case("warm-up-killed", "resident-vector-search", ("process",), phase)
+    monkeypatch.setattr(cases, "CASES", cases.registry((case,)))
+    names = [p.name for p in schedule.timeline(7, "content")]
+    assert names.index("F8") + 1 == names.index("warm-up-killed")
+    assert names.index("warm-up-killed") + 1 == names.index("quiesce 1")
+    assert "warm-up-killed" not in [p.name for p in schedule.timeline(7, "postgres")]
 
 
 def test_clickhouse_only_loses_the_replica_no_server_reaches() -> None:
@@ -190,7 +211,8 @@ def test_lite_kills_its_one_process_mid_write_and_restarts_it() -> None:
 
 
 def test_each_profile_names_its_storage_and_no_other_modes_settings() -> None:
-    pg, ch, lite = (schedule.gate_env(p) for p in schedule.PROFILES)
+    pg, ch, lite, content = (schedule.gate_env(p) for p in schedule.PROFILES)
+    assert content == pg
     assert pg["LOOM_STORAGE_AUTHORITY"] == "postgres" and pg["LOOM_PG_DURABILITY"]
     assert ch["LOOM_STORAGE_AUTHORITY"] == "clickhouse"
     assert ch["LOOM_CH_REPLICATED_MERGETREE"] == "true"
