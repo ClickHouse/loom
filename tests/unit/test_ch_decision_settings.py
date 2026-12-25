@@ -24,6 +24,7 @@ import ast
 import asyncio
 import dataclasses
 import json
+import math
 import tempfile
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -32,6 +33,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -165,6 +167,8 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.discussion import Turn, section_map
 from server.knowledge.domain.item_links import ItemRef, Writer
+from server.knowledge.domain.legal_holds import EMPTY, HeldSet
+from server.knowledge.domain.source_controls import Controls
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
@@ -245,6 +249,7 @@ from server.memory.store import (
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
 from server.observability import invocation
+from server.tracker.app import github_feed as tracker_feed
 from server.tracker.app import loom_gate
 from server.tracker.app import registry_sources as tracker_registry
 from server.tracker.domain.scope import ReadScope
@@ -1595,6 +1600,67 @@ async def _aggregate(client: _SettingsRecorder, read: Callable[[], Awaitable[Any
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         await read()
+
+
+async def _feed_retirement(client: _SettingsRecorder) -> None:
+    """A tracker feed record's retirement: the check for rows before the cut-off, then one
+    page, which reads the binding again, lists the items past retention, reads which of
+    their copies a hold keeps, tombstones the rest, reads that each is a tombstone and
+    deletes their rows. The controls and holds a page reads again are the deployment's."""
+    every, one = client.query_all, client.query_one
+    binding = {"source_namespace": "docs", "source_name": "notes", "source_id": "s1"}
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await every(sql, params, settings, **kw)
+        expired = {"number": 4, "is_pr": 0, "updated_at": datetime(2020, 1, 1)}
+        return [expired] if "GROUP BY number" in sql else rows
+
+    async def query_one(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> dict[str, Any] | None:
+        row = await one(sql, params, settings, **kw)
+        if "AS now_ms" in sql:  # the record clock the tombstones' version reads
+            return {"now_ms": 2, "prior_ms": 1}
+        if "AS found" in sql:  # a row before the cut-off
+            return {"found": 1}
+        return binding if "FROM feed_retention" in sql else row
+
+    @asynccontextmanager
+    async def lease(name: str, **_: Any) -> AsyncIterator[Callable[[bool], None]]:
+        yield lambda uncertain: None
+
+    source = KnowledgeSource(org="acme", namespace="docs", name="notes", kind="mcp", source_id="s1")
+    held = HeldSet({}, {"source-doc:s2:acme/widgets#1": (1,)})
+    retention = tracker_feed.FeedRetention(source, datetime(2001, 1, 1, tzinfo=UTC), None)
+    controls = Controls("s1", retention_days=365)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr(client, "query_one", query_one)
+        patch.setattr(tracker_feed, "fenced", lease)
+        patch.setattr(tracker_feed, "require_owner", AsyncMock(return_value=8))
+        patch.setattr(tracker_feed.audit, "emit_strict", AsyncMock())
+        patch.setattr(
+            tracker_feed.source_controls, "controls_for_turn", AsyncMock(return_value=controls)
+        )
+        patch.setattr(tracker_feed.legal_holds, "held_set", AsyncMock(return_value=held))
+        retired = await tracker_feed._retire(
+            client,  # type: ignore[arg-type]
+            tracker_feed._PROVIDERS["github"],
+            "acme",
+            "acme/widgets",
+            "owner",
+            "target",
+            retention,
+            resume_until=math.inf,
+        )
+    assert retired == 1
+    assert [sql.split()[:3] for sql, _ in client.sent[-3:]] == [
+        ["DELETE", "FROM", "feed_documents"],
+        ["DELETE", "FROM", "feed_comments"],
+        ["DELETE", "FROM", "feed_issues"],
+    ]
 
 
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
@@ -3038,6 +3104,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "rollback check": _rollback_check,
+    "tracker feed retirement": _feed_retirement,
     # A source's card says whether an entry that declares nothing is refused or labelled.
     "source card derived flag": lambda c: catalog.card_derived("acme", "docs", "notes", "s1", ch=c),  # type: ignore[arg-type]
 }
@@ -3223,6 +3290,45 @@ async def test_a_session_saga_s_decisions_read_with_sequential_consistency(
     assert client.sent
     plain = [sql for sql, sent in client.sent if sent.get("select_sequential_consistency") != 1]
     assert plain == [], plain
+
+
+async def test_the_feed_retention_binding_a_run_reads_first_keeps_the_condition_cache() -> None:
+    """No statement with a JOIN reads `feed_retention`, so the binding a run reads first is
+    a plain read, and a repository that follows no source sends no setting a record server
+    older than the condition cache refuses. A repository that follows a source reads the
+    server's version, also a plain read, and with a window that starts after the cut-off
+    reads which of its streams hold rows as a decision, before any request."""
+    client = _SettingsRecorder()
+    binding: dict[str, Any] = {}
+
+    async def query_one(sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        await client.query_all(sql, params)  # recorded
+        if "AS version" in sql:
+            return {"version": "25.3.1.1"}
+        return (binding or None) if "FROM feed_retention" in sql else None
+
+    async def retention() -> tracker_feed.FeedRetention | None:
+        return await tracker_feed._retention(client, "acme", "acme/widgets", 8, deletes=True)  # type: ignore[arg-type]
+
+    source = KnowledgeSource(org="acme", namespace="docs", name="notes", kind="mcp", source_id="s1")
+    controls = Controls("s1", retention_days=365, backfill_days=30)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_one", query_one)
+        assert await retention() is None
+        [(sql, sent)] = client.sent
+        assert "FROM feed_retention" in sql and "use_query_condition_cache" not in sent
+        binding.update(source_namespace="docs", source_name="notes", source_id="s1")
+        patch.setattr(tracker_feed.read_item, "source", AsyncMock(return_value=source))
+        patch.setattr(tracker_feed.domain, "follows_retention", lambda src, repo: True)
+        patch.setattr(
+            tracker_feed.source_controls, "controls_for_turn", AsyncMock(return_value=controls)
+        )
+        patch.setattr(tracker_feed.legal_holds, "held_set", AsyncMock(return_value=EMPTY))
+        bound = await retention()
+    assert bound is not None and bound.cutoff is not None
+    (_, first), (_, version), (sql, sent) = client.sent[1:]
+    assert "use_query_condition_cache" not in first and "use_query_condition_cache" not in version
+    assert "DISTINCT stream" in sql and sent.get("use_query_condition_cache") == 0
 
 
 async def test_the_mirror_candidate_stream_keeps_the_condition_cache(

@@ -72,9 +72,9 @@ vector search once the worker's walk over every memory reaches them, one slice o
      namespace. The erasure rewrites the document; the removal deletes it and retires the
      decisions the extractor took from it, which the target would keep. Export once each
      has run after its hold's release, or without that namespace:
-     `loom holds list --namespace <ns> --include-released` names the holds, and
-     `loom holds show <hold> --namespace <ns> --waiting` lists what each keeps waiting. A
-     deferred removal whose cause has no evaluator waits past the release.
+     `loom holds list --org <org> --namespace <ns> --include-released` names the holds,
+     and `loom holds show <hold> --org <org> --namespace <ns> --waiting` lists what each
+     keeps waiting. A deferred removal whose cause has no evaluator waits past the release.
    - A person erasure left a copy in a selected namespace that quotes or names the
      person, and no confirmation has judged it: the bundle would carry it, and nothing on
      the target finds it again. The refusal names the erasures. Export the namespace
@@ -165,11 +165,11 @@ vector search once the worker's walk over every memory reaches them, one slice o
    again can retire documents a hold covers, and write again the turns a speaker erasure
    keeps out. A hold names only what the target already holds, so place each one on the
    documents it covers that the bundle carried: on the source deployment,
-   `loom holds show <hold> --namespace <ns> --documents` lists the documents a hold
-   covers, and on the target `place` refuses an address it does not hold, naming it
+   `loom holds show <hold> --org <org> --namespace <ns> --documents` lists the documents a
+   hold covers, and on the target `place` refuses an address it does not hold, naming it
    (`unknown_document`). Then register first each source and repository a hold names, and
    add it to the hold at once
-   (`loom holds update <hold> --namespace <ns> --add-source <name>`, or
+   (`loom holds update <hold> --org <target-org> --namespace <ns> --add-source <name>`, or
    `--add-repository <repo>`), or place the hold on it there if the hold covers no carried
    document. Where it counts `directory_erasures`, the target's org identity source lists
    those people again while the upstream directory does: the source keeps only a hash of

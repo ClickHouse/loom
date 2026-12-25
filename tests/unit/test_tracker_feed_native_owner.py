@@ -100,6 +100,7 @@ def tracker(native, monkeypatch):
         assert client is record and database == endpoint.database
         owned()
         native.event("validate")
+        return False  # the writer holds no ALTER DELETE
 
     async def work():
         owned()
@@ -136,6 +137,7 @@ def tracker(native, monkeypatch):
             allowed_repos={"team/project"},
             application=None,
             say=cli._say,
+            deletes=False,
         )
         await work()
         return {"synced": 1, "unchanged": 2}
@@ -337,8 +339,10 @@ def test_tracker_connection_success_keeps_record_open_for_its_caller(cleanup_tra
 
     async def run():
         try:
-            record = await cli._connection(state.args("init"), state.endpoint, state.native.client)
-            assert record is state.record and record.connected
+            record, deletes = await cli._connection(
+                state.args("init"), state.endpoint, state.native.client
+            )
+            assert record is state.record and record.connected and deletes is False
             assert state.native.events[-2:] == ["record-connect", "validate"]
             await record.disconnect()
         finally:

@@ -168,6 +168,22 @@ def _ranking_counts(rows: list[Row]) -> Row:
     )
 
 
+def _first_gold(rows: list[Row]) -> Row:
+    """For misses, charge the attempted trace up to the stopping boundary."""
+    hits = [r["first_gold"] for r in rows if r["first_gold"] is not None]
+    calls = sum(r["first_gold"]["calls"] if r["first_gold"] else len(r["ops"]) for r in rows)
+    tokens = sum((r["first_gold"] or r)["estimated_tokens"] for r in rows)
+    return {
+        "hits": len(hits),
+        "misses": len(rows) - len(hits),
+        "p50_calls": percentile([h["calls"] for h in hits], 50),
+        "p95_calls": percentile([h["calls"] for h in hits], 95),
+        "p95_ms": percentile([h["latency_ms"] for h in hits], 95),
+        "calls_per_hit": calls / len(hits) if hits else None,
+        "estimated_tokens_per_hit": tokens / len(hits) if hits else None,
+    }
+
+
 def summary(rows: list[Row]) -> Row:
     if not rows:
         raise ValueError("empty cohort")
@@ -187,6 +203,7 @@ def summary(rows: list[Row]) -> Row:
     return {
         "n": len(rows),
         **_ranking_counts(rows),
+        "first_gold": _first_gold(rows),
         "states": dict(Counter(r["state"] for r in rows)),
         "p50_ms": percentile(ms, 50),
         "p95_ms": percentile(ms, 95),
@@ -224,10 +241,53 @@ def requests(t: Row) -> list[Row]:
     return plan
 
 
+def _predictions(task: Row, step: Row, ms: float, tokens: int) -> tuple[str, list[str]]:
+    """Only on-time replies from the expected checkout can supply a prediction."""
+    op, reply = step["op"], step["reply"]
+    # Even a rejected reply can show that two requests read different checkouts.
+    stamp = reply.get("as_of") or {}
+    if stamp and (
+        not isinstance(stamp, dict)
+        or stamp.get("commit") != task["revision"]
+        or stamp.get("stale") is not False
+    ):
+        return "unverified_revision", []
+    if ms > task["latency_ms"] or tokens > task["tokens"]:
+        return ("late" if ms > task["latency_ms"] else "oversize"), []
+    if step.get("failed") or reply.get("error") or not isinstance(reply.get(TOOLS[op]), list):
+        return "failed", []
+    if op in {"code.search", "code.read", "code.grep"} and not stamp:
+        return "unverified_revision", []
+    state = "ok"
+    if (
+        reply.get("partial")
+        or reply.get("degraded")
+        or reply.get("not_covered")
+        or reply.get("abstain_code") in ("not_covered", "pattern_too_broad")
+        or reply.get("definitions_partial")
+        or reply.get("contexts_partial")
+        or reply.get("epistemic") == "partial"
+        or reply.get("uses_truncated")
+        or reply.get("cut")
+        or reply.get("truncated")
+        or stamp.get("failing_tiers")
+    ):
+        state = "partial"
+    items = reply[TOOLS[op]]
+    if op == "code.read":
+        # A path supplied to the reader is not a new prediction.
+        if any(item.get("status") != "complete" for item in items):
+            state = "partial"
+        return state, []
+    return state, [r["path"] for r in items if r.get("path") and r.get("resolved") is not False]
+
+
 def score(task: Row, steps: list[Row], mode: str) -> Row:
     if mode not in ("static", "interactive") or not steps or len(steps) > len(requests(task)):
         raise ValueError("invalid mode or trace length")
     allpaths: list[str] = []
+    first: Row | None = None
+    gold = set(task["gold"])
     ms = 0.0
     tokens = 0
     state = "ok"
@@ -248,40 +308,17 @@ def score(task: Row, steps: list[Row], mode: str) -> Row:
         ms += step["ms"]
         tokens += len(json.dumps(reply, separators=(",", ":"), ensure_ascii=False)) // 4
         trace.append(op)
-        if ms > task["latency_ms"] or tokens > task["tokens"]:
-            state = "late" if ms > task["latency_ms"] else "oversize"
+        outcome, found = _predictions(task, step, ms, tokens)
+        if outcome == "unverified_revision":
+            allpaths.clear()
+            first = None
+        if outcome != "ok":
+            state = outcome
+        if outcome not in ("ok", "partial"):
             break
-        if step.get("failed") or reply.get("error") or not isinstance(reply.get(TOOLS[op]), list):
-            state = "failed"
-            break
-        stamp = reply.get("as_of") or {}
-        if op in {"code.search", "code.read", "code.grep"} or stamp:
-            if stamp.get("commit") != task["revision"] or stamp.get("stale") is not False:
-                state = "unverified_revision"
-                allpaths.clear()
-                break
-        if (
-            reply.get("partial")
-            or reply.get("degraded")
-            or reply.get("not_covered")
-            or reply.get("abstain_code") in ("not_covered", "pattern_too_broad")
-            or reply.get("definitions_partial")
-            or reply.get("contexts_partial")
-            or reply.get("epistemic") == "partial"
-            or reply.get("uses_truncated")
-            or reply.get("cut")
-            or reply.get("truncated")
-            or stamp.get("failing_tiers")
-        ):
-            state = "partial"
-        for item in reply.get(TOOLS[op]) or []:
-            if op == "code.read":
-                # A path supplied to the reader is not a new prediction.
-                if item.get("status") != "complete":
-                    state = "partial"
-                continue
-            if item.get("path") and item.get("resolved") is not False:
-                allpaths.append(item["path"])
+        allpaths.extend(found)
+        if first is None and not gold.isdisjoint(found):
+            first = dict(calls=len(trace), latency_ms=ms, estimated_tokens=tokens)
         if mode == "static":
             break
     if state in ("ok", "partial") and mode != "static" and len(trace) < len(requests(task)):
@@ -291,6 +328,7 @@ def score(task: Row, steps: list[Row], mode: str) -> Row:
     result.update(
         mode=mode,
         ranked_files=paths,
+        first_gold=first,
         estimated_tokens=tokens,
         latency_ms=ms,
         over_time=ms > task["latency_ms"],
@@ -301,7 +339,7 @@ def score(task: Row, steps: list[Row], mode: str) -> Row:
         result["ranking"] = receipt
     result.update(file_metrics(paths, task["gold"]))
     for k in (1, 5, 10):
-        result[f"recall@{k}"] = len(set(paths[:k]) & set(task["gold"])) / len(set(task["gold"]))
+        result[f"recall@{k}"] = len(set(paths[:k]) & gold) / len(gold)
     return result
 
 
@@ -358,6 +396,9 @@ async def main(argv: list[str] | None = None) -> None:
     p.add_argument("predictions", type=Path)
     p.add_argument("--local", help="Explicit loopback test server URL. This option runs retrieval.")
     p.add_argument("--limit", type=int)
+    p.add_argument(
+        "--summary", type=Path, help="Defaults to the predictions stem plus .summary.json."
+    )
     args = p.parse_args(argv)
     if args.local:
         url = urlsplit(args.local)
@@ -373,6 +414,11 @@ async def main(argv: list[str] | None = None) -> None:
             p.error("use a loopback server without credentials in the URL")
     if args.limit is not None and args.limit < 1:
         p.error("positive --limit required")
+    summary_path = args.summary or args.predictions.with_suffix(".summary.json")
+    if summary_path.resolve() == args.predictions.resolve():
+        p.error("choose distinct prediction and summary paths")
+    if summary_path.exists():
+        raise FileExistsError(summary_path)
     runs: dict[str, list[Row]] = {"static": [], "interactive": []}
     seen: set[str] = set()
     scopes: dict[tuple[str, str], tuple[str, str]] = {}
@@ -396,7 +442,10 @@ async def main(argv: list[str] | None = None) -> None:
                     result = score(task, steps, mode)
                     group.append(result)
                     print(json.dumps(result), file=out, flush=True)
-    print(json.dumps({k: summary(v) for k, v in runs.items()}, indent=2))
+    report = json.dumps({k: summary(v) for k, v in runs.items()}, indent=2)
+    with summary_path.open("x") as output:
+        print(report, file=output)
+    print(report)
 
 
 if __name__ == "__main__":

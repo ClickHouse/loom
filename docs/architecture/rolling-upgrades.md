@@ -2897,9 +2897,12 @@ in ClickHouse as before.
      295's does. Apart from any move, N-1's `loom cell` scan refuses a Postgres N migrated,
      whose `loom.authority_mover_scopes` has an `org` column its classification lacks, so
      `loom cell` runs from N from then on; the ClickHouse marker has no `org` column, which
-     the scan does not list. N-1 reads neither table. A document head the mover copies
-     records no chunks (`chunks_revision` and `chunks_version` NULL) until its next write
-     that inserts chunks, a state that lasts: every later build serves such a head by its
+     the scan does not list. N-1 reads neither table. `--abort` records `aborting` in
+     `loom.authority` from emptying the copy until it ends, which N-1 never meets, as no
+     replica runs N-1 from the first pass: N's removals from the copy refuse on it, naming
+     the abort, until `--abort`, run again, ends. A document head the mover copies records
+     no chunks (`chunks_revision` and `chunks_version` NULL) until its next write that
+     inserts chunks, a state that lasts: every later build serves such a head by its
      revision alone (`server/knowledge/domain/serving.py`).
      `tests/unit/test_authority_copy.py` checks the erasure step and the org's removal,
      `tests/unit/test_document_purge_store.py` the purge's,
