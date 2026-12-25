@@ -9,9 +9,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
+from harbor.agents.installed.base import NonZeroAgentExitCodeError
+from harbor.agents.installed.claude_code import ClaudeCode
+from harbor.environments.base import ExecResult
+from harbor.models.trial.error_policy import policy_for
+
 from examples.software_factory.harbor import one_shot, study
 
 ROOT = Path(__file__).resolve().parents[4]
+# The result event the pinned Claude Code printed when `--max-budget-usd` stopped it.
+BUDGET_STOP = Path(__file__).parent / "fixtures/claude-code-budget-stop/result.jsonl"
 OWNER = "a" * 32
 # The controller phases before `plan` in a primary run without a pilot selection.
 EARLIER = (
@@ -88,3 +95,46 @@ class AttemptBudget(TestCase):
         plan["attempt_budget_usd"] = None
         agent = study.solver_agent(plan, disable_prompt_caching=False, workspace_ids=())
         self.assertEqual(agent["kwargs"], {"version": "pinned"})
+
+    def test_budget_stop_is_graded_and_kept_as_an_agent_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            agent = ClaudeCode(
+                logs_dir=Path(directory),
+                model_name="anthropic/claude-opus-5-5",
+                version="2.1.326",
+                max_budget_usd="0.6",
+            )
+            error = agent._classify_exec_error(
+                "claude --verbose --output-format=stream-json --print",
+                ExecResult(stdout=BUDGET_STOP.read_text(), stderr="", return_code=1),
+            )
+        self.assertIs(type(error), NonZeroAgentExitCodeError)
+        policy = policy_for(type(error).__name__)
+        self.assertTrue(policy.should_grade)
+        self.assertTrue(policy.has_valid_reward)
+        slot = {
+            "order": 0,
+            "task_id": "task",
+            "mode": "baseline",
+            "arm": "baseline",
+            "index_tier": None,
+            "memory_enabled": False,
+            "repeat": 0,
+        }
+        raw = {
+            "agent_info": {"name": "claude-code"},
+            "exception_info": {"exception_type": type(error).__name__},
+            "reward_valid": policy.has_valid_reward,
+            "verifier_result": {"rewards": {"reward": 0}},
+            "started_at": "2000-01-01T00:00:00+00:00",
+            "finished_at": "2000-01-01T00:01:00+00:00",
+        }
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(study, "measurements", return_value={"loom_tool_calls": 0}),
+        ):
+            result = study.result_record(
+                slot, raw, Path(directory), task_kind="task", model_id="claude-opus-5-5"
+            )
+        self.assertEqual(result["status"], "agent_error")
+        self.assertTrue(result["harbor_reward_valid"])
