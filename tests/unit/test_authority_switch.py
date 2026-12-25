@@ -284,7 +284,7 @@ async def test_the_switch_waits_for_each_org_its_directory_suspended_or_is_delet
         "('back', 2, 'active')",
     )
     with pytest.raises(authority_switch.Refused) as refused:
-        await authority_switch.check_directory_settled(unsettled)
+        await authority_switch.check_directory_settled(unsettled, forget_deleted=True)
     said = str(refused.value)
     assert said.startswith(
         "this deployment's org directory holds hooli (deleting), initech (suspended), which "
@@ -294,19 +294,27 @@ async def test_the_switch_waits_for_each_org_its_directory_suspended_or_is_delet
     assert "With auth on, delete each suspended org with org.delete" in said
     assert "with org.update only when no other deployment serves it" in said
     assert said.endswith("then switch")
-    await authority_switch.check_directory_settled(
-        directory("('acme', 1, 'active')", "('gone', 1, 'deleted')")
+    # A deleted org is settled for good, but its unexpired tokens would serve again:
+    # refused until the operator says they are revoked.
+    deleted = directory("('acme', 1, 'active')", "('gone', 1, 'deleted')")
+    with pytest.raises(authority_switch.Refused) as refused:
+        await authority_switch.check_directory_settled(deleted, forget_deleted=False)
+    assert str(refused.value).startswith(
+        "this deployment's org directory holds gone (deleted), whose refusal the Postgres "
+        "authority does not keep"
     )
+    assert str(refused.value).endswith("then switch with --forget-deleted-orgs")
+    await authority_switch.check_directory_settled(deleted, forget_deleted=True)
     monkeypatch.setattr(settings, "cell", "cell-1")
-    await authority_switch.check_directory_settled(object())  # reads nothing
+    await authority_switch.check_directory_settled(object(), forget_deleted=False)
 
 
 def test_a_refusal_names_ten_orgs_and_counts_the_rest() -> None:
     rows = [(f"org-{i:02}", "suspended") for i in range(12)]
-    said = str(authority_switch.unsettled_refusal(rows, "switch"))
+    said = str(authority_switch.unsettled_refusal(rows, "switch", forget_deleted=False))
     assert "org-09 (suspended) and 2 more (org.list with a state), which" in said
     assert "org-10" not in said
-    assert authority_switch.unsettled_refusal([], "switch") is None
+    assert authority_switch.unsettled_refusal([], "switch", forget_deleted=False) is None
 
 
 async def test_the_switch_reads_the_directory_before_it_freezes(

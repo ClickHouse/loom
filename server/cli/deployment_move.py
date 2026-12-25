@@ -42,7 +42,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-from server.cli import move_ch, move_pg
+from server.cli import authority_switch, move_ch, move_pg
 from server.cli.move_ch import Endpoint, MoveRefused, ServerAddress
 from server.core import ch_errors, moved_away
 from server.core.absorbs_here import ABSORB_PREFIX
@@ -105,6 +105,14 @@ def add_move_parser(dsub: Any) -> None:
         help="copy while the source serves: a pre-copy pass, which records the partitions "
         "it copied; the run without it, with the source stopped, copies only what changed "
         "since and completes the move",
+    )
+    p.add_argument(
+        authority_switch.FORGET_DELETED,
+        action="store_true",
+        help="with --to-postgres from a ClickHouse deployment: "
+        "move although this deployment deleted orgs, whose refusal the Postgres authority "
+        "does not keep: an unexpired token of one serves again, so revoke those first "
+        "(loom revoke-token)",
     )
     p.add_argument(
         "--release-source",
@@ -425,16 +433,14 @@ def check_no_absorb(source: Side) -> None:
         )
 
 
-def check_directory_settled(source: Side) -> None:
+def check_directory_settled(source: Side, *, forget_deleted: bool) -> None:
     """Refuse a move to the Postgres authority, before it copies, while the source's own
     org directory holds an org suspended or being deleted, as the switch it runs would
     (`authority_switch.UNSETTLED_ORGS`): an org an absorb gave away would serve again."""
-    from server.cli import authority_switch
-
     client = move_ch.connect(source.clickhouse)
     database = move_ch.quoted(source.clickhouse.database)
     rows = client.query(authority_switch.UNSETTLED_ORGS.format(database=database)).result_rows
-    if refusal := authority_switch.unsettled_refusal(rows, "move"):
+    if refusal := authority_switch.unsettled_refusal(rows, "move", forget_deleted=forget_deleted):
         raise MoveRefused(refusal)
 
 
@@ -637,14 +643,14 @@ def _release_source() -> int:
         if not str(m["move_id"]).startswith(ABSORB_PREFIX):
             print(f"✓ released: this copy serves again (it moved to {m['target']})")
         elif not moved_away.orgs_held(str(m["from_shape"])):
-            # Under the ClickHouse authority the absorb suspended them here: only these
-            # settings (auth off, or another authority) say they serve.
+            # Under the ClickHouse authority the absorb suspended them here: they serve only
+            # under these settings (auth off, or the Postgres authority).
             basis = (
                 ""
                 if m["from_shape"] == moved_away.POSTGRES_SHAPE
-                else ". These settings say so (auth off, or the Postgres authority): servers "
-                "run with auth on under the ClickHouse authority refuse those orgs, suspended "
-                "here"
+                else ". Those orgs serve only under these settings (auth off, or the Postgres "
+                "authority): servers run with auth on under the ClickHouse authority refuse "
+                "them, suspended here"
             )
             print(
                 "✓ released: this copy serves again, its orgs too, which the deployment on "
@@ -762,7 +768,7 @@ def _sides(args: argparse.Namespace) -> tuple[Side, Side, Steps]:
     check_no_absorb(source)
     steps = steps_for(source, target)
     if steps.switch_authority:
-        check_directory_settled(source)
+        check_directory_settled(source, forget_deleted=args.forget_deleted_orgs)
     if args.allow_live and not steps.copy_clickhouse:
         raise MoveRefused(
             "--allow-live is a pre-copy pass of the ClickHouse tables, and this move keeps "
@@ -836,7 +842,9 @@ def _move(args: argparse.Namespace) -> int:
         # Run as the mover runs: under the ClickHouse authority, naming the Postgres.
         env = _target_env(target, "clickhouse", steps)
         env["LOOM_PG_DSN"] = target.pg_dsn
-        _run(["authority", "switch", "--apply"], env, "switch the memory authority to Postgres")
+        forget = [authority_switch.FORGET_DELETED] if args.forget_deleted_orgs else []
+        switch = ["authority", "switch", "--apply", *forget]
+        _run(switch, env, "switch the memory authority to Postgres")
     if target.shape == POSTGRES:
         env = _target_env(target, "postgres", steps)
         _run(["migrate"], env, "run the Postgres authority's first boot steps")

@@ -611,6 +611,8 @@ def move(args: argparse.Namespace) -> int:
     step = ["deployment", "move", "--to-clickhouse", args.to_clickhouse]
     if args.to_postgres:
         step += ["--to-postgres", args.to_postgres]
+    if args.forget_deleted_orgs:
+        step += ["--forget-deleted-orgs"]
     return _under_lite(args, [step + _applied(args)])
 
 

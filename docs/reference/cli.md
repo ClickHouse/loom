@@ -1067,7 +1067,7 @@ python scripts/codegen/docs_reference.py
 | `loom deployment` | The configuration every replica checks itself against, and moving the deployment onto other stores. |  |
 | `loom deployment publish` | Publish this env's configuration as the deployment's, replacing its root secret or LOOM_EMBEDDING_MODEL/DIM on purpose. | `--yes`, `--check` |
 | `loom deployment status` | The deployment's shape, stores, memory authority, moves and absorbs, and the moves open to it with their commands. | `--json`, `--moves` |
-| `loom deployment move` | Move this deployment onto another ClickHouse, add Postgres, or both, every row with it: Loom Lite to a ClickHouse server, a server to ClickHouse Cloud, ClickHouse to ClickHouse and Postgres. | `--to-clickhouse`, `--to-postgres`, `--parallel`, `--verify`, `--allow-live`, `--release-source`, `--abandon`, `--apply` |
+| `loom deployment move` | Move this deployment onto another ClickHouse, add Postgres, or both, every row with it: Loom Lite to a ClickHouse server, a server to ClickHouse Cloud, ClickHouse to ClickHouse and Postgres. | `--to-clickhouse`, `--to-postgres`, `--parallel`, `--verify`, `--allow-live`, `--forget-deleted-orgs`, `--release-source`, `--abandon`, `--apply` |
 | `loom settings` | Every setting's value in force, and overrides of the live ones. |  |
 | `loom settings list` | Each setting: value, where it came from, whether live. | `--prefix`, `--changed`, `--json` |
 | `loom settings set` | Override a live setting for the whole deployment; outlives a restart. | `<name>`, `<value>`, `--expect` |
@@ -1106,7 +1106,7 @@ python scripts/codegen/docs_reference.py
 | `loom audit-namespace` | How a namespace is being used (namespace.audit): exact-key reads vs searches, hash keys, double-encoded and oversized values, hand-rolled index rows, leases stored as memories, version churn. | `--org`, `--namespace`, `--window-days`, `--samples`, `--json` |
 | `loom mentor` | The store's advice to one agent (mentor.brief): what it called, the planes its namespace offers, the hints with their evidence, and how often past hints were followed. | `--org`, `--namespace`, `--agent`, `--window-days`, `--json` |
 | `loom serve` | Boot the control plane (uvicorn). | `--host`, `--port`, `--log-level`, `--reload` |
-| `loom lite` | Run Loom Lite: the server on embedded chDB, for one user on this machine. | `--port`, `--path`, `--open`, `--ephemeral`, `--ready-file`, `--stop-on-stdin-close`, `--restore-cleanup`, `--move`, `--to-clickhouse`, `--to-postgres`, `--release-source`, `--abandon`, `--apply`, `--export`, `--out`, `--org`, `--namespace`, `--local-llm` |
+| `loom lite` | Run Loom Lite: the server on embedded chDB, for one user on this machine. | `--port`, `--path`, `--open`, `--ephemeral`, `--ready-file`, `--stop-on-stdin-close`, `--restore-cleanup`, `--move`, `--to-clickhouse`, `--to-postgres`, `--forget-deleted-orgs`, `--release-source`, `--abandon`, `--apply`, `--export`, `--out`, `--org`, `--namespace`, `--local-llm` |
 | `loom lite service` | Run Lite at login for this user on Windows, macOS or Linux. |  |
 | `loom lite service install` | Install and start the user service. | `--port`, `--path` |
 | `loom lite service status` | Show the service, its data directory and server health. |  |
@@ -1159,7 +1159,7 @@ python scripts/codegen/docs_reference.py
 | `loom upgrade check` | On production, before upgrading ClickHouse: refuse a target below Loom's floor or below a running replica, without a restorable backup of every group from the last 24 hours, or without a staging soak… | `--target`, `--soak-record`, `--soak-days` |
 | `loom upgrade window` | During and after a roll: check that every replica pins compatibility to the oldest running line while releases are mixed, and say until when to keep the pin (24 hours after the last replica started)… | `--from` |
 | `loom authority` | The deployment's memory authority. |  |
-| `loom authority switch` | Switch a stopped deployment's memory authority from ClickHouse to the Postgres LOOM_PG_DSN names, copying what Postgres holds; run with LOOM_STORAGE_AUTHORITY=clickhouse. | `--threads`, `--apply`, `--abort` |
+| `loom authority switch` | Switch a stopped deployment's memory authority from ClickHouse to the Postgres LOOM_PG_DSN names, copying what Postgres holds; run with LOOM_STORAGE_AUTHORITY=clickhouse. | `--threads`, `--apply`, `--abort`, `--forget-deleted-orgs` |
 | `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
 | `loom org-usage` | Each org's usage counters under Postgres. |  |
 | `loom org-usage recount` | Count one org's live memories and sources with no time bound and correct its usage counters; the org's limit is checked from then on. | `--org` |

@@ -28,8 +28,8 @@ from clickhouse_connect.driver.insert import InsertContext
 
 from scripts.gates import deployment_scenario
 from server import boot
+from server.cli import authority_switch, move_ch, move_pg
 from server.cli import deployment_move as dm
-from server.cli import move_ch, move_pg
 from server.cli.move_ch import Column, MoveRefused, Partition, ServerAddress, Table
 from server.core import lite_command, moved_away, org_registry
 from server.core.paths import PG_MIGRATIONS_DIR
@@ -1457,8 +1457,8 @@ def test_a_move_that_keeps_the_clickhouse_refuses_a_pre_copy_pass(
     monkeypatch.setattr(dm, "check_unfinished", lambda source, target: None)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
     monkeypatch.setattr(dm, "check_no_absorb", lambda side: None)
-    monkeypatch.setattr(dm, "check_directory_settled", lambda side: None)
-    args = type("Args", (), {"apply": False, "allow_live": True})()
+    monkeypatch.setattr(dm, "check_directory_settled", lambda side, **kw: None)
+    args = type("Args", (), {"apply": False, "allow_live": True, "forget_deleted_orgs": False})()
     with pytest.raises(MoveRefused, match="this move keeps the ClickHouse"):
         dm._move(args)
 
@@ -1651,7 +1651,7 @@ def test_a_release_keeps_where_the_move_went_and_when(
     unheld = capsys.readouterr().out
     assert "that deployment must no longer serve them" in unheld
     # The absorb suspended them here: only these settings say they serve.
-    assert "These settings say so (auth off, or the Postgres authority): servers" in unheld
+    assert "Those orgs serve only under these settings (auth off, or the Postgres" in unheld
     # A Postgres authority absorb suspended nothing, whatever this process is set to.
     monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
     postgres = {**fence, "from_shape": dm.POSTGRES}
@@ -1722,11 +1722,12 @@ def test_a_move_to_the_postgres_authority_reads_the_source_s_directory_before_it
     switch it runs would: an org an absorb gave away would serve again. A move that keeps
     the authority reads no directory."""
     read: list[str] = []
+    rows = [("initech", "suspended")]
 
     class Directory:
         def query(self, sql: str, parameters: Any = None) -> Any:
             read.append(sql)
-            return SimpleNamespace(result_rows=[("initech", "suspended")])
+            return SimpleNamespace(result_rows=rows)
 
     source = _side(dm.CLICKHOUSE, "a")
     monkeypatch.setattr(dm, "source_side", lambda: source)
@@ -1739,7 +1740,7 @@ def test_a_move_to_the_postgres_authority_reads_the_source_s_directory_before_it
     ):
         monkeypatch.setattr(dm, name, lambda *a: None)
     monkeypatch.setattr(dm.move_ch, "connect", lambda ep: Directory())
-    args = argparse.Namespace(to_postgres=None, allow_live=False)
+    args = argparse.Namespace(to_postgres=None, allow_live=False, forget_deleted_orgs=False)
     up = _side(dm.POSTGRES, "b", "postgresql://pg/loom")
     monkeypatch.setattr(dm, "target_side", lambda a, src: up)
     with pytest.raises(MoveRefused) as refused:
@@ -1749,10 +1750,12 @@ def test_a_move_to_the_postgres_authority_reads_the_source_s_directory_before_it
         "authority does not read"
     )
     assert str(refused.value).endswith("then move")
-    assert read == [
-        "SELECT org, state FROM `loom`.org_directory FINAL "
-        "WHERE state NOT IN ('active', 'deleted') ORDER BY org"
-    ]
+    assert read == [authority_switch.UNSETTLED_ORGS.format(database="`loom`")]
+    # A deleted org's tokens would serve again: the move waits for the operator's word.
+    rows[:] = [("gone", "deleted")]
+    with pytest.raises(MoveRefused, match=r"then move with --forget-deleted-orgs$"):
+        dm._sides(args)
+    dm._sides(argparse.Namespace(**{**vars(args), "forget_deleted_orgs": True}))
     read.clear()
     across = _side(dm.CLICKHOUSE, "b")
     monkeypatch.setattr(dm, "target_side", lambda a, src: across)
@@ -2064,7 +2067,7 @@ def _resume_stores(
         "_check_stopped",
         "_check_targets",
     ):
-        monkeypatch.setattr(dm, name, lambda *a: None)
+        monkeypatch.setattr(dm, name, lambda *a, **kw: None)
     monkeypatch.setattr(dm, "_prepare_targets", lambda *a: None)
     monkeypatch.setattr(dm, "_print_next", lambda *a: None)
     monkeypatch.setattr(dm.move_ch, "telemetry_database", lambda client, database: None)
@@ -2103,7 +2106,9 @@ def _states(store: _Records) -> dict[str, str]:
     return {r["role"]: r["state"] for r in store.rows}
 
 
-_ARGS = SimpleNamespace(apply=True, allow_live=False, parallel=4, verify="hash")
+_ARGS = SimpleNamespace(
+    apply=True, allow_live=False, parallel=4, verify="hash", forget_deleted_orgs=False
+)
 
 
 def test_a_move_stopped_after_its_epoch_resumes_copying_nothing_into_its_targets(
@@ -2475,8 +2480,11 @@ def test_a_move_whose_switch_began_on_the_target_resumes_without_a_copy(
     there.authority = {"authority": "clickhouse", "epoch": 1, "deployment_id": "d1"}
     switch = dm._run
 
+    switched: list[list[str]] = []
+
     def run(argv: list[str], env: Any, what: str) -> None:
         if argv[0] == "authority":
+            switched.append(argv)
             here.authority = {"authority": "postgres", "epoch": 3, "deployment_id": "d1"}
         switch(argv, env, what)
 
@@ -2487,8 +2495,14 @@ def test_a_move_whose_switch_began_on_the_target_resumes_without_a_copy(
     assert ran == ["copy clickhouse", "authority", "migrate"]
     ran.clear()
     pg["stop"] = ""
-    assert dm._move(_ARGS) == 0  # type: ignore[arg-type]
+    # The operator's word that the deleted orgs' tokens are revoked reaches the switch.
+    forget = SimpleNamespace(**{**vars(_ARGS), "forget_deleted_orgs": True})
+    assert dm._move(forget) == 0  # type: ignore[arg-type]
     assert ran == ["authority", "migrate"]
+    assert switched == [
+        ["authority", "switch", "--apply"],
+        ["authority", "switch", "--apply", "--forget-deleted-orgs"],
+    ]
     assert (here.authority or {})["authority"] == "postgres"
     assert _states(there) == {"source": "moved"} and _states(here) == {"target": "moved"}
 

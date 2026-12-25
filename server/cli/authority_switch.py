@@ -6,8 +6,9 @@ No process of the deployment runs, so nothing writes while it copies and it need
 the online migration's fencing: no ClickHouse user of its own, no user swap. In order:
 
 1. checks: the settings the mover checks, no live process, no erasure that will still run,
-   no org of the deployment's own directory suspended or being deleted, no unfinished
-   ingestion job, no TTL on the memory tables; it waits out the copied tables' mutations;
+   no org of the deployment's own directory suspended or being deleted, and none deleted
+   unless `--forget-deleted-orgs`, no unfinished ingestion job, no TTL on the memory
+   tables; it waits out the copied tables' mutations;
 2. binds the Postgres to the deployment and marks the copy in ClickHouse, as a first
    pre-copy pass does (`authority_mover.bind_postgres`, `authority_copy.mark`);
 3. freezes: ClickHouse records `migrating` one epoch up, so a process that starts refuses;
@@ -69,6 +70,13 @@ def add_parser(asub: Any) -> None:
         help="undo a switch cut off before Postgres took the authority: ClickHouse records "
         "its own authority again, one epoch up, and the deployment serves as before",
     )
+    p.add_argument(
+        FORGET_DELETED,
+        action="store_true",
+        help="switch although this deployment deleted orgs, whose refusal the Postgres authority "
+        "does not keep: an unexpired token of one serves again, so revoke those first "
+        "(loom revoke-token)",
+    )
     p.set_defaults(func=_cmd_switch)
 
 
@@ -89,7 +97,9 @@ def _cmd_switch(args: argparse.Namespace) -> int:
         try:
             if args.abort:
                 return await abort(ch)
-            return await switch(ch, args.threads, apply=args.apply)
+            return await switch(
+                ch, args.threads, apply=args.apply, forget_deleted=args.forget_deleted_orgs
+            )
         finally:
             await disconnect(ch)
 
@@ -132,48 +142,69 @@ async def check_erasures_ended(ch: Any) -> None:
         )
 
 
-# The orgs of the deployment's own directory that are neither active nor deleted. Nothing
-# reads that directory under the Postgres authority with no router (`org_admins.local`),
-# so each would serve again: one a platform admin suspended, or one an absorb gave to
-# another deployment, beside the deployment that serves it now.
+# The orgs of the deployment's own directory that are not active. Nothing reads that
+# directory under the Postgres authority with no router (`org_admins.local`), so each
+# would serve again: one a platform admin suspended or deleted, or one an absorb gave to
+# another deployment, beside the deployment that serves it now. Loom keeps no list of the
+# tokens it minted, so a deleted org's tombstone, kept for good, is forgotten only when the
+# operator says its tokens are revoked (`FORGET_DELETED`).
 UNSETTLED_ORGS = (
-    "SELECT org, state FROM {database}.org_directory FINAL "
-    "WHERE state NOT IN ('active', 'deleted') ORDER BY org"
+    "SELECT org, state FROM {database}.org_directory FINAL WHERE state != 'active' ORDER BY org"
 )
+FORGET_DELETED = "--forget-deleted-orgs"
 
 
 # The orgs a refusal names; it counts the rest.
 _NAMED = 10
 
 
-def unsettled_refusal(rows: Sequence[tuple[Any, Any]], then: str) -> str | None:
-    """Why the switch waits for the orgs `rows` (`UNSETTLED_ORGS`), with `then` the step
-    that follows once they are settled; None when there are none. The org ops that settle
-    them run with auth on alone, and an org an absorb gave away is served elsewhere, so
-    it is reactivated only once that deployment no longer serves it."""
-    if not rows:
-        return None
+def _listed(rows: Sequence[tuple[Any, Any]]) -> str:
     listed = ", ".join(f"{org} ({state})" for org, state in rows[:_NAMED])
     if len(rows) > _NAMED:
         listed += f" and {len(rows) - _NAMED} more (org.list with a state)"
+    return listed
+
+
+def unsettled_refusal(
+    rows: Sequence[tuple[Any, Any]], then: str, *, forget_deleted: bool
+) -> str | None:
+    """Why the switch waits for the orgs `rows` (`UNSETTLED_ORGS`), with `then` the step
+    that follows once they are settled; None when there are none, or when the only ones
+    are deleted and `forget_deleted`. The org ops that settle them run with auth on alone,
+    and an org an absorb gave away is served elsewhere, so it is reactivated only once
+    that deployment no longer serves it. A deleted org is settled for good, and only its
+    tokens could serve again."""
+    held = [(org, state) for org, state in rows if state != "deleted"]
+    if held:
+        return (
+            f"this deployment's org directory holds {_listed(held)}, which the Postgres "
+            "authority does not read, so each would serve again. With auth on, delete each "
+            "suspended org with org.delete, or reactivate it with org.update only when no "
+            "other deployment serves it (one an absorb gave away is served there), and serve "
+            f"the deployment until each deleting one reads deleted (org.get); then {then}"
+        )
+    deleted = [(org, state) for org, state in rows if state == "deleted"]
+    if not deleted or forget_deleted:
+        return None
     return (
-        f"this deployment's org directory holds {listed}, which the Postgres authority "
-        "does not read, so each would serve again. With auth on, delete each suspended org "
-        "with org.delete, or reactivate it with org.update only when no other deployment "
-        "serves it (one an absorb gave away is served there), and serve the deployment "
-        f"until each deleting one reads deleted (org.get); then {then}"
+        f"this deployment's org directory holds {_listed(deleted)}, whose refusal the "
+        "Postgres authority does not keep: a token of one that has not expired would serve "
+        "again, and Loom keeps no list of the tokens it minted. Revoke them (loom "
+        f"revoke-token), then {then} with {FORGET_DELETED}"
     )
 
 
-async def check_directory_settled(ch: Any) -> None:
-    """No org of the deployment's own directory is suspended or being deleted
-    (`UNSETTLED_ORGS`); a router's cell keeps its directory in the router's Postgres."""
+async def check_directory_settled(ch: Any, *, forget_deleted: bool) -> None:
+    """No org of the deployment's own directory is suspended or being deleted, nor deleted
+    unless `forget_deleted` (`UNSETTLED_ORGS`); a router's cell keeps its directory in the
+    router's Postgres."""
     from server.settings import settings
 
     if settings.cell:
         return
     rows = await ch.query_all(UNSETTLED_ORGS.format(database="loom"))
-    if refusal := unsettled_refusal([(r["org"], r["state"]) for r in rows], "switch"):
+    named = [(r["org"], r["state"]) for r in rows]
+    if refusal := unsettled_refusal(named, "switch", forget_deleted=forget_deleted):
         raise Refused(refusal)
 
 
@@ -243,7 +274,7 @@ async def abort(ch: Any) -> int:
 # ---- the switch --------------------------------------------------------------------------
 
 
-async def switch(ch: Any, threads: int, *, apply: bool) -> int:
+async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool = False) -> int:
     from server.cli import authority_mover as mover
     from server.core import authority_copy, pg_profile
 
@@ -278,7 +309,7 @@ async def switch(ch: Any, threads: int, *, apply: bool) -> int:
         raise Refused(f"this ClickHouse records the authority {recorded['authority']}")
     await check_stopped(ch)
     await check_erasures_ended(ch)
-    await check_directory_settled(ch)
+    await check_directory_settled(ch, forget_deleted=forget_deleted)
     await mover.check_ingestions_drained(ch)
     await mover.check_no_ttl(ch)
     if not apply:

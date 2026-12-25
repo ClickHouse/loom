@@ -101,6 +101,7 @@ def _args(action: str, data: Path, port: int = 7777) -> argparse.Namespace:
         move=False,
         to_clickhouse=None,
         to_postgres=None,
+        forget_deleted_orgs=False,
         release_source=False,
         abandon=False,
         export=False,

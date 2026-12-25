@@ -64359,6 +64359,7 @@
             "parallel",
             "verify",
             "allow_live",
+            "forget_deleted_orgs",
             "release_source",
             "abandon",
             "apply"
@@ -64459,6 +64460,21 @@
            "type": null,
            "required": false,
            "help": "copy while the source serves: a pre-copy pass, which records the partitions it copied; the run without it, with the source stopped, copies only what changed since and completes the move",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--forget-deleted-orgs"
+           ],
+           "dest": "forget_deleted_orgs",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "with --to-postgres from a ClickHouse deployment: move although this deployment deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)",
            "metavar": null
           },
           {
@@ -68479,6 +68495,7 @@
         "move",
         "to_clickhouse",
         "to_postgres",
+        "forget_deleted_orgs",
         "release_source",
         "abandon",
         "apply",
@@ -68657,6 +68674,21 @@
        "required": false,
        "help": "With --move: the target Postgres, or set LOOM_MOVE_PG_DSN to keep the password out of the process list",
        "metavar": "DSN"
+      },
+      {
+       "option_strings": [
+        "--forget-deleted-orgs"
+       ],
+       "dest": "forget_deleted_orgs",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --move and --to-postgres: move although this data directory deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)",
+       "metavar": null
       },
       {
        "option_strings": [
@@ -75025,7 +75057,8 @@
             "help",
             "threads",
             "apply",
-            "abort"
+            "abort",
+            "forget_deleted_orgs"
            ]
           }
          ],
@@ -75098,6 +75131,21 @@
            "type": null,
            "required": false,
            "help": "undo a switch cut off before Postgres took the authority: ClickHouse records its own authority again, one epoch up, and the deployment serves as before",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--forget-deleted-orgs"
+           ],
+           "dest": "forget_deleted_orgs",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "switch although this deployment deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)",
            "metavar": null
           }
          ]

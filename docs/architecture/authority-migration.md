@@ -660,14 +660,15 @@ one. In order:
 
 1. **Checks.** The mover's settings checks, no live process of any build, no erasure
    that will still run (queued, in progress, or failed short of abandoned), no org of
-   the deployment's own directory suspended or being deleted with no router (nothing
-   reads that directory under the Postgres authority, so each would serve again, one an
-   absorb gave to another deployment too; `UNSETTLED_ORGS`, which `loom deployment move`
-   reads before it copies; a deleted org's row stays behind as well, so revoke the
-   unexpired tokens of an org deleted here, `loom revoke-token`, first), no unfinished
-   document ingestion, no TTL on the memory tables; it waits out the mutations of the
-   tables step 5 reads, as each pass waits out those of the tables it reads (an
-   erasure's on `loom.documents`).
+   the deployment's own directory (with no router) suspended or being deleted, and none
+   deleted unless `--forget-deleted-orgs` (`UNSETTLED_ORGS`, which
+   `loom deployment move` reads before it copies), no unfinished document ingestion, no
+   TTL on the memory tables; it waits out the mutations of the tables step 5 reads, as
+   each pass waits out those of the tables it reads (an erasure's on `loom.documents`).
+   Nothing reads that directory under the Postgres authority, so each such org would
+   serve again, one an absorb gave to another deployment too. A deleted org stays
+   deleted, but Loom keeps no list of the tokens it minted, so an unexpired token of one
+   would serve again: the flag is the operator's word that they are revoked.
 2. **Bind and mark**, as a first `--precopy` pass does.
 3. **Freeze.** ClickHouse records `migrating` at the next epoch, so a process that starts
    refuses.

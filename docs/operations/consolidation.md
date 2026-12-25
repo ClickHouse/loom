@@ -193,7 +193,8 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   serving. With auth off nothing on the source holds the absorbed org back, so keep its
   servers stopped until its last org is absorbed. Nor does the Postgres authority read
   that directory, so a move of the source to it refuses while an absorbed org there is
-  still suspended.
+  still suspended; once that org is deleted, the move waits for `--forget-deleted-orgs`,
+  given once its tokens are revoked, as a token of it would serve again there.
 - **Under the Postgres authority.** Name the team's Postgres too, and absorb every org it
   holds: with no org directory, a source of this shape cannot refuse the orgs it gave
   away, nor let one go. So the team takes on no org (no token is minted for a new one)
