@@ -187,7 +187,7 @@ async def test_a_kept_out_authors_change_is_written_without_its_text(
         ("sx_1", repo_id_of_entry(CFG), "excluded: person")
     }
     assert "ana-dev" not in str(world["audit"])
-    assert world["reads"] == 4  # for each of the rows it stores, under the lease
+    assert world["reads"] == 3  # for each set of rows it tests, under the lease
 
 
 async def test_a_kept_out_authors_issue_is_written_without_its_title(
