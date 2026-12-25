@@ -2695,16 +2695,18 @@ row of another user can name a memory key of the user) and the conversation inde
 every namespace that holds a turn or a digest of the user
 (`class_vectors.drop_conversations`, after `conversations.tombstone`). A save writes no
 index row, so the copy of a turn written unowned and saved by the user names no user:
-`class_vectors.mark_conversations`, before `conversations.tombstone`, asks for the
-index of each namespace where a turn names the user, or where the user saved a message
-and the state holds a `method` or `build` row, to be dropped, and the drop step reads
-those requests. A session erasure drops the conversation index
-of the session's namespace when it holds a turn of the session
-(`class_vectors.drop_conversations`, after `conversations.tombstone`), and the
-namespace's conversation reads scan until the build has filled it again. The code,
-tracker and other indexes copy no row of a person, and no row that the erasure of
-another namespace deletes. At the publication of an embedding rebuild the tables are
-emptied and declared for the new width.
+`class_vectors.mark_conversations`, before `conversations.tombstone`, asks for the index
+of each namespace where a turn names the user, or where the user saved a message and the
+state holds a `method` or `build` row, to be dropped, and the drop step reads those
+requests. A session erasure drops the conversation index of the session's namespace when
+it holds a turn of the session (`class_vectors.drop_conversations`, after
+`conversations.tombstone`), and the namespace's conversation reads scan until the build
+has filled it again. A user or session erasure deletes the `build` row of each namespace
+whose index it drops with the partitions: the row's cursor and recall sample are keys of
+base rows, which encode key columns such as a user id or an entity's text, and the build
+begins again with no row. The code, tracker and other indexes copy no row of a person,
+and no row that the erasure of another namespace deletes. At the publication of an
+embedding rebuild the tables are emptied and declared for the new width.
 
 **Which namespaces get an index.** One whose `method` row in the class's state table
 says `hnsw`, which an operator writes

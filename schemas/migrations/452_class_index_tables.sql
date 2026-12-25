@@ -4,8 +4,11 @@
 -- loom.<class>_vector_state holds the state of each namespace's index of the class, in
 -- loom.memory_vector_state's shape and with its slots: the namespace-wide `method` and
 -- `build` rows, and a `method/<class>/<scope>` row for a scope that sets its own. The
--- rows hold namespace names, counters and a cursor that is a key of a base row: no text
--- and no vector. A namespace erasure deletes them.
+-- rows hold namespace names, counters and no vector; the `build` row also holds a cursor
+-- and, while a recall check is cut, sampled keys, each a base row's key, which encodes
+-- its key columns, such as a user id or an entity's text. A namespace erasure deletes
+-- the rows, and a user or session erasure the `build` row of each namespace whose index
+-- it drops.
 --
 -- loom.<class>_hnsw holds a copy of the vector of each base row version of the class's
 -- indexed tables (server/core/vectors/index/classes.py, `BASES`) in a namespace whose

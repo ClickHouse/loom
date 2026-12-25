@@ -113,7 +113,8 @@ _MEMORY_VECTORS_USER = (
 _MEMORY_VECTORS_NS = ("memory_vectors.drop", (*_MEMORY_DROP, (L, "loom.memory_vector_state")))
 
 
-# The same for a vector class's graph table and its state.
+# The same for a vector class's graph table and its state, where a user erasure also
+# deletes the `build` row, whose cursor and recall sample are keys of base rows.
 def _class_drop(cls: str) -> tuple[tuple[str, str], ...]:
     return (
         ("DROP PARTITION", f"loom.{cls}_hnsw_staging"),
@@ -124,7 +125,12 @@ def _class_drop(cls: str) -> tuple[tuple[str, str], ...]:
 def _class_vectors_user(cls: str) -> tuple[str, tuple[tuple[str, str], ...]]:
     return (
         f"class_vectors.drop_{cls}",
-        (("OTHER", "INSERT"), *_class_drop(cls), ("OTHER", "INSERT")),
+        (
+            ("OTHER", "INSERT"),
+            *_class_drop(cls),
+            (L, f"loom.{cls}_vector_state"),
+            ("OTHER", "INSERT"),
+        ),
     )
 
 

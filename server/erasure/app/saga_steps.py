@@ -1600,6 +1600,11 @@ async def _step_delete_pg_document_catalog_by_ns(org: str, namespace: _NS) -> in
     return gone + await pg_steps.delete_pg_document_catalog_by_namespace(org, namespace)
 
 
+# The state tables of the class indexes, whose `build` row's cursor and recall sample are
+# keys of base rows: they encode key columns such as a user id or an entity's text.
+_CLASS_STATE_TABLES = frozenset(spec.state_table for spec in CLASS_INDEXES.values())
+
+
 async def wait_out_fill(
     spec: IndexSpec, org: str, namespaces: Sequence[str] | None, sleep: _Sleep
 ) -> None:
@@ -1648,7 +1653,10 @@ async def _drop_and_rebuild(
 ) -> int:
     """Drop the index of `namespaces` and have it built again, keeping its state: a reset
     request marking the drop, `SEARCH_HOLD_SECONDS`, the partition drop, then the request
-    that makes an overlapping build one no search uses (`_drop_index_by_user`)."""
+    that makes an overlapping build one no search uses (`_drop_index_by_user`). A class
+    index's `build` row leaves with the partitions, before that request: its cursor and
+    recall sample may be keys of the erased rows, and the build the request starts
+    begins with no row."""
     if not namespaces:
         return 0
     await index_state.request_reset(
@@ -1658,6 +1666,8 @@ async def _drop_and_rebuild(
     dropped = await index_vector_steps.drop_index_by_namespace(
         org, namespaces, table=spec.index_table
     )
+    if spec.state_table in _CLASS_STATE_TABLES:
+        await ledger_steps.delete_index_build_row(org, namespaces, table=spec.state_table)
     await index_state.request_reset(
         spec, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
     )

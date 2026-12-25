@@ -1513,8 +1513,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # The same for the memory index (and its purge and size rows: requests and counts);
     # its census rows are `loom.memory_vectors` and its staging table.
     "memory_vectors.drop": ("loom.memory_vector_state",),
-    # The same for each class with a shared graph table, whose cursor is a base row's
-    # key; its census rows are the class's graph and staging tables.
+    # The same for each class with a shared graph table, whose `build` row's cursor and
+    # recall sample are base rows' keys, which can encode a user id or an entity's text:
+    # a user or session erasure deletes that row of each namespace whose index it drops.
+    # Its census rows are the class's graph and staging tables.
     "class_vectors.drop": (
         "loom.code_vector_state",
         "loom.conversations_vector_state",
@@ -1522,6 +1524,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
         "loom.tracker_vector_state",
         "loom.other_vector_state",
     ),
+    # Asks for the conversation index of each namespace that may hold a copy of a turn of
+    # the user to be dropped, a reset request in its state table, while the turns still
+    # name those namespaces; erases no table. `class_vectors.drop_conversations` drops it.
+    "class_vectors.mark_conversations": (),
 }
 
 # Every other `loom.*` table in schemas/schema.sql, with the reason it holds

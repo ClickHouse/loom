@@ -62,7 +62,8 @@ class _Site:
 @pytest.fixture
 def graph(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """A namespace serving `hnsw` from a ready graph whose candidate reads are recorded:
-    each read answers `found` candidates, or raises `fails`."""
+    each read answers `found` candidates, each keyed `item_key` when it is set, or raises
+    `fails`."""
     seen: dict[str, Any] = {"method": "hnsw", "state": _State(), "found": 0, "counts": []}
 
     async def method_for(*args: Any, **kwargs: Any) -> methods.MethodState:
@@ -77,7 +78,8 @@ def graph(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
             raise seen["fails"]
         found = min(seen["found"], count)
         return [
-            {"item_key": key_text(BASE, [f"c{i}"]), "n": 1, "distance": 0.1} for i in range(found)
+            {"item_key": seen.get("item_key") or key_text(BASE, [f"c{i}"]), "n": 1, "distance": 0.1}
+            for i in range(found)
         ]
 
     monkeypatch.setattr(class_index.methods, "method_for", method_for)
@@ -221,6 +223,30 @@ async def test_a_failed_graph_read_scans_and_skips_the_scope_for_a_while(
     site = _Site()
     await _nearest(site)
     assert site.calls == [(None, 10, True)]
+    assert (CLASS_INDEXES["other"].index_table, "o", "n", BASE, "") in class_index._skips
+
+
+@pytest.mark.parametrize("failure", ["key", "keyed read"])
+async def test_a_key_that_does_not_decode_or_a_failed_keyed_read_scans_and_skips_the_scope(
+    graph: dict[str, Any], failure: str
+) -> None:
+    """`FF` is the hex of a byte no UTF-8 text holds, so it names no category."""
+    graph["found"] = 60
+    if failure == "key":
+        graph["item_key"] = "FF"
+    keyed: list[bool] = []
+
+    async def site(keys: list[Any] | None, limit: int, *, codes: bool) -> list[dict[str, Any]]:
+        keyed.append(keys is not None)
+        if keys is not None:
+            raise RuntimeError("keyed read failed")
+        return [{"name": f"c{i}"} for i in range(limit)]
+
+    rows = await class_index.nearest(
+        BASE, "o", "n", model="m", vector=[0.1, 0.2], limit=10, run=site
+    )
+    assert len(rows) == 10
+    assert keyed == ([False] if failure == "key" else [True, False])
     assert (CLASS_INDEXES["other"].index_table, "o", "n", BASE, "") in class_index._skips
 
 

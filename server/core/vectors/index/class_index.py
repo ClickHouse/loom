@@ -22,7 +22,7 @@ is not read, when:
 - the read narrows the scope by filters of its own or spans scopes (`filtered`,
   `spans_scopes`): the graph would propose rows the read then drops;
 - the graph is not built, no `ready` row vouches for it, a replica has not loaded it,
-  or this process saw a read of it fail in the last 30 s;
+  or this process saw a read of it, or of the keys it proposed, fail in the last 30 s;
 - the read asks for more rows than the ceiling, or its candidates would rescore more
   rows than the bound.
 """
@@ -238,6 +238,7 @@ async def nearest(
     ceiling = settings.vector_index_candidate_ceiling
     count = min(vi.candidate_count(limit), ceiling)
     while vi.rescored_by(state.rescored_rows(), count) < vi.RESCORING_BOUND_ROWS:
+        found: list[dict[str, Any]] | None = None
         try:
             found = await candidates(
                 spec.cls,
@@ -252,8 +253,12 @@ async def nearest(
                 seconds=settings.vector_index_read_timeout_ms / 1000,
                 ch=ch,
             )
-        except Exception as e:  # noqa: BLE001 — a failed graph read is answered by the scan
-            if timed_out(e):
+            keys = [str(r["item_key"]) for r in found]
+            rows = await run(key_values(base, keys), limit, codes=False) if keys else []
+        except Exception as e:  # noqa: BLE001 — a failed graph or keyed read is answered by the scan
+            # A key that does not decode, or a keyed read that fails, says nothing of
+            # whether the graph is loaded.
+            if found is None and timed_out(e):
                 warm.note_read_timeout(index.index_name)
             log.warning(
                 "class vector index read failed for org %s; its scope is scanned: %s",
@@ -262,8 +267,6 @@ async def nearest(
             )
             _skips.put((index.index_table, org, namespace, base, scope), True)
             break
-        keys = [str(r["item_key"]) for r in found]
-        rows = await run(key_values(base, keys), limit, codes=False) if keys else []
         full = sum(int(r["n"]) for r in found) >= count
         beyond = max_distance is not None and any(
             float(r["distance"]) > max_distance for r in found

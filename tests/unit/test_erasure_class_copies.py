@@ -7,9 +7,10 @@ copy of a turn of the user is the copy of a turn written unowned and saved by th
 (a save writes no index row, so the copy names no user, and the turn that named the
 namespace is deleted before the drop step reads it); one that resets and waits on every
 namespace where the user saved a message, conversation index or not; a drop step that
-ignores what the mark step asked to drop; a session erasure that leaves the copies of the
-session's turns in the graph until a rebuild, or that drops the graph of a namespace that
-holds none of them; a session predicate that takes the turns of a session whose id the
+ignores what the mark step asked to drop; a drop that keeps the namespace's `build` row,
+whose cursor and recall sample are keys of the erased rows; a session erasure that leaves
+the copies of the session's turns in the graph until a rebuild, or that drops the graph
+of a namespace that holds none of them; a session predicate that takes the turns of a session whose id the
 erased one's is a prefix of; and a graph of a base table whose namespace erasure deletes
 rows of other namespaces too, whose copies would stay in those namespaces' partitions.
 """
@@ -26,7 +27,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import BASES, CLASS_INDEXES, UNINDEXED, key_text
 from server.core.vectors.index.domain import DROP_DONE, DROP_PENDING
 from server.erasure.app import saga_steps
-from server.erasure.store import census, steps_pg
+from server.erasure.store import census, steps_ledgers, steps_pg
 from server.erasure.store import steps_index_vectors as steps
 from server.erasure.store.predicates import NS_EQ
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -149,12 +150,13 @@ def test_a_session_predicate_takes_the_session_s_turns_alone(tmp_path: Path) -> 
 
 class _State:
     """The class index's reset requests, as `index_state` keeps them: each namespace's
-    newest, and the partitions dropped."""
+    newest, the partitions dropped, and the steps in order (`trace`)."""
 
     def __init__(self) -> None:
         self.newest: dict[str, str] = {}
         self.requests: list[tuple[tuple[str, ...], str]] = []
         self.dropped: list[tuple[str, ...]] = []
+        self.trace: list[str] = []
         # The state's newest row of each slot; None when it cannot be read.
         self.rows: list[dict[str, Any]] | None = []
 
@@ -164,6 +166,7 @@ class _State:
         assert spec is CONVERSATIONS
         self.requests.append((tuple(namespaces), kw["drop"]))
         self.newest |= dict.fromkeys(namespaces, kw["drop"])
+        self.trace.append(f"reset {kw['drop']}")
 
     async def pending_drops(self, spec: Any, org: str) -> list[str]:
         return sorted(ns for ns, drop in self.newest.items() if drop == DROP_PENDING)
@@ -179,7 +182,14 @@ class _State:
     ) -> int:
         assert table == CONVERSATIONS.index_table
         self.dropped.append(tuple(namespaces))
+        self.trace.append(f"drop {','.join(namespaces)}")
         return len(namespaces)
+
+    async def delete_index_build_row(
+        self, org: str, namespaces: Sequence[str], *, table: str
+    ) -> None:
+        assert table == CONVERSATIONS.state_table
+        self.trace.append(f"build row {','.join(namespaces)}")
 
 
 @pytest.fixture
@@ -194,6 +204,7 @@ def state(monkeypatch: pytest.MonkeyPatch) -> _State:
     monkeypatch.setattr(index_state, "state_rows", held.state_rows)
     monkeypatch.setattr(index_state, "fill_wait_seconds", no_wait)
     monkeypatch.setattr(steps, "drop_index_by_namespace", held.drop_index_by_namespace)
+    monkeypatch.setattr(steps_ledgers, "delete_index_build_row", held.delete_index_build_row)
     return held
 
 
@@ -229,6 +240,12 @@ async def test_the_drop_step_drops_each_namespace_the_mark_asked_for(
     )
     assert dropped == 3 and state.dropped == [("own", "pg-saved", "saved")]
     assert state.newest == dict.fromkeys(("own", "pg-saved", "saved"), DROP_DONE)
+    # The build row leaves with the partitions, before the request that starts the build.
+    assert state.trace[-3:] == [
+        "drop own,pg-saved,saved",
+        "build row own,pg-saved,saved",
+        f"reset {DROP_DONE}",
+    ]
 
 
 async def test_a_mark_with_nothing_to_drop_asks_for_nothing(
@@ -302,4 +319,11 @@ async def test_a_session_drops_its_namespace_s_graph_when_it_holds_a_turn(
     )
     assert state.dropped == dropped and n == len(dropped)
     if dropped:
-        assert [drop for _, drop in state.requests] == [DROP_PENDING, DROP_DONE]
+        assert state.trace == [
+            f"reset {DROP_PENDING}",
+            "drop team",
+            "build row team",
+            f"reset {DROP_DONE}",
+        ]
+    else:
+        assert state.trace == []
