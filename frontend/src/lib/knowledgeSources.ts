@@ -1707,9 +1707,10 @@ export interface KnowledgeSourceTranscription {
   daily_quota_hours: number;
   fits: boolean;
   files_counted: number;
-  /** Some lengths were estimated from file size, or were not given. */
+  /** The hours are an estimate: some lengths were estimated from file size, or a
+   *  recording scope's count was scaled from the people read. */
   estimated: boolean;
-  /** The count stopped short (the hours are a floor) or was scaled from the people read. */
+  /** The hours are a floor: the count stopped short or left something out. */
   cut: boolean;
   backfill_hours: number;
   /** A recording source's backfill in days; null for a Drive source. */
@@ -5236,9 +5237,10 @@ const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_c
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
  *  (recording) hours, days and cost, and a warning when the quota does not cover a window;
  *  in place of them one warning when no transcriber, or no price, would take the media.
- *  "At least" in place of "about" for a floor, else "at most" for a recording source that
- *  keeps the store's own meeting transcripts, with a line saying why. With none, the one
- *  line saying it could not be read (`unread`), else []. */
+ *  "At least" in place of "about" for a floor (`cut`), "about" for an estimate
+ *  (`estimated`), else "at most" for a recording source that keeps the store's own meeting
+ *  transcripts, with a line saying why. With none, the one line saying it could not be
+ *  read (`unread`), else []. */
 export function transcriptionLines(
   t: KnowledgeSourceTranscription | null | undefined,
   unread = false,
@@ -5273,7 +5275,7 @@ export function transcriptionLines(
         warning: true,
       },
     ];
-  const about = t.cut || t.estimated ? "at least" : t.meeting_transcripts ? "at most" : "about";
+  const about = t.cut ? "at least" : t.meeting_transcripts && !t.estimated ? "at most" : "about";
   const window = projectedDays(t.window_days ?? 0);
   const quota = `this namespace transcribes up to ${projectedHours(t.daily_quota_hours)} a day.`;
   const lines: TranscriptionLine[] = [

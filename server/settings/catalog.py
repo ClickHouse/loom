@@ -5613,8 +5613,9 @@ class MemoryAskSettings(BaseModel):
     # Passages the knowledge.search leg appends to the synthesis window.
     memory_ask_knowledge_top_k: Annotated[int, LIVE] = Field(default=5, ge=1)
 
-    # memory.ask keeps declared-external, unattested rows out of the synthesis
-    # pool (they still surface as hits). Off = they are synthesized like any other row.
+    # memory.ask keeps declared-external, unattested rows out of the synthesis pool and the
+    # derived aggregate its searches compute (they still surface as hits). Off = they are
+    # synthesized and counted like any other row.
     memory_ask_exclude_unverified_external: Annotated[bool, LIVE] = True
 
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
