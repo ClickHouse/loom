@@ -277,23 +277,23 @@ async def take_back(ch: Any, org: str, repo_id: str, name: str) -> None:
     params = {"org": org, "repo_id": repo_id, "name": name.lower()}
     scope = "org = {org:String} AND repo_id = {repo_id:String}"
     resolved = "sha != '' AND source NOT IN ('explicit', '')"
-    table = "loom.code_run_links"
     await ch.execute(
         f"""
-        INSERT INTO {table} SELECT * REPLACE ('pending' AS state, version + 1 AS version)
-        FROM (SELECT * FROM {table} FINAL PREWHERE {scope} AND pr_number = 0
+        INSERT INTO loom.code_run_links
+        SELECT * REPLACE ('pending' AS state, version + 1 AS version)
+        FROM (SELECT * FROM loom.code_run_links FINAL PREWHERE {scope} AND pr_number = 0
               WHERE state = 'moved' AND (namespace, run_id, sha) IN (
-                  SELECT namespace, run_id, sha FROM {table} FINAL
+                  SELECT namespace, run_id, sha FROM loom.code_run_links FINAL
                   PREWHERE {scope} AND pr_number > 0 WHERE state = 'linked' AND {resolved}))
         """,
         params=params,
     )
     await ch.execute(
         f"""
-        INSERT INTO {table}
+        INSERT INTO loom.code_run_links
         SELECT * REPLACE (false AS merged, '' AS merge_sha, NULL AS merged_at,
                           version + 1 AS version)
-        FROM (SELECT * FROM {table} FINAL PREWHERE {scope} AND pr_number > 0
+        FROM (SELECT * FROM loom.code_run_links FINAL PREWHERE {scope} AND pr_number > 0
               WHERE state = 'linked' AND source = 'explicit' AND merged)
         """,
         params=params,
@@ -301,7 +301,7 @@ async def take_back(ch: Any, org: str, repo_id: str, name: str) -> None:
     # Deleted, since any version of a marker's key keeps a new one from being written
     # (`markers_for_prs`).
     await ch.execute(
-        f"DELETE FROM {table} WHERE {scope} AND pr_number > 0 AND ({resolved}"
+        f"DELETE FROM loom.code_run_links WHERE {scope} AND pr_number > 0 AND ({resolved}"
         " OR sha = '' AND source = 'trailer' AND lower(repo_name) = {name:String})"
         " SETTINGS lightweight_deletes_sync = 2",
         params=params,

@@ -1002,7 +1002,11 @@ def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[
     attestation, and an attestation goes with namespace access alone."""
     _require_team_options(items, options)
     access = domain.private_access("linear", options)
-    if access == "members" and (refused := _team_members_refusal()) is not None:
+    if access == "members" and (
+        refused := mirror_refusal(
+            "member access to private teams", without_sign_in=MEMBERS_NEED_AUTH
+        )
+    ):
         raise refused
     attested = "private_teams_attested" in options
     if access == "namespace" and not attested:
@@ -1014,21 +1018,26 @@ def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[
         )
 
 
-def _team_members_refusal() -> BadConfigError | None:
-    """Why this deployment refuses to add a tracker source whose private teams are kept
-    for their members, or None where it takes one: the add needs sign-in and mirrored
-    sources on, since its copies live in the namespace's mirror. A kept source's copies
-    are read while sign-in is on, whatever the setting says. The add check and the list's
-    `linear_private_team_members` both read it."""
-    if not settings.auth_actually_required():
+# What a member-access add answers on a deployment without sign-in (`mirror_refusal`).
+MEMBERS_NEED_AUTH = "members_need_auth"
+
+
+def mirror_refusal(what: str, *, without_sign_in: str = "") -> BadConfigError | None:
+    """Why this deployment refuses `what`, a source or an assignment whose copies live in
+    its namespace's mirror, or None where it takes it: with mirrored sources off it is
+    refused (`mirrored_sources_off`), and without sign-in too where `without_sign_in` names
+    the reason, since a mirror's copies are read only by a reader who signed in. A kept
+    source's copies are read while sign-in is on, whatever the setting says. Each add,
+    update and assignment that needs a mirror reads it, and so do the list's
+    `linear_private_team_members` and `slack_private_channel_members`."""
+    if without_sign_in and not settings.auth_actually_required():
         return BadConfigError(
-            "member access needs sign-in; this deployment runs without auth",
-            reason="members_need_auth",
+            f"{what} needs sign-in; this deployment runs without auth", reason=without_sign_in
         )
     if not settings.knowledge_mirrored_sources_enabled:
         return BadConfigError(
-            "member access keeps each private team's copies in the namespace's mirror, and "
-            "mirrored sources are off on this deployment (knowledge_mirrored_sources_enabled)",
+            f"{what} needs the namespace's mirror, and mirrored sources are off on this "
+            "deployment (knowledge_mirrored_sources_enabled)",
             reason=domain.REASON_MIRRORED_SOURCES_OFF,
         )
     return None
@@ -1324,6 +1333,8 @@ _MIRRORED_COUNTS = (
     "links_capped",
     "links_refused",
     "facets_dropped",
+    "pending_transcription",
+    *schedule.OBJECT_COUNTS,
 )
 
 
@@ -2033,6 +2044,7 @@ async def handle_knowledge_source_list(
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=self_service,
         slack_private_channels=offered.channels,
+        slack_private_channel_members=offered.channel_members,
         linear_private_team_members=offered.team_members,
         extractor_defaults=[
             ExtractorDefault(id=r.id, version=r.version)
@@ -2081,23 +2093,31 @@ async def _fill_unresolved(
 
 class _PrivateOffered(NamedTuple):
     channels: bool
+    channel_members: bool
     team_members: bool
+
+
+_NOT_OFFERED = _PrivateOffered(channels=False, channel_members=False, team_members=False)
 
 
 async def _private_offered(input: KnowledgeSourceListInput, adds: bool) -> _PrivateOffered:
     """What a list answers may be added here to a caller who may add sources (`adds`, and
     namespace administration): a slack source of private channels where the deployment's
-    switch is on, and a tracker source whose private teams are kept for their members
-    where the deployment runs what that needs (`_team_members_refusal`). Whether the
-    namespace is restricted is namespace.get's to say."""
+    switch is on, its channels kept for their members where the deployment also runs what
+    that needs, and a tracker source whose private teams are kept for their members where
+    it does (`mirror_refusal`). Whether the namespace is restricted is namespace.get's to
+    say."""
     channels = bool(settings.knowledge_slack_private_channels_enabled)
-    team_members = _team_members_refusal() is None
-    if not (adds and (channels or team_members)):
-        return _PrivateOffered(channels=False, team_members=False)
+    members = mirror_refusal("member access", without_sign_in=MEMBERS_NEED_AUTH) is None
+    if not (adds and (channels or members)):
+        return _NOT_OFFERED
     from server.knowledge.app import source_controls  # it imports this module
 
-    admin = await source_controls.is_admin(input.org, input.namespace)
-    return _PrivateOffered(channels=channels and admin, team_members=team_members and admin)
+    if not await source_controls.is_admin(input.org, input.namespace):
+        return _NOT_OFFERED
+    return _PrivateOffered(
+        channels=channels, channel_members=channels and members, team_members=members
+    )
 
 
 async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | None:
@@ -3103,20 +3123,17 @@ def _recording_attendees(input: KnowledgeSourceAddInput, kind: str) -> bool:
         return False
     if recording_scope.parse(input.config)[0].audience != "participants":
         return False
-    _require_mirrors_on()
+    _require_participants_mirror()
     return True
 
 
-def _require_mirrors_on() -> None:
-    """A participants audience is added only with mirrored sources on and sign-in
-    required, since its copies are read only from the namespace's mirror. A kept
-    source's copies are read while sign-in is on, whatever the setting says."""
-    if not (settings.knowledge_mirrored_sources_enabled and settings.auth_actually_required()):
-        raise BadConfigError(
-            "config.audience: participants needs mirrored sources, which this deployment has "
-            "off or cannot check without sign-in",
-            reason=domain.REASON_MIRRORED_SOURCES_OFF,
-        )
+def _require_participants_mirror() -> None:
+    """A participants audience keeps its copies in the namespace's mirror: refused with
+    `mirrored_sources_off` while mirrored sources are off or sign-in is not required."""
+    if refused := mirror_refusal(
+        "config.audience: participants", without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF
+    ):
+        raise refused
 
 
 def _require_participants_readable(probe: KnowledgeSourceProbe) -> None:
@@ -4085,7 +4102,7 @@ async def _config_change(src: KnowledgeSource, sent: dict[str, Any]) -> _ConfigC
         # Its copies would have to move between the namespace and its mirror.
         raise BadConfigError(recording_scope.AUDIENCE_CHANGE_TEXT, reason="audience_change")
     if after.audience == "participants":
-        _require_mirrors_on()
+        _require_participants_mirror()
     await source_gates.require_fleet(source_gates.gate_of(src.kind, [], {}, config))
     notice = ""
     if after.scope != "ids" and recording_scope.widens(before, after):

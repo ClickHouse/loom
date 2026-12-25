@@ -12,6 +12,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pydantic
 import pytest
@@ -118,8 +119,9 @@ async def _change_history_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str
     cfg = repo_config(
         org=ORG, namespace=NS, repo="acme/app", git_remote="https://github.com/acme/app.git"
     )
-    entries = [speaker_entries.decode(ORG, ana)]
-    keep = KeepOut(cfg, WORKER_ACTOR, suppression.Suppressor.of(ORG, entries))
+    keep = KeepOut(cfg, WORKER_ACTOR)
+    entries = AsyncMock(return_value=[speaker_entries.decode(ORG, ana)])
+    monkeypatch.setattr(speaker_entries, "active_entries", entries)
     for _ in range(2):
         for table, written in (
             ("code_pr_history", [{"pr_number": 7, "author": "ana-dev", "title": "t"}]),

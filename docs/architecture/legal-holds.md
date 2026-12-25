@@ -250,13 +250,17 @@ it: the head, an older version whose row is stored, or the head of a deleted doc
 An open job needs the file it was uploaded with, the transcript it reads and the artifact it
 stored.
 Ahead of this step a purge of every version of an address deletes the address's jobs created
-before its removal under the ClickHouse authority, unless the address was written since the
-purge's first read, and only the finished ones under the Postgres authority, where an open one
-stays until a later pass; a purge below a revision or of named revisions deletes no job.
-An open job a purge leaves at a purged address keeps its file, its transcript and its artifact
-until it ends or its row is dropped after its retention (at a merge under the ClickHouse
-authority, by the `knowledge_pg_retention_sweep` worker under the Postgres authority), and the
-original-blob GC then deletes what nothing names, once the namespace has no active hold.
+before its removal, open or finished, under either authority, unless the address was written
+since the purge's first read; a job created since the removal stays, and a purge below a
+revision or of named revisions deletes no job.
+So no job of an address purged whole, created before its removal, keeps an original of the
+purged versions; an open job of the address created since the removal keeps what it names, as an
+open job of any other address does.
+Where a purge leaves the document, an open job of the namespace keeps its file, its transcript
+and its artifact until it ends or its row is dropped after its retention (at a merge under the
+ClickHouse authority, by the `knowledge_pg_retention_sweep` worker under the Postgres
+authority), and the original-blob GC then deletes what nothing names, as it does an original
+only a deleted job named, once the namespace has no active hold.
 Under the Postgres authority the step also keeps an original that a stored version names at
 an address whose head committed in Postgres, published to ClickHouse or not, carries a held
 source's tag.

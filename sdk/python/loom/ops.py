@@ -11609,6 +11609,8 @@ class CodeCallersOutput(TypedDict, total=False):
     candidate_sites: NotRequired[Optional["CodeCandidateSitesWire"]]
     registrations: NotRequired[list["RegistrationWire"]]
     registrations_more: NotRequired[int]
+    boundaries: NotRequired[list[dict[str, Any]]]
+    boundaries_more: NotRequired[int]
     cross_repo: NotRequired[Optional["CrossRepoBlock"]]
     trace_run_id: NotRequired[str]
 
@@ -13480,6 +13482,8 @@ class CodeImpactOutput(TypedDict, total=False):
     paths_seen: NotRequired[list[dict[str, str]]]
     registrations: NotRequired[list["RegistrationWire"]]
     registrations_more: NotRequired[int]
+    boundaries: NotRequired[list[dict[str, Any]]]
+    boundaries_more: NotRequired[int]
     note: NotRequired[str]
     overlay: NotRequired[bool]
     overlay_head_sha: NotRequired[str]
@@ -15281,6 +15285,7 @@ class CodeSearchInput(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     query: Required[str]
+    delivered_ranges: NotRequired[list["CodeDeliveredRange"]]
     report: NotRequired[str]
     top_k: NotRequired[int]
     token_budget: NotRequired[Optional[int]]
@@ -15317,6 +15322,16 @@ class CodeSearchInput(TypedDict, total=False):
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
+class CodeDeliveredRange(TypedDict, total=False):
+    "One inline source range the caller still has in its current session."
+
+    path: Required[str]
+    start_line: Required[int]
+    end_line: Required[int]
+    commit: Required[str]
+    blob_sha: Required[str]
+
+
 class CodeSearchBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -15329,6 +15344,7 @@ class CodeSearchBody(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     query: Required[str]
+    delivered_ranges: NotRequired[list["CodeDeliveredRange"]]
     report: NotRequired[str]
     top_k: NotRequired[int]
     token_budget: NotRequired[Optional[int]]
@@ -15972,6 +15988,8 @@ class CodeVerifyOutput(TypedDict, total=False):
     index_verdict: NotRequired[str]
     registrations: NotRequired[list["RegistrationWire"]]
     registrations_more: NotRequired[int]
+    boundaries: NotRequired[list[dict[str, Any]]]
+    boundaries_more: NotRequired[int]
     trace_run_id: NotRequired[str]
 
 
@@ -22762,6 +22780,7 @@ class LiveOperationView(TypedDict, total=False):
     probe_state: NotRequired[Literal["ok", "failing", "unknown"]]
     probed_at: NotRequired[Optional[str]]
     probe_reason: NotRequired[str]
+    credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     example: Required["NextCall"]
 
 
@@ -28574,6 +28593,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unconverted: NotRequired[int]
     unconverted_reasons: NotRequired[dict[str, int]]
     failed_reasons: NotRequired[dict[str, int]]
+    objects_audio: NotRequired[int]
+    objects_video: NotRequired[int]
+    objects_document: NotRequired[int]
     too_large: NotRequired[int]
     comments_cut: NotRequired[int]
     comments_unread: NotRequired[int]
@@ -29010,6 +29032,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     accepts_sources: NotRequired[bool]
     self_service: NotRequired[bool]
     slack_private_channels: NotRequired[bool]
+    slack_private_channel_members: NotRequired[bool]
     linear_private_team_members: NotRequired[bool]
     revoked_sources: NotRequired[list["KnowledgeSourceRevoked"]]
     extractor_defaults: NotRequired[Optional[list["ExtractorDefault"]]]
@@ -30161,6 +30184,16 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     redactions_mask: NotRequired[int]
     redactions_drop: NotRequired[int]
     profile_refused: NotRequired[int]
+    queued: NotRequired[int]
+    no_extractor: NotRequired[int]
+    object_missing: NotRequired[int]
+    object_mismatch: NotRequired[int]
+    object_refused: NotRequired[int]
+    object_outside: NotRequired[int]
+    extraction_failed: NotRequired[int]
+    objects_audio: NotRequired[int]
+    objects_video: NotRequired[int]
+    objects_document: NotRequired[int]
     links_invalid: NotRequired[int]
     facets_invalid: NotRequired[int]
     links_refused: NotRequired[dict[str, int]]
@@ -30328,15 +30361,15 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     claim: Required[str]
     document_id: Required[str]
     revision: Required[str]
-    text_sha256: Required[str]
+    text_sha256: NotRequired[str]
     title: Required[str]
     source_link: NotRequired[str]
-    mime_type: Required[str]
+    mime_type: NotRequired[str]
     modified_at: NotRequired[str]
     created_at: NotRequired[str]
     source_author: NotRequired[str]
     tags: NotRequired[list[str]]
-    payload: Required[str]
+    payload: NotRequired[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
     access: NotRequired[Optional["AccessListIn"]]
     labels: NotRequired[Optional[list[str]]]
@@ -30344,6 +30377,15 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     links: NotRequired[list[dict[str, Any]]]
     facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
+    payload_kind: NotRequired[Literal["text", "original", "transcript"]]
+    upload_id: NotRequired[str]
+    filename: NotRequired[str]
+    media_type: NotRequired[str]
+    content_sha256: NotRequired[str]
+    size_bytes: NotRequired[int]
+    started_at: NotRequired[str]
+    recording_link: NotRequired[str]
+    participants: NotRequired[list["KnowledgeMediaParticipant"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -30357,15 +30399,15 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     claim: Required[str]
     document_id: Required[str]
     revision: Required[str]
-    text_sha256: Required[str]
+    text_sha256: NotRequired[str]
     title: Required[str]
     source_link: NotRequired[str]
-    mime_type: Required[str]
+    mime_type: NotRequired[str]
     modified_at: NotRequired[str]
     created_at: NotRequired[str]
     source_author: NotRequired[str]
     tags: NotRequired[list[str]]
-    payload: Required[str]
+    payload: NotRequired[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
     access: NotRequired[Optional["AccessListIn"]]
     labels: NotRequired[Optional[list[str]]]
@@ -30373,6 +30415,15 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     links: NotRequired[list[dict[str, Any]]]
     facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
+    payload_kind: NotRequired[Literal["text", "original", "transcript"]]
+    upload_id: NotRequired[str]
+    filename: NotRequired[str]
+    media_type: NotRequired[str]
+    content_sha256: NotRequired[str]
+    size_bytes: NotRequired[int]
+    started_at: NotRequired[str]
+    recording_link: NotRequired[str]
+    participants: NotRequired[list["KnowledgeMediaParticipant"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -30381,6 +30432,7 @@ class KnowledgeSourceWorkerPutOutput(TypedDict, total=False):
     status: Required[str]
     source_uri: NotRequired[str]
     reason: NotRequired[str]
+    format: NotRequired[str]
     links_invalid: NotRequired[int]
     facets_invalid: NotRequired[int]
     links_refused: NotRequired[dict[str, int]]
@@ -32267,13 +32319,13 @@ class LiveReceipt(TypedDict, total=False):
 
 
 class LiveSourceAddInput(TypedDict, total=False):
-    "Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for"
+    "Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a"
 
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse", "postgres", "promql"]]
+    engine: NotRequired[Literal["clickhouse", "postgres", "promql", "mapped"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]
@@ -32290,6 +32342,10 @@ class LiveSourceAddInput(TypedDict, total=False):
     required_filters: NotRequired[Optional[dict[str, str]]]
     ad_hoc_sql: NotRequired[Optional[bool]]
     promql: NotRequired[Optional["PromqlOptions"]]
+    worker_id: NotRequired[Optional[str]]
+    profile_digest: NotRequired[Optional[str]]
+    account_profile_digest: NotRequired[Optional[str]]
+    placement_values: NotRequired[Optional[list[str]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32325,13 +32381,13 @@ class Matcher(TypedDict, total=False):
 
 
 class LiveSourceAddBody(TypedDict, total=False):
-    "Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for"
+    "Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a"
 
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse", "postgres", "promql"]]
+    engine: NotRequired[Literal["clickhouse", "postgres", "promql", "mapped"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]
@@ -32348,6 +32404,10 @@ class LiveSourceAddBody(TypedDict, total=False):
     required_filters: NotRequired[Optional[dict[str, str]]]
     ad_hoc_sql: NotRequired[Optional[bool]]
     promql: NotRequired[Optional["PromqlOptions"]]
+    worker_id: NotRequired[Optional[str]]
+    profile_digest: NotRequired[Optional[str]]
+    account_profile_digest: NotRequired[Optional[str]]
+    placement_values: NotRequired[Optional[list[str]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32383,6 +32443,10 @@ class LiveSourceRow(TypedDict, total=False):
     hop_grant_public_key: NotRequired[Optional[str]]
     hop_grant_issuer: NotRequired[Optional[str]]
     promql: NotRequired[Optional["PromqlOptions"]]
+    worker_id: NotRequired[Optional[str]]
+    profile_digest: NotRequired[Optional[str]]
+    account_profile_digest: NotRequired[Optional[str]]
+    placement_values: NotRequired[Optional[list[str]]]
     ad_hoc_sql_stored: NotRequired[Optional[bool]]
     ad_hoc_sql_off: NotRequired[Optional[Literal["deployment", "role"]]]
     pending: NotRequired[Optional["LivePendingSpec"]]
@@ -32407,6 +32471,8 @@ class LiveOperationCard(TypedDict, total=False):
     probe_state: NotRequired[Literal["ok", "failing", "unknown"]]
     probed_at: NotRequired[Optional[str]]
     probe_reason: NotRequired[str]
+    credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
+    attested: NotRequired[bool]
 
 
 class LiveParamIn(TypedDict, total=False):
@@ -32632,6 +32698,7 @@ class LiveSourceSetSpecInput(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     spec: Required[dict[str, Any]]
+    attest_read_posts: NotRequired[list[str]]
 
 
 class LiveSourceSetSpecBody(TypedDict, total=False):
@@ -32641,6 +32708,7 @@ class LiveSourceSetSpecBody(TypedDict, total=False):
     namespace: NotRequired[str]
     name: Required[str]
     spec: Required[dict[str, Any]]
+    attest_read_posts: NotRequired[list[str]]
 
 
 class LiveSourceSetSpecOutput(TypedDict, total=False):
@@ -42652,6 +42720,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     hidden_text_unchecked: NotRequired[list[str]]
     egress: NotRequired[Literal["off", "report", "pending", "enforced"]]
     access_lists: NotRequired[Literal["pending", "enforced"]]
+    mirrored_sources: NotRequired[Optional[bool]]
     bot_flags: NotRequired[Literal["pending", "enforced"]]
     audience: NotRequired[Literal["pending", "enforced"]]
     assistant_audience: NotRequired[Literal["unsupported", "enforced"]]

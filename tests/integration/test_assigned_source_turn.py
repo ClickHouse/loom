@@ -39,7 +39,7 @@ from loom_source_worker.sync_types import (
 )
 
 from tests.integration._eventually import within_cache_life
-from tests.integration._resources import unique_org
+from tests.integration._resources import require_mirrored_sources, unique_org
 from tests.integration.test_assigned_source_ch import _aged
 from tests.integration.test_knowledge_source_expiry import _pass_over
 from tests.integration.test_source_worker_turn_ch import HOME, HOST, WORKER, _post, _shown
@@ -188,7 +188,8 @@ def _assigned(
     """A fresh org whose agent has its home, and one source an administrator assigned to
     it with `access` on the mapping the host holds: the org, the administrator's token,
     the source's id and the agent's `host`. A mirrored source lists every document each
-    turn, so it is assigned without `changed_since`."""
+    turn, so it is assigned without `changed_since`; it skips on a server that takes no
+    new mirrored source."""
     org = worker_source_org(unique_org(label))
     ch_client.insert(
         "loom.namespaces",
@@ -204,6 +205,8 @@ def _assigned(
     mappings.mkdir()
     (mappings / "docs.json").write_bytes(_MAPPING)
     administrator = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    if access == "mirrored":
+        require_mirrored_sources(base, administrator)
     made = _post(
         base,
         administrator,

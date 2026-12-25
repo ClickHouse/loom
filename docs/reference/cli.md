@@ -1004,6 +1004,7 @@ python scripts/codegen/docs_reference.py
 | `loom code warm` | Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). | `<file>`, `--org`, `--namespace` |
 | `loom code scip-retry` | Reset a failed SCIP batch to pending. | `--org`, `--namespace`, `<batch_id>` |
 | `loom code backfill-reviews` | Inline review comments for merged PRs already in code_pr_history that have none stored yet (newest first, one GitHub request per PR). | `--org`, `--namespace`, `--prs` |
+| `loom code pr-history-hand-back` | Before a rollback to a build that reads an entry's GitHub history by the entry's name: delete the history read from the remote of each entry named otherwise. |  |
 | `loom code backfill-assignees` | Fill code_pr_history.assignees (who the repo assigned to review) for merged PRs already stored, walking the newest closed PRs 100 per request. | `--org`, `--namespace`, `--pages` |
 | `loom code backfill-items` | Fill code_gh_items (issues + PRs, any state) updated since a date, 100 per request, oldest update first; moves gh_items_cursor. | `--org`, `--namespace`, `--since`, `--pages` |
 | `loom code stats` | Watermarks + live row counts. | `--org`, `--namespace` |
@@ -1159,7 +1160,7 @@ python scripts/codegen/docs_reference.py
 | `loom upgrade check` | On production, before upgrading ClickHouse: refuse a target below Loom's floor or below a running replica, without a restorable backup of every group from the last 24 hours, or without a staging soak… | `--target`, `--soak-record`, `--soak-days` |
 | `loom upgrade window` | During and after a roll: check that every replica pins compatibility to the oldest running line while releases are mixed, and say until when to keep the pin (24 hours after the last replica started)… | `--from` |
 | `loom authority` | The deployment's memory authority. |  |
-| `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
+| `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--abort`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
 | `loom org-usage` | Each org's usage counters under Postgres. |  |
 | `loom org-usage recount` | Count one org's live memories and sources with no time bound and correct its usage counters; the org's limit is checked from then on. | `--org` |
 | `loom router` | The router in front of a deployment's cells. |  |
@@ -1191,6 +1192,7 @@ python scripts/codegen/docs_reference.py
 | `loom tracker-feed sync` | Import issues, pull requests and comments from an allowlisted repository into the tracker record | `--org`, `--writer-user`, `--writer-password-env`, `--source`, `--repo`, `--app-id`, `--installation-id`, `--app-key-file` |
 | `loom tracker-feed documents` | Show the issue documents of the feed; --rebuild composes them again from the stored rows. | `--org`, `--writer-user`, `--writer-password-env`, `--source`, `--repo`, `--rebuild` |
 | `loom tracker-feed ignore` | Leave out of the feed's documents the issues with these labels, the issues and comments by the logins of --login, and the comments by the logins of --comment-login, keeping the issues those logins… | `--org`, `--writer-user`, `--writer-password-env`, `--source`, `--label`, `--login`, `--comment-login`, `--remove-label`, `--remove-login`, `--remove-comment-login` |
+| `loom tracker-feed retention` | Follow, for one repository, the retention and first-run window of the knowledge table source that reads its documents: each sync of the repository then retires the issues and pull requests last… | `--org`, `--writer-user`, `--writer-password-env`, `--source`, `--repo`, `--follow`, `--clear` |
 | `loom namespaces-adopt` | Give namespaces that hold live memory and no registry row an owner row: kind=bench under the bench prefixes, else memory; retention_days 0, no TTL. | `--org`, `--owner`, `--prefix`, `--namespace`, `--kind`, `--apply`, `--dry-run`, `--show` |
 | `loom sensitivity-sweep` | Label live rows the sensitivity detector would have labelled on write but a path skipped. | `--org`, `--namespace`, `--since-days`, `--limit`, `--show`, `--only-shape`, `--apply`, `--dry-run` |
 | `loom integrity-repair` | Read the row-level integrity gauges (dim-0 rows holding a vector, tombstoned_at/status drift, active rows past valid_to) and, with --apply, re-emit the dim-0 rows with their true dimension so search… | `--org`, `--namespace`, `--limit`, `--show`, `--apply`, `--dry-run` |

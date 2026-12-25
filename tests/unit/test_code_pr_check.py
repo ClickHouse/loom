@@ -182,6 +182,9 @@ class _Repo:
         if name in self.fail:
             raise RuntimeError(f"{name} down")
 
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return "acme/widgets"  # the history is the remote's
+
     async def gh_prs_matching(
         self,
         org: str,

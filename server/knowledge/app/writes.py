@@ -38,6 +38,7 @@ from server.core.errors import (
     LoomServerError,
     ModelCallDeferred,
     ModelCallRefused,
+    ModelEndpointInsecure,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -172,7 +173,19 @@ TextRoute = Literal["knowledge.add", "knowledge.upsert"]
 KNOWLEDGE_UPSERT: Final = "knowledge.upsert"
 KNOWLEDGE_BULK_ADD: Final = "knowledge.bulk_add"
 # A write's original: (blob_path, blob_size, blob_content_type, original_filename).
-_Original = tuple[str, int, str, str]
+Original = tuple[str, int, str, str]
+
+
+class _Fresh(NamedTuple):
+    """The original a write brings: bytes it sends (`b64`), or one a source worker uploaded
+    under its turn's claim and the put verified, already in the write's namespace (`b64`
+    '')."""
+
+    sha: str  # '' for bytes that are no base64, refused when they are stored
+    size: int
+    content_type: str
+    filename: str
+    b64: str
 
 
 def authorship(
@@ -231,15 +244,29 @@ def folded_metadata(
     )
 
 
-def _fresh_sha(input: KnowledgeAddInput) -> str:
-    """The sha256 of the original a write uploads; '' for none (a malformed
-    one is refused when it is stored)."""
-    if not input.original_bytes_b64:
-        return ""
+def _fresh_original(body: KnowledgeAddInput, stored: Original | None = None) -> _Fresh | None:
+    """The original a write of `body` brings: `stored`, a source worker's verified upload
+    (ValueError beside bytes the body sends), else the bytes the body sends; None for
+    neither. The only reader of `original_bytes_b64`."""
+    sent = body.original_bytes_b64
+    if stored is not None:
+        if sent:
+            raise ValueError("stored_original and original_bytes_b64 are exclusive")
+        sha, size, content_type, filename = stored
+        return _Fresh(sha, size, content_type, filename, "")
+    if not sent:
+        return None
     try:
-        return hashlib.sha256(base64.b64decode(input.original_bytes_b64, validate=True)).hexdigest()
+        raw = base64.b64decode(sent, validate=True)
     except (binascii.Error, ValueError):
-        return ""
+        sha, size = "", 0
+    else:
+        sha, size = hashlib.sha256(raw).hexdigest(), len(raw)
+    return _Fresh(sha, size, body.blob_content_type.strip(), body.original_filename, sent)
+
+
+def _sha_of(fresh: _Fresh | None) -> str:
+    return fresh.sha if fresh is not None else ""
 
 
 def published_anyway(e: BaseException) -> bool:
@@ -522,39 +549,49 @@ async def _holds_kept(
 
 
 def _original_names(
-    body: KnowledgeAddInput | _KnowledgeBulkEntry, carried: DocumentRow | None
+    body: KnowledgeAddInput | _KnowledgeBulkEntry,
+    carried: DocumentRow | None,
+    fresh: _Fresh | None = None,
 ) -> tuple[str, str]:
-    """The media type and file name a version of `body` stores for its original: the sent
-    ones, and with no fresh bytes each one left empty taken from the original it carries
-    from `carried` (`_original_of`), when that one is served. A bulk entry sends none."""
+    """The media type and file name a version of `body` stores for its original: those of
+    the `fresh` original it brings; else the sent ones, each one left empty taken from the
+    original it carries from `carried` (`_original_of`), when that one is served. A bulk
+    entry sends none."""
+    if fresh is not None:
+        return fresh.content_type, fresh.filename
     if not isinstance(body, KnowledgeAddInput):
         media, name = "", ""
     else:
         media, name = (body.blob_content_type or "").strip(), body.original_filename or ""
-        if body.original_bytes_b64:
-            return media, name
     if carried is None or not documents_repo.serves_original(carried):
         return media, name
     return media or carried.blob_content_type or "", name or carried.original_filename or ""
 
 
 async def _resolve_blob(
-    input: KnowledgeAddInput, prior: DocumentRow | None, *, uploader: str
-) -> tuple[str, int, str, str]:
-    """Resolve the blob columns for a knowledge write. Fresh bytes win (the
-    prior original stays until the sweep finds no live document naming it, so a
-    write that fails after this keeps the old download); otherwise a prior blob
-    carries forward so a metadata-only edit doesn't drop the user's download.
-    Only a live, unerased prior carries: a deleted one's original is the sweep's
-    and an erased one's is gone (carrying it would answer 410 or be residue).
-    `uploader` is the writing user's id (`authorship`), recorded with fresh
-    bytes. Returns (blob_path, blob_size, blob_content_type, original_filename)."""
+    input: KnowledgeAddInput,
+    prior: DocumentRow | None,
+    *,
+    uploader: str,
+    fresh: _Fresh | None = None,
+) -> Original:
+    """Resolve the blob columns for a knowledge write. A `fresh` original wins: sent
+    bytes are stored, and a source worker's verified upload is named with no I/O (the
+    prior original stays until the sweep finds no live document naming it, so a write
+    that fails after this keeps the old download); otherwise a prior blob carries forward
+    so a metadata-only edit doesn't drop the user's download. Only a live, unerased prior
+    carries: a deleted one's original is the sweep's and an erased one's is gone
+    (carrying it would answer 410 or be residue). `uploader` is the writing user's id
+    (`authorship`), recorded with sent bytes. Returns (blob_path, blob_size,
+    blob_content_type, original_filename)."""
     blob_path = ""
     blob_size = 0
-    blob_content_type, original_filename = _original_names(input, prior)
-    if input.original_bytes_b64:
+    blob_content_type, original_filename = _original_names(input, prior, fresh)
+    if fresh is not None and not fresh.b64:
+        return fresh.sha, fresh.size, blob_content_type, original_filename
+    if fresh is not None:
         try:
-            raw = base64.b64decode(input.original_bytes_b64, validate=True)
+            raw = base64.b64decode(fresh.b64, validate=True)
         except (binascii.Error, ValueError) as e:
             raise ValidationError(f"original_bytes_b64 is not valid base64: {e}") from e
         from server.knowledge.store import blobs
@@ -581,13 +618,15 @@ def shape_of(
     body: KnowledgeAddInput | _KnowledgeBulkEntry,
     carried: DocumentRow | None,
     turn_map: TurnMap | None = None,
+    fresh: _Fresh | None = None,
 ) -> TextShape:
     """The shape a write of `body` windows by, as `window_settings.stored_shape` reads the
     version it stores: its title and description, the media type and file name it stores
-    for its original (`_original_names`, `carried` the row whose original it carries),
-    else its source_uri for a name, the discussion kind of its metadata, and the turns of
-    `turn_map`, the map of its text, which its windows snap to."""
-    media, name = _original_names(body, carried)
+    for its original (`_original_names`, `carried` the row whose original it carries,
+    `fresh` the one it brings), else its source_uri for a name, the discussion kind of its
+    metadata, and the turns of `turn_map`, the map of its text, which its windows snap
+    to."""
+    media, name = _original_names(body, carried, fresh)
     return TextShape(
         title=body.title,
         description=body.description,
@@ -856,7 +895,7 @@ def _plan(
     head: DocumentRow | None,
     body: KnowledgeAddInput | _KnowledgeBulkEntry,
     stamp: dict[str, str],
-    fresh_sha: str = "",
+    fresh: _Fresh | None = None,
     kind: str | None = None,
     *,
     keep_kind: bool = False,
@@ -880,7 +919,7 @@ def _plan(
     claim, and again on a head that moved since, under the claim. `past`: the head the
     revision is numbered past when it is not `head`, a document the write decides over as
     none (`_seen`)."""
-    author = _author_for(head, body.content, stamp, fresh_sha)
+    author = _author_for(head, body.content, stamp, _sha_of(fresh))
     if body.derived_from is not None:  # the sent list decides the class, whoever wrote the text
         author = {**author, "source_class": _class_of(stamp, body)}
     _require_source_tags_kept(head, stamp["actor"], author["actor"], body.tags)
@@ -889,12 +928,12 @@ def _plan(
         body.derived_from is not None
         or body.replaces is not None
         or bool(body.change_note)
-        or not write_outcome.is_unchanged(head, _proposed(body, stamp, fresh_sha, kind=kind))
+        or not write_outcome.is_unchanged(head, _proposed(body, stamp, fresh, kind=kind))
     ):
         require_live_card_writer(body.source_uri, stamp["actor"])
     revision = next_revision(past or head)
     live = head if head is not None and head.superseded_at is None else None
-    keeps_text = _keeps_author(live, body.content, fresh_sha)
+    keeps_text = _keeps_author(live, body.content, _sha_of(fresh))
     if live is None or not (keep_kind or keeps_text):
         if kind is None:
             return _Plan(revision, author)
@@ -950,7 +989,7 @@ def _class_of(stamp: dict[str, str], body: KnowledgeAddInput | _KnowledgeBulkEnt
 def _proposed(
     body: KnowledgeAddInput | _KnowledgeBulkEntry,
     stamp: dict[str, str],
-    fresh_sha: str = "",
+    fresh: _Fresh | None = None,
     *,
     kind: str | None,
 ) -> write_outcome.Proposed:
@@ -958,7 +997,7 @@ def _proposed(
     it with the live document: with `derived_from`, the class the list decides
     (`_class_of`), and the body's evidence class, which a write keeps the head's in place
     of when the body sends none or while `kind` (`writer_author_kind`) is None (`_plan`);
-    a bulk entry carries no original."""
+    the `fresh` original it brings; a bulk entry carries no original."""
     source_class = _class_of(stamp, body) if body.derived_from is not None else ""
     evidence_class = None if kind is None else body.evidence_class
     if isinstance(body, _KnowledgeBulkEntry):
@@ -979,10 +1018,10 @@ def _proposed(
         metadata=body.metadata,
         source_class=source_class,
         evidence_class=evidence_class,
-        sends_original=bool(body.original_bytes_b64),
-        original_sha256=fresh_sha,
-        blob_content_type=body.blob_content_type.strip(),
-        original_filename=body.original_filename,
+        sends_original=fresh is not None,
+        original_sha256=_sha_of(fresh),
+        blob_content_type=body.blob_content_type.strip() if fresh is None else fresh.content_type,
+        original_filename=body.original_filename if fresh is None else fresh.filename,
     )
 
 
@@ -990,7 +1029,7 @@ def settle_text(
     body: KnowledgeAddInput | _KnowledgeBulkEntry,
     head: DocumentRow | None,
     stamp: dict[str, str],
-    fresh_sha: str = "",
+    fresh: _Fresh | None = None,
     *,
     kind: str | None,
 ) -> write_outcome.Settled | None:
@@ -1003,7 +1042,7 @@ def settle_text(
     # `replaces: []` counts: it ends the links the document's field declares.
     sends_link_fields = body.derived_from is not None or body.replaces is not None
     decides = body.expected_revision is not None or sends_link_fields
-    proposed = _proposed(body, stamp, fresh_sha, kind=kind)
+    proposed = _proposed(body, stamp, fresh, kind=kind)
     unchanged = decides and write_outcome.is_unchanged(head, proposed)
     return write_outcome.settle(
         body.expected_revision, write_outcome.live_of(head), unchanged=unchanged
@@ -1090,7 +1129,7 @@ def _version_rows(
     prior: DocumentRow | None,
     plan: _Plan,
     version: int,
-    original: _Original,
+    original: Original,
     embedder: Embedder,
     now: datetime,
     access_json: str = "",
@@ -1218,10 +1257,10 @@ class PreparedText:
     # The source's newest row read before the claim, a deleted one included.
     prior: DocumentRow | None
     plan: _Plan
-    # The sha256 of the original the write uploads; '' for none.
-    fresh_sha: str
+    # The original the write brings (`_fresh_original`); None for none.
+    fresh: _Fresh | None
     admission: DocumentAdmission | None
-    original: _Original
+    original: Original
     text: _Embedded | None
     embedder: Embedder
     access_json: str
@@ -1285,6 +1324,7 @@ async def prepare_text(
     keep_kind: bool = False,
     writer_kind: str | None,
     scope: LabelScope | None = None,
+    stored_original: Original | None = None,
 ) -> PreparedText | write_outcome.Settled:
     """What a text write does before its source's claim, and takes none for: it reads the
     source (the read under the claim decides; this one refuses early), judges the write
@@ -1306,7 +1346,12 @@ async def prepare_text(
     `stamp` names (`writer_author_kind`, which the caller reads once for the write), and
     `keep_kind` keeps the head's (`_plan`). `scope`: the request's label scope of the
     target, which decides over a document it does not admit as over none (`_seen`): only
-    the revision number and a legal hold on its source tags read that document."""
+    the revision number and a legal hold on its source tags read that document.
+    `stored_original`: the original a source worker uploaded under its turn's claim and
+    the put verified (sha, size, media type, name), already in the write's namespace,
+    stored as the version's with no I/O; refused beside `original_bytes_b64`
+    (ValueError), and dropped when the screen drops the original, whose bytes still hold
+    what the text no longer does."""
     # not served: a write's prior row; the write serves no text
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
@@ -1318,13 +1363,14 @@ async def prepare_text(
         )
     prior = _seen(read, scope)
     review_route = review_route or route
-    verdict = await _verdict(review_route, body, stamp, prior, publish, links)
-    fresh_sha = _fresh_sha(body)
-    plan = _plan(prior, body, stamp, fresh_sha, writer_kind, keep_kind=keep_kind, past=read)
+    dropped = screened is not None and screened.drop_original
+    fresh = _fresh_original(body, None if dropped else stored_original)
+    verdict = await _verdict(review_route, body, stamp, prior, publish, links, fresh)
+    plan = _plan(prior, body, stamp, fresh, writer_kind, keep_kind=keep_kind, past=read)
     # Before the claim, so a refused write spends no embedding; again under it. A hold
     # covers the document as stored, whoever the caller reads.
     await _holds_kept(body, read, prior)
-    if settled := settle_text(body, prior, stamp, fresh_sha, kind=writer_kind):
+    if settled := settle_text(body, prior, stamp, fresh, kind=writer_kind):
         return settled
     if verdict == "draft":
         return _prepared_draft(
@@ -1341,7 +1387,7 @@ async def prepare_text(
         chunks = await plan_text(
             body.content,
             marks=marks,
-            shape=shape_of(body, carried, turn_map),
+            shape=shape_of(body, carried, turn_map, fresh),
             counter=embedder,
         )
     keyed = await _keyed(body.org, body.namespace, body, plan, chunks, marks)
@@ -1352,6 +1398,7 @@ async def prepare_text(
             body,
             carried,
             uploader=stamp["user_id"],  # the writer's, even when the document keeps its author
+            fresh=fresh,
         )
     # Only a live document's address holds chunks to reuse; a new one would cost a read.
     # In a mirror, the other sources' copies of the item are read whether or not this
@@ -1374,7 +1421,7 @@ async def prepare_text(
         stamp=stamp,
         prior=read,
         plan=plan,
-        fresh_sha=fresh_sha,
+        fresh=fresh,
         admission=admission,
         original=original,
         text=replace(text, keys_digest=keyed.digest),
@@ -1400,11 +1447,12 @@ async def _verdict(
     head: DocumentRow | None,
     publish: DraftPublish | None,
     links: LinkPlan | None,
+    fresh: _Fresh | None,
 ) -> str:
     """The review's decision on `stamp`'s text write of `body` over `head` through
     `review_route`: its own document, then the documents its `replaces` and its text's
     frontmatter name (`document_rules.judge` raises the refusals): `publish` or `draft`. A
-    write judged a draft that sends an original, a `replaces` no draft holds
+    write judged a draft that brings an original (`fresh`), a `replaces` no draft holds
     (`drafts.holds_replaces`), or that is stored in a shadow, which is judged by its
     target's rules, is refused 403 `review_required`. A person's publish of a
     draft (`publish`) is not judged."""
@@ -1424,7 +1472,7 @@ async def _verdict(
         text=body.content,
     )
     if verdict.decision == "draft" and (
-        body.original_bytes_b64
+        fresh is not None
         # No reviewer of the target reads a draft stored apart from it.
         or target != body.namespace
         or not (await drafts.holds_replaces(body.org, [(body.replaces, head)]))[0]
@@ -1464,7 +1512,7 @@ def _prepared_draft(
         stamp=stamp,
         prior=prior,
         plan=plan,
-        fresh_sha="",
+        fresh=None,
         admission=None,
         original=("", 0, "", ""),
         text=None,
@@ -1641,16 +1689,14 @@ async def commit_text(
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
         raise HeadMoved(uri)
-    verdict = await _verdict(p.review_route, body, p.stamp, seen, p.publish, p.links)
+    verdict = await _verdict(p.review_route, body, p.stamp, seen, p.publish, p.links, p.fresh)
     plan, original = p.plan, p.original
     if uri in heads.moved:
-        plan = _plan(
-            seen, body, p.stamp, p.fresh_sha, p.writer_kind, keep_kind=p.keep_kind, past=head
-        )
+        plan = _plan(seen, body, p.stamp, p.fresh, p.writer_kind, keep_kind=p.keep_kind, past=head)
         # A write that settles now leaves its embedding unused.
-        if settled := settle_text(body, seen, p.stamp, p.fresh_sha, kind=p.writer_kind):
+        if settled := settle_text(body, seen, p.stamp, p.fresh, kind=p.writer_kind):
             return settled
-        if not body.original_bytes_b64:  # the columns carried from the head, no I/O
+        if p.fresh is None:  # the columns carried from the head, no I/O
             original = await _resolve_blob(
                 body,
                 _original_of(seen, plan.author) if p.carry_original else None,
@@ -1892,8 +1938,9 @@ async def _rebuild(
     org, ns, uri = body.org, body.namespace, body.source_uri
     with own_write_reads():
         head = _seen(await documents_repo.get_one(org, ns, uri, include_superseded=True), scope)
-    verdict = await _verdict(review_route, body, stamp, head, None, links)
-    settled = settle_text(body, head, stamp, _fresh_sha(body), kind=kind)
+    fresh = _fresh_original(body)
+    verdict = await _verdict(review_route, body, stamp, head, None, links, fresh)
+    settled = settle_text(body, head, stamp, fresh, kind=kind)
     if settled is None or head is None:
         raise HeadMoved(uri)
     if settled.outcome != "unchanged":
@@ -2331,6 +2378,23 @@ async def _supersede_other_name(org: str, stored_in: str, source_uri: str) -> No
         log.warning("knowledge.upsert: the other name's document was left: %s", error_summary(e))
 
 
+async def _upsert_screened(
+    input: KnowledgeUpsertInput,
+    screened: screening.Screened | None,
+    policy: screening.ScreenPolicy | None,
+    *,
+    rewrite: bool,
+) -> tuple[KnowledgeUpsertInput, screening.Screened]:
+    """`input` as an upsert stores it, and its screen: `screened` when the caller already
+    screened it, else `screened_body` under `policy`, a rewrite with none under the policy
+    of the source its tags name (`screening.owner_policy`)."""
+    if screened is not None:
+        return input, screened
+    if policy is None and rewrite:
+        policy = await screening.owner_policy(input.org, input.namespace, input.tags)
+    return await screened_body(input, policy)
+
+
 async def handle_knowledge_upsert(
     input: KnowledgeUpsertInput,
     *,
@@ -2354,6 +2418,7 @@ async def handle_knowledge_upsert(
     author_kind: str | None = None,
     before_store: Callable[[], Awaitable[None]] | None = None,
     scope: LabelScope | None = None,
+    stored_original: Original | None = None,
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -2413,7 +2478,8 @@ async def handle_knowledge_upsert(
     Never a field of the op, and refused beside `author`.
 
     `carry_original`: false for a speaker erasure's rewrite, whose new version serves no
-    original download (the head's bytes hold the removed turns). Never a field of the op.
+    original download (the head's bytes hold the removed turns). `stored_original`: a
+    source worker's verified claim upload (`prepare_text`). Neither is a field of the op.
 
     `moved_from`: the live document of the same org and namespace this write replaces
     under another address, for the repository documents leg to pass: the write holds
@@ -2452,10 +2518,7 @@ async def handle_knowledge_upsert(
     input, stamp = _upsert_stamp(input, stamp, author=author, drafted_by=drafted_by)
     writer_kind = await writer_author_kind(stamp, stated)
     input = await _building_on_draft(input, stamp)
-    if screened is None:
-        if screen_policy is None and rewrite:
-            screen_policy = await screening.owner_policy(input.org, input.namespace, input.tags)
-        input, screened = await screened_body(input, screen_policy)
+    input, screened = await _upsert_screened(input, screened, screen_policy, rewrite=rewrite)
     hidden, turn_map = screened.remapped(hidden), screened.turn_map(turn_map)
     carry_original = carry_original and not screened.drop_original
     org, ns, uri = input.org, input.namespace, input.source_uri
@@ -2479,6 +2542,7 @@ async def handle_knowledge_upsert(
         keep_kind=rewrite,
         writer_kind=writer_kind,
         scope=scope,
+        stored_original=stored_original,
     )
     duplicate_of_uri, superseded_count = await _prior_counts(input, p, duplicate_hints, scope)
     if isinstance(p, PreparedText) and before_store is not None:
@@ -4153,7 +4217,7 @@ def _bulk_version(
     # A text the screen changed serves no original: the head's bytes may hold the value.
     dropped = screened is not None and screened.drop_original
     carried = None if dropped else _original_of(head, plan.author)
-    original: _Original = (
+    original: Original = (
         (carried.blob_path, carried.blob_size, carried.blob_content_type, carried.original_filename)
         if carried is not None and documents_repo.serves_original(carried)
         else ("", 0, "", "")
@@ -4552,12 +4616,12 @@ async def _bulk_write(
     a `refused` outcome with its error's code while those after it get none; the
     embedding call's length answer is raised as EmbedderInputTooLarge, and the model
     gateway's refusal of it, a wait apart, writes nothing and answers each entry to write
-    `refused` with MODEL_CALL_REFUSED; each row stores its access list and its
-    extraction's marks; the inserts run inside
-    `source.commit_guard()`; and the entries of a commit whose rows are in answer
-    `published`. A failure of the whole call (the turn's guard, a store, the provider, the
-    org's documents limit) raises with nothing written. Without a `source`, each of those
-    checks refuses the whole call."""
+    `refused` with MODEL_CALL_REFUSED, and a call not sent for its endpoint is raised
+    (ModelEndpointInsecure); each row stores its access list and its extraction's marks;
+    the inserts run inside `source.commit_guard()`; and the entries of a commit whose rows
+    are in answer `published`. A failure of the whole call (the turn's guard, a store, the
+    provider, the org's documents limit) raises with nothing written. Without a `source`,
+    each of those checks refuses the whole call."""
     _refuse_access_lists(input.entries)
     stamp = authorship(input)
     if source is not None:
@@ -4610,10 +4674,10 @@ async def _bulk_write(
     try:
         embedded = await _embed_entries(b, writing, windows)
     except ModelCallRefused as no:  # re-raised but for a source worker's batch
-        if source is None or isinstance(no, ModelCallDeferred):
-            raise
-        # Each entry to write answers the refusal, as its put would, and the entry the
-        # checks cut keeps its own.
+        if source is None or isinstance(no, ModelCallDeferred | ModelEndpointInsecure):
+            raise  # a wait, and a call not sent for its endpoint, end the batch with their code
+        # Each entry to write answers the gateway's refusal, as its put would, and the
+        # entry the checks cut keeps its own.
         refused = _KnowledgeEntryRefusal(code=ModelCallRefused.code)
         for e in writing:
             revision = write_outcome.live_of(priors.get(e.source_uri)).revision

@@ -182,6 +182,15 @@ most.
   ([sync worker](../../source_worker/README.md#running-the-sync-worker)).
 - A document whose upload is over the request cap of Loom (`LOOM_MAX_REQUEST_BYTES`) or
   of a proxy in front of it is counted `too_large`, and the turn goes on.
+- A worker that puts originals (no reader shipped with this worker sends one) uploads a
+  document's file in place of its text once Loom's claims list `originals`
+  ([a source worker's originals](../features/knowledge.md#a-source-workers-originals)).
+  While it uploads one, or a put reads a transcript original back, each Loom process holds
+  up to five times
+  [`LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`](../reference/configuration.md#server-side-ingestion-knowledgeupload-knowledgeingest)
+  in memory (1.25 GiB at the default), apart from plain uploads: lower the setting on a
+  small pod. A proxy in front of Loom must take bodies up to that cap on
+  `/v1/knowledge.upload` ([proxy and TLS](../operations/deployment.md#proxy-and-tls)).
 - An upload carries the document's text, its media type (`text/plain` or
   `text/markdown`) and the reader's tags for it. Loom stores the tags after the three
   that mark the copy as its source's (`source-kind:design_doc`, `source:<name>`,
@@ -238,7 +247,11 @@ most.
 - The log has one line a turn: the source's namespace and name, its reader, the
   outcome, the upstream calls of a mapped reader and the counts, and for a turn a share
   paced a second,
-  `budget: rps=<r> renewals=<n> paused=<s>s`. No claim, title, text or header value is
+  `budget: rps=<r> renewals=<n> paused=<s>s`. A turn that an error from Loom ended has
+  one more, `source turn failed: source='<namespace>/<name>' code=<CODE>`, and one
+  whose last commit failed has
+  `source turn not committed: source='<namespace>/<name>' code=<CODE>`, each with the
+  code as for a claim that fails (below). No claim, title, text or header value is
   logged, and the process has no health endpoint.
 
 How old a copy can be, and when Loom retires the copies of a source no turn verified,
@@ -252,16 +265,16 @@ namespace, and the dashboard's source row shows the same
 ([every status](../features/knowledge.md#a-source-assigned-to-a-worker-subject)). For a
 service:
 
-| `status`          | `reason`                                                                  | For a service                                                                                                                                                                                                                                                | Remedy                                                                                                                                                                                                                                                                                   |
-| ----------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`, `importing` |                                                                           | The worker reads the source; `importing` goes on with the next turn.                                                                                                                                                                                         | None.                                                                                                                                                                                                                                                                                    |
-| `needs_reconnect` |                                                                           | The profile's credential or password file could not be read, or the upstream refused the credential.                                                                                                                                                         | Replace the credential in the secret store, then run `sync_now`.                                                                                                                                                                                                                         |
-| `blocked`         | `mapping_changed`                                                         | The assignment's `reader` is not the reader of the profile with its digest, or the reader refused it, or a mapped column is missing or of another type, or a column the profile's `fields` keep is missing, or the table shows the user none of its columns. | Correct the assignment, or mount the changed profile and assign the source with its digest. For a column, fix the column or the profile's mapping; for a table that shows none, grant the user `SELECT` on the table. Check it with `loom-source-sync table-check`, then run `sync_now`. |
-| `blocked`         | `api_version_changed`                                                     | The upstream reports another API version than the profile's mapping was reviewed against.                                                                                                                                                                    | See [the upstream's API version](#the-upstreams-api-version).                                                                                                                                                                                                                            |
-| `blocked`         | `tool_not_allowed`                                                        | The worker holds the profile and has no reader class of that name.                                                                                                                                                                                           | Run a worker build that registers the reader, then run `sync_now`.                                                                                                                                                                                                                       |
-| `blocked`         | `tool_not_allowed`                                                        | A `table` profile does not name the source's namespace or item, its access mode is not the assignment's, its user is not read-only or holds more than read grants, or a namespace profile's table has access columns.                                        | See [what ends a table turn](#what-ends-a-table-turn-and-what-is-counted).                                                                                                                                                                                                               |
-| `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Loom, the upstream or the reader failed.                                                                                                                                                                                                                     | None: the turn is retried by itself, each wait twice the last up to six hours.                                                                                                                                                                                                           |
-| `revoked`         |                                                                           | The reader reported that access was withdrawn; Loom retired the source's copies.                                                                                                                                                                             | Assign the source again.                                                                                                                                                                                                                                                                 |
+| `status`          | `reason`                                                                  | For a service                                                                                                                                                                                                                                                | Remedy                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`, `importing` |                                                                           | The worker reads the source; `importing` goes on with the next turn.                                                                                                                                                                                         | None.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `needs_reconnect` |                                                                           | The profile's credential or password file could not be read, or the upstream refused the credential.                                                                                                                                                         | Replace the credential in the secret store, then run `sync_now`.                                                                                                                                                                                                                                                                                                                                                 |
+| `blocked`         | `mapping_changed`                                                         | The assignment's `reader` is not the reader of the profile with its digest, or the reader refused it, or a mapped column is missing or of another type, or a column the profile's `fields` keep is missing, or the table shows the user none of its columns. | Correct the assignment, or mount the changed profile and assign the source with its digest. For a column, fix the column or the profile's mapping; for a table that shows none, grant the user `SELECT` on the table. Check it with `loom-source-sync table-check`, then run `sync_now`.                                                                                                                         |
+| `blocked`         | `api_version_changed`                                                     | The upstream reports another API version than the profile's mapping was reviewed against.                                                                                                                                                                    | See [the upstream's API version](#the-upstreams-api-version).                                                                                                                                                                                                                                                                                                                                                    |
+| `blocked`         | `tool_not_allowed`                                                        | The worker holds the profile and has no reader class of that name.                                                                                                                                                                                           | Run a worker build that registers the reader, then run `sync_now`.                                                                                                                                                                                                                                                                                                                                               |
+| `blocked`         | `tool_not_allowed`                                                        | A `table` profile does not name the source's namespace or item, its access mode is not the assignment's, its user is not read-only or holds more than read grants, or a namespace profile's table has access columns.                                        | See [what ends a table turn](#what-ends-a-table-turn-and-what-is-counted).                                                                                                                                                                                                                                                                                                                                       |
+| `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Loom, the upstream or the reader failed.                                                                                                                                                                                                                     | None for a failure that passes: the turn is retried by itself, each wait twice the last up to six hours. For an `internal` that repeats, the worker's log names the code each such turn ended on (`source turn failed`): `MODEL_ENDPOINT_INSECURE` is an embedding call Loom does not send for its endpoint, see `model_endpoint_insecure` in `/v1/health` ([monitoring](../operations/monitoring.md#v1health)). |
+| `revoked`         |                                                                           | The reader reported that access was withdrawn; Loom retired the source's copies.                                                                                                                                                                             | Assign the source again.                                                                                                                                                                                                                                                                                                                                                                                         |
 
 A document whose text a [required regression suite](../features/regression-suites.md#a-document)
 holds is counted `failed` by the worker, and its turn goes on. The source's status
@@ -278,8 +291,9 @@ no file in `profiles_dir` has the assignment's `profile_digest`: `loom-source-sy
 A worker whose claim fails syncs nothing and shows no status either. Its log has the
 line `source claim failed: code=<CODE>`, once a day for each code: `AUTH_INVALID` for a
 token Loom does not accept, such as one that expired, `UNAVAILABLE` when Loom cannot be
-reached or the token file cannot be read, and `UNREADABLE` for an answer that is not
-Loom's, such as a proxy's error page. Any other code is the error code Loom answered
+reached or the token file cannot be read, and `UNREADABLE` for an answer the worker
+cannot read: one that is not Loom's, such as a proxy's error page, or one of Loom's
+that the worker's build does not read. Any other code is the error code Loom answered
 the claim with.
 
 ### A held retirement
@@ -1222,7 +1236,9 @@ the administrator who approves the profile approves them too.
   `acl_checked_at`. The profile maps all five and sets `permission_lag_s`. Such a source
   is assigned with `--access mirrored`, and its copies are kept in the namespace's
   mirror and shown to the readers each list admits
-  ([access lists on worker uploads](../architecture/access-lists.md)).
+  ([access lists on worker uploads](../architecture/access-lists.md)). A deployment
+  with `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off refuses a new mirrored assignment
+  with 422 `BAD_CONFIG`, `reason: mirrored_sources_off`.
   `loom-source-sync qualify` reads such a profile as a mirrored source too.
 
 A row is sent with its list while the list is no older than the lag: the bound the
@@ -1364,13 +1380,12 @@ bounds the relation registry takes: a relation of up to 64 characters, a target 
 2,048, and up to 64 attributes, each named in up to 64 characters with a value of up to
 2,048. An upload keeps at most 200 links and 32 facet fields of 50 values each, within
 64 KiB of links and 16 KiB of facets; the copy's document row holds them with its
-metadata. A link without a
-relation or a target, a link holding `NaN`, `Infinity` or an escaped half of a surrogate
-pair, a value that is no string, text past its bound, an entry past the copy's size and
-a `links` value that is not a JSON array are left out, and each is counted:
-`links_invalid` and `facets_invalid` in the turn's counts. The row is still uploaded
-with what was kept. A revision must change when a row's links or facets do, or the
-change is not read until the revision changes.
+metadata. A link without a relation or a target, a link holding `NaN`, `Infinity` or an
+escaped half of a surrogate pair, a value that is no string, text past its bound, an entry
+past the copy's size and a `links` value that is not a JSON array are left out, and each
+is counted: `links_invalid` and `facets_invalid` in the turn's counts. The row is still
+uploaded with what was kept. A revision must change when a row's links or facets do, or
+the change is not read until the revision changes.
 
 The copy's links and facets take effect under the source's
 [profile](source-profiles.md), which a namespace admin sets on an assigned source with
@@ -1541,10 +1556,12 @@ contract: until then the assignment answers `OVERLOADED` with
 turn as the source's whole set. The service account needs the writer role on the
 namespace: a claim offers a turn only in a namespace its token writes. Add
 `--access mirrored` when each document carries the list of people who may read it (its
-`access`): a document without one is then not stored and is counted `access_missing`. Search trusts a stored list for the source's
-`permission_lag_bound_s` after its `checked_at`, so a session sends a document again,
-with its current list, once the list its copy holds is older than half that bound, even
-at the same revision.
+`access`): a document without one is then not stored and is counted `access_missing`. A
+deployment with `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off refuses that assignment
+with 422 `BAD_CONFIG`, `reason: mirrored_sources_off`. Search trusts a stored list for
+the source's `permission_lag_bound_s` after its `checked_at`, so a session sends a
+document again, with its current list, once the list its copy holds is older than half
+that bound, even at the same revision.
 
 ### Run a session
 
@@ -1598,8 +1615,11 @@ the whole batch: the session sends the batch again in halves until that document
 alone, counts it `validation_failed`, or `too_large` for a request over the size cap, and
 goes on. A dependency the server reports down ends the turn: the session raises
 `PushError` with the server's code and `retry_after_s`, and never waits inside a turn.
-Run the session again after the wait; the documents it already sent are found stored.
-An exception in the service's own code ends the turn as failed, and leaving the session
+Run the session again after the wait; the documents it already sent are found stored. An
+embedding call Loom does not send for its endpoint ends the turn the same way, with code
+`MODEL_ENDPOINT_INSECURE` and no wait: the session fails again until the endpoint is
+fixed ([model endpoint posture](../architecture/security.md#model-endpoint-posture)). An
+exception in the service's own code ends the turn as failed, and leaving the session
 without `finish()` ends it partial, or failed when sending what is left fails. A server
 that does not serve the push contract (`push_contract` in a claim's `server_features`),
 as during a rolling upgrade, gets its claimed turn ended and the session raises

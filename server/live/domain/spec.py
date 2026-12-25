@@ -7,7 +7,9 @@ of a kind the engine runs, one statement of a form it runs, each placeholder a d
 parameter (of a fitting type in ClickHouse; `$1` to `$n` in declared order in Postgres),
 each parameter used, bounds within the live source's limits and golden parameters that
 bind. Each refusal names a field path and a fixed rule, never a value. `canonical` is the
-one form a digest, a stored row and a diff read, and `parse_spec(canonical(s)) == s`.
+one form a digest, a stored row and a diff read, and `parse_spec(canonical(s)) == s`. The
+same shape holds a mapped spec's operations (`server.live.domain.mapped`), each with its
+own credential mode and its object as the spec writes it, which this parser refuses.
 
 `bind` turns a call's parameters into the values a statement binds: JSON types taken as
 they are (the string "5" is no int), relative times resolved against one `now`, and each
@@ -32,7 +34,7 @@ from pydantic import ValidationError as ShapeError
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
-from server.live.domain import sqltext
+from server.live.domain import mapped, sqltext
 from server.live.domain.digests import params_digest, spec_digest
 from server.live.domain.guard import GuardRefusal
 from server.live.domain.model import (
@@ -40,6 +42,7 @@ from server.live.domain.model import (
     OBJECT_PATTERN,
     OBJECTS_MAX,
     OPERATION_PATTERN,
+    CredentialMode,
     Limits,
     Operation,
     OpKind,
@@ -124,6 +127,12 @@ class LiveOperationIn(ClosedModel):
     cache_ttl_s: float | None = Field(default=None, ge=0, le=86_400)
     audience: list[_Audience] = Field(default_factory=list, max_length=32)
     cluster_reads: bool = False
+    # A mapped operation's own: whose credential it is sent with, and its object as the
+    # spec writes it, which the source worker runs. Left out of the dump when unset, as
+    # `canonical_operation` writes them only where an operation has them, so this model
+    # still dumps a ClickHouse spec as its canonical form.
+    credential_mode: CredentialMode | None = Field(default=None, exclude_if=lambda v: v is None)
+    live_op: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class CardOverrideIn(ClosedModel):
@@ -163,6 +172,7 @@ SpecRule = Literal[
     "golden_params",
     "limit",
     "audience",
+    # A field only a mapped source takes, sent to a source of another engine.
     "attest",
     "pg_body",
     "pg_statement",
@@ -170,6 +180,12 @@ SpecRule = Literal[
     "query_params",
     "query_unreadable",
     "columns_shape",
+    "mapped_spec",
+    "spec_size",
+    "parameter_schema",
+    "parameters",
+    "get_needs_id",
+    "search_needs_query_and_item",
 ]
 
 
@@ -212,7 +228,7 @@ _SENTENCES: Final[Mapping[SpecRule, str]] = {
     "golden_params": "{field}: the golden parameter {detail} does not bind.",
     "limit": "{field}: {detail} passes what the live source allows.",
     "audience": "{field}: the audience names {detail} twice.",
-    "attest": "{field}: a ClickHouse source takes no {detail}.",
+    "attest": "{field}: only a mapped source takes {detail}.",
     "pg_body": "{field}: a Postgres operation runs sql only ({detail}).",
     "pg_statement": (
         "{field}: the statement must be one SELECT, WITH, VALUES or TABLE statement ({detail})."
@@ -225,6 +241,24 @@ _SENTENCES: Final[Mapping[SpecRule, str]] = {
     ),
     "query_unreadable": "{field}: the query could not be read ({detail}).",
     "columns_shape": "{field}: the columns must be the {detail} result shape.",
+    "mapped_spec": "{field}: a mapped source's spec holds only `live_ops`, the live profile's "
+    "operations.",
+    "spec_size": (
+        f"{{field}}: a mapped spec holds at most {mapped.MAX_SPEC_BYTES // 1024} KiB of "
+        "canonical JSON ({detail} bytes)."
+    ),
+    "parameter_schema": (
+        "{field}: the parameter schema must be an object of declared properties, with no "
+        "keyword but type, properties, required and additionalProperties."
+    ),
+    "parameters": (
+        "{field}: the parameter {detail} is not a string, enum, integer, number or boolean "
+        "a live operation can declare."
+    ),
+    "get_needs_id": "{field}: the get operation {detail} takes a required string id.",
+    "search_needs_query_and_item": (
+        "{field}: the search operation {detail} takes a required string query and maps items."
+    ),
 }
 _PATH_CHARS: Final = 256
 
@@ -234,7 +268,7 @@ def sentence(r: SpecRefusal) -> str:
     return _SENTENCES[r.rule].format(field=r.field, detail=r.detail)
 
 
-def _path(loc: Sequence[int | str]) -> str:
+def field_path(loc: Sequence[int | str]) -> str:
     """A pydantic error location as a field path: `operations[2].params[0].pair`."""
     out = ""
     for part in loc:
@@ -293,7 +327,7 @@ def _view_type(p: Param) -> str:
 def statement_of(op: Operation) -> str:
     """The statement an operation runs: its `sql` without one trailing `;`, or a call of
     its view with each parameter in declared order."""
-    if (sql := op.body.get("sql")) is not None:
+    if isinstance(sql := op.body.get("sql"), str):
         text = sql.rstrip()
         return text[:-1] if text.endswith(";") else text
     view = op.body["view"]
@@ -655,7 +689,11 @@ def _param_of(p: LiveParamIn) -> Param:
     )
 
 
-def _operation_of(op: LiveOperationIn) -> Operation:
+def operation_of(op: LiveOperationIn) -> Operation:
+    """The operation a definition of the spec's shape holds."""
+    body = {b: v for b in (*_BODIES, *PROMQL_BODY) if (v := getattr(op, b)) is not None}
+    if op.live_op is not None:
+        body |= mapped.body_of(op.live_op)
     return Operation(
         id=op.id,
         kind=op.kind,
@@ -664,13 +702,14 @@ def _operation_of(op: LiveOperationIn) -> Operation:
         audience=tuple(op.audience),
         cache_ttl_s=op.cache_ttl_s,
         tags=tuple(op.tags),
-        body={b: v for b in (*_BODIES, *PROMQL_BODY) if (v := getattr(op, b)) is not None},
+        body=body,
         params=tuple(_param_of(p) for p in op.params),
         columns=tuple((c.name, c.type) for c in op.columns),
         golden_params=dict(op.golden_params),
         ingestion_lag_s=op.ingestion_lag_s,
         estimate_max_rows=op.estimate_max_rows,
         cluster_reads=op.cluster_reads,
+        credential_mode=op.credential_mode,
     )
 
 
@@ -679,7 +718,7 @@ def _spec(shaped: LiveSpecIn, *, namespace: str, source_name: str) -> Spec:
         "description": shaped.description,
         "cards": {k: v.model_dump(mode="json") for k, v in sorted(shaped.cards.items())},
     }
-    ops = {o.id: _operation_of(o) for o in shaped.operations}
+    ops = {o.id: operation_of(o) for o in shaped.operations}
     spec = Spec("", namespace, source_name, ops, header)
     return replace(spec, digest=spec_digest(canonical(spec)))
 
@@ -813,7 +852,7 @@ def parse_spec(
         shaped = LiveSpecIn.model_validate(raw)
     except ShapeError as e:
         return [
-            SpecRefusal(_path(err["loc"]), "shape", err["type"])
+            SpecRefusal(field_path(err["loc"]), "shape", err["type"])
             for err in e.errors(include_url=False, include_input=False, include_context=False)
         ]
     found: list[SpecRefusal] = []
@@ -826,14 +865,20 @@ def parse_spec(
         if op_in.id == ADHOC_OPERATION:
             mine.append(SpecRefusal(f"{at}.id", "reserved_id", op_in.id))
         seen.add(op_in.id)
-        mine += _operation_refusals(
-            _operation_of(op_in),
-            at,
-            rules=rules,
-            limits=limits,
-            cluster_reads=cluster_reads,
-            now=now,
-        )
+        # A mapped operation's own fields, read before the operation is built from them.
+        if op_in.live_op is not None:
+            mine.append(SpecRefusal(f"{at}.live_op", "attest", "live_op"))
+        if op_in.credential_mode is not None:
+            mine.append(SpecRefusal(f"{at}.credential_mode", "attest", "credential_mode"))
+        if op_in.live_op is None and op_in.credential_mode is None:
+            mine += _operation_refusals(
+                operation_of(op_in),
+                at,
+                rules=rules,
+                limits=limits,
+                cluster_reads=cluster_reads,
+                now=now,
+            )
         found += [replace(r, operation=op_in.id) for r in mine]
     return found or _spec(shaped, namespace=namespace, source_name=source_name)
 
@@ -852,7 +897,7 @@ def stored_operation(raw: Mapping[str, Any]) -> Operation | None:
     """An operation as its stored definition gives it; None for one that no longer holds
     an operation's shape."""
     try:
-        return _operation_of(LiveOperationIn.model_validate(raw))
+        return operation_of(LiveOperationIn.model_validate(raw))
     except ShapeError:
         return None
 
@@ -896,6 +941,9 @@ def canonical_operation(op: Operation) -> dict[str, Any]:
         "cache_ttl_s": op.cache_ttl_s,
         "audience": list(op.audience),
         "cluster_reads": op.cluster_reads,
+        # Only where an operation has them: a ClickHouse operation's definition is unchanged.
+        **({"credential_mode": op.credential_mode} if op.credential_mode is not None else {}),
+        **({"live_op": op.body["live_op"]} if "live_op" in op.body else {}),
     }
 
 
@@ -913,7 +961,18 @@ def canonical(spec: Spec) -> dict[str, Any]:
 # ---- what an approval would change
 
 # The keys a person approving reads first: who may run it, then what runs.
-_FIRST: Final = ("audience", "sql", "view", "promql", "query", "endpoint", "params", "columns")
+_FIRST: Final = (
+    "audience",
+    "credential_mode",
+    "sql",
+    "view",
+    "promql",
+    "query",
+    "endpoint",
+    "live_op",
+    "params",
+    "columns",
+)
 # What a first spec is compared with.
 _NO_SPEC: Final[Mapping[str, Any]] = {"description": None, "cards": {}, "operations": []}
 

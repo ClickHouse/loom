@@ -1544,6 +1544,16 @@
       "type": "array<any>",
       "required": true
     },
+    "repository_sets[].live.operations[].credential_mode": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "connected",
+        "none",
+        "obo",
+        "service"
+      ]
+    },
     "repository_sets[].live.operations[].description": {
       "type": "string",
       "required": false
@@ -2921,6 +2931,16 @@
     "sources[].live.operations[].columns[]": {
       "type": "array<any>",
       "required": true
+    },
+    "sources[].live.operations[].credential_mode": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "connected",
+        "none",
+        "obo",
+        "service"
+      ]
     },
     "sources[].live.operations[].description": {
       "type": "string",

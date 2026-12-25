@@ -220,8 +220,6 @@ class World:
 @pytest_asyncio.fixture
 async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     """A fresh world, served in this process, every replica at this build."""
-    from fastapi import FastAPI
-
     from server.auth import machines, revocation
     from server.auth.context import set_current_auth
     from server.core import instances
@@ -229,6 +227,7 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     from server.memory.store import run_reads as run_reads_store
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     async def at_this_build(*_: Any) -> bool:
         return True
@@ -253,7 +252,7 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     run_reads._families.clear()
     async with _in_process.stores() as ch:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         app.include_router(http_transport.build_router())
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url=BASE_URL, timeout=60.0) as c:

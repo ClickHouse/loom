@@ -1,6 +1,7 @@
 /**
  * Add a live source, edit one (a re-add that sends only what changed) or rotate its
- * credential. The server runs the source's checklist inside the call, up to 60 s, and
+ * credential. A mapped source names its source worker and live profile in place of a host
+ * and a credential. The server runs the source's checklist inside the call, up to 60 s, and
  * registers nothing when an item fails: the dialog then lists the items, the server's
  * sentences as they are, and keeps every field but the credential. The credential lives in
  * this dialog's state alone and is cleared as it is sent; it never reaches the address,
@@ -46,6 +47,9 @@ import {
   KEEP_CREDENTIAL,
   LIMIT_DEFAULTS,
   LIMIT_LABELS,
+  MAPPED_LABELS,
+  MAPPED_LINE,
+  mappedProblems,
   MATCHER_OPS,
   MATCHERS_LINE,
   MAY_HAVE_FINISHED,
@@ -102,18 +106,22 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
   const setMatcher = (i: number, patch: Partial<LiveMatcher>) =>
     setMatchers((ms) => ms.map((m, j) => (j === i ? { ...m, ...patch } : m)));
 
+  const promql = form.engine === "promql";
+  const mapped = form.engine === "mapped";
   const problems = formProblems(form);
+  const mappedIssues = mapped ? mappedProblems(form) : null;
   const hasProblem =
     mode !== "rotate" &&
     (!!problems.port ||
       problems.objects.some((p) => p !== null) ||
       problems.matchers.some((p) => p !== null) ||
       !!problems.valueColumns ||
-      !!problems.filters);
-  const promql = form.engine === "promql";
-  // A PromQL source signs in with a login only for basic auth, and with no credential at all for none.
-  const showsLogin = !promql || form.promql.auth === "basic";
-  const showsCredential = !promql || form.promql.auth !== "none";
+      !!problems.filters ||
+      (mappedIssues !== null && Object.values(mappedIssues).some((p) => p !== null)));
+  // A PromQL source signs in with a login only for basic auth, and with no credential at all
+  // for none; a mapped one's source worker holds every upstream credential.
+  const showsLogin = !mapped && (!promql || form.promql.auth === "basic");
+  const showsCredential = !mapped && (!promql || form.promql.auth !== "none");
   const changes = mode === "edit" && row ? changedFields(row, form) : null;
   const unchanged = changes !== null && Object.keys(changes).length === 0;
   const defaults = ENGINE_DEFAULTS[form.engine] ?? {};
@@ -240,17 +248,46 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                     ))}
                   </Select>
                 )}
-                <TextField id={`${ids}-host`} label="Host" value={form.host} onChange={(v) => set("host", v)} />
-                <TextField
-                  id={`${ids}-port`}
-                  label="Port"
-                  value={form.port}
-                  onChange={(v) => set("port", v)}
-                  placeholder={defaults.port != null ? String(defaults.port) : undefined}
-                  inputMode="numeric"
-                  {...fieldError(`${ids}-port-error`, shown ? problems.port : null)}
-                />
-                {!promql && (
+                {mapped && mappedIssues && (
+                  <>
+                    <TextField
+                      id={`${ids}-worker`}
+                      label={MAPPED_LABELS.workerId}
+                      value={form.workerId}
+                      onChange={(v) => set("workerId", v)}
+                      {...fieldError(`${ids}-worker-error`, shown ? mappedIssues.workerId : null)}
+                    />
+                    <TextField
+                      id={`${ids}-profile`}
+                      label={MAPPED_LABELS.profileDigest}
+                      value={form.profileDigest}
+                      onChange={(v) => set("profileDigest", v)}
+                      {...fieldError(`${ids}-profile-error`, shown ? mappedIssues.profileDigest : null)}
+                    />
+                    <TextField
+                      id={`${ids}-account-profile`}
+                      label={MAPPED_LABELS.accountProfileDigest}
+                      value={form.accountProfileDigest}
+                      onChange={(v) => set("accountProfileDigest", v)}
+                      {...fieldError(`${ids}-account-profile-error`, shown ? mappedIssues.accountProfileDigest : null)}
+                    />
+                  </>
+                )}
+                {!mapped && (
+                  <>
+                    <TextField id={`${ids}-host`} label="Host" value={form.host} onChange={(v) => set("host", v)} />
+                    <TextField
+                      id={`${ids}-port`}
+                      label="Port"
+                      value={form.port}
+                      onChange={(v) => set("port", v)}
+                      placeholder={defaults.port != null ? String(defaults.port) : undefined}
+                      inputMode="numeric"
+                      {...fieldError(`${ids}-port-error`, shown ? problems.port : null)}
+                    />
+                  </>
+                )}
+                {!promql && !mapped && (
                   <TextField
                     id={`${ids}-database`}
                     label="Database"
@@ -279,8 +316,22 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                 )}
                 {showsCredential && credentialField}
               </div>
-              <Checkbox label="Use TLS" checked={form.secure} onCheckedChange={(v) => set("secure", v === true)} />
-              {promql ? (
+              {mapped && mappedIssues ? (
+                <>
+                  <p className="m-0 text-xs text-text-muted">{MAPPED_LINE}</p>
+                  <TextAreaField
+                    id={`${ids}-placement`}
+                    label={MAPPED_LABELS.placementValues}
+                    value={form.placementValues}
+                    onChange={(v) => set("placementValues", v)}
+                    rows={2}
+                    {...fieldError(`${ids}-placement-error`, shown ? mappedIssues.placementValues : null)}
+                  />
+                </>
+              ) : (
+                <Checkbox label="Use TLS" checked={form.secure} onCheckedChange={(v) => set("secure", v === true)} />
+              )}
+              {mapped ? null : promql ? (
                 <>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <TextField
@@ -484,15 +535,17 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                       </div>
                     </>
                   )}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Checkbox
-                      label={promql ? "Ad hoc PromQL" : "Ad hoc SQL"}
-                      checked={form.adHocSql}
-                      disabled={offWhy !== null}
-                      onCheckedChange={(v) => set("adHocSql", v === true)}
-                    />
-                    {offWhy && <span className="text-xs text-text-muted">{offWhy}</span>}
-                  </div>
+                  {!mapped && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Checkbox
+                        label={promql ? "Ad hoc PromQL" : "Ad hoc SQL"}
+                        checked={form.adHocSql}
+                        disabled={offWhy !== null}
+                        onCheckedChange={(v) => set("adHocSql", v === true)}
+                      />
+                      {offWhy && <span className="text-xs text-text-muted">{offWhy}</span>}
+                    </div>
+                  )}
                 </div>
               </details>
             </>

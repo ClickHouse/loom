@@ -1392,6 +1392,8 @@ export interface CodeCallersOutput {
   candidate_sites?: CodeCandidateSitesWire | null;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   cross_repo?: CrossRepoBlock | null;
   trace_run_id?: string;
 }
@@ -2614,6 +2616,8 @@ export interface CodeImpactOutput {
   paths_seen?: Array<Record<string, string>>;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   note?: string;
   overlay?: boolean;
   overlay_head_sha?: string;
@@ -3858,6 +3862,14 @@ export interface CodeScipStatusOutput {
   applied_at?: string;
 }
 
+export interface CodeDeliveredRange {
+  path: string;
+  start_line: number;
+  end_line: number;
+  commit: string;
+  blob_sha: string;
+}
+
 export interface CodeSearchInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -3873,6 +3885,8 @@ export interface CodeSearchInput {
   consumer?: string;
   /** Issue, task, behavior question or identifier to locate in indexed code. */
   query: string;
+  /** Break close ties away from up to 16 inclusive line ranges still visible at the given Git head and blob, empty by default. */
+  delivered_ranges?: CodeDeliveredRange[];
   report?: string;
   top_k?: number;
   token_budget?: number | null;
@@ -4354,6 +4368,8 @@ export interface CodeVerifyOutput {
   index_verdict?: string;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   trace_run_id?: string;
 }
 
@@ -9261,6 +9277,7 @@ export interface LiveOperationView {
   probe_state?: "ok" | "failing" | "unknown";
   probed_at?: string | null;
   probe_reason?: string;
+  credential_mode?: "service" | "connected" | "obo" | "none";
   example: NextCall;
 }
 
@@ -13842,6 +13859,12 @@ export interface KnowledgeSourceSync {
   unconverted_reasons?: Record<string, number>;
   /** Only for a source assigned to a worker subject: why the last sync pass's `failed` documents failed, documents by reason, each one of checks_required, denied, fo */
   failed_reasons?: Record<string, number>;
+  /** A source assigned to a worker subject: the object rows its last turn handled whose media type is audio; 0 otherwise, and on a mirrored source. */
+  objects_audio?: number;
+  /** A source assigned to a worker subject: the object rows its last turn handled whose media type is video; 0 otherwise, and on a mirrored source. */
+  objects_video?: number;
+  /** A source assigned to a worker subject: the object rows its last turn handled of any other media type; 0 otherwise, and on a mirrored source. */
+  objects_document?: number;
   /** How many of the source's files are given up for their size: past LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES, a Drive spreadsheet whose export passes 10 MiB, or a */
   too_large?: number;
   /** Drive only, with `kind_options.include_comments`: the files the last sync pass wrote with only their first 500 comments, the section's last line saying more are */
@@ -14630,6 +14653,7 @@ export interface KnowledgeSourceListOutput {
   accepts_sources?: boolean;
   self_service?: boolean;
   slack_private_channels?: boolean;
+  slack_private_channel_members?: boolean;
   linear_private_team_members?: boolean;
   /** The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconn */
   revoked_sources?: KnowledgeSourceRevoked[];
@@ -15536,6 +15560,26 @@ export interface KnowledgeSourceWorkerCounts {
   redactions_drop?: number;
   /** Documents not sent: their record does not have the shape the reader's field profile needs. */
   profile_refused?: number;
+  /** Originals handed to transcription, waiting for it. */
+  queued?: number;
+  /** Originals of a format no extractor or transcriber of the deployment reads. */
+  no_extractor?: number;
+  /** Objects the worker found missing from their bucket. */
+  object_missing?: number;
+  /** Objects whose size or SHA-256 differs from what their row names. */
+  object_mismatch?: number;
+  /** Objects their bucket refused to the worker's credential (HTTP 401 or 403). */
+  object_refused?: number;
+  /** Object rows naming a bucket or prefix outside the worker's profile, refused before any request. */
+  object_outside?: number;
+  /** Originals the extractor or the transcriber refused; a document is fetched again at each listing, audio or video refused for good once its SHA-256 changes. */
+  extraction_failed?: number;
+  /** Object rows the turn handled whose media type is audio. */
+  objects_audio?: number;
+  /** Object rows the turn handled whose media type is video. */
+  objects_video?: number;
+  /** Object rows the turn handled of any other media type. */
+  objects_document?: number;
   /** Declared links of the turn's uploads not kept with their copy, which the worker could not read or the put found malformed, and links of its copies their derive  */
   links_invalid?: number;
   /** Declared facet values of the turn's uploads not kept with their copy: the worker could not read them, or the put found them malformed. */
@@ -15735,14 +15779,14 @@ export interface KnowledgeSourceWorkerPutInput {
   document_id: string;
   /** The host's revision of the document, at most 2048 bytes. */
   revision: string;
-  /** The SHA-256 of the document's text as UTF-8, lower-case hex. */
-  text_sha256: string;
+  /** The SHA-256 of the document's text, or of the transcript JSON, as UTF-8, lower-case hex; required with `text` and `transcript`. */
+  text_sha256?: string;
   /** The document's title; stored without control characters, cut at 512 characters. */
   title: string;
   /** An https link to the document at the host, with no user name; '' for none. */
   source_link?: string;
-  /** What the text is: text/plain or text/markdown. */
-  mime_type: string;
+  /** What the text is: text/plain or text/markdown; required with `text` and refused with the other kinds. */
+  mime_type?: string;
   /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
   modified_at?: string;
   /** When the host created the document, ISO 8601 with an offset; '' for unknown, and not stored at the epoch instant, before 1970 or from 2100 on. */
@@ -15751,8 +15795,8 @@ export interface KnowledgeSourceWorkerPutInput {
   source_author?: string;
   /** The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. */
   tags?: string[];
-  /** The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. */
-  payload: string;
+  /** The document's text, or the transcript JSON (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused */
+  payload?: string;
   /** How `payload` carries the text. */
   payload_encoding?: "identity" | "gzip";
   /** Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. */
@@ -15767,6 +15811,24 @@ export interface KnowledgeSourceWorkerPutInput {
   facets?: Record<string, unknown>;
   /** The id the host listed the document at before moving it to `document_id` ('' for none): while the source holds a copy there, the source's first-run window does  */
   moved_from?: string;
+  /** What the put carries: `text` (the document's text in `payload`), `original` (a file named by `filename` and `media_type`, uploaded under the claim as `upload_id */
+  payload_kind?: "text" | "original" | "transcript";
+  /** With `original`: the `upload_id` a claim upload answered; '' asks whether the bytes are needed. */
+  upload_id?: string;
+  /** With `original`: the file's name, which names its format with `media_type`. */
+  filename?: string;
+  /** With `original`: its media type. */
+  media_type?: string;
+  /** With `original`: the SHA-256 of the file's bytes, lower-case hex. */
+  content_sha256?: string;
+  /** With `original`: the file's size in bytes. */
+  size_bytes?: number;
+  /** With an audio or video `original`: when the recording started, ISO 8601 with an offset; '' for unknown. */
+  started_at?: string;
+  /** With an audio or video `original`: an https link to the recording; '' for none. */
+  recording_link?: string;
+  /** With an audio or video `original`: the people in the recording, at most 1,000; they fill the transcript's participant list and are never tied to a speaker the t */
+  participants?: KnowledgeMediaParticipant[];
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -15777,6 +15839,7 @@ export interface KnowledgeSourceWorkerPutOutput {
   status: string;
   source_uri?: string;
   reason?: string;
+  format?: string;
   links_invalid?: number;
   facets_invalid?: number;
   links_refused?: Record<string, number>;
@@ -17343,9 +17406,9 @@ export interface LiveSourceAddInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The engine: clickhouse or postgres for a database, or promql for a Prometheus-compatible query API; default clickhouse. */
-  engine?: "clickhouse" | "postgres" | "promql";
-  /** Whose credential the source reads with; default service. */
+  /** The engine: clickhouse or postgres for a database, promql for a Prometheus-compatible query API, or mapped for operations the source worker runs; default clickh */
+  engine?: "clickhouse" | "postgres" | "promql" | "mapped";
+  /** Whose credential the source reads with, default service; a mapped source's operations each run under the mode they name (service when none), and `connected` or  */
   credential_mode?: "service" | "connected" | "obo" | "none";
   /** The database's host name or IP literal. */
   host?: string | null;
@@ -17375,6 +17438,14 @@ export interface LiveSourceAddInput {
   ad_hoc_sql?: boolean | null;
   /** A promql source's options; required on its first add, kept when a re-add leaves it out. */
   promql?: PromqlOptions | null;
+  /** A mapped source's source worker, by worker id. */
+  worker_id?: string | null;
+  /** The live profile a mapped source's operations run from, by its digest. */
+  profile_digest?: string | null;
+  /** The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. */
+  account_profile_digest?: string | null;
+  /** The values of a mapped operation's placement column whose rows the source returns; with none declared, an operation with a placement column returns no rows. */
+  placement_values?: string[] | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -17390,6 +17461,8 @@ export interface LiveOperationCard {
   probe_state?: "ok" | "failing" | "unknown";
   probed_at?: string | null;
   probe_reason?: string;
+  credential_mode?: "service" | "connected" | "obo" | "none";
+  attested?: boolean;
 }
 
 export interface LiveParamIn {
@@ -17485,6 +17558,10 @@ export interface LiveSourceRow {
   hop_grant_public_key?: string | null;
   hop_grant_issuer?: string | null;
   promql?: PromqlOptions | null;
+  worker_id?: string | null;
+  profile_digest?: string | null;
+  account_profile_digest?: string | null;
+  placement_values?: string[] | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
   pending?: LivePendingSpec | null;
@@ -17574,8 +17651,10 @@ export interface LiveSourceSetSpecInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; */
+  /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`, */
   spec: Record<string, unknown>;
+  /** A mapped source's operations sending a POST that the admin attests only read; an operation sending a POST is refused without it. */
+  attest_read_posts?: string[];
 }
 
 export interface LiveSourceSetSpecOutput {
@@ -24565,6 +24644,7 @@ export interface OpsCapabilitiesOutput {
   hidden_text_unchecked?: string[];
   egress?: "off" | "report" | "pending" | "enforced";
   access_lists?: "pending" | "enforced";
+  mirrored_sources?: boolean | null;
   bot_flags?: "pending" | "enforced";
   audience?: "pending" | "enforced";
   assistant_audience?: "unsupported" | "enforced";

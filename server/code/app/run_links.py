@@ -747,11 +747,9 @@ async def take_back(cfg: Any, repo: Any, entries: Sequence[Any]) -> None:
 def _of_the_remote(cfg: Any, marker: Mapping[str, Any]) -> bool:
     """Whether a marker may count for `cfg`'s repository: a trailer's names the repository it
     was read from, and an older build's may name another one until `take_back`."""
-    return (
-        marker["source"] != "trailer"
-        or cfg.pr_source != "github"
-        or str(marker["repo_name"]).lower() == cfg.remote_repo.lower()
-    )
+    if marker["source"] != "trailer" or cfg.pr_source != "github":
+        return True
+    return str(marker["repo_name"]).lower() == str(cfg.remote_repo).lower()
 
 
 async def mirror_trailers(git_dir: str, tip: str, since: datetime) -> dict[str, set[int]]:

@@ -161,9 +161,8 @@ async def test_a_refused_plan_starts_no_saga(
     no saga."""
     begun: list[Any] = []
 
-    async def begin_erasure(input: Any, **_: Any) -> Any:
+    async def begin_erasure(input: Any, **_: Any) -> None:
         begun.append(input)
-        raise AssertionError("a refused plan began an erasure")
 
     async def admin_of_scope(input: Any) -> bool:
         return True

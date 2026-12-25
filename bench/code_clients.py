@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, StrictBool, model_validator
 
-from bench.code_cost import ARMS, Row
+from bench.code_cost import ARMS, MCP_PREFIX, Row
 from bench.sdk_issue_resolution import digest, git, read_grader, read_task
 
 PLUGINS = Path(__file__).resolve().parents[1] / "integrations"
@@ -88,7 +88,7 @@ def check_ranking(assignment: Row, receipt: Row) -> None:
 class Profile(Frozen):
     version: str = Field(min_length=1)
     home: Path
-    tool_prefix: str = Field(default="", pattern="^$|^mcp__[A-Za-z0-9_.-]+__$")
+    tool_prefix: str = Field(default="", pattern=rf"^$|^{MCP_PREFIX}$")
     read_only: StrictBool = False
     compact: StrictBool = False
     ranking: Ranking = Field(default_factory=Ranking)

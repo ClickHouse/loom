@@ -725,7 +725,8 @@ that fits one form field:
    follows. A head that transaction locks and the floors did not account for (live, or
    written since the read) keeps its revision and what is newer
    (`pg_documents.locked_floors`), and the transaction answers its address as written
-   since. A finished job goes only if it was created before the removal.
+   since. On a whole purge a job created before the removal goes, open or finished, and
+   a run of a deleted job stops at its next read or save of it.
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
@@ -749,12 +750,13 @@ that fits one form field:
 8. `loom.documents` last, so a retry before it still finds every key.
 
 An address the read found no head and no row of (an earlier pass deleted them and left a
-mark or an open job) keeps the whole floor: a write over no head numbers revision 1, like
-the rows a purge may have left, so no revision tells them apart. When the Postgres
-transaction finds it written, every floor of it drops to 0 and no later step names it.
-Otherwise its `loom.documents` delete is skipped when the check before step 6 finds it
-written since, and a write that lands after the transaction, or under the ClickHouse
-authority after the read, can lose its chunks and parses until it is written again.
+mark or a row a run in flight wrote after its step) keeps the whole floor: a write over
+no head numbers revision 1, like the rows a purge may have left, so no revision tells
+them apart. When the Postgres transaction finds it written, every floor of it drops to 0
+and no later step names it. Otherwise its `loom.documents` delete is skipped when the
+check before step 6 finds it written since, and a write that lands after the
+transaction, or under the ClickHouse authority after the read, can lose its chunks and
+parses until it is written again.
 
 Under the ClickHouse authority, a `loom authority migrate` pre-copy holds the documents'
 heads and dataset catalog too: after its deletes, a purge that named an address takes its

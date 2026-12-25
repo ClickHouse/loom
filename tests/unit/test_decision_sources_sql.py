@@ -362,7 +362,7 @@ async def test_a_decision_is_the_named_authors_or_else_the_citations(
     async def authors(numbers: list[int]) -> dict[speaker_decisions.Change, str]:
         return {(n, AT): "Org" for n in numbers if n == 4}
 
-    assert await speaker_decisions.name_authors("o", "docs", {"github.com/org/app"}, authors)
+    assert await speaker_decisions.name_authors("o", "docs", "github.com/org/app", authors)
     held = await _keys(ch)
     assert {k for k, v in held.items() if v == ["uid:github:Org"]} == {
         "old",
@@ -413,5 +413,5 @@ async def test_an_author_is_found_whichever_side_names_the_zone(
     async def authors(numbers: list[int]) -> dict[speaker_decisions.Change, str]:
         return await repo.pr_authors("o", "code", numbers)
 
-    assert await speaker_decisions.name_authors("o", "docs", {"github.com/org/app"}, authors)
+    assert await speaker_decisions.name_authors("o", "docs", "github.com/org/app", authors)
     assert kept == [(edge, "uid:github:Org")]

@@ -143,7 +143,12 @@ def run_arm(
     namespace: str,
     prompt: str = PROMPT,
     answer: tuple[str, Any] = ("files", answer_files),
+    navigation: bool = False,
 ) -> dict[str, Any]:
+    if navigation:
+        from bench.navigation_receipts import measure, pin
+
+        revision = pin(cwd)
     note = TOOLS_NOTE.format(org=args.org, namespace=namespace) if arm == "with" else ""
     cmd = [
         "claude",
@@ -252,6 +257,11 @@ def run_arm(
         "tool_calls": tools,
         "loom_calls": sum(n for name, n in tools.items() if name.startswith("mcp__loom")),
         "steps": steps,
+        **(
+            {"navigation": measure(proc.stdout, cwd, revision, namespace, args.code_repo)}
+            if navigation
+            else {}
+        ),
         "incomplete_tool_log": bool(out.get("incomplete_tool_log")),
         "input_tokens": fresh + cache_write + cache_read,
         "input_fresh": fresh,
@@ -361,11 +371,11 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
                     continue
                 if block.get("type") == "tool_result":
                     key = block.get("tool_use_id")
-                    call = pending.pop(key, None) if isinstance(key, str) else None
-                    if call is None:
+                    matched = pending.pop(key, None) if isinstance(key, str) else None
+                    if matched is None:
                         incomplete = True
                     else:
-                        call["result_tokens"] = len(json.dumps(block.get("content"))) // 4
+                        matched["result_tokens"] = len(json.dumps(block.get("content"))) // 4
         elif kind == "result":
             result = event
     if result and (incomplete or pending or not steps):
@@ -606,6 +616,11 @@ def main() -> int:
         action="store_true",
         help="end each run's prompt with its own run id, as a real session's prompt is unique",
     )
+    ap.add_argument(
+        "--navigation",
+        action="store_true",
+        help="Check repeated native reads against the indexed source shown in each run.",
+    )
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     tasks = tasks_from_questions(args) if args.questions else tasks_from_swebench(args)
@@ -619,6 +634,7 @@ def main() -> int:
                     t["text"],
                     args,
                     t["namespace"],
+                    navigation=args.navigation,
                     prompt=t["prompt"],
                     answer=t.get("answer", ("files", answer_files)),
                 )
@@ -644,7 +660,12 @@ def main() -> int:
                     )
                 )
     audit = delegation_audit(rows)
-    print(json.dumps({"delegation_audit": audit, **summarize(rows)}, indent=1))
+    report = {"delegation_audit": audit, **summarize(rows)}
+    if args.navigation:
+        from bench.navigation_receipts import summarize_navigation
+
+        report["navigation"] = summarize_navigation(rows)
+    print(json.dumps(report, indent=1))
     return 0 if audit["verified"] else 1
 
 

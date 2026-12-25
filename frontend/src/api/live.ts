@@ -55,6 +55,11 @@ export interface LiveOperationRow {
   probe_state: "ok" | "failing" | "unknown";
   probed_at: string | null;
   probe_reason: string;
+  /** Whose credential a call is sent with: the operation's own mode, else the source's; a
+   *  server a release behind leaves it and `attested` out. */
+  credential_mode?: CredentialMode;
+  /** A mapped operation sending a POST that the admin attested only reads. */
+  attested?: boolean;
 }
 
 /** One operation approving a spec adds, changes or removes: the keys that differ, with
@@ -176,6 +181,10 @@ export interface LiveSourceRow {
   hop_grant_public_key?: string | null;
   hop_grant_issuer?: string | null;
   promql?: PromqlOptions | null;
+  worker_id?: string | null;
+  profile_digest?: string | null;
+  account_profile_digest?: string | null;
+  placement_values?: string[] | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
   pending?: LivePendingSpec | null;
@@ -209,6 +218,13 @@ export interface LiveSourceAddBody extends Ns {
   required_filters?: Record<string, string>;
   ad_hoc_sql?: boolean;
   promql?: PromqlOptions;
+  /** A mapped source's: the source worker, the live profile it runs and, for operations
+   *  that read as a person, the account profile, by digest; and the placement values whose
+   *  rows it returns. */
+  worker_id?: string;
+  profile_digest?: string;
+  account_profile_digest?: string | null;
+  placement_values?: string[];
 }
 
 export interface LiveSourceRotateBody extends Ns {
@@ -253,13 +269,21 @@ export function checkLiveSource(id: Ns, name: string, opts: RequestOpts = {}): P
   return post("/v1/live.source.check", { org: id.org, namespace: id.namespace, name }, longSignal(opts.signal));
 }
 
+/** Set a source's spec; `attestReadPosts` names a mapped spec's POST operations the admin
+ *  attests only read, sent only when it names one. */
 export function setLiveSpec(
   id: Ns,
   name: string,
   spec: Record<string, unknown>,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { attestReadPosts?: readonly string[] } = {},
 ): Promise<LiveSetSpecAnswer> {
-  return post("/v1/live.source.set_spec", { org: id.org, namespace: id.namespace, name, spec }, opts.signal);
+  const body = { org: id.org, namespace: id.namespace, name, spec };
+  const attested = opts.attestReadPosts ?? [];
+  return post(
+    "/v1/live.source.set_spec",
+    attested.length ? { ...body, attest_read_posts: [...attested] } : body,
+    opts.signal,
+  );
 }
 
 /** Approve the pending spec by the whole digest the person was shown. */
