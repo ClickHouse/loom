@@ -3184,6 +3184,30 @@ describe("ReviewQueue", () => {
     expect(screen.getByText(/Conflict 1 of 5/)).toBeInTheDocument();
   });
 
+  it("keeps a restored namespace's conflicts when the source answers with the same memory ids", async () => {
+    const source = pairOf("first", "second", 7);
+    const copy = source.map((r) => ({ ...r, version: r.version + 1, value: "copy of " + r.memory_key }));
+    vi.mocked(listConflicts).mockImplementation(async (id) => ({
+      rows: id.namespace === "ns-b" ? copy : source,
+      next_before_version: null,
+    }));
+    let resolve: (v: { resolved: boolean; affected_memory_ids: string[]; total: number }) => void = () => {};
+    vi.mocked(resolveConflict).mockImplementationOnce(() => new Promise((done) => (resolve = done)));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Keep A" }, WAIT));
+    seed("ns-b", "admin");
+    await screen.findByText("copy of first", {}, WAIT);
+    await act(async () => resolve({ resolved: true, affected_memory_ids: source.map((r) => r.memory_id), total: 0 }));
+    expect(screen.getByText("copy of first")).toBeVisible();
+    expect(screen.getByText("copy of second")).toBeVisible();
+    seed("ns-a", "admin");
+    await screen.findByText("No conflicts", {}, WAIT);
+    seed("ns-b", "admin");
+    expect(await screen.findByText("copy of first", {}, WAIT)).toBeVisible();
+    expect(screen.getByText("copy of second")).toBeVisible();
+  });
+
   it("an answer from the namespace left frees none of the new queue's controls while its own decision is out", async () => {
     vi.mocked(listConflicts).mockImplementation(async (id) =>
       id.namespace === "ns-b"
@@ -3412,7 +3436,7 @@ describe("ReviewQueue", () => {
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining({
         message: expect.stringMatching(
-          /^a\/far stays\. .* restore a\/x for 14 days\. It comes back active, unless a memory then in conflict still names it\./,
+          /^Memories .* restore a\/x for 14 days\. It comes back active, unless a memory then in conflict still names it\./,
         ),
       }),
     );
@@ -3574,6 +3598,35 @@ describe("ReviewQueue", () => {
       expect(await screen.findByText("value of c", {}, WAIT)).toBeVisible();
     },
   );
+
+  it.each([
+    ["Allow all", "Kept a"],
+    ["Drop A", "Deleted a"],
+  ])("reports only the changed memory when %s affects no peer", async (action, notice) => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a")], next_before_version: null });
+    vi.mocked(getMemoryById).mockResolvedValue({
+      found: true,
+      memory_id: "peer-000000000000",
+      namespace: "ns-a",
+      memory_key: "retired",
+      value: "a former claim",
+      version: 3,
+      pinned: false,
+      created_at: "2026-11-01T10:00:00Z",
+    });
+    vi.mocked(resolveConflict).mockResolvedValue({ resolved: true, affected_memory_ids: ["id-a"], total: 0 });
+    toast.mockClear();
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("a former claim", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: action }));
+    expect(confirmAction).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringMatching(/retired stays|other memories stay|keeps a and the other memories/),
+      }),
+    );
+    expect(toast).toHaveBeenCalledWith(notice, "ok");
+  });
 
   it("never calls the first settled reference the memory that was retired", async () => {
     vi.mocked(listConflicts).mockResolvedValue({
@@ -5697,6 +5750,39 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(reads).toBe(2), WAIT);
     expect(screen.queryByText("No conflicts")).toBeNull();
     expect(screen.getByLabelText("Loading conflicts")).toBeInTheDocument();
+  });
+
+  it.each(["server", "local decision"])("keeps older work reachable after the %s emptied a page", async (cause) => {
+    const cursor = "1780000000000000051";
+    const pair = pairOf("a", "b", 9);
+    if (cause === "local decision") {
+      vi.mocked(listConflicts).mockResolvedValueOnce({ rows: pair, next_before_version: null });
+      vi.mocked(resolveConflict).mockResolvedValueOnce({
+        resolved: true,
+        affected_memory_ids: pair.map((row) => row.memory_id),
+        total: 2,
+      });
+    }
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({
+        rows: cause === "server" ? [] : pair,
+        next_version_cursor: cursor,
+        next_before_version: Number(cursor),
+      })
+      .mockResolvedValue({ rows: [conflict("older"), conflict("last")], next_before_version: null });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    if (cause === "local decision") await user.click(await screen.findByRole("button", { name: "Keep A" }, WAIT));
+    await waitFor(() => expect(listConflicts).toHaveBeenCalledTimes(cause === "server" ? 1 : 2), WAIT);
+    expect(screen.queryByText("No conflicts")).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Load more" }, WAIT));
+    expect(listConflicts).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ before_version: cursor }),
+    );
+    expect(await screen.findByText("value of older", {}, WAIT)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
   it("waits for the conflict counted after the last page before announcing an empty queue", async () => {
