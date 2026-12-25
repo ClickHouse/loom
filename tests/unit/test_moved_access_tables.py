@@ -243,8 +243,8 @@ SITES = {
     "server/identity/app/namespace.py::_pg_browse": "pg: the heads, the guide matches bound",
     "server/identity/app/namespace.py::_listed_in_clickhouse": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::_registry_row": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/app/namespace_classification.py::restricted_set": "pg: the head, by name (_restricted_in_head)",
-    "server/identity/app/namespace_classification.py::restricted_sets": "pg: each org's head, by name (_restricted_in_head)",
+    "server/identity/app/namespace_classification.py::_org_rows": "ch_only: _restricted_in_head reads the head under Postgres",
+    "server/identity/app/namespace_classification.py::_orgs_rows": "ch_only: _restricted_in_head reads each org's head under Postgres",
     "server/identity/app/namespace_kinds.py::_read": "ch_only: _read_listened under Postgres",
     "server/identity/app/namespace_membership.py::_join": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace_membership.py::_membership_rows": "ch_only: _pg_membership_rows reads the heads under Postgres",
@@ -617,6 +617,12 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
     ),
     "server/identity/app/namespace.py::_listed_in_clickhouse": (
         "server/identity/app/namespace.py::handle_namespace_list",
+    ),
+    "server/identity/app/namespace_classification.py::_org_rows": (
+        "server/identity/app/namespace_classification.py::restricted_set",
+    ),
+    "server/identity/app/namespace_classification.py::_orgs_rows": (
+        "server/identity/app/namespace_classification.py::restricted_sets",
     ),
     "server/identity/store/namespaces.py::unclaimed_rows": (
         "server/identity/app/agent_claim.py::_proven",

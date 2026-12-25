@@ -71,7 +71,8 @@ right. For
 `classification: "restricted"` turns a registered namespace restricted, for good: a read
 or write then needs a token that names it and a live direct grant of the caller's own
 ([restricted namespaces](../guides/tokens-and-grants.md#restrict-a-namespace)). The
-server process that stores it enforces it at once, and the others within 30 s. A process
+server process that stores it enforces it at once, and the others once they have read the
+classifications again, as each does when a call finds its last read 30 s old. A process
 that cannot read the classifications refuses, once its last read began more than
 `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s) ago, every call on a namespace of the org
 that the restricted check decides (any but a collection), a direct grant's holder

@@ -1201,12 +1201,12 @@ loom namespace set research classification=restricted --apply  # asks you to typ
   `approval`. The change writes a `namespace.classification` audit row naming the person.
 - After it, grants that are not direct (a group's or one a service account inherits),
   tokens whose namespace claim is `*`, and org-readable rules stop reaching the namespace:
-  at once on the server process that made the change, and on the others within 30 s,
-  when they next read the org's classifications. A process that cannot read them keeps
-  the ones it last read for up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s by
-  default). Past that, until a read succeeds, it refuses every call on a namespace of the
-  org that the restricted check decides (any but a collection), a direct grant's holder
-  included.
+  at once on the server process that made the change, and on the others once they have
+  read the org's classifications again, as each does when a call finds its last read 30 s
+  old. A process that cannot read them keeps the ones it last read for up to
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s by default). Past that, until a read
+  succeeds, it refuses every call on a namespace of the org that the restricted check
+  decides (any but a collection), a direct grant's holder included.
   The dry run counts the people who hold a direct grant there.
 - Nothing returns a namespace to standard. A person who loses access asks an admin of the
   namespace who holds a direct grant for a direct grant of their own, then uses a token
