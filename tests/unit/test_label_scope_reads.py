@@ -411,6 +411,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.search.sql:key_match_component_sql",
             "server.memory.app.search.sql:key_match_precheck_sql",
             "server.memory.app.search.sql:key_match_sql",
+            "server.memory.app.search.sql:replaced_facts_sql",
             "server.memory.store.conflict_candidates:_peer_candidates_sql",
             "server.memory.store.conflict_candidates:pinned_peers_sql",
             "server.memory.store.lexical_pool:level_nearest",
@@ -1320,3 +1321,33 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     }
     kept = {name for name, fn in reads.items() if fn.guarded and label_reads.own_term(fn, module)}
     assert kept == {"converted_keeping_its_term", "converted_joining_a_directory_read"}
+
+
+_LISTED_FIXTURE = """
+_DOCUMENTS = "SELECT 1 FROM loom.documents FINAL WHERE org = {org:String}"
+_CHUNKS = "SELECT 1 FROM loom.chunks WHERE org = {org:String}"
+_STATEMENTS = (_DOCUMENTS, _CHUNKS)
+_LISTED = [_CHUNKS]
+
+
+async def through_a_tuple(ch, org):
+    for sql in _STATEMENTS:
+        await ch.query_all(sql, {"org": org})
+
+
+async def through_a_list(ch, org):
+    return [await ch.query_all(sql, {"org": org}) for sql in _LISTED]
+"""
+
+
+def test_the_check_reads_through_a_tuple_of_statement_names() -> None:
+    """Fails when a read through a module-level tuple or list of statement names is not
+    seen as a read of each statement's table, so a read with no condition would pass."""
+    module = label_reads.parse("server.fixture", "server/fixture.py", _LISTED_FIXTURE)
+    index = label_reads.analyse([module])
+    reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
+    assert {name: fn.tables for name, fn in reads.items()} == {
+        "through_a_tuple": {"documents", "chunks"},
+        "through_a_list": {"chunks"},
+    }
+    assert not any(fn.guarded for fn in reads.values())

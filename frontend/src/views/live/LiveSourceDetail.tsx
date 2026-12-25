@@ -1,6 +1,7 @@
 /**
  * One live source, opened from its list row: its summary, the checklist with Check, the
- * active and pending spec, the approved operations with their probe state, and health.
+ * active and pending spec, the approved operations with whose credential each reads and
+ * their probe state, and health.
  * Everything comes from the list row; only Check calls the server, and the actions open
  * the tab's dialogs. A reader below namespace admin sees no checklist, pending spec,
  * health or action, as the row carries none.
@@ -21,6 +22,7 @@ import {
   breakerLine,
   CHECKING,
   MAY_HAVE_FINISHED,
+  modeLine,
   outcomeTitle,
   paramText,
   probeState,
@@ -100,9 +102,31 @@ export function LiveSourceDetail({
             {row.login}
           </MetaRow>
         )}
-        <MetaRow label="Tables" mono>
-          {row.objects.join(", ") || ABSENT}
-        </MetaRow>
+        {row.worker_id && (
+          <MetaRow label="Source worker" mono>
+            {row.worker_id}
+          </MetaRow>
+        )}
+        {row.profile_digest && (
+          <MetaRow label="Live profile" mono>
+            <span title={row.profile_digest}>{shortDigest(row.profile_digest)}</span>
+          </MetaRow>
+        )}
+        {row.account_profile_digest && (
+          <MetaRow label="Account profile" mono>
+            <span title={row.account_profile_digest}>{shortDigest(row.account_profile_digest)}</span>
+          </MetaRow>
+        )}
+        {row.placement_values?.length ? (
+          <MetaRow label="Placement values" mono>
+            {row.placement_values.join(", ")}
+          </MetaRow>
+        ) : null}
+        {row.engine !== "mapped" && (
+          <MetaRow label="Tables" mono>
+            {row.objects.join(", ") || ABSENT}
+          </MetaRow>
+        )}
       </MetaList>
 
       {admin && (
@@ -183,6 +207,7 @@ export function LiveSourceDetail({
                 <tr>
                   <th scope="col">Operation</th>
                   <th scope="col">Kind</th>
+                  <th scope="col">Reads as</th>
                   <th scope="col">Parameters</th>
                   <th scope="col">Columns</th>
                   <th scope="col">Probe</th>
@@ -198,6 +223,7 @@ export function LiveSourceDetail({
                         {op.title && <div className="text-text-muted">{op.title}</div>}
                       </td>
                       <td>{op.kind}</td>
+                      <td>{modeLine(op)}</td>
                       <td>
                         {op.params.length ? (
                           <ul className="m-0 list-none p-0">

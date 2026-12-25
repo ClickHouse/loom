@@ -689,6 +689,9 @@ type CodeCoverageWatchOutput = wire.CodeCoverageWatchOutput
 // CodeDecisionRef is a model used by Loom operations.
 type CodeDecisionRef = wire.CodeDecisionRef
 
+// CodeDeliveredRange is a model used by Loom operations.
+type CodeDeliveredRange = wire.CodeDeliveredRange
+
 // CodeDiagramInput is the request to code.diagram.
 type CodeDiagramInput = wire.CodeDiagramInput
 

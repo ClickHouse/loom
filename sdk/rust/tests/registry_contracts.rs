@@ -6856,6 +6856,11 @@ fn knowledge_source_list() {
         "knowledge.source.list:slack_private_channels"
     );
     assert_eq!(
+        encoded["slack_private_channel_members"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.list:slack_private_channel_members"
+    );
+    assert_eq!(
         encoded["linear_private_team_members"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.list:linear_private_team_members"
@@ -14302,6 +14307,11 @@ fn ops_capabilities() {
         encoded["access_lists"],
         serde_json::from_str::<serde_json::Value>("\"pending\"").unwrap(),
         "ops.capabilities:access_lists"
+    );
+    assert_eq!(
+        encoded["mirrored_sources"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "ops.capabilities:mirrored_sources"
     );
     assert_eq!(
         encoded["bot_flags"],

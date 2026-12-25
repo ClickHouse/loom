@@ -40,13 +40,13 @@ async def router(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     client; every replica runs this build's migrations."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     import httpx
-    from fastapi import FastAPI
 
     from server.auth import machines, revocation
     from server.auth.context import set_current_auth
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -57,7 +57,7 @@ async def router(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     monkeypatch.setattr(machines, "fleet_state", every_replica_current)
     async with _in_process.stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
         transport = httpx.ASGITransport(app=app)

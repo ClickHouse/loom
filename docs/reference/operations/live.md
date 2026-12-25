@@ -45,7 +45,7 @@ Run approved live operations and get current rows from a namespace's live source
 
 ## `live.source.add`
 
-Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for live reads, or re-add one to change it.
+Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a mapped source whose operations the source worker runs, for live reads, or re-add one to change it.
 
 `POST /v1/live.source.add` · not served over MCP · role `admin` · write · audited · experimental
 
@@ -55,8 +55,8 @@ Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for 
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
-| `engine` | `Literal['clickhouse', 'postgres', 'promql']` | `'clickhouse'` | The engine: clickhouse or postgres for a database, or promql for a Prometheus-compatible query API; default clickhouse. |
-| `credential_mode` | `Literal['service', 'connected', 'obo', 'none']` | `'service'` | Whose credential the source reads with; default service. |
+| `engine` | `Literal['clickhouse', 'postgres', 'promql', 'mapped']` | `'clickhouse'` | The engine: clickhouse or postgres for a database, promql for a Prometheus-compatible query API, or mapped for operations the source worker runs; default clickhouse. |
+| `credential_mode` | `Literal['service', 'connected', 'obo', 'none']` | `'service'` | Whose credential the source reads with, default service; a mapped source's operations each run under the mode they name (service when none), and `connected` or `obo` here makes the add check the account profile. |
 | `host` | `str \| None` | `None` | The database's host name or IP literal. |
 | `port` | `int \| None` | `None` | The port: ClickHouse's HTTP interface, default 8443, Postgres's, default 5432, or a PromQL API's, default 443. |
 | `secure` | `bool` | `True` | Whether the connection uses TLS; default true. |
@@ -72,6 +72,10 @@ Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for 
 | `required_filters` | `dict[str, str] \| None` | `None` | `{table: column}` every statement over the table must filter on; the table must be one of `objects`. |
 | `ad_hoc_sql` | `bool \| None` | `None` | Let readers run read-only SQL, or PromQL on a promql source, on the source; left out keeps the stored value, null turns it off. |
 | `promql` | `PromqlOptions \| None` | `None` | A promql source's options; required on its first add, kept when a re-add leaves it out. |
+| `worker_id` | `UUID \| None` | `None` | A mapped source's source worker, by worker id. |
+| `profile_digest` | `str \| None` | `None` | The live profile a mapped source's operations run from, by its digest. |
+| `account_profile_digest` | `str \| None` | `None` | The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. |
+| `placement_values` | `list[str] \| None` | `None` | The values of a mapped operation's placement column whose rows the source returns; with none declared, an operation with a placement column returns no rows. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -107,6 +111,10 @@ Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for 
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
+| `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
+| `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |
+| `account_profile_digest` | `str \| None` | The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. |
+| `placement_values` | `list[str] \| None` | The values of a mapped operation's placement column whose rows the source returns. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -164,6 +172,10 @@ Approve a live source's pending spec by its digest.
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
+| `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
+| `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |
+| `account_profile_digest` | `str \| None` | The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. |
+| `placement_values` | `list[str] \| None` | The values of a mapped operation's placement column whose rows the source returns. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -220,6 +232,10 @@ Run a live source's checklist again with its stored credential, and store what i
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
+| `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
+| `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |
+| `account_profile_digest` | `str \| None` | The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. |
+| `placement_values` | `list[str] \| None` | The values of a mapped operation's placement column whose rows the source returns. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -325,6 +341,10 @@ Replace a live source's credential.
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
+| `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
+| `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |
+| `account_profile_digest` | `str \| None` | The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. |
+| `placement_values` | `list[str] \| None` | The values of a mapped operation's placement column whose rows the source returns. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -345,7 +365,8 @@ Set a live source's spec, its named operations, for approval.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
-| `spec` | `dict[str, Any]` | required | The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; at most 256 KiB of JSON. |
+| `spec` | `dict[str, Any]` | required | The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`, at most 256 KiB of JSON; for a mapped source, `live_ops`, the live profile's… |
+| `attest_read_posts` | `list[str]` | *(computed)* | A mapped source's operations sending a POST that the admin attests only read; an operation sending a POST is refused without it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

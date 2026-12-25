@@ -25,8 +25,8 @@ from typing import Any
 import httpx
 import pytest
 import uvicorn
-from fastapi import FastAPI
 
+from server.transport.request_scope import HTTPApplication
 from tests.integration._stores import drain, stores
 
 __all__ = ["drain", "listening", "run", "served", "stores"]
@@ -35,7 +35,7 @@ __all__ = ["drain", "listening", "run", "served", "stores"]
 @contextlib.asynccontextmanager
 async def _app(
     monkeypatch: pytest.MonkeyPatch, *, live_hosts: str = "", without: Collection[str] = ()
-) -> AsyncIterator[FastAPI]:
+) -> AsyncIterator[HTTPApplication]:
     """The real operations, gates, handlers and request tail, over HTTP and MCP, on a
     server that requires a token, in this process, beside this process's ClickHouse
     client; every replica runs this build's migrations. `live_hosts` lists the hosts a
@@ -62,7 +62,7 @@ async def _app(
     monkeypatch.setattr(machines, "fleet_state", every_replica_current)
     async with stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
         yield app

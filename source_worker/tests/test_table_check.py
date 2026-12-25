@@ -116,7 +116,7 @@ def test_a_conforming_per_document_snapshot_table_passes_and_reports_its_freshne
 @pytest.mark.parametrize(
     ("found", "text"),
     [
-        (None, "acl_checked_at (acl_checked_at) is missing"),
+        (None, "acl_checked_at (acl_checked_at) is missing or not granted to the user"),
         (
             "String",
             "acl_checked_at (acl_checked_at) is String; admitted: Nullable(DateTime64(3)), "
@@ -160,12 +160,12 @@ _MAPPED = {"item_id", "title", "body", "link", "changed_at"}
         (
             ["item_id", "notes"],
             {"notes"},
-            ["FAIL columns: kept column notes is missing"],
+            ["FAIL columns: kept column notes is missing or not granted to the user"],
         ),
         (
             ["item_id", "contact.email"],
             {"contact"},
-            ["FAIL columns: kept column contact is missing"],
+            ["FAIL columns: kept column contact is missing or not granted to the user"],
         ),
         (
             ["item_id", "notes"],
@@ -187,11 +187,11 @@ _MAPPED = {"item_id", "title", "body", "link", "changed_at"}
             ["notes"],
             _MAPPED,
             [
-                "FAIL columns: id (item_id) is missing",
-                "FAIL columns: title (title) is missing",
-                "FAIL columns: body (body) is missing",
-                "FAIL columns: link (link) is missing",
-                "FAIL columns: updated_at (changed_at) is missing",
+                "FAIL columns: id (item_id) is missing or not granted to the user",
+                "FAIL columns: title (title) is missing or not granted to the user",
+                "FAIL columns: body (body) is missing or not granted to the user",
+                "FAIL columns: link (link) is missing or not granted to the user",
+                "FAIL columns: updated_at (changed_at) is missing or not granted to the user",
             ],
         ),
     ],

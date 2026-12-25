@@ -243,12 +243,12 @@ async def test_a_user_erasure_removes_the_pages_their_token_stored(
 async def served_mcp(store: Any, served: Any) -> AsyncIterator[Any]:
     """The MCP endpoint beside the HTTP router, in this process."""
     import httpx
-    from fastapi import FastAPI
 
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
+    from server.transport.request_scope import HTTPApplication
 
-    app = FastAPI()
+    app = HTTPApplication()
     app.include_router(http_transport.build_router())
     mcp_transport.attach(app)
     transport = httpx.ASGITransport(app=app)

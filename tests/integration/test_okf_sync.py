@@ -54,6 +54,10 @@ from server.memory.domain.record_kinds import is_reserved
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
+
 SRC_ORG, DST_ORG = unique_org("okfsrc"), unique_org("okfdst")
 ROOT = Path(__file__).resolve().parents[2]
 

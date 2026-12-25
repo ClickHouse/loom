@@ -132,6 +132,7 @@ from server.core.errors import (
     LabelTooWideError,
     ModelCallDeferred,
     ModelCallRefused,
+    ModelEndpointInsecure,
     PreconditionFailedError,
     SecretRefusedError,
     SourceAddressTakenError,
@@ -2580,22 +2581,27 @@ async def upload_label(
 
 
 async def upload_home(
-    turn: Turn, upload: KnowledgeSourceWorkerDocument, now: datetime
+    turn: Turn, upload: KnowledgeSourceWorkerDocument, now: datetime, *, latched: bool = False
 ) -> tuple[Turn, access_list.AccessList | None, str]:
     """The turn an upload is stored under, the access list it stores (None for a
     namespace source's) and where its copy lands, before any payload is read. A list
     sent to a namespace source is invalid input. AccessRefused, whose reason the upload's
     `access_missing` answer names, for a mirrored source's upload whose list is absent,
     too long or read ahead of the server's clock. A mirrored source's first upload with a
-    list makes its namespace's mirror, under the turn proved again."""
+    list makes its namespace's mirror, under the turn proved again, and a later one sets
+    the mirror latch before it writes (`mirrors.latch_before_write`), unless the call
+    already did (`latched`, a put_batch's later entries)."""
     try:
         permissions = await _upload_permissions(turn, upload, now)
         src = turn.src
-        if src.access == MIRRORED_ACCESS and permissions is not None and not turn.home:
-            mirror = await mirrors.ensure_mirror(
-                src.org, src.namespace, still_current=functools.partial(_still_current, turn)
-            )
-            turn = turn._replace(src=dataclasses.replace(src, mirror=mirror), home=mirror)
+        if src.access == MIRRORED_ACCESS and permissions is not None:
+            if not turn.home:
+                mirror = await mirrors.ensure_mirror(
+                    src.org, src.namespace, still_current=functools.partial(_still_current, turn)
+                )
+                turn = turn._replace(src=dataclasses.replace(src, mirror=mirror), home=mirror)
+            elif not latched:
+                await mirrors.latch_before_write()
         home, _tag = domain.write_home(turn.src, permissions)
     except AccessRefused as e:
         if e.reason == "namespace_source":
@@ -2891,9 +2897,11 @@ async def _store_upload(
             )
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put
+    except ModelEndpointInsecure:
+        raise  # not sent for its endpoint: the put answers the error, which names the setting
     except ModelCallRefused:
-        # The model gateway refused the embedding call for the namespace's identity,
-        # over its budget or not allowed: nothing was written.
+        # Any other refusal is the model gateway's, of the embedding call for the
+        # namespace's identity, over its budget or not allowed: nothing was written.
         return KnowledgeSourceWorkerPutOutput(status="over_budget")
     except ChecksRequiredError as e:
         # The entry is the refusal's own, with the state and counts a narrowed request

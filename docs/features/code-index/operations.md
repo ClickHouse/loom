@@ -291,7 +291,14 @@ model or retrieving history or memory.
   `same_endpoint` indicates a single definition. On `drift`, check `stop`.
   The index can lack a published head or change during the read. Loom checks
   the generation, head and repair queues before the walk and again after
-  checking the files it read.
+  checking the files it read. Before returning a path it also checks the
+  definitions on that path, the complete outgoing calls of each caller and
+  the compiler freshness marks it consulted. This catches a change during
+  the walk even if the file hashes and head stay fixed. The check shares
+  the edge limit. If it cannot fit, Loom returns `limit` without the path.
+  The definition check uses the files on the path to catch new compiler
+  IDs at the same span. At 3,584 function rows it withholds the path with
+  `node_limit`. The checks cover only the selected path.
   `repair_pending` means callers can still change at the same commit.
   `repair_state_unread` means Loom could not check for pending repairs.
   Retry against a settled index.
@@ -342,8 +349,13 @@ For one edit with a positive budget or `source_mode: local_read`, Loom looks
 up lessons only after it verifies a single definition. It checks links at
 the file revision and keeps reviewed guidance marked `follow_if_applicable`
 for that symbol or a verified forwarding caller. Changed dependencies,
-unresolved disputes and undecided proposals keep a lesson out. Definitions
-of terms require a completed dispute check. A lesson read that runs out of
+unresolved disputes and undecided proposals keep a lesson out. A changed
+dependency on any current link of the memory excludes the lesson, even
+on another symbol or when the answer cannot name the dependency. On
+trunk, the link check must still cover the edit's revision when guidance
+is read. A definition of a term requires a completed
+dispute check in a single readable lesson namespace. A read spanning several
+namespaces leaves that check unknown. A lesson read that runs out of
 time sets `lessons_unread` on the target. Use `code.symbol` for the wider
 set of lessons and their review or recheck instructions.
 
@@ -736,6 +748,33 @@ no site.
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
 
+A client that still sees inline source can pass `delivered_ranges` to
+`code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
+repository-relative `path`, inclusive `start_line` and `end_line` (1-based,
+at most 2,000 lines), the checkout's Git head in `commit` and the file's Git
+blob ID in `blob_sha`. Both IDs take 40 lowercase hexadecimal characters.
+
+- Include only lines the current session still sees. A pointer, a truncated
+  body or a search hit alone cannot establish that. Omit the ranges on
+  edits, compaction, a workspace or session change, an explicit recheck,
+  or any doubt about visibility. The default is an empty list. The compact
+  plugin option `LOOM_PROMPT_OVERLAP` keeps its ranges local and applies
+  its own preference once.
+- Search checks the published head and live file metadata for candidate
+  paths. Within the same active-file priority, a result can move down one
+  slot if discounting its score by 5% times the fraction of lines already
+  visible puts it below its neighbor. Overlapping lines count once.
+  Reported scores stay the same. Exact lookups, named definitions, reranked
+  results, partial answers, `fresh` searches and searches across repositories
+  skip this preference.
+- `retrieval_work.delivered_ranges`, `overlap_units` and `overlap_swaps` count
+  distinct verified ranges, candidates with covered lines and moves. If
+  verification runs out of time or fails, `overlap_unavailable` is 1 and
+  search skips the preference. A request with ranges skips the shared
+  response memo. The event ledger excludes the ranges from its argument
+  digest. Repeat the same set with the same caller for a cursor.
+  Start a new search if visibility or the head changes.
+
 Pass `focus_paths: ["src/cart/submit.py"]` to `code.search` or `code.grep`
 through HTTP or the SDK to favor files active in the current task. Send up to
 20 repository-relative paths. Include the same set with a cursor. Omit it
@@ -757,8 +796,10 @@ when starting a new task or rechecking without this preference.
 
 For a question about several functions, try `connectivity: "support"` on
 `code.search`. It counts independent matches that reach each candidate through
-one or two calls in either direction. It discounts hubs and favors a function on
-a directed route between two matches. A result with `via: "connectivity"` came
+one or two calls in either direction. It discounts hubs. Before blending with
+search rank, it favors supported functions on the shortest directed routes
+between matches over a shared neighbor such as a logging helper. Routes use
+only the sampled graph and span at most four calls. A result with `via: "connectivity"` came
 from the graph alone. Its rank is a relevance signal. Use `code.callers` or
 `code.callees` to check the direction and sites.
 
@@ -766,7 +807,10 @@ The default is `"off"`. The `"pagerank"` and `"weighted"` options run personaliz
 PageRank on the same candidates with uniform or tier-weighted edges. Each uses
 25 iterations and a restart probability of 0.25. All three options bypass the
 response memo. Repeat the same option with a cursor. The walk requires two
-distinct query terms on separate definitions in one namespace. It skips exact
+distinct query terms on separate definitions in one namespace. It chooses
+functions named in full before matching parts of other names. It preserves
+the original rank within each group of starting points. When blending ranks,
+exact hits take their slots before other candidates compete. The walk skips exact
 lookup routes, recognized file mentions, filtered searches other than `path_prefix`,
 fan-out, fan-in sorting or filtering, abstentions and results a reranker already
 ordered.
@@ -775,7 +819,8 @@ The walk starts from at most eight definitions. It admits at most 256 nodes,
 1,024 call sites and 32 neighbors per node. When callers and callees together
 exceed 32 neighbors, the walk samples them, favoring query matches and
 connecting functions. Every page reports `partial` with the sampling reason.
-The walk makes at most 16 read attempts through Loom's ClickHouse client,
+The walk reads callers and callees concurrently only when both per-symbol
+limits fit its remaining site budget. It makes at most 16 read attempts through Loom's ClickHouse client,
 including its retries. Each read can scan up to 250,000 rows and 32 MB.
 The walk gets 150 ms or the remaining request budget less 50 ms for the page,
 whichever is shorter. A truncated read, exceeded budget, failed read, stale binding

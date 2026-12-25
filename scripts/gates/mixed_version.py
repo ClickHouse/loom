@@ -727,21 +727,24 @@ def clickhouse_run_args(name: str, port: int) -> list[str]:
     return cmd
 
 
+def wait_clickhouse(port: int) -> None:
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        with contextlib.suppress(httpx.HTTPError):
+            if httpx.get(f"http://127.0.0.1:{port}/ping", timeout=2).status_code == 200:
+                return
+        time.sleep(1)
+    raise RuntimeError("ClickHouse did not start")
+
+
 @contextlib.contextmanager
-def clickhouse(keep: bool, *, run_options: tuple[str, ...] = ()) -> Iterator[int]:
+def clickhouse(keep: bool, *, run_options: tuple[str, ...] = (), name: str = "") -> Iterator[int]:
     port = _free_port()
-    name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
+    name = name or os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
     cmd = clickhouse_run_args(name, port)
     subprocess.run([*cmd, *run_options, CH_IMAGE], check=True, capture_output=True)
     try:
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline:
-            with contextlib.suppress(httpx.HTTPError):
-                if httpx.get(f"http://127.0.0.1:{port}/ping", timeout=2).status_code == 200:
-                    break
-            time.sleep(1)
-        else:
-            raise RuntimeError("ClickHouse did not start")
+        wait_clickhouse(port)
         yield port
     finally:
         if not keep:
@@ -6887,9 +6890,14 @@ class Scenario:
             print(f"  {e}")
             self.check(False, "each build answers list and inspect of a source of private channels")
         finally:
-            # The later checks run with no source of private channels in the store.
+            # The later checks run with no source of private channels and no live mirror in
+            # the store: a build that boots while a mirror is live sets the session latch,
+            # which refuses this gate's undeclared session-content calls.
             retired = dataclasses.replace(src, active=False)
             asyncio.run(sources_store.insert_source(retired, ch=rows))
+            asyncio.run(
+                mirrors_store.forget_mirrors(self.org, {mirror: scope["namespace"]}, ch=rows)
+            )
 
     def assignment_preview_unknown_to_base(self) -> None:
         """A preview of an assignment sent to N-1. A base build that does not serve the

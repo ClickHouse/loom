@@ -50,6 +50,8 @@ OPS: Final[Mapping[str, str]] = MappingProxyType(
 QUERY_OP: Final = "live.query"
 # The wire names the commands send and read; a test holds each to the generated ops.
 NAME_FIELD, ENGINE_FIELD, CREDENTIAL_FIELD = "name", "engine", "credential"
+MAPPED_ENGINE = "mapped"
+MAPPED_NO_CREDENTIAL = "mapped sources hold no credential in Loom; nothing was sent"
 SPEC_FIELD, DIGEST_FIELD, CALLS_FIELD, ROWS_FIELD = "spec", "digest", "calls", "sources"
 APPLY_FIELD, REMOVED_FIELD, DRY_RUN_FIELD, SUMMARY_FIELD = "apply", "removed", "dry_run", "summary"
 CARDS_RETIRED_FIELD = "cards_retired"
@@ -130,7 +132,9 @@ field tokens: host=…, login=…, port:=8443, 'objects:=["logs.events"]',
 exits 2 with nothing sent, the value shown nowhere, and so does any argument that is no
 option of this command and no field of the op, a misspelt one included, since it may be
 the credential. A re-add that keeps the host and the login may leave the credential out.
-Needs a namespace admin.
+A mapped source (--engine mapped, with worker_id=… and profile_digest=…) holds no
+credential in Loom: a credential option for it exits 2 with nothing read or sent. Needs a
+namespace admin.
 
   loom live source add --namespace analytics --name events host=ch.example.com \\
       login=loom_reader 'objects:=["logs.events"]' --credential-file -
@@ -394,10 +398,16 @@ def _source_body(args: argparse.Namespace) -> dict[str, Any]:
         if args.confirm != args.name:
             raise ValueError(f"confirm with --confirm {args.name}")
         flags[APPLY_FIELD] = True
+    tokens = getattr(args, "token_fields", None) or {}
+    given = verb == "add" and secret_given(args, what=CREDENTIAL_FIELD)
+    # A mapped source's source worker holds every upstream credential: one named for it is
+    # refused before it is read.
+    if given and MAPPED_ENGINE in (args.engine, tokens.get(ENGINE_FIELD)):
+        raise ValueError(MAPPED_NO_CREDENTIAL)
     # A re-add that keeps where and as whom the source connects keeps its credential.
-    if verb == "rotate" or (verb == "add" and secret_given(args, what=CREDENTIAL_FIELD)):
+    if verb == "rotate" or given:
         flags[CREDENTIAL_FIELD] = read_secret(args, what=CREDENTIAL_FIELD)
-    return cli_fields.with_flags(flags, getattr(args, "token_fields", None) or {})
+    return cli_fields.with_flags(flags, tokens)
 
 
 def _query_request(args: argparse.Namespace) -> tuple[list[dict[str, Any]], dict[str, Any]]:

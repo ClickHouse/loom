@@ -44,7 +44,7 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, DeletionAction, QualityTier, RungName
-from server.live.domain.model import ProbeState
+from server.live.domain.model import CredentialMode, ProbeState
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
@@ -585,6 +585,8 @@ class LiveOperationView(BaseModel):
     probed_at: datetime | None = None
     # Why the last probe failed; "" when it passed or none ran.
     probe_reason: str = ""
+    # Whose credential a call is sent with: the operation's own mode, else the source's.
+    credential_mode: CredentialMode = "service"
     # A `live.query` call with the spec's golden parameters, which can be sent unchanged.
     example: NextCall
 
