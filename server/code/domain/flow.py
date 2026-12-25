@@ -13,10 +13,11 @@ from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.symbol_body import retained_source_lines
 
 Row = dict[str, Any]
-MAX_HOPS = 6
-MAX_NODES = 512
-MAX_EDGES = 2048
-MAX_SITES = 8
+# Bounds on one flow trace. Past one the trace stops and names the limit it reached.
+MAX_HOPS = 6  # not a setting: a bound on one trace's path length, the same everywhere
+MAX_NODES = 512  # not a setting: the same bound, in definitions loaded
+MAX_EDGES = 2048  # not a setting: the same bound, in call edges read
+MAX_SITES = 8  # not a setting: the most frontier and boundary sites one answer lists
 
 _FUNCTIONS = {
     "function_definition",

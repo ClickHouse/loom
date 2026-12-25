@@ -31,13 +31,15 @@ from server.observability import degradations
 
 _Row = dict[str, Any]
 _Order = tuple[list[CodeUnit], frozenset[str]]
-_MAX_SEEDS = 8
-_MAX_NODES = 256
-_MAX_SITES = 1024
-_MAX_NEIGHBORS = 32
-_MAX_READS = 16
-_MAX_SECONDS = 0.15
-_PAGE_RESERVE_MS = 50
+# Bounds on one query's connection walk. Past any of them the search keeps its baseline
+# ranking and answers partial (`connectivity_gap`), so none is a capacity to raise.
+_MAX_SEEDS = 8  # not a setting: a bound on one query's walk, the same on every deployment
+_MAX_NODES = 256  # not a setting: the same bound, in definitions
+_MAX_SITES = 1024  # not a setting: the same bound, in call sites read
+_MAX_NEIGHBORS = 32  # not a setting: the same bound, in calls of one definition
+_MAX_READS = 16  # not a setting: the same bound, in statements
+_MAX_SECONDS = 0.15  # not a setting: the same bound, in time
+_PAGE_RESERVE_MS = 50  # not a setting: the time the page needs after the walk
 
 
 class _Gap(Exception):
