@@ -301,6 +301,18 @@ describe("the kept warning", () => {
     expect(await warners(withheld("support", {}, "-"))).toEqual(["LoomMemoryStorage"]);
   });
 
+  it.each<[string, number]>([
+    ["alice@example.com", 1],
+    ["alice", 0],
+  ])("a Strands store scoped to a user warns of an add kept under %s %i times", async (keptUser, count) => {
+    const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    const { agent } = harness({ "memory.set": { version: 1, withheld: withheld("support", {}, keptUser) } });
+    // It searches under its scope's user, so a row kept under another one is not read back.
+    await new LoomMemoryStore(agent, { scope: { userId: "alice" } }).add("Alice prefers aisle seats");
+    const warned = emit.mock.calls.filter(([, options]) => (options as { type?: string })?.type === KEPT_WRITE_WARNING);
+    expect(warned).toHaveLength(count);
+  });
+
   it("without a process warning it logs one line", () => {
     const log = { warn: vi.fn() };
     const proc = globalThis.process;

@@ -21,6 +21,8 @@ import httpx
 import pytest
 from loom import Agent, Datapack, LoomError, LoomPerItemWarning, SyncAgent, per_item
 
+from tests.unit._sdk_scan import classes_of, methods_of, read_wrappers
+
 ROOT = Path(__file__).resolve().parents[2]
 INTEGRATIONS = ROOT / "sdk/python/loom/integrations"
 
@@ -79,70 +81,17 @@ def _tree(module: str) -> ast.Module:
     return ast.parse((INTEGRATIONS / f"{module}.py").read_text(encoding="utf-8"))
 
 
-def _classes(tree: ast.Module) -> dict[str, ast.ClassDef]:
-    return {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
-
-
-def _methods(
-    tree: ast.Module, name: str, *, subclasses: bool = True
-) -> dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]]:
-    """The methods of class `name` and of its bases in the module, by name, and with
-    `subclasses` those of every class there that derives from one of them: a base's method
-    may call one a subclass defines."""
-    classes = _classes(tree)
-    bases = {
-        cls.name: {b.id for b in cls.bases if isinstance(b, ast.Name)} & classes.keys()
-        for cls in classes.values()
-    }
-    related = {name}
-    while True:
-        grown = related | {base for cls in related for base in bases[cls]}
-        if subclasses:
-            grown |= {cls for cls, of in bases.items() if of & grown}
-        if grown == related:
-            break
-        related = grown
-    found: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
-    for cls_name in sorted(related):
-        for node in classes[cls_name].body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                found.setdefault(node.name, []).append(node)
-    return found
-
-
 def _class_ops(tree: ast.Module) -> set[str]:
     """Every class-level `op = "<op>"` of the module."""
     return {
         node.value.value
-        for cls in _classes(tree).values()
+        for cls in classes_of(tree).values()
         for node in cls.body
         if isinstance(node, ast.Assign)
         and any(isinstance(t, ast.Name) and t.id == "op" for t in node.targets)
         and isinstance(node.value, ast.Constant)
         and isinstance(node.value.value, str)
     }
-
-
-def _wrappers(tree: ast.Module) -> set[str]:
-    """The module's functions and methods that post their first parameter as an automatic
-    read (`haystack.LoomDocumentStore._read`)."""
-    found = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        params = [a.arg for a in node.args.args if a.arg != "self"]
-        for call in ast.walk(node):
-            if (
-                isinstance(call, ast.Call)
-                and isinstance(call.func, ast.Attribute)
-                and call.func.attr == "automatic_read"
-                and call.args
-                and isinstance(call.args[0], ast.Name)
-                and params
-                and call.args[0].id == params[0]
-            ):
-                found.add(node.name)
-    return found
 
 
 def _closure(
@@ -226,11 +175,11 @@ def test_every_recall_callback_reads_through_automatic_read(
     module: str, cls: str, names: tuple[str, ...], ops: frozenset[str]
 ) -> None:
     tree = _tree(module)
-    methods = _methods(tree, cls)
+    methods = methods_of(tree, cls)
     for name in names:
         assert name in methods, f"{module}.{cls}.{name} is gone: update CALLBACKS"
         fns = _closure(methods[name], methods)
-        reads = list(_reads(fns, _class_ops(tree), _wrappers(tree)))
+        reads = list(_reads(fns, _class_ops(tree), read_wrappers(tree)))
         where = f"{module}.{cls}.{name}"
         wrong = [(kind, line) for kind, _, line in reads if kind != "automatic"]
         assert not wrong, f"{where} reads without the automatic mark at lines {wrong}"
@@ -244,7 +193,7 @@ def test_every_recall_callback_reads_through_automatic_read(
 @pytest.mark.parametrize(("module", "cls"), WARNS, ids=[f"{m}.{c}" for m, c in WARNS])
 def test_every_knowledge_reader_warns_of_what_it_left_out(module: str, cls: str) -> None:
     tree = _tree(module)
-    methods = _methods(tree, cls, subclasses=False)
+    methods = methods_of(tree, cls, subclasses=False)
     calls = {
         node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
         for fns in methods.values()
@@ -266,7 +215,7 @@ def test_the_scan_sees_a_typed_read_and_a_plain_call() -> None:
         "        self.agent.call('knowledge.search', {})\n"
         "        self.agent.automatic_read('memory.search', {})\n"
     )
-    methods = _methods(tree, "R")
+    methods = methods_of(tree, "R")
     kinds = [kind for kind, _, _ in _reads(_closure(methods["a"], methods), set(), set())]
     assert sorted(kinds) == ["automatic", "plain", "typed"]
 

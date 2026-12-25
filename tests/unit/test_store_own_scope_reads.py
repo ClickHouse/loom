@@ -8,13 +8,17 @@ save the answer kept where the store does not read it back warns with `LoomKeptW
 The scan reads every function of every integration module and of `loom.session`, the
 module-level helpers a store calls included: a read of its own scope through a typed client
 method (`agent.memory.get`) or a plain `call` would send no mark and read as a deliberate read
-does, so only the reads a model or a person chooses (`DELIBERATE`) may take that path."""
+does, so only the reads a model or a person chooses (`DELIBERATE`) may take that path. It reads
+the n8n nodes and the Java chat memories with `ConversationWindow` the same way: the n8n chat
+memory reads its turns through its marked reader with its Per-Item Content setting, and the
+Java ones read their thread only through `automaticRead`."""
 
 from __future__ import annotations
 
 import ast
 import asyncio
 import json
+import re
 import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -26,7 +30,7 @@ from loom import Agent, LoomKeptWriteWarning, per_item
 from loom.integrations import langgraph as lg
 from loom.integrations.strands import LoomMemoryStore
 
-from tests.unit.test_sdk_automatic_reads import _methods, _wrappers
+from tests.unit._sdk_scan import Function, methods_of, read_wrappers
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULES = [
@@ -90,8 +94,6 @@ TYPED_READS = {
 # A call that posts the op it names as it is.
 PLAIN_CALLS = {"call", "_call", "_capture_call", "call_with_meta", "post", "post_with_meta"}
 
-Function = ast.FunctionDef | ast.AsyncFunctionDef
-
 
 def _reads(fns: list[Function], wrappers: set[str]) -> Iterator[tuple[str, str | None, int]]:
     """(kind, op, line) for each read the functions make: `automatic`, `typed` or `plain`."""
@@ -130,7 +132,7 @@ def _functions(tree: ast.Module) -> Iterator[tuple[str, Function]]:
 def _unmarked(path: Path) -> Iterator[tuple[str, str]]:
     """(module, function) for each function of `path` that reads its own scope unmarked."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    wrappers = _wrappers(tree)
+    wrappers = read_wrappers(tree)
     for name, fn in _functions(tree):
         if any(kind != "automatic" for kind, _, _ in _reads([fn], wrappers)):
             yield path.name, name
@@ -138,9 +140,9 @@ def _unmarked(path: Path) -> Iterator[tuple[str, str]]:
 
 def _class(path: str, cls: str) -> tuple[list[Function], set[str]]:
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
-    methods = _methods(tree, cls)
+    methods = methods_of(tree, cls)
     assert methods, f"{path}: class {cls} is gone: update STORES"
-    return [fn for fns in methods.values() for fn in fns], _wrappers(tree)
+    return [fn for fns in methods.values() for fn in fns], read_wrappers(tree)
 
 
 def test_only_deliberate_reads_read_their_own_scope_unmarked() -> None:
@@ -198,9 +200,9 @@ def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
         "        return self.agent.automatic_read(op, body)\n"
     )
     tree = ast.parse(source.read_text())
-    methods = _methods(tree, "S")
+    methods = methods_of(tree, "S")
     fns = [fn for found in methods.values() for fn in found]
-    reads = sorted((kind, op or "") for kind, op, _ in _reads(fns, _wrappers(tree)))
+    reads = sorted((kind, op or "") for kind, op, _ in _reads(fns, read_wrappers(tree)))
     assert reads == [
         ("automatic", ""),
         ("automatic", "memory.bulk_get"),
@@ -211,6 +213,112 @@ def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
         ("typed", ""),
     ]
     assert set(_unmarked(source)) == {("store.py", "helper"), ("store.py", "S.a")}
+
+
+# ---------------------------------------------------------------- n8n and Java
+
+N8N = ROOT / "integrations/n8n/nodes"
+# The Loom node's searches, which the workflow's author picks.
+N8N_DELIBERATE = {"Loom/Loom.node.ts": {"memory.search", "knowledge.search"}}
+# The chat memory's history and the ops it reads its turns with.
+N8N_HISTORY = ("LoomMemory/LoomChatHistory.ts", {"memory.list", "memory.get"})
+# `<receiver>.call("<op>", { ... })`: the last group is set when the body, an object with no
+# object inside, spreads the history's setting.
+_TS_READ = re.compile(
+    r'([\w.]+)\.(?:call|callRaw|callWithResponse|automaticRead)\(\s*"([a-z_.]+)",\s*'
+    r"(\{[^{}]*?\.\.\.this\.perItem\(\))?"
+)
+_TS_TYPED_READ = re.compile(r"\.(?:recall|contextPack|ask)\(")
+
+JAVA = [
+    ROOT / "sdk/java/src/main/java/com/clickhouse/loom/ConversationWindow.java",
+    *sorted(ROOT.glob("sdk/java/spring-ai/src/main/**/*.java")),
+    *sorted(ROOT.glob("sdk/java/langchain4j/src/main/**/*.java")),
+]
+# The window's reads of its thread; the chat memories read through the window.
+JAVA_AUTOMATIC = {"ConversationWindow.java": {"conversation.get", "conversation.threads"}}
+# The Java client's reads that send no mark.
+JAVA_TYPED_READS = {"get", "search", "conversationGet", "conversationThreads"}
+
+
+def _n8n_reads(text: str) -> Iterator[tuple[str, str, bool]]:
+    """(receiver, op, whether its body sends the history's setting) of each read of its own
+    scope a node's source makes, a typed read counting as an unmarked one of `-`."""
+    for receiver, op, per_item_body in _TS_READ.findall(text):
+        if op in OWN_SCOPE_READS:
+            yield receiver, op, bool(per_item_body)
+    for _ in _TS_TYPED_READ.finditer(text):
+        yield "", "-", False
+
+
+def _java_reads(text: str) -> tuple[set[str], set[str]]:
+    """The reads a Java source makes through a Java client: one it types `LoomClient`, or the
+    one `withAutomaticCapture()` or `withRun(...)` returns. The unmarked ones (a typed read,
+    a `call` of a read), and the ops of its `automaticRead`s."""
+    names = sorted(set(re.findall(r"\bLoomClient\s+(\w+)\b", text)))
+    receiver = "|".join([r"withAutomaticCapture\(\)", r"withRun\([^)]*\)", *names])
+    # A lookahead, so `client.withRun(r).get(` is read at both receivers.
+    calls = re.findall(rf'(?=\b(?:{receiver})\s*\.\s*(\w+)\(\s*(?:"([a-z_.]+)")?)', text)
+    unmarked = {
+        method
+        for method, op in calls
+        if method in JAVA_TYPED_READS or (method == "call" and op in OWN_SCOPE_READS)
+    }
+    unmarked |= set(re.findall(r"\.(conversationGet|conversationThreads)\(", text))
+    return unmarked, {op for method, op in calls if method == "automaticRead"}
+
+
+def test_the_n8n_chat_memory_reads_its_turns_marked_with_its_setting() -> None:
+    history, ops = N8N_HISTORY
+    for path in sorted(N8N.rglob("*.ts")):
+        name = path.relative_to(N8N).as_posix()
+        reads = list(_n8n_reads(path.read_text(encoding="utf-8")))
+        if name != history:
+            assert {op for _, op, _ in reads} == N8N_DELIBERATE.get(name, set()), name
+            continue
+        assert {op for _, op, _ in reads} == ops
+        # The history's reader marks every request; the body carries the Per-Item Content.
+        assert all(r == "this.reads.reader" and setting for r, _, setting in reads), reads
+    assert "include_per_item: this.reads.perItem" in (N8N / history).read_text(encoding="utf-8")
+    client = (N8N / "client.ts").read_text(encoding="utf-8")
+    assert 'READ_HEADER = "X-Loom-Read"' in client
+    assert re.search(r'reader: new Agent\([^)]*\[READ_HEADER\]: "automatic"', client)
+
+
+@pytest.mark.parametrize("path", JAVA, ids=[p.name for p in JAVA])
+def test_the_java_chat_memories_read_their_thread_as_automatic_reads(path: Path) -> None:
+    unmarked, automatic = _java_reads(path.read_text(encoding="utf-8"))
+    assert not unmarked, f"{path.name} reads its own scope without the mark: {sorted(unmarked)}"
+    assert automatic == JAVA_AUTOMATIC.get(path.name, set())
+
+
+def test_the_n8n_and_java_scans_see_every_unmarked_read() -> None:
+    assert {p.name for p in JAVA} >= {
+        "ConversationWindow.java",
+        "LoomChatMemoryRepository.java",
+        "LoomChatMemoryStore.java",
+    }
+    assert sorted(
+        _n8n_reads(
+            'this.reads.reader.call("memory.list", { ...this.perItem(), limit: 1 }, s);\n'
+            'this.agent.call("memory.get", { memory_key: k }, s);\n'
+            'this.reads.reader.call(\n  "memory.get",\n  { memory_key: k, ...this.perItem() });\n'
+            'this.agent.call("memory.set", {}); this.agent.recall("q");'
+        )
+    ) == [
+        ("", "-", False),
+        ("this.agent", "memory.get", False),
+        ("this.reads.reader", "memory.get", True),
+        ("this.reads.reader", "memory.list", True),
+    ]
+    unmarked, automatic = _java_reads(
+        "private final LoomClient client;\nprivate final LoomClient writer;\n"
+        'client.conversationGet("t"); writer.get("k"); b.client.call("memory.list", m);\n'
+        'client.withRun("r").search("q", 3); other.conversationThreads(m);\n'
+        'client.automaticRead("conversation.get", m); window.get(0); client.call("memory.set", m);\n'
+    )
+    assert unmarked == {"call", "conversationGet", "conversationThreads", "get", "search"}
+    assert automatic == {"conversation.get"}
 
 
 # ---------------------------------------------------------------- over the wire

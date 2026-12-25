@@ -20,6 +20,7 @@
   "INVALID_RESPONSE_CODE",
   "IdempotentConflict",
   "IdempotentInProgress",
+  "KEPT_WRITE_WARNING",
   "LOG_LEVELS",
   "LOOM_TOOL_SPECS",
   "Locked",

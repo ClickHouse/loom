@@ -220,9 +220,10 @@ is no `process`. A caller whose access admits none of the documents left out is 
 A framework store, session or chat memory reads back the rows it saved. Its reads are
 automatic reads as well, so the setting decides which per-item rows come back. Whose
 rows count as its own follows the token: the rows its token wrote or labelled. With
-`"own"`, the store reads back every per-item row its token saved and none that another
-writer kept in the same scope. `False` reads back none, and `True` reads every one the
-token's per-item check admits. The reads behind a store's clear, pop, delete and update
+`"own"`, the store reads back the per-item rows its token saved in its namespace and
+under the user it reads, and none that another writer kept in the same scope; a save
+kept anywhere else warns, as below. `False` reads back none, and `True` reads every one
+the token's per-item check admits. The reads behind a store's clear, pop, delete and update
 take the setting too, so at `False` they do not reach a kept row: a cleared session
 keeps it, and it comes back once the setting serves it.
 
@@ -240,11 +241,13 @@ keeps it, and it comes back once the setting serves it.
 
 A save that drew on per-item content can be kept in another namespace, or under another
 user, than the store reads; the write's answer then names where in its
-`withheld.kept_in`. A store whose reads name a user (LangGraph's, which names none, the
-OpenAI Agents session, Agno, Mastra and n8n) reads back only the rows kept under that
-user; the others compare the namespace alone. The store does not read such a row back,
-so it warns of the save, naming how many rows were kept, the namespace and user they
-were kept under, and the ways forward the answer offers. Python issues
+`withheld.kept_in`. A new row Loom keeps for a person is stored under that person's
+`user_id`. A store that reads under one user reads back only the rows kept under that
+user: the LangGraph stores read under none (`-`), the OpenAI Agents sessions, Agno,
+Mastra and n8n under theirs, and the TypeScript Strands store under its scope's `userId`
+when it names one. The other stores compare the namespace alone. The store does not read
+such a row back, so it warns of the save, naming how many rows were kept, the namespace
+and user they were kept under, and the ways forward the answer offers. Python issues
 `loom.LoomKeptWriteWarning`, a `UserWarning`, which the default `warnings` filter shows
 once for each message and call site. TypeScript emits a process warning of type
 `LoomKeptWriteWarning` at each such save, or logs one where there is no `process`. The

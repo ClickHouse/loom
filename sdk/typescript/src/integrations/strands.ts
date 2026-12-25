@@ -15,8 +15,9 @@
  * Identity (org, namespace, agent) comes from the loom `Agent`; the Strands
  * side never sees a partition key. `search` is a read the client makes on its own
  * (`Agent.automaticRead`): it serves the memories this token kept or labelled as the
- * client's `automaticPerItem` says (`per-item.ts`). An `add` kept outside the namespace,
- * where `search` does not read it back, warns with a `LoomKeptWriteWarning`.
+ * client's `automaticPerItem` says (`per-item.ts`). An `add` kept outside the namespace, or
+ * under another user than the scope's `userId` when it names one, where `search` does not
+ * read it back, warns with a `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Scope } from "../agent.js";
@@ -100,7 +101,7 @@ export class LoomMemoryStore {
       memory_type: this.memoryType,
       ...(tags.length ? { tags } : {}),
     });
-    warnKept(this, out, this.agent.namespace, this.agent.client.transport.log);
+    warnKept(this, out, this.agent.namespace, this.agent.client.transport.log, this.scope.userId);
   }
 
   /** `memory.search` limited to this store's tags and type; empty when loom abstains, and without hits below the floor, unless `honourAbstain` is false. */
