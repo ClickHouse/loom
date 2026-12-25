@@ -336,6 +336,15 @@ The read refuses a mismatched or unavailable file revision. Resolve the edit
 again if the file changed. The check applies to each requested range and
 cannot be used with a prefix bundle.
 
+For one edit with a positive budget or `source_mode: local_read`, Loom looks
+up lessons only after it verifies a single definition. It checks links at
+the file revision and keeps reviewed guidance marked `follow_if_applicable`
+for that symbol or a verified forwarding caller. Changed dependencies,
+unresolved disputes and undecided proposals keep a lesson out. Definitions
+of terms require a completed dispute check. A lesson read that runs out of
+time sets `lessons_unread` on the target. Use `code.symbol` for the wider
+set of lessons and their review or recheck instructions.
+
 The window keeps up to three lines on each side before spending the rest on
 test examples, tests, callers, callees, related source, lessons and descriptions.
 Loom tries up to eight rows per list in retrieval order when space is tight.
