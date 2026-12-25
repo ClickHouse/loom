@@ -634,8 +634,10 @@ operation.
 - `knowledge.source.locate` ([reference](../reference/operations/knowledge.md#knowledgesourcelocate)):
   a namespace admin pastes links or stored addresses and reads, for each document they
   name, its source, its state (`indexed`, `excluded`, `retired`, `pending`, `withheld` or
-  `not_seen`), why, and the person erasures that keep it out: in the dashboard, a
-  source's details → Coverage → **Check a link**; `loom knowledge source locate`;
+  `not_seen`), why, and the person erasures that keep it out, each that keeps the
+  document out whole with **Let a document back in…**
+  ([let one document back in](memory/retention-and-erasure.md#words-kept-out-after-erasures)):
+  in the dashboard, a source's details → Coverage → **Check a link**; `loom knowledge source locate`;
   `loom call knowledge.source.locate`; over MCP, through `loom_op`. It reads stored state
   only and calls no upstream
   ([check a link](../architecture/document-sources.md#check-a-link)).

@@ -2,8 +2,8 @@
 tables on clickhouse-local: entries newest first with what each kept out (from the
 namespace's `speaker.suppressed` audit rows), Find by email by the email's hash, cursors
 bound to the namespace and the email, the requester only where `saga_visible` admits the
-caller, and a removal that writes the entry's next version so the suppressor no longer
-applies it."""
+caller, the documents each entry keeps out whole, a removal that writes the entry's next
+version so the suppressor no longer applies it, and one that lets one document back."""
 
 from __future__ import annotations
 
@@ -25,10 +25,11 @@ from server.erasure.api.models_speaker import (
     ErasureSuppressionsRemoveInput,
 )
 from server.erasure.app import speaker_entries, suppressions
+from server.erasure.domain import keep_out
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import ledger
 from server.erasure.store import speaker_suppressions as store
-from server.knowledge.app import suppression
+from server.knowledge.app import source_locate, suppression
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.suppression import SUPPRESSED_EVENT
 from server.observability.audit import audit_row
@@ -183,7 +184,13 @@ class _TypedCH(KeptCH):
 async def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     """Ana's entry (Dec 3) and Ben's (Dec 5), Ana's drops in three documents (one of them
     in the mirror), and both erasures' ledger rows; an org admin calls."""
-    ch = _TypedCH(tmp_path, ddl("speaker_suppressions"), ddl("audit_log"), ddl("erasure_requests"))
+    ch = _TypedCH(
+        tmp_path,
+        ddl("speaker_suppressions"),
+        ddl("audit_log"),
+        ddl("erasure_requests"),
+        ddl("documents"),
+    )
     await ch.insert(
         store.TABLE,
         [
@@ -502,3 +509,68 @@ async def test_a_writes_content_test_reads_only_the_active_entries_that_erased_i
     assert await erased(at, "vault") == []
     await _remove(ANA_ENTRY, ANA_ENTRY)
     assert await erased(at) == [BEN_ENTRY]
+
+
+def _document(uri: str, *, deleted: bool = False) -> dict[str, Any]:
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "source_uri": uri,
+        "content": "",
+        "version": 1,
+        "superseded_at": "2026-12-08 08:00:00" if deleted else None,
+    }
+
+
+async def test_the_list_counts_the_documents_an_entry_keeps_out_whole(kept: KeptCH) -> None:
+    """Each entry's added address is counted while the namespace stores no live document at
+    it: none, or a deleted one; once a live document is stored there it is not. A limited
+    entry says what it keeps out; neither answer names an address or its hash."""
+    out = {e.entry_id: e for e in (await _list()).entries}
+    assert out[ANA_ENTRY].documents_held_out == out[BEN_ENTRY].documents_held_out == 1
+    assert out[ANA_ENTRY].limited_to_added_rows is True
+    assert out[ANA_ENTRY].limited_line == keep_out.LIMITED_LINE
+    await kept.insert("loom.documents", [_document("gdrive://f/5", deleted=True)])
+    assert {e.documents_held_out for e in (await _list()).entries} == {1}
+    await kept.insert("loom.documents", [_document("gdrive://f/5") | {"version": 2}])
+    answered = await _list()
+    assert {e.documents_held_out for e in answered.entries} == {0}
+    assert address_sha256("gdrive://f/5") not in answered.model_dump_json()
+    assert "gdrive://f/5" not in answered.model_dump_json()
+
+
+async def test_letting_one_document_back_drops_its_hash_and_keeps_the_entry(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The entry's next version holds every column it held but the one address; the
+    document's content test no longer finds this entry, the other entry still holds it,
+    and the person's words stay out of the documents the entry keeps them out of."""
+
+    async def resolve_entry(org: str, namespace: str, given: str) -> source_locate.Resolved:
+        return source_locate.Resolved((("drive", "gdrive://f/5"),), "", ())
+
+    monkeypatch.setattr(source_locate, "resolve_entry", resolve_entry)
+    read = f"SELECT * FROM {store.TABLE} FINAL WHERE entry_id = {{id:String}}"
+    [before] = await kept.query_all(read, {"id": ANA_ENTRY})
+    link = "https://drive.example.com/f/5"
+    out = await suppressions.handle_erasure_suppressions_remove(
+        ErasureSuppressionsRemoveInput(
+            org=ORG, namespace=NS, entry_id=ANA_ENTRY, confirm=link, address=link
+        )
+    )
+    assert (out.removed, out.returns, out.address) == (True, suppressions.LET_BACK, "gdrive://f/5")
+    [row] = await kept.query_all(read, {"id": ANA_ENTRY})
+    assert (row["added_sha256"], row["state"]) == ([], "active")
+    unchanged = row.keys() - {"added_sha256", "version"}
+    assert {c: row[c] for c in unchanged} == {c: before[c] for c in unchanged}
+    at = address_sha256("gdrive://f/5")
+    held = await store.entries_erased_whole_at(ORG, NS, at, limit=10)
+    assert [r["entry_id"] for r in held] == [BEN_ENTRY]
+    # Asked again, the entry no longer keeps the address out.
+    with pytest.raises(ValidationError) as again:
+        await suppressions.handle_erasure_suppressions_remove(
+            ErasureSuppressionsRemoveInput(
+                org=ORG, namespace=NS, entry_id=ANA_ENTRY, confirm=link, address=link
+            )
+        )
+    assert again.value.to_detail()["reason"] == "address_not_kept_out"

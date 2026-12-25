@@ -1777,6 +1777,7 @@ neither stored nor logged. Per page it reads:
 | `speaker_suppressions.page`           | the entries, `FINAL`, `state = 'active'`                | the page, one row more than the limit                                                                                                                                                                                                                                                                    |
 | `speaker_suppressions.dropped_counts` | `loom.audit_log`, prefix `(org, namespace, event_type)` | per entry, the turns of its `speaker.suppressed` rows and the documents they were in, each document once at its largest drop (a Slack thread written again writes a row each time); the change-history comments, each change's `kind` of row once at its largest drop, in no document; and the last drop |
 | `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester, its scope namespaces, none for a scope the parser refuses (`scopes.SPEAKER_SCOPE_NAMESPACES`), and those its `namespaces` key holds (`scopes.SPEAKER_SCOPE_HELD`)                                                                                                              |
+| `document_state.stored_at`            | `loom.documents`, prefix `(org, namespace)`             | for the page's `added_sha256` hashes, which a live head stores: the addresses whose sha256 is among them, then their heads. An entry counts each of its hashes no live head stores as a document kept out whole (`documents_held_out`); a purged document leaves no row                                  |
 
 There is no counter table: the audit rows are the record, and an entry's rows sit under
 one prefix. A mirrored source's drops are filed under its mirror, so they count for no
@@ -1789,7 +1790,9 @@ requester of an erasure whose stored scope the parser refuses goes to an org-wid
 alone, as status serves the erasure: through a view that reaches every namespace the
 scope holds, or, when those cannot be read, a view that hides nothing. While the view
 cannot be told or a failed read cut it, the page lists every entry with no requester,
-and a cut view's page counts as the server's failure.
+and a cut view's page counts as the server's failure. A `limited` entry answers
+`limited_to_added_rows` and `limited_line`, which says it keeps the person out only of
+the documents added from the namespace; no answer names an address or a hash.
 
 `erasure.suppressions_remove` takes `confirm` equal to the entry id (`CONFIRM_REQUIRED`
 otherwise) and writes the entry's next version with every column copied, `state`
@@ -1802,6 +1805,44 @@ again. The release of a legal hold reads an entry in any state
 on release. A removed entry no longer counts toward `erasure_keep_out_max_entries`. The
 op is audited with the entry id, and is hidden from MCP: a namespace admin removes an
 entry on the dashboard or the CLI.
+
+With `address`, the op lets one document the entry keeps out whole back in instead. The
+confirmation is the address: a build that does not know `address` ignores it and refuses
+a `confirm` other than the entry id (`CONFIRM_REQUIRED`), so a request confirmed with the
+address removes nothing there, where the entry id would remove the whole entry. The
+handler refuses, each with 422 and in this order:
+
+1. `confirm` equal to the entry id (`confirm_is_entry_id`), and one other than the address
+   (`confirm_required`), before any read;
+2. after the entry's read (unknown: 404; removed: `removed: false`), a link that resolves
+   to no address (`link_not_recognised`, in Check a link's words). The link is resolved
+   as `knowledge.source.locate` answers it to the caller (`source_locate.resolve_entry`),
+   from its link forms and stored links, never from a stored head, since a document kept
+   out whole has none; a match answered by its listing state alone carries no address;
+3. a link that resolves to more than one address, held or not (`link_ambiguous`, naming
+   each in `addresses`): a page with two copies is let back by the address of one;
+4. an address the entry does not hold (`address_not_kept_out`), from
+   `speaker_entries.holding`, which answers 503 past `erasure_keep_out_max_entries`
+   holders;
+5. an address the entry holds only in `unit_sha256` (`address_keeps_units`): removing it
+   would let the person's words back.
+
+The handler then reads the entry again, so a write that landed during the link's reads
+is carried rather than overwritten: an entry removed meanwhile answers `removed: false`,
+and one that no longer holds the address in `added_sha256` refuses `address_not_kept_out`.
+`speaker_suppressions.remove_address` writes the entry's next version from that row,
+every column carried but `added_sha256`, which loses the one hash, through
+`governed_write` against that row: one widening record names the hash. An address the
+entry holds in both `added_sha256` and `unit_sha256` is let back whole and its units
+stay out. A `limited` entry left with no address and no unit ends in the same version,
+`removed` as above. The document is stored at its next sync, as its source then has it,
+unless another entry holds it. The audit subject is the entry id and the address's
+sha256, never the address or the link. The dashboard (**Let a document back in…** on the
+entry, or beside a whole holder in Check a link) and `loom erasure suppressions remove
+--address` show what letting it back does and the other entries that hold the address,
+from one `knowledge.source.locate` call, before the address is typed; each maps the
+older build's `CONFIRM_REQUIRED` to "This server cannot remove one document yet; nothing
+was removed." and never resends.
 
 ## Legal holds and release
 

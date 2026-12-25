@@ -528,7 +528,7 @@ Fields for every `erasure` op: [operations/erasure.md](operations/erasure.md).
 | [`erasure.speaker_preview`](operations/erasure.md#erasurespeaker_preview) | Preview one person's words and items across the sources of one or more namespaces: the meeting, chat and issue documents and turns that match, each upstream id matched with the step that found it, a… | writer | idempotent, no replay | hidden | yes |
 | [`erasure.status`](operations/erasure.md#erasurestatus) | Check the status of an in-flight erasure request (queued, running, completed, failed). | viewer | read | hidden |  |
 | [`erasure.suppressions_list`](operations/erasure.md#erasuresuppressions_list) | The words kept out after speaker erasures in one namespace: one entry per erased person, with counts and never an identifier. | admin | idempotent | no |  |
-| [`erasure.suppressions_remove`](operations/erasure.md#erasuresuppressions_remove) | Stop keeping one erased person's words out of later syncs. | admin | idempotent | hidden | yes |
+| [`erasure.suppressions_remove`](operations/erasure.md#erasuresuppressions_remove) | Stop keeping one erased person's words out of later syncs, or, with `address`, let one document the entry keeps out whole back in at its next sync. | admin | idempotent | hidden | yes |
 
 ### experiment
 

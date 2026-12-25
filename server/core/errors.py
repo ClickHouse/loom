@@ -399,6 +399,13 @@ class ValidationError(LoomServerError):
     rows whose value a previous deletion refuses, with `refused_rows`, the first 50 of
     them by `memory_key`, `agent`, `user_id` and `session_id`, and `refused_rows_total`,
     the count of all (`server.memory.domain.refused_rows`): no memory is written.
+    `erasure.suppressions_remove` with `address` answers it with `reason`
+    `confirm_is_entry_id` for a `confirm` equal to the entry id, `confirm_required` for one
+    other than the address, `link_not_recognised` for a link that resolves to no address
+    the caller is shown, in Check a link's words, `link_ambiguous` with `addresses` for one
+    that resolves to more than one, `address_not_kept_out` with `entry_id` for an address
+    the entry does not keep out and `address_keeps_units` for one it keeps the person's
+    words out of alone; nothing was removed.
     `memory.set`, `memory.pin` and `knowledge.upsert` answer it when the write's label cannot
     be computed or stored, with `namespaces` naming what the writer read or declared:
     `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
@@ -2409,6 +2416,8 @@ class BackendUnavailableError(LoomServerError):
     `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the
     namespace's vocabulary or its entity types could not be read: nothing was filtered,
     so resend the call.
+    `erasure.suppressions_remove` with `address` answers it when more entries hold the
+    address than `erasure_keep_out_max_entries`: nothing was removed.
     `namespace.confirm_ontology` answers it with `reason: "ref_access_unread"` when the
     repository registry or a grant that decides whether the caller reads a stale ref's
     repository could not be read: nothing was written; resend the call.

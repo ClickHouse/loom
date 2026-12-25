@@ -167,7 +167,7 @@ module ClickHouse
         "erasure.speaker_preview" => OpSpec.new("erasure.speaker_preview", "erasure", "speaker_preview", true, false, "writer", "experimental", %w[audience reply_chars org namespaces identifiers selection earlier earlier_revisions preview_id added_rows added_cursor from_erasure carried_cursor include_per_item].freeze, %w[org namespaces identifiers].freeze, false),
         "erasure.status" => OpSpec.new("erasure.status", "erasure", "status", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set erasure_id].freeze, %w[erasure_id].freeze),
         "erasure.suppressions_list" => OpSpec.new("erasure.suppressions_list", "erasure", "suppressions_list", true, false, "admin", "experimental", %w[org namespace limit cursor person_email].freeze, %w[org namespace].freeze),
-        "erasure.suppressions_remove" => OpSpec.new("erasure.suppressions_remove", "erasure", "suppressions_remove", true, false, "admin", "experimental", %w[org namespace entry_id confirm].freeze, %w[org namespace entry_id].freeze),
+        "erasure.suppressions_remove" => OpSpec.new("erasure.suppressions_remove", "erasure", "suppressions_remove", true, false, "admin", "experimental", %w[org namespace entry_id address confirm].freeze, %w[org namespace entry_id].freeze),
         "experiment.record" => OpSpec.new("experiment.record", "experiment", "record", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id memory_key name depends_on tags sensitivity tried conditions result status tests evidence_refs include_per_item].freeze, %w[org namespace agent name tried status].freeze),
         "extraction_policy.clear" => OpSpec.new("extraction_policy.clear", "extraction_policy", "clear", true, false, "org_admin", "experimental", %w[org scope namespace].freeze, %w[org scope].freeze),
         "extraction_policy.get" => OpSpec.new("extraction_policy.get", "extraction_policy", "get", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org scope namespace].freeze, %w[org scope].freeze),
@@ -2157,7 +2157,7 @@ module ClickHouse
         end
 
         # `erasure.suppressions_remove` (admin, Idempotency-Key, experimental).
-        # Stop keeping one erased person's words out of later syncs.
+        # Stop keeping one erased person's words out of later syncs, or, with `address`, let
         # Required: org, namespace, entry_id.
         def suppressions_remove(body = nil, request_options: nil, **fields)
           call_op("erasure.suppressions_remove", body, fields, request_options)

@@ -20962,6 +20962,9 @@ class SuppressionEntryOut(TypedDict, total=False):
     documents_dropped: Required[int]
     last_dropped_at: NotRequired[Optional[str]]
     retitle_later: Required[bool]
+    documents_held_out: NotRequired[int]
+    limited_to_added_rows: NotRequired[bool]
+    limited_line: NotRequired[str]
 
 
 class SuppressionIdentifierCounts(TypedDict, total=False):
@@ -20972,26 +20975,29 @@ class SuppressionIdentifierCounts(TypedDict, total=False):
 
 
 class ErasureSuppressionsRemoveInput(TypedDict, total=False):
-    "Stop keeping one erased person's words out of later syncs."
+    "Stop keeping one erased person's words out of later syncs, or, with `address`, let"
 
     org: Required[str]
     namespace: Required[str]
     entry_id: Required[str]
+    address: NotRequired[Optional[str]]
     confirm: NotRequired[str]
 
 
 class ErasureSuppressionsRemoveBody(TypedDict, total=False):
-    "Stop keeping one erased person's words out of later syncs."
+    "Stop keeping one erased person's words out of later syncs, or, with `address`, let"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     entry_id: Required[str]
+    address: NotRequired[Optional[str]]
     confirm: NotRequired[str]
 
 
 class ErasureSuppressionsRemoveOutput(TypedDict, total=False):
     removed: Required[bool]
     returns: Required[str]
+    address: NotRequired[str]
 
 
 class ExperimentRecordInput(TypedDict, total=False):

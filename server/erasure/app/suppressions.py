@@ -1,6 +1,7 @@
 """`erasure.suppressions_list` and `erasure.suppressions_remove`: the words a speaker
 erasure keeps out of a namespace's later writes, and taking an entry away so those writes
-store the person's turns again (docs/architecture/speaker-erasure.md#words-kept-out).
+store the person's turns again, or letting one document it keeps out whole back in
+(docs/architecture/speaker-erasure.md#words-kept-out).
 
 An entry is told apart without an identifier: its id, erasure, date, reference and counts,
 and its erasure's requester only for a caller who may read that erasure.
@@ -8,12 +9,12 @@ and its erasure's requester only for a caller who may read that erasure.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from server.auth import context as auth_context
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
 from server.erasure.api.models_speaker import (
     ErasureSuppressionsListInput,
     ErasureSuppressionsListOutput,
@@ -22,10 +23,15 @@ from server.erasure.api.models_speaker import (
     SuppressionEntryOut,
     SuppressionIdentifierCounts,
 )
+from server.erasure.app import speaker_entries
 from server.erasure.app.speaker_authz import SagaScope, visible_scopes
+from server.erasure.domain import keep_out
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import ledger
 from server.erasure.store import speaker_suppressions as store
+from server.knowledge.app import document_state, source_locate
+from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.source_locate import UNRECOGNISED_WORDS
 from server.memory.app.provenance import writer_actor
 
 RETURNS = (
@@ -33,6 +39,13 @@ RETURNS = (
     "that Zoom, Google Drive or Slack still has, and new uploads, will include this "
     "person's turns again."
 )
+# What letting one document back in changes.
+LET_BACK = (
+    "Loom stores this document again at its next sync, as its source then has it, unless "
+    "another erasure's entry also keeps it out. The entry's other documents stay out."
+)
+# More entries hold the address than one read answers: nothing partial is decided.
+_HOLDERS_PAST = "more keep-out entries hold this address than one read answers; nothing was removed"
 _NO_DROPS = store.Dropped(0, 0, 0, None)
 
 
@@ -49,14 +62,32 @@ async def handle_erasure_suppressions_list(
     )
     rows = read[: input.limit]
     dropped = await store.dropped_counts(input.org, input.namespace, [r["entry_id"] for r in rows])
+    held_out = await _held_out(input.org, input.namespace, rows)
     requesters = await _requesters(input.org, {r["erasure_id"] for r in rows})
     next_cursor = None
     if len(read) > input.limit:
         next_cursor = encode_bound_cursor(scope, rows[-1]["created_at"], rows[-1]["entry_id"])
     return ErasureSuppressionsListOutput(
-        entries=[_entry_out(r, dropped.get(r["entry_id"], _NO_DROPS), requesters) for r in rows],
+        entries=[
+            _entry_out(
+                r, dropped.get(r["entry_id"], _NO_DROPS), held_out.get(r["entry_id"], 0), requesters
+            )
+            for r in rows
+        ],
         next_cursor=next_cursor,
     )
+
+
+async def _held_out(org: str, namespace: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """Per entry of the page that keeps documents out whole, how many of them the namespace
+    does not store, from one read of the documents at all their hashes."""
+    added = {str(r["entry_id"]): r["added_sha256"] for r in rows if r["added_sha256"]}
+    if not added:
+        return {}
+    stored = await document_state.stored_at(
+        org, namespace, {h for hs in added.values() for h in hs}
+    )
+    return {e: sum(h not in stored for h in hs) for e, hs in added.items()}
 
 
 async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
@@ -86,9 +117,11 @@ async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
 def _entry_out(
     row: Mapping[str, Any],
     dropped: store.Dropped,
+    held_out: int,
     requesters: Mapping[str, str],
 ) -> SuppressionEntryOut:
     counts = SuppressionIdentifierCounts.model_validate_json(row["counts"])
+    limited = bool(row["limited"])
     return SuppressionEntryOut(
         entry_id=row["entry_id"],
         identifiers=counts.model_copy(update={"upstream_ids": int(row["upstream_ids"])}),
@@ -101,6 +134,9 @@ def _entry_out(
         documents_dropped=dropped.documents,
         last_dropped_at=dropped.last,
         retitle_later=bool(row["retitle_later"]),
+        documents_held_out=held_out,
+        limited_to_added_rows=limited,
+        limited_line=keep_out.LIMITED_LINE if limited else "",
     )
 
 
@@ -110,7 +146,9 @@ async def handle_erasure_suppressions_remove(
     """Mark the entry removed: the next discussion write whose gate opens stores the
     person's turns again. Documents already rewritten stay rewritten, and the erasure's
     waits on legal holds still finish on release (the release reads an entry in any
-    state)."""
+    state). With `address`, let only that document back (`_let_back`)."""
+    if input.address is not None:
+        return await _let_back(input, input.address)
     if input.confirm != input.entry_id:
         raise ValidationError(
             f"{RETURNS} Type the entry id in confirm to remove it.", code="CONFIRM_REQUIRED"
@@ -124,8 +162,103 @@ async def handle_erasure_suppressions_remove(
     return ErasureSuppressionsRemoveOutput(removed=True, returns=RETURNS)
 
 
+async def _let_back(
+    input: ErasureSuppressionsRemoveInput, given: str
+) -> ErasureSuppressionsRemoveOutput:
+    """Take one document's address out of the entry, so its next sync stores it, when the
+    entry keeps that document out whole. The confirmation is the address, never the entry
+    id: a server that does not know `address` refuses it, removing nothing, where an entry
+    id would remove the whole entry there. Each refusal is a 422 that removes nothing, in
+    this order: the entry id as the confirmation, a confirmation other than the address, a
+    link that resolves to no address or to more than one (held or not, so a link with two
+    copies names both), an address the entry does not hold, and one it holds for the
+    person's words alone, which stay out only while it does."""
+    if input.confirm == input.entry_id:
+        raise ValidationError(keep_out.CONFIRM_IS_ENTRY_ID, reason="confirm_is_entry_id")
+    if input.confirm != given:
+        raise ValidationError(
+            f"{LET_BACK} Type the document's address in confirm to let it back.",
+            reason="confirm_required",
+        )
+    if await _active_entry(input) is None:
+        return ErasureSuppressionsRemoveOutput(removed=False, returns=LET_BACK)
+    address = await _held_whole(input.org, input.namespace, input.entry_id, given)
+    at = address_sha256(address)
+    # Read again: the version is built from the entry as it stands after the reads above,
+    # so an entry write that landed during them is carried, never overwritten.
+    row = await _active_entry(input)
+    if row is None:
+        return ErasureSuppressionsRemoveOutput(removed=False, returns=LET_BACK)
+    if at not in row["added_sha256"]:
+        raise _not_kept_out(input.entry_id)
+    await store.remove_address(input.org, input.namespace, row, at, by=writer_actor())
+    return ErasureSuppressionsRemoveOutput(removed=True, returns=LET_BACK, address=address)
+
+
+async def _active_entry(input: ErasureSuppressionsRemoveInput) -> dict[str, Any] | None:
+    """The entry as it stands, every column; None once it is removed. NotFoundError when
+    no row holds it."""
+    row = await store.entry(input.org, input.namespace, input.entry_id)
+    if row is None:
+        raise NotFoundError("entry not found")
+    return None if row["state"] == "removed" else row
+
+
+def _not_kept_out(entry_id: str) -> ValidationError:
+    return ValidationError(
+        keep_out.NOT_KEPT_OUT.format(entry_id=entry_id),
+        reason="address_not_kept_out",
+        entry_id=entry_id,
+    )
+
+
+async def _held_whole(org: str, namespace: str, entry_id: str, given: str) -> str:
+    """The one address `given` resolves to, as Check a link resolves it, when entry
+    `entry_id` keeps that document out whole. A match answered by its listing state alone
+    (an item the caller is not admitted to) carries no address, so a link with only such
+    matches is not recognised, in the words of one nothing resolves. More holders than
+    `erasure_keep_out_max_entries` answers 503: never a partial answer."""
+    resolved = await source_locate.resolve_entry(org, namespace, given)
+    addresses = sorted({a for _, a in resolved.addresses})
+    if not addresses:
+        raise ValidationError(UNRECOGNISED_WORDS, reason="link_not_recognised")
+    if len(addresses) > 1:
+        raise ValidationError(
+            keep_out.LINK_AMBIGUOUS.format(addresses=", ".join(addresses)),
+            reason="link_ambiguous",
+            addresses=addresses,
+        )
+    [address] = addresses
+    try:
+        holders = (await speaker_entries.holding(org, [namespace], addresses)).get(address, ())
+    except ValueError as e:  # more holders than one read answers whole
+        raise BackendUnavailableError(_HOLDERS_PAST) from e
+    mine = next((h for h in holders if h.entry_id == entry_id), None)
+    if mine is None:
+        raise _not_kept_out(entry_id)
+    if not mine.whole:
+        raise ValidationError(
+            keep_out.ADDRESS_KEEPS_UNITS, reason="address_keeps_units", entry_id=entry_id
+        )
+    return address
+
+
+def remove_audit_subject(
+    input: ErasureSuppressionsRemoveInput, response: Mapping[str, Any]
+) -> dict[str, Any]:
+    """What `erasure.suppressions_remove`'s audit row records: the entry id, and for one
+    document the hash of its address as stored, never the address or the link."""
+    subject: dict[str, Any] = {"entry_id": input.entry_id, "removed": response["removed"]}
+    if input.address is not None:
+        address = str(response.get("address") or "")
+        subject["address_sha256"] = address_sha256(address) if address else ""
+    return subject
+
+
 __all__ = [
+    "LET_BACK",
     "RETURNS",
     "handle_erasure_suppressions_list",
     "handle_erasure_suppressions_remove",
+    "remove_audit_subject",
 ]

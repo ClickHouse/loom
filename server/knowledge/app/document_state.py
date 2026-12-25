@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 from server.core import ch_params
 from server.core.datetimes import as_aware_utc
 from server.knowledge.app import copy_freshness
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.sources import json_object
 
 
@@ -103,6 +104,18 @@ async def head_facts(org: str, namespace: str, keys: Iterable[str]) -> dict[str,
             rows = await documents_repo.head_facts(org, namespace, part)
             facts.update((uri, _facts(row)) for uri, row in rows.items())
     return facts
+
+
+async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) -> frozenset[str]:
+    """The hashes among `address_sha256s` (each `removal_audit.address_sha256` of an
+    address) whose document the namespace stores: its head, any owner's, is not deleted.
+    A purged document leaves no row, so its hash is never among them. One statement finds
+    the addresses of every hash, then their heads are read as `head_facts` reads them."""
+    from server.knowledge.store import documents as documents_repo
+
+    uris = await documents_repo.uris_at_address_sha256(org, namespace, list(address_sha256s))
+    heads = await head_facts(org, namespace, uris)
+    return frozenset(address_sha256(uri) for uri, head in heads.items() if not head.deleted)
 
 
 class RemovalEvent(NamedTuple):

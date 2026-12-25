@@ -38,6 +38,26 @@ KEEP_OUT_BEFORE_GATE = 10_000  # not a setting: the bound of the previous releas
 # login or chat member id, a raw mention), a mention of a display name, or a name's words.
 FormKind = Literal["identifier", "display_name", "name"]
 
+# The refusals of a one-document Remove (`erasure.suppressions_remove` with `address`),
+# the same words on every surface; each removes nothing.
+LINK_AMBIGUOUS = (
+    "This link resolves to more than one address: {addresses}. Give one of them as the address."
+)
+NOT_KEPT_OUT = "Entry {entry_id} does not keep this address out."
+ADDRESS_KEEPS_UNITS = (
+    "This entry keeps only the erased person's words out of this document; removing the "
+    "entry lets them back."
+)
+CONFIRM_IS_ENTRY_ID = (
+    "A one-document Remove is confirmed with the document's address, not the entry id: "
+    "send the address as confirm. Nothing was removed."
+)
+# What a listed entry written in a namespace its preview did not search says beside it.
+LIMITED_LINE = (
+    "This entry keeps the person out only of the documents added to its erasure from this "
+    "namespace; on its own it keeps none of their other turns here out."
+)
+
 # A chat's unrendered mention of an account, `<@U024BE7LH>` or `<@U024BE7LH|ana>`.
 _RAW_MENTION = re.compile(r"<@([\w.-]+)(?:\|[^>]*)?>")
 # An `@` that starts a mention: not inside an email, a raw mention or another word.
@@ -194,8 +214,13 @@ def version_held(
 
 
 __all__ = [
+    "ADDRESS_KEEPS_UNITS",
+    "CONFIRM_IS_ENTRY_ID",
     "KEEP_OUT_BEFORE_GATE",
     "KEEP_OUT_UIDS_MIGRATION",
+    "LIMITED_LINE",
+    "LINK_AMBIGUOUS",
+    "NOT_KEPT_OUT",
     "FormKind",
     "Identifiers",
     "form_hashes",

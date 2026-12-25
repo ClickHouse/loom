@@ -1492,7 +1492,7 @@ reaches, so the extra cancellation stays.
 | `erasure.export`              | admin (admin on the preview's namespaces for `speaker`) | A subject's data as JSON, a page at a time ([below](#exporting-what-loom-holds)): `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log` and `read_receipts`, at most `section_limit` rows a section a page (default 10,000), the sections of text also at most `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of it. A `speaker` scope exports what a preview found of one person; MCP refuses it. Includes tombstoned rows by default. |
 | `erasure.speaker_preview`     | writer (admin on each namespace)                        | Where one person's words and items are across sources, the accounts matched and what could not be checked ([above](#a-persons-words-and-items-across-sources)). Changes nothing in the sources; writes its record, hashes only. Not served over MCP.                                                                                                                                                                                                                                                              |
 | `erasure.suppressions_list`   | admin                                                   | The words speaker erasures keep out of a namespace's later syncs, one entry per erased person, with what each kept out ([below](#words-kept-out-after-erasures)). `person_email` lists one person's entry.                                                                                                                                                                                                                                                                                                        |
-| `erasure.suppressions_remove` | admin                                                   | Remove one entry, `confirm` equal to its id: later syncs write that person's turns again. Not listed in the MCP toolsets.                                                                                                                                                                                                                                                                                                                                                                                         |
+| `erasure.suppressions_remove` | admin                                                   | Remove one entry, `confirm` equal to its id: later syncs write that person's turns again. With `address`, let one document the entry keeps out whole back in at its next sync, `confirm` equal to the address. Not listed in the MCP toolsets.                                                                                                                                                                                                                                                                                                                                                                                         |
 
 `erasure.status` and `erasure.list` read a ledger row for 89 days, a session erasure's for
 6; the table's TTL drops it at 90, a session erasure's at 7. `erasure.export` reads a user,
@@ -2069,9 +2069,15 @@ in a GitHub repository the namespace indexes. Drops in a mirrored Drive source's
 are not counted. An entry holds the identifiers its erasure's request names; a person
 erasure writes no upstream account, synced document or form into it, so its
 upstream-account and comment counts read 0. `person_email` lists only the entry of the
-person with that email, matched by the email's hash. A page holds up to 200 entries, and
-`next_cursor` reads the next: the CLI's last line is the command for the next page, with
-its `--cursor`, and the dashboard has **Load more**.
+person with that email, matched by the email's hash. An entry that keeps documents out
+whole (synced documents its erasure deleted as added rows) counts those Loom does not
+store, as "2 documents kept out whole" (`documents_held_out`); a document stored again
+once its source's version held none of the person's identifiers is not counted. An entry
+written in a namespace its erasure's preview did not search (`limited_to_added_rows`)
+keeps the person out only of the documents added from that namespace, and says so on its
+own line (`limited_line`). A page holds up to 200 entries, and `next_cursor` reads the
+next: the CLI's last line is the command for the next page, with its `--cursor`, and the
+dashboard has **Load more**.
 
 Removing an entry (`erasure.suppressions_remove`, with `confirm` equal to the entry id)
 lets later syncs write that person's turns again: a meeting or thread that Zoom, Google
@@ -2101,14 +2107,49 @@ apply no keep-out.
 sx_41a2c9e0b7d1`, or **Remove…** and type the entry id. The audit log records the
    removal.
 
-| Surface    | List the words kept out                                         | Remove an entry                                                               |
-| ---------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| API        | `POST /v1/erasure.suppressions_list`                            | `POST /v1/erasure.suppressions_remove`                                        |
-| MCP        | `loom_op`                                                       | not listed: a namespace admin removes it on the dashboard or the CLI          |
-| Python     | `agent.erasure.suppressions_list(namespace="eng")`              | `agent.erasure.suppressions_remove(namespace="eng", entry_id=ID, confirm=ID)` |
-| TypeScript | `client.call("erasure.suppressions_list", ...)`                 | `client.call("erasure.suppressions_remove", ...)`                             |
-| CLI        | `loom erasure suppressions list --namespace eng`                | `loom erasure suppressions remove ID --namespace eng --confirm ID`            |
-| Dashboard  | Holds and erasures, Erasures, **Words kept out after erasures** | **Remove…** on the entry                                                      |
+**Let one document back in.** An entry keeps a synced document its erasure deleted
+whole out of later syncs while the source's version still holds the person's
+identifiers or names, and Loom stores it again by itself once they are gone. To store it
+sooner, as its source then has it, remove only its address from the entry
+(`erasure.suppressions_remove` with `address`, a link or a stored address): the entry
+keeps the person's turns and its other documents out, and the document is stored at its
+next sync unless another erasure's entry also keeps it out. The link is resolved as
+**Check a link** resolves it, and `confirm` is the address, never the entry id. Each
+refusal answers 422 and removes nothing:
+
+| `reason`               | When                                                                                                  |
+| ---------------------- | ----------------------------------------------------------------------------------------------------- |
+| `confirm_is_entry_id`  | `confirm` is the entry id                                                                             |
+| `confirm_required`     | `confirm` is not the address                                                                          |
+| `link_not_recognised`  | the link names no document you are shown, in Check a link's words                                     |
+| `link_ambiguous`       | the link names more than one address (two copies of one page, say), each listed in `addresses`        |
+| `address_not_kept_out` | the entry does not keep that address out                                                              |
+| `address_keeps_units`  | the entry keeps only the person's words out of that document; removing the whole entry lets them back |
+
+A limited entry left keeping out no document and no item of the person's ends with the
+address. The audit row records the entry id and the hash of the address, never the
+address or the link. A server a release behind does not know `address`: it refuses the
+address as the confirmation (`CONFIRM_REQUIRED`) and removes nothing, and the dashboard,
+the CLI and the Python SDK say "This server cannot remove one document yet; nothing was
+removed." Resending there with the entry id as `confirm` would remove the whole entry.
+
+1. Find the entry, or check the link under **Check a link** on a source's **Coverage**:
+   each entry that keeps a document out whole has **Let a document back in…** beside it,
+   with the address filled in.
+2. Read what letting it back does and the other entries that hold it, then type the
+   address: **Let a document back in…** on the entry under **Words kept out after
+   erasures** asks for the link and checks it first, or `loom erasure suppressions remove
+sx_41a2c9e0b7d1 --namespace eng --address <link>` prints the same words and asks for
+   the address.
+
+| Surface    | List the words kept out                                         | Remove an entry                                                               | Let one document back in                                                           |
+| ---------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| API        | `POST /v1/erasure.suppressions_list`                            | `POST /v1/erasure.suppressions_remove`                                        | `POST /v1/erasure.suppressions_remove` with `address`                              |
+| MCP        | `loom_op`                                                       | not listed: a namespace admin removes it on the dashboard or the CLI          | not listed                                                                         |
+| Python     | `agent.erasure.suppressions_list(namespace="eng")`              | `agent.erasure.suppressions_remove(namespace="eng", entry_id=ID, confirm=ID)` | `agent.erasure.suppressions_remove(namespace="eng", entry_id=ID, address=ADDRESS)` |
+| TypeScript | `client.call("erasure.suppressions_list", ...)`                 | `client.call("erasure.suppressions_remove", ...)`                             | `client.call("erasure.suppressions_remove", ...)`                                  |
+| CLI        | `loom erasure suppressions list --namespace eng`                | `loom erasure suppressions remove ID --namespace eng --confirm ID`            | `loom erasure suppressions remove ID --namespace eng --address LINK`               |
+| Dashboard  | Holds and erasures, Erasures, **Words kept out after erasures** | **Remove…** on the entry                                                      | **Let a document back in…** on the entry, or beside it in **Check a link**         |
 
 A speaker erasure's **Details** links to the panel (**Words kept out**) when the erasure
 reached the selected namespace. How an entry is read and removed: [speaker erasure](../../architecture/speaker-erasure.md#words-kept-out).

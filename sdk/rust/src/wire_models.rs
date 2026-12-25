@@ -51613,6 +51613,12 @@ pub struct SuppressionEntryOut {
     #[serde(default = "default_suppression_entry_out_last_dropped_at")]
     pub last_dropped_at: Option<String>,
     pub retitle_later: bool,
+    #[serde(default = "default_suppression_entry_out_documents_held_out")]
+    pub documents_held_out: Integer,
+    #[serde(default = "default_suppression_entry_out_limited_to_added_rows")]
+    pub limited_to_added_rows: bool,
+    #[serde(default = "default_suppression_entry_out_limited_line")]
+    pub limited_line: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51712,6 +51718,8 @@ impl ErasureSuppressionsListInput {
 pub struct ErasureSuppressionsRemoveOutput {
     pub removed: bool,
     pub returns: String,
+    #[serde(default = "default_erasure_suppressions_remove_output_address")]
+    pub address: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51733,6 +51741,12 @@ pub struct ErasureSuppressionsRemoveInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub address: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub confirm: Option<String>,
@@ -51743,6 +51757,7 @@ impl ErasureSuppressionsRemoveInput {
             org: None,
             namespace: None,
             entry_id: entry_id.into(),
+            address: None,
             confirm: None,
         }
     }
@@ -51752,6 +51767,14 @@ impl ErasureSuppressionsRemoveInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn address(mut self, address: impl Into<String>) -> Self {
+        self.address = Some(Some(address.into()));
+        self
+    }
+    pub fn address_null(mut self) -> Self {
+        self.address = Some(None);
         self
     }
     pub fn confirm(mut self, confirm: impl Into<String>) -> Self {
@@ -167797,8 +167820,20 @@ fn default_suppression_entry_out_comments_dropped() -> Integer {
 fn default_suppression_entry_out_last_dropped_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_suppression_entry_out_documents_held_out() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_suppression_entry_out_limited_to_added_rows() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_suppression_entry_out_limited_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_erasure_suppressions_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_suppressions_remove_output_address() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_experiment_record_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
