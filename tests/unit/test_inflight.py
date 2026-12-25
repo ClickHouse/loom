@@ -110,27 +110,45 @@ def test_an_entry_without_a_budget_adds_no_ratio(clock: ManualClock) -> None:
     assert inflight.snapshot()[("answer", "mcp")] == inflight.Reading(2, 5.0, 0.0)
 
 
-def test_a_requests_budget_follows_its_consumer_and_its_noted_shape(
+def test_a_requests_budget_is_its_ops_largest_for_its_consumer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
     monkeypatch.setattr(settings, "latency_budget_overrides_by_consumer", '{"bench": {"*": "10x"}}')
-    base_s = OP_BUDGETS_P99_MS["memory.delete"] / 1000
-    kinds_s = OP_SHAPE_BUDGETS_P99_MS["memory.delete"]["kinds"] / 1000
+    largest_s = max(OP_SHAPE_BUDGETS_P99_MS["memory.delete"].values()) / 1000
+    assert largest_s > OP_BUDGETS_P99_MS["memory.delete"] / 1000
 
-    def request() -> None:  # in a context of its own: the consumer and shape stay in it
-        set_current_consumer("")
-        note_budget_shape("")  # no request in flight: nothing to resolve
+    def request() -> None:  # in a context of its own: the consumer stays in it
+        set_current_consumer("")  # no request in flight: nothing to resolve
         with inflight.track("request", "http") as entry:
             assert entry is not None
             inflight.set_budget("memory.delete")
-            assert entry.budget_s == pytest.approx(base_s)
+            assert entry.budget_s == pytest.approx(largest_s)
             set_current_consumer("bench")  # binding the consumer resolves the budget again
-            assert entry.budget_s == pytest.approx(base_s * 10)
-            note_budget_shape("kinds")
-            assert entry.budget_s == pytest.approx(kinds_s * 10)
+            assert entry.budget_s == pytest.approx(largest_s * 10)
 
     contextvars.copy_context().run(request)
+
+
+def test_a_request_whose_shape_is_noted_late_is_not_read_against_its_base_budget(
+    clock: ManualClock, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.WARNING, logger=inflight.__name__)
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
+    base_s = OP_BUDGETS_P99_MS["code.symbol"] / 1000
+    largest_s = max(OP_SHAPE_BUDGETS_P99_MS["code.symbol"].values()) / 1000
+
+    def request() -> None:  # in a context of its own: the shape stays in it
+        with inflight.track("request", "mcp") as entry:
+            assert entry is not None
+            inflight.set_budget("code.symbol")
+            clock.advance(2 * base_s)  # its handler notes its shape only after its lookup
+            assert inflight.snapshot()[("request", "mcp")].max_ratio < 2
+            note_budget_shape("lead")
+            assert entry.budget_s == pytest.approx(largest_s)
+
+    contextvars.copy_context().run(request)
+    assert caplog.messages == []
 
 
 def test_a_long_poll_is_read_against_its_ops_budget_which_prices_its_wait(
@@ -358,11 +376,9 @@ def test_an_mcp_tool_call_is_in_flight_under_its_budget_with_its_request_id(
 
     async def handler(inp: _ProbeIn) -> _ProbeOut:
         (entry,) = registry
-        by_consumer = entry.budget_s
-        note_budget_shape("deep")
         rid = request_id_var.get()
         seen.append((entry.kind, entry.transport, entry.op, entry.request_id, rid))
-        seen.append((by_consumer, entry.budget_s, entry.work is request_work.current()))
+        seen.append((entry.budget_s, entry.work is request_work.current()))
         return _ProbeOut(text=inp.text)
 
     async def no_defaults(*_: Any, **__: Any) -> None:
@@ -389,11 +405,10 @@ def test_an_mcp_tool_call_is_in_flight_under_its_budget_with_its_request_id(
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
     answer = asyncio.run(handle_request(call))
     assert answer is not None and answer["result"]["isError"] is False
-    (kind, transport, op_name, entry_rid, bound_rid), (by_consumer, by_shape, bag_attached) = seen
+    (kind, transport, op_name, entry_rid, bound_rid), (budget_s, bag_attached) = seen
     assert (kind, transport, op_name) == ("request", "mcp", op.name)
-    multiplier = settings.latency_budget_multiplier
-    assert by_consumer == pytest.approx(1.5 * 3 * multiplier)
-    assert by_shape == pytest.approx(6 * 3 * multiplier)
+    # Its largest shape's budget, for its consumer.
+    assert budget_s == pytest.approx(6 * 3 * settings.latency_budget_multiplier)
     assert entry_rid == bound_rid and entry_rid and bag_attached
     assert registry == set()
 
@@ -409,20 +424,31 @@ def _gauges() -> dict[str, Any]:
     return made
 
 
-def test_the_gauges_read_each_series_and_survive_a_corrupt_entry(clock: ManualClock) -> None:
+def _points(gauge: Any) -> dict[tuple[str, str], float]:
+    return {(o.attributes["kind"], o.attributes["loom.transport"]): o.value for o in gauge(None)}
+
+
+def test_the_gauges_of_one_export_read_one_snapshot_and_survive_a_corrupt_entry(
+    clock: ManualClock,
+) -> None:
     gauges = _gauges()
-    assert set(gauges) == {
+    assert list(gauges) == [
         "loom.inflight.oldest_age_s",
         "loom.inflight.count",
         "loom.inflight.oldest_budget_ratio",
-    }
+    ]
+    age, count, ratio = gauges.values()
     inflight.open_entry("live_leg", transport="mcp", budget_s=4)
     clock.advance(2)
-    points = {
-        (o.attributes["kind"], o.attributes["loom.transport"]): o.value
-        for o in gauges["loom.inflight.oldest_budget_ratio"](None)
-    }
-    assert len(points) == 9 and points[("live_leg", "mcp")] == pytest.approx(0.5)
+    first = _points(age)
+    assert len(first) == 9
+    # Work that opens and time that passes while an export runs show in the next one.
+    inflight.open_entry("live_leg", transport="mcp", budget_s=4)
+    clock.advance(2)
+    exported = [first, _points(count), _points(ratio)]
+    assert [p[("live_leg", "mcp")] for p in exported] == [2.0, 1, pytest.approx(0.5)]
+    exported = [_points(gauge) for gauge in (age, count, ratio)]
+    assert [p[("live_leg", "mcp")] for p in exported] == [4.0, 2, pytest.approx(1.0)]
 
     class Broken:
         @property

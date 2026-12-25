@@ -7,9 +7,7 @@ where the bare lookup reads one row — and holding both to one number either
 flags every ranked call or hides a slow bare one. The handler notes the shape
 it served; the transport prices the request by
 `Operation.shape_budgets_p99_ms[shape]` when the operation declares it, else
-by the base budget. Request-scoped, like the ledger run and the consumer. The request's
-in-flight entry resolves its budget again on each note (`inflight.resolve_budget`), so the
-gauges read it against the budget its ledger row is held to.
+by the base budget. Request-scoped, like the ledger run and the consumer.
 
 A request that serves two priced shapes, each noted where its work runs, notes the
 second with `note_costlier_budget_shape`, so it is held to the larger budget and not to
@@ -20,7 +18,6 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 
-from server.observability import inflight
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 
 _SHAPE_MAX = 32
@@ -32,7 +29,6 @@ def note_budget_shape(shape: object) -> None:
     """Declare the shape this request served ('' clears). Never raises."""
     try:
         budget_shape_var.set(str(shape or "").strip()[:_SHAPE_MAX])
-        inflight.resolve_budget()
     except Exception:  # noqa: BLE001 — telemetry never fails a request
         pass
 

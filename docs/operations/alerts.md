@@ -540,7 +540,8 @@ The oldest work of one kind in a process has run `stuckWorkBudgetFactor` (2) tim
 budget, for `stuckWorkFor` (10 minutes). The alert's `kind` label names which:
 
 - a `request` is an HTTP op or an MCP tool call, aged by its Loom time (its wall time less
-  its waits on model providers, live upstreams and gates) against its op's budget;
+  its waits on model providers, live upstreams and gates) against the largest budget its op
+  holds a call of its consumer to, its base budget or a shape's;
 - an `answer` is an assistant answer, from admission until its slot is given back, against
   `LOOM_ASSISTANT_ANSWER_TTL_S`;
 - a `live_leg` is one leg of a live read, against the deadline of the read that runs it.

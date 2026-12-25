@@ -2,9 +2,10 @@
 against its budget.
 
 - A request's age is its Loom time: its wall time less its waits on model providers, live
-  upstreams and gates, which its op's budget does not price. Its budget is the one its
-  ledger row is held to (`budgets.effective_budget_ms`), resolved again as its consumer and
-  its shape become known.
+  upstreams and gates, which its op's budget does not price. Its budget is the largest its
+  op can hold a call of its consumer to, over the op's base budget and every shape it
+  prices: a handler notes its shape once it knows it, often after its work, and the stuck
+  signal is for work that never ends, which an upper bound still finds.
 - An answer's age is its wall time, from admission until its slot is given back, against
   `assistant_answer_ttl_s`.
 - A live leg's age is its wall time against its deadline.
@@ -153,8 +154,8 @@ def note_request(request_id: str) -> None:
 
 
 def set_budget(op_name: str) -> None:
-    """The request's op once its call resolves it, and the budget that op holds it to
-    (`resolve_budget`). A label that names no op changes nothing."""
+    """The request's op once its call resolves it, and its budget (`resolve_budget`). A
+    label that names no op changes nothing."""
     if (entry := _open_request()) is None:
         return
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -165,19 +166,20 @@ def set_budget(op_name: str) -> None:
 
 
 def resolve_budget() -> None:
-    """The request's budget, resolved from its op as its ledger row resolves it
-    (`budgets.effective_budget_ms`: overrides, the consumer, the shape its handler noted,
-    `latency_budget_multiplier`). Resolved again once each input is known:
-    `set_current_consumer` calls it when the consumer is bound, and `note_budget_shape` when
-    a handler notes its shape."""
+    """The request's budget: the largest of its op's base and shape budgets, held for its
+    consumer as its ledger row's is (`budgets.held_budget_ms`: overrides,
+    `latency_budget_multiplier`). `set_current_consumer` calls it again once the consumer is
+    bound."""
     if (entry := _open_request()) is None or not entry.op:
         return
-    from server.observability.budgets import effective_budget_ms
+    from server.observability.budgets import held_budget_ms
+    from server.observability.consumer import current_consumer
     from server.operations.registry import OPERATIONS_BY_NAME
 
     if (op := OPERATIONS_BY_NAME.get(entry.op)) is None:
         return
-    ms = effective_budget_ms(op.name, op.budget_p99_ms)
+    priced = max((op.budget_p99_ms, *op.shape_budgets_p99_ms.values()))
+    ms = held_budget_ms(op.name, priced, consumer=current_consumer())
     entry.budget_s = ms / 1000.0 if ms > 0 else None
 
 
@@ -194,7 +196,7 @@ def snapshot(now: float | None = None) -> dict[tuple[str, str], Reading]:
 
     t = time.perf_counter() if now is None else now
     with _lock:
-        live = [e for e in _entries if not e.closed]
+        live = list(_entries)
     readings: dict[tuple[str, str], Reading] = {
         (kind, transport): Reading() for kind in KINDS for transport in TRANSPORTS
     }
@@ -223,14 +225,28 @@ def snapshot(now: float | None = None) -> dict[tuple[str, str], Reading]:
 
 
 def register(meter: Any) -> None:
-    """Three observable gauges (called from `metrics.init_domain_metrics`)."""
+    """Three observable gauges (called from `metrics.init_domain_metrics`), read from one
+    snapshot per metrics export, so an export's three series describe one instant: a gauge
+    that already read the current snapshot takes the next. The SDK runs an export's
+    callbacks one at a time."""
+    current: dict[tuple[str, str], Reading] | None = None
+    read: set[str] = set()  # the gauges that read `current`
+
+    def readings(field: str) -> dict[tuple[str, str], Reading]:
+        nonlocal current
+        if current is None or field in read:
+            current = None  # a snapshot that raises leaves none to the export's other gauges
+            read.clear()
+            current = snapshot()
+        read.add(field)
+        return current
 
     def observe(field: str) -> Callable[[Any], Iterable[Observation]]:
         def callback(_options: Any) -> Iterable[Observation]:
             try:
                 return [
                     Observation(getattr(r, field), {"kind": kind, "loom.transport": transport})
-                    for (kind, transport), r in snapshot().items()
+                    for (kind, transport), r in readings(field).items()
                 ]
             except Exception:  # noqa: BLE001 — a gauge read must not fail the export
                 return []
