@@ -32,6 +32,7 @@ from server.knowledge.api.models_vector_search import (
     ScopeStatus,
     VectorSearchStatusOutput,
 )
+from server.memory.app import decision_cascade
 from server.memory.app.decisions import decision_key
 from server.memory.domain import lineage, run_reads
 from server.memory.store import label_sets_pg
@@ -1362,6 +1363,116 @@ def test_the_decisions_outside_the_view_quote_the_person_from_a_meeting_left_as_
         assert quoted_runs([body["outcome"]], quote_runs([turn]))
         assert g.canary not in json.dumps(body)
     assert len(keys) == gov.RESTRICTED_ROWS  # one decision each, none recorded over another
+
+
+def test_the_decision_counts_split_on_the_decisions_own_namespace() -> None:
+    ch = _Ch([(7,)])
+    run = type("Run", (), {"env": {}, "ch": ch, "result": {}, "out": ""})()
+    g = gov.Gov(gov.Leg("governance", run), None, {}, Path("."), "clickhouse")  # type: ignore[arg-type]
+    assert gov.decision_rows(g, ["meetings/item-0"]) == 7
+    assert gov.outside_edges(g) == 7
+    (mined, mined_kw), (outside, outside_kw) = ch.queried
+    # The extractor's count leaves out the decisions recorded in the restricted
+    # namespaces, and the edge count reads those alone, each by the decision's namespace.
+    assert mined_kw["parameters"] == {
+        "org": gov.ds.ORG,
+        "items": ["meetings/item-0"],
+        "outside": g.restricted,
+    }
+    assert "AND NOT has({outside:Array(String)}, namespace)" in mined
+    assert outside_kw["parameters"] == {"org": gov.ds.ORG, "outside": g.restricted}
+    assert "AND has({outside:Array(String)}, namespace)" in outside
+    assert "NOT has" not in outside
+    assert "doc_namespace" not in mined + outside
+
+
+def test_the_edge_wait_outlasts_a_discovery_interval_of_the_cascade(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    due_s = decision_cascade.DISCOVERY_EVERY.total_seconds() + decision_cascade.ROTATE_EVERY_S
+    assert gov.EDGES_DUE_S == due_s
+    clock = ManualClock(t=1_000.0)
+    monkeypatch.setattr(gov.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(gov.time, "sleep", clock.sleep)
+    # The backfill writes the edges in the pass after its next discovery read, far past
+    # a stall counted from the first read.
+    landed = 1_000.0 + decision_cascade.DISCOVERY_EVERY.total_seconds() + 60.0
+
+    def edges() -> int:
+        return 100 if clock.t >= landed else 0
+
+    stall_from = 1_000.0 + due_s
+    assert gov.wait_rising(edges, 100, gov.DECISIONS_STALL_S, stall_from=stall_from) == 100
+    assert landed <= clock.t < landed + 60.0
+    # None comes: the stall is counted from the bound, so it ends past both.
+    clock.t = 1_000.0
+    assert gov.wait_rising(lambda: 0, 100, gov.DECISIONS_STALL_S, stall_from=stall_from) == 0
+    assert clock.t > stall_from + gov.DECISIONS_STALL_S
+
+
+def test_seed_person_closes_the_namespaces_with_the_edges_read_after_their_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    small = {
+        "PERSON_ITEMS_ONE_NS": 4,
+        "PERSON_NAMESPACES": 1,
+        "PERSON_ITEMS_EACH_NS": 2,
+        "PERSON_DERIVED_ROWS": 4,
+        "DERIVED_ONE_KIND_ONE_NS": 2,
+        "ADDED_ROWS_ONE_NS": 1,
+        "EDITED_DESCRIPTIONS": 1,
+    }
+    for name, value in small.items():
+        monkeypatch.setattr(gov, name, value)
+    clock = ManualClock(t=1_000.0)
+    monkeypatch.setattr(gov.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(gov.time, "sleep", clock.sleep)
+    steps: list[str] = []
+    recorded: list[float] = []
+    closed: list[tuple[float, int, int, int]] = []
+
+    async def ingest(_run: Any, _files: Any, step: str) -> int:
+        steps.append(step)
+        return 0
+
+    async def write_all(_run: Any, _token: str, calls: Any, step: str) -> list[Any]:
+        steps.append(step)
+        return [{"memory_id": "m"} for _ in calls]
+
+    def record(_g: Any, _flat: Any) -> int:
+        steps.append("outside-decisions")
+        recorded.append(clock.t)
+        return 100
+
+    def edges(_g: Any) -> int:
+        # Written in the pass after the backfill's next discovery read.
+        discovered = recorded[0] + decision_cascade.DISCOVERY_EVERY.total_seconds()
+        return 100 if clock.t >= discovered + 60.0 else 0
+
+    def close(_g: Any, derived: int, decisions: int, edged: int) -> dict[str, Any]:
+        closed.append((clock.t - recorded[0], derived, decisions, edged))
+        return {}
+
+    monkeypatch.setattr(gov, "register", lambda *_a, **_k: None)
+    monkeypatch.setattr(gov, "ingest_transcripts", ingest)
+    monkeypatch.setattr(gov, "write_all", write_all)
+    monkeypatch.setattr(gov, "mint_token", lambda *_a, **_k: "tok")
+    monkeypatch.setattr(gov, "token_of", lambda _headers: "tok")
+    monkeypatch.setattr(gov, "seed_shadow_rows", lambda *_a: 0)
+    monkeypatch.setattr(gov, "seed_outside", lambda *_a: 200)
+    monkeypatch.setattr(gov, "seed_outside_decisions", record)
+    monkeypatch.setattr(gov, "decision_rows", lambda *_a: gov.PERSON_DERIVED_ROWS)
+    monkeypatch.setattr(gov, "outside_edges", edges)
+    monkeypatch.setattr(gov, "close_outside", close)
+    attrs = {"base_url": "https://loom.example.com", "admin": {}, "ch": _Ch([(10**6,)])}
+    run = type("Run", (), {**attrs, "env": {}, "result": {}, "out": ""})()
+    g = gov.Gov(gov.Leg("governance", run), None, {}, Path("."), "clickhouse")  # type: ignore[arg-type]
+    gov.seed_person(g)
+    # Recorded once the meetings are stored, before the rest of the seeding.
+    assert steps[:3] == ["person-items", "outside-decisions", "derived-memories"]
+    [(waited, derived, decisions, edged)] = closed
+    assert (derived, decisions, edged) == (200, 100, 100)
+    assert waited >= decision_cascade.DISCOVERY_EVERY.total_seconds()
 
 
 def test_the_restricted_namespaces_are_closed_by_a_person_granted_admin(

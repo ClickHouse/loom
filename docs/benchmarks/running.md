@@ -1692,12 +1692,16 @@ last because it erases the largest collection, which the next run loads again. I
 identifier search runs the shell script `loom erasure speaker preview` prints, so the
 host needs `sh` and `jq`. It also seeds five namespaces of derived memories and documents
 built from the person's items, and of decisions that quote the person and cite one of
-their meetings, recorded with `decision.record` under the decision extractor's identity
-so that the decision cascade gives each an edge to that meeting. A person granted admin
-there then restricts the namespaces: the requester, the bench's admin token, names none
-of them and holds no grant there, so its org-wide view leaves them out, and the receipts
-must count the derived rows in `derived_outside_scope` and the decisions with an edge in
-`decisions_outside_scope`. It spends on top of the load mix's
+their meetings, recorded with `decision.record` under the decision extractor's identity.
+Such a decision holds no edge of its own: the lineage worker's backfill gives it one to
+the meeting its citation names, and reaches a new namespace only at its next discovery
+read, every six hours. The leg records the decisions as soon as the meetings are stored
+and waits for their edges until six hours and five minutes from then, and after that
+until 30 minutes pass with no new one; it stops sooner once every decision has its edge.
+A person granted admin there then restricts the namespaces: the requester, the bench's
+admin token, names none of them and holds no grant there, so its org-wide view leaves
+them out, and the receipts must count the derived rows in `derived_outside_scope` and
+the decisions with an edge in `decisions_outside_scope`. It spends on top of the load mix's
 `assistant.ask` answers: seeding the person uploads 13,020 meetings and makes about
 40,000 embedded derived-row writes (the extractor's decisions among them) and 20,000
 links, about 8 million embedding tokens at about 200 tokens a row, besides the

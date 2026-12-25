@@ -94,6 +94,7 @@ from server.erasure.app.speaker_preview import MAX_DECISIONS_LISTED
 from server.erasure.domain.speaker_match import QUOTE_RUN
 from server.knowledge.domain.discussion import TURN_MAPPED_DOC_SQL
 from server.knowledge.domain.legal_holds import parse_hold_label
+from server.memory.app.decision_cascade import DISCOVERY_EVERY, ROTATE_EVERY_S
 from server.memory.domain.labels import run_key
 from server.memory.domain.lineage import EXTRACTOR_AGENT, citation_prefix
 from server.memory.domain.run_reads import READ as RUN_READ
@@ -3010,6 +3011,10 @@ def sdk() -> Any:
 SEED_IN_FLIGHT: Final = 32
 SEED_RATE_WRITES: Final = 20.0  # seeded writes a second through the server
 DECISIONS_STALL_S: Final = 1_800.0
+# The decisions recorded outside the view get their edges from the cascade's backfill
+# alone, which reaches a namespace holding no edge at its next discovery read, at most
+# DISCOVERY_EVERY after the last one, and in the pass that follows it.
+EDGES_DUE_S: Final = DISCOVERY_EVERY.total_seconds() + ROTATE_EVERY_S
 # Stored bytes of a seeded row, compressed, for the history's disk check: generous, so the
 # check refuses before a seed fills the disk rather than after.
 AUDIT_ROW_BYTES: Final = 600
@@ -3389,16 +3394,24 @@ async def ingest_transcripts(
     return refused
 
 
-def wait_rising(read: Callable[[], int], target: int, stall_s: float, poll_s: float = 60.0) -> int:
-    """`read()` polled until it reaches `target` or stops rising for `stall_s`; its last
+def wait_rising(
+    read: Callable[[], int],
+    target: int,
+    stall_s: float,
+    poll_s: float = 60.0,
+    *,
+    stall_from: float = 0.0,
+) -> int:
+    """`read()` polled until it reaches `target` or stops rising for `stall_s`, a stall
+    counted from no earlier than `stall_from` (a `time.monotonic()` value); its last
     value."""
-    last, since = -1, time.monotonic()
+    last, since = -1, max(time.monotonic(), stall_from)
     while True:
         now = read()
         if now >= target:
             return now
         if now > last:
-            last, since = now, time.monotonic()
+            last, since = now, max(time.monotonic(), stall_from)
         elif time.monotonic() - since > stall_s:
             return now
         time.sleep(poll_s)
@@ -3487,6 +3500,10 @@ def seed_person(g: Gov) -> dict[str, Any]:
     if held < len(files):
         raise Halt(f"person: {held:,} of {len(files):,} items stored ({refused} refused)")
     flat = [(ns, uri, int(uri.rsplit("-", 1)[1])) for ns, uris in g.items.items() for uri in uris]
+    # Recorded first, so the seeding below and the extractor's wait run while the
+    # cascade's backfill comes round to their edges.
+    outside_decisions = seed_outside_decisions(g, flat)
+    edges_due = time.monotonic() + EDGES_DUE_S
     removed_items = [f for f in flat if f"{f[0]}/{f[1]}" in g.shared][:REMOVED_MESSAGES]
     bot = mint_token("bench-governance-bot", [*names, *derived_ns, ADDED_NS], "writer")
     memories: list[tuple[str, dict[str, Any]]] = []
@@ -3573,7 +3590,6 @@ def seed_person(g: Gov) -> dict[str, Any]:
     asyncio.run(write_all(run, token_of(run.admin), docs, "derived-documents"))
     shadows = seed_shadow_rows(g, bot, plan, flat)
     outside_rows = seed_outside(g, flat)
-    outside_decisions = seed_outside_decisions(g, flat)
     added = [
         (
             "memory.set",
@@ -3594,7 +3610,9 @@ def seed_person(g: Gov) -> dict[str, Any]:
         lambda: decision_rows(g, [u for _ns, u, _i in flat]), PERSON_DERIVED_ROWS, DECISIONS_STALL_S
     )
     g.removed = [(ns, uri, person_turn(idx, g.canary, "b")) for ns, uri, idx in removed_items]
-    edged = wait_rising(lambda: outside_edges(g), outside_decisions, DECISIONS_STALL_S)
+    edged = wait_rising(
+        lambda: outside_edges(g), outside_decisions, DECISIONS_STALL_S, stall_from=edges_due
+    )
     outside = close_outside(g, outside_rows, outside_decisions, edged)
     return {
         "items": len(flat),
@@ -3668,10 +3686,9 @@ def seed_outside_decisions(g: Gov, flat: Sequence[tuple[str, str, int]]) -> int:
     """`RESTRICTED_ROWS` decisions spread over the namespaces `restrict` then closes, each
     citing one of the person's meetings the requester reads, which the leg leaves as it
     is, and quoting the person there (`person_quote`). They are recorded under the
-    extractor's identity, as the extractor stores the decisions it writes into a
-    namespace other than the meeting's, so the cascade gives each its edge to the meeting
-    it cites, through which a confirmation finds it outside its reach. The decisions
-    recorded."""
+    extractor's identity and hold no edge of their own, so the lineage worker's backfill
+    gives each a live edge to the meeting its citation names, through which a
+    confirmation finds it outside its reach. The decisions recorded."""
     quiet = [f for f in flat if f"{f[0]}/{f[1]}" not in g.shared]
     calls = []
     for i in range(RESTRICTED_ROWS):
