@@ -108,7 +108,9 @@ class ErasureRequestInput(BaseModel):
     reference: str = Field(
         default="",
         max_length=100,
-        description="The request's ticket id, shown in erasure.list; never a name or an email.",
+        description="The request's ticket id, shown in erasure.list and, while a legal hold keeps "
+        "a document the erasure reaches, to the admins of that hold's namespace; never a name or "
+        "an email.",
     )
     report_id: str = Field(
         default="",
