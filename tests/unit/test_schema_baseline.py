@@ -525,6 +525,7 @@ def test_the_journal_files() -> None:
         "424_knowledge_source_tier.sql",
         "425_worker_originals_gate.sql",
         "426_knowledge_source_passes.sql",
+        "427_label_item_sets.sql",
     ]
 
 

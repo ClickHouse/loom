@@ -1,17 +1,19 @@
 """Erasure statements of the label state (docs/architecture/labels.md): a shadow's label
-sets (`loom.label_sets`, keyed by the shadow `<namespace>~derived`) and a target's removal
-entries (`loom.label_removals`, keyed by the target).
+sets (`loom.label_sets`, keyed by the shadow `<namespace>~derived`), a target's removal
+entries (`loom.label_removals`, keyed by the target) and the items of per-item labels
+(`loom.label_item_sets`, keyed by the item's mirror).
 
 A namespace's rows go with it: the namespace scope names each target's shadow too
-(`saga_steps.erased_scope`), so a target's label sets go with it. So do its label settings
-(`loom.namespace_label_settings`, no content), so a later owner of the name inherits none;
-its incarnation (`loom.namespace_incarnations`) outlives it. A user's label sets are
-those that hold a person entry of the user under any of the user's spellings
-(`saga_steps.folded_spellings`); a removal entry names a namespace, never a person, so the
-user scope holds none. A person entry is plain (`user:<subject>`) or in a bot's form
-(`user:<subject>/<bot>`), the form a bot's write made for that one person carries. The
-user predicate is the census's too (`server/erasure/store/census.py`), so the two never
-drift.
+(`saga_steps.erased_scope`), so a target's label sets go with it, and a mirror's items go
+with the mirror, so every label set that carried one loads short and reads for nobody. So
+do its label settings (`loom.namespace_label_settings`, no content), so a later owner of
+the name inherits none; its incarnation (`loom.namespace_incarnations`) outlives it. A
+user's label sets are those that hold a person entry of the user under any of the user's
+spellings (`saga_steps.folded_spellings`); a removal entry names a namespace, never a
+person, and an item set names items, so the user scope holds neither. A person entry is
+plain (`user:<subject>`), in a bot's form (`user:<subject>/<bot>`), the form a bot's write
+made for that one person carries, or kept (`user:<subject>#kept`). The user predicate is
+the census's too (`server/erasure/store/census.py`), so the two never drift.
 
 An erasure of a label namespace reaches the rows of other namespaces labelled with it or
 carrying a removal entry naming it (`labels.label_reached_rows`): `erase_reached` deletes
@@ -41,20 +43,22 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import DOC_FILTER_KINDS, delete_scoped
-from server.erasure.store.predicates import NS_EQ
+from server.erasure.store.predicates import MIRROR_NS_EQ, NS_EQ
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.vector_copy import CopyRows
 
 LABEL_SETS: Final = "loom.label_sets"
 LABEL_REMOVALS: Final = "loom.label_removals"
+LABEL_ITEM_SETS: Final = "loom.label_item_sets"
 LABEL_SETTINGS: Final = "loom.namespace_label_settings"
-# A label set that holds a person entry, plain or in a bot's form, whose person
-# (`label_scope.person_of`: `<P>` of `user:<P>` and `user:<P>/<bot>`, lower-cased, without
-# the `#0` an older build's write appends) is one of the user's lower-cased spellings.
+# A label set that holds a person entry, plain, kept or in a bot's form, whose person
+# (`label_scope.person_of`: `<P>` of `user:<P>`, `user:<P>#kept` and `user:<P>/<bot>`,
+# lower-cased, without the `#0` an older build's write appends) is one of the user's
+# lower-cased spellings.
 LABEL_SET_USER: Final = (
     "arrayExists(e -> startsWith(lowerUTF8(e), 'user:') AND has({spellings:Array(String)},"
-    " splitByChar('/', replaceRegexpOne(substring(lowerUTF8(e), 6), '#0$', ''))[1]),"
+    " splitByChar('/', replaceRegexpOne(substring(lowerUTF8(e), 6), '#(0|kept)$', ''))[1]),"
     " input_namespaces)"
 )
 
@@ -62,10 +66,15 @@ LABEL_SET_USER: Final = (
 async def delete_label_state_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """The namespaces' removal entries, then their label sets. The rows deleted."""
+    """The namespaces' removal entries, their label sets, then the items of their
+    mirrors. The rows deleted."""
     n = 0
-    for table in (LABEL_REMOVALS, LABEL_SETS):
-        n += await delete_scoped(table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch)
+    for table, where in (
+        (LABEL_REMOVALS, NS_EQ),
+        (LABEL_SETS, NS_EQ),
+        (LABEL_ITEM_SETS, MIRROR_NS_EQ),
+    ):
+        n += await delete_scoped(table, org=org, scope_where=where, params={"ns": namespace}, ch=ch)
     return n
 
 

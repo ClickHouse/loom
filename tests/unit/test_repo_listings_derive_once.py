@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels
-from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
 from server.code.api.models_repos import CodeReposInput
 from server.code.app import index_status, repo_scope
 from server.code.app import repos as listing
@@ -534,7 +534,7 @@ def _label_state(
     first incarnation."""
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
-        return {s: ShadowSets(sets) for s in shadows}
+        return {s: ShadowSets(tuple(ShadowSet(*x) for x in sets)) for s in shadows}
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}

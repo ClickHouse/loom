@@ -20,8 +20,9 @@ from server.core.set_ids import pg_int64, u64
 from server.memory.store.label_sets import RemovalKey
 
 _SET: Final = """
-INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces, actor)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO loom.label_sets
+    (org, namespace, label_set_id, input_namespaces, actor, item_set_id, item_count)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (org, namespace, label_set_id)
 DO UPDATE SET removed = false WHERE loom.label_sets.removed
 RETURNING 1
@@ -43,14 +44,25 @@ async def insert_set(
     entries: Sequence[str],
     *,
     actor: str,
+    item_set_id: int = 0,
+    item_count: int = 0,
     conn: Any = None,
 ) -> bool:
-    """Store one label set of `shadow`, live; on `conn`, the transaction of a row that
-    carries it, so the two commit together. Whether it was stored or made live again: a
-    set held live changes nothing."""
+    """Store one label set of `shadow` with the item set it carries (0 for none), live; on
+    `conn`, the transaction of a row that carries it, so the two commit together. Whether
+    it was stored or made live again: a set held live changes nothing."""
     pg.refuse_unstorable({"namespace": shadow, "actor": actor})
     fetch = pg.fetch if conn is None else conn.fetch
-    stored = await fetch(_SET, org, shadow, pg_int64(label_set_id), list(entries), actor)
+    stored = await fetch(
+        _SET,
+        org,
+        shadow,
+        pg_int64(label_set_id),
+        list(entries),
+        actor,
+        pg_int64(item_set_id),
+        item_count,
+    )
     return bool(stored)
 
 
@@ -76,7 +88,15 @@ async def insert_removals(org: str, target: str, keys: Sequence[RemovalKey], *, 
 # and the text columns of each key, which Postgres may not store.
 SET_KEY: Final = ("org", "namespace", "label_set_id")
 SET_TEXT_KEY: Final = ("org", "namespace")
-SET_COLUMNS: Final = (*SET_KEY, "input_namespaces", "first_at", "actor", "removed")
+SET_COLUMNS: Final = (
+    *SET_KEY,
+    "input_namespaces",
+    "first_at",
+    "actor",
+    "removed",
+    "item_set_id",
+    "item_count",
+)
 REMOVAL_KEY: Final = ("org", "namespace", "removed_namespace", "incarnation", "rule")
 REMOVAL_TEXT_KEY: Final = ("org", "namespace", "removed_namespace", "rule")
 REMOVAL_COLUMNS: Final = (*REMOVAL_KEY, "est_rows", "counted_at", "cleared", "actor")
@@ -85,10 +105,12 @@ REMOVAL_COLUMNS: Final = (*REMOVAL_KEY, "est_rows", "counted_at", "cleared", "ac
 _COPY_SETS: Final = (
     f"INSERT INTO loom.label_sets ({', '.join(SET_COLUMNS)}) "
     "SELECT org, namespace, label_set_id, "
-    "ARRAY(SELECT jsonb_array_elements_text(entries::jsonb)), first_at, actor, removed "
+    "ARRAY(SELECT jsonb_array_elements_text(entries::jsonb)), first_at, actor, removed, "
+    "item_set_id, item_count "
     "FROM unnest($1::text[], $2::text[], $3::bigint[], $4::text[], $5::timestamptz[], "
-    "$6::text[], $7::boolean[]) "
-    "AS r(org, namespace, label_set_id, entries, first_at, actor, removed) "
+    "$6::text[], $7::boolean[], $8::bigint[], $9::integer[]) "
+    "AS r(org, namespace, label_set_id, entries, first_at, actor, removed, item_set_id, "
+    "item_count) "
     "ON CONFLICT DO NOTHING"
 )
 _COPY_REMOVALS: Final = (
@@ -101,7 +123,8 @@ _COPY_REMOVALS: Final = (
 
 async def copy_sets(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
     """Insert label sets read from ClickHouse, each kept as it is if its key is already
-    stored; the rows inserted. Every key, entry and text is storable."""
+    stored, with the item set it carries: a set whose items are not copied loads short and
+    reads for nobody. The rows inserted. Every key, entry and text is storable."""
     if not rows:
         return 0
     status = await conn.execute(
@@ -113,6 +136,8 @@ async def copy_sets(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
         [as_aware_utc(r["first_at"]) for r in rows],
         [str(r["actor"]) for r in rows],
         [bool(r["removed"]) for r in rows],
+        [pg_int64(int(r["item_set_id"])) for r in rows],
+        [int(r["item_count"]) for r in rows],
     )
     return int(status.split()[-1])
 

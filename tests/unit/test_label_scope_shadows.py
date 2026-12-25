@@ -15,7 +15,7 @@ import pytest
 from pydantic import BaseModel
 
 from server.auth import authz, namespace_labels, reach
-from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets, _OrgState
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import label_scope
 from server.core.label_scope import AdmitContext, LabelScope
 from server.knowledge.app import coverage_tally
@@ -341,7 +341,7 @@ class _Sets:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:
-    sets = _Sets({"c~derived": ShadowSets(((R1, ("r1#0",)), (R12, ("r1#0", "r2#0"))))})
+    sets = _Sets({"c~derived": ShadowSets((ShadowSet(R1, ("r1#0",)), ShadowSet(R12, ("r1#0", "r2#0"))))})
     # `audience_reads`: what a narrowed audience reads, None for none.
     w = SimpleNamespace(sets=sets, reads={"r1"}, audience_reads=None)
 
@@ -496,7 +496,7 @@ async def test_a_request_asks_the_gate_once_per_label_namespace(
 async def test_a_capped_shadow_is_named_and_postgres_binds_its_ids(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.sets.held["c~derived"] = ShadowSets(((R1, ("r1#0",)),), capped=True)
+    world.sets.held["c~derived"] = ShadowSets((ShadowSet(R1, ("r1#0",)),), capped=True)
     scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
     assert scope.capped == frozenset({"c~derived"}) and scope.admit == _ctx("r1#0")
     monkeypatch.setattr(namespace_labels.pg, "enabled", lambda: True)

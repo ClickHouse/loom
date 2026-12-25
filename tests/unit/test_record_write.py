@@ -166,6 +166,8 @@ async def test_a_set_and_a_removal_are_each_one_waited_insert(store: _CH) -> Non
         "first_at": NOW,
         "actor": "sa:x",
         "removed": 0,
+        "item_set_id": 0,
+        "item_count": 0,
     }
     (removal,) = next(rows for t, rows, _ in store.inserts if t == "loom.label_removals")
     assert removal == {
