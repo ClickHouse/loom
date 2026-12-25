@@ -378,15 +378,17 @@ async def _documents(org: str) -> dict[tuple[str, str], Any]:
 async def _copied_heads(org: str) -> dict[tuple[str, str], Any]:
     """Every head the copy holds, sealed first, as a read under the Postgres authority
     hydrates a head it serves: the head's row, which the seal leaves without its text, and
-    the text of the head's version (`document_text.text_at`). A head whose version has no
-    text there is left out, as such a read does not serve it."""
+    the text of the head's version (`document_text.text_at`), which every copied head
+    finds."""
     await _seal_the_copy()
     out = {}
     for ns in NAMESPACES:
         heads = await pg_documents.heads(org, ns, list(DOCS))
         at = {uri: (int(head.row["version"]), head.owed) for uri, head in heads.items()}
-        for uri, text in (await document_text.text_at(org, ns, at, columns=TEXT_FIELDS)).items():
-            out[(ns, uri)] = documents_repo._hydrate({**heads[uri].row, **text}).model_dump()
+        texts = await document_text.text_at(org, ns, at, columns=TEXT_FIELDS)
+        assert texts.keys() == heads.keys(), (ns, sorted(heads.keys() - texts.keys()))
+        for uri, head in heads.items():
+            out[(ns, uri)] = documents_repo._hydrate({**head.row, **texts[uri]}).model_dump()
     return out
 
 
