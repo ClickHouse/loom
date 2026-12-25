@@ -27,7 +27,7 @@ import asyncpg
 import pytest
 
 from server.core import ch as ch_module
-from server.core import mode_steps, pg
+from server.core import label_scope, mode_steps, pg
 from server.core.errors import ErasureRunningError
 from server.erasure.domain.scopes import Unfinished
 from server.identity.api.models_worklist import NamespaceWorklistInput
@@ -390,7 +390,7 @@ class _Both:
         with self.monkeypatch.context() as patch:
             patch.setattr(pg, "enabled", lambda: False)
             from_ch = await read(*args, ch=self.ch, **kw)
-        return _plain(from_pg), _plain(from_ch)
+        return _plain(from_pg), _plain(_as_the_head_holds(from_ch))
 
 
 def _plain(value: Any) -> Any:
@@ -404,6 +404,20 @@ def _plain(value: Any) -> Any:
         return value.replace(tzinfo=None) if value.tzinfo is None else value.astimezone(UTC)
     if isinstance(value, bool):
         return int(value)
+    return value
+
+
+def _as_the_head_holds(value: Any) -> Any:
+    """A ClickHouse answer without the label columns, which the Postgres head does not hold
+    (`rules.PG_COLUMNS`): each row that has them stores their defaults."""
+    if isinstance(value, rules.ReportPage):
+        return rules.ReportPage(_as_the_head_holds(value.rows), value.capped)
+    if isinstance(value, (list, tuple)):
+        return type(value)(_as_the_head_holds(v) for v in value)
+    if isinstance(value, dict) and set(label_scope.HEAD_COLUMNS) <= set(value):
+        labels = {c: value[c] for c in label_scope.HEAD_COLUMNS}
+        assert _plain(labels) == _plain(label_scope.head_defaults()), labels
+        return {c: v for c, v in value.items() if c not in labels}
     return value
 
 
@@ -705,7 +719,7 @@ async def test_the_first_boot_copies_each_report_s_newest_version_and_resumes(
         with monkeypatch.context() as patch:
             patch.setattr(pg, "enabled", lambda: False)
             frozen = await reports.latest(org, NS, f"r{n:03d}", ch=ch)
-        assert _plain(head) == _plain(frozen)
+        assert frozen is not None and _plain(head) == _plain(_as_the_head_holds(frozen))
     # Merges may fold older versions; every report stays, at its newest version.
     left = await ch.query_all(
         "SELECT report_id, version FROM loom.knowledge_reports FINAL WHERE org = {o:String}"
