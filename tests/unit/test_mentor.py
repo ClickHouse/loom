@@ -642,13 +642,14 @@ def test_a_pending_write_its_check_marked_a_duplicate_is_counted_once() -> None:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_a_late_duplicate_the_callers_labels_hide_is_not_counted(
+def test_the_late_duplicate_statement_takes_the_label_condition(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the late-duplicate count takes a row carrying a removal that lapsed for a
-    caller who does not hold it, or a shadow row of a label set the caller may not read:
-    the count would tell the caller the hidden row exists. Also fails when it leaves out a
-    shadow row the caller may read, whose write the ledger files under the namespace."""
+    """Pins the late-duplicate statement under a scope that leaves rows out. Fails when it
+    takes a row carrying a removal that lapsed for the scope, or a shadow row of a label set
+    the scope does not read, or leaves out a shadow row of a set it reads, whose write the
+    ledger files under the namespace. This is not the profile's served count: the profile's
+    agent read binds no caller, so it reads the plain namespace filter."""
     entry = "finance#0:default_label"
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
