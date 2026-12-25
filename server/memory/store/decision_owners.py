@@ -5,46 +5,55 @@ who left).
 An owner is matched by the people tags its person keys ride (`decision:owner:<key>`), never
 by a name: two people may share one. A decision is open while its row is served (not
 deleted, superseded, rejected or expired) and carries no known outcome, whatever its date
-and whether a person confirmed it."""
+and whether a person confirmed it. The owner tags are bound in as many parameters as one
+form field takes (`ch_params`), so a directory of many people who left fails no read."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import label_scope
+from server.core import ch_params, label_scope
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
+from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
 from server.memory.domain.temporal_sql import served_status_sql
 
-# One row a decision's owner: each row's owner tags among `owner_tags` mapped to the number
-# of the person they name, so a person holding several keys counts a decision once. FINAL
-# keeps each row's newest version, so a tag a later write replaced matches nothing.
-_COUNT: Final = """
-SELECT person, count() AS open, min(said) AS oldest_at, argMin(memory_key, said) AS oldest_key
+# Each open row's owner tags joined to the bound (tag, person) pairs: a row counts once per
+# person (`uniqExact` over its sort key), however many of the person's keys it holds, and
+# the oldest by said time names the person's entry, ties broken by key then id. FINAL keeps
+# each row's newest version, so a tag a later write replaced matches nothing.
+_COUNT: Final = f"""
+SELECT o.person AS person,
+       uniqExact(m.namespace, m.agent, m.user_id, m.session_id, m.memory_key) AS open,
+       min(m.said) AS oldest_at,
+       argMin(m.memory_key, (m.said, m.memory_key, m.memory_id)) AS oldest_key,
+       argMin(m.memory_id, (m.said, m.memory_key, m.memory_id)) AS oldest_id,
+       argMin(m.agent, (m.said, m.memory_key, m.memory_id)) AS oldest_agent
 FROM (
-  SELECT arrayJoin(arrayDistinct(arrayMap(
-           t -> transform(t, {owner_tags:Array(String)}, {owner_people:Array(UInt32)},
-                          toUInt32(0)),
-           arrayFilter(t -> has({owner_tags:Array(String)}, t), tags)))) AS person,
-         ifNull(valid_at, created_at) AS said, memory_key
+  SELECT namespace, agent, user_id, session_id, memory_key, memory_id,
+         ifNull(valid_at, created_at) AS said,
+         arrayJoin(arrayFilter(t -> startsWith(t, '{OWNER_TAG}'), tags)) AS tag
   FROM loom.memory FINAL
-  WHERE org = {org:String} AND /*names*/ AND /*open*/
-)
+  WHERE org = {{org:String}} AND /*names*/ AND /*open*/
+) AS m
+INNER JOIN (/*owners*/) AS o ON o.tag = m.tag
 GROUP BY person
 ORDER BY oldest_at, person"""
 
 
-def open_owned_sql() -> str:
-    """The predicate of an open decision row whose owner tags hold one of
-    `{owner_tags:Array(String)}`: typed `decision`, served now, and with no known outcome."""
+def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str]) -> str:
+    """The predicate of an open decision row whose tags hold one of `owner_tags`: typed
+    `decision`, served now, with no known outcome. The tags are bound in `params`
+    (`ch_params.has_one_of`), and the `tags` bloom index skips the parts that hold none."""
+    held, bound = ch_params.has_one_of("tags", owner_tags, "owner_tags")
+    params |= bound
     return (
         "memory_type = 'decision' AND tombstoned_at IS NULL"
         f" AND {served_status_sql()}"
         " AND (expires_at IS NULL OR expires_at > now())"
         f" AND NOT has(tags, '{OUTCOME_KNOWN_TAG}')"
-        " AND hasAny(tags, {owner_tags:Array(String)})"
+        f" AND {held}"
     )
 
 
@@ -52,7 +61,9 @@ class OwnerCount(NamedTuple):
     person: int  # the number `owners` gives the person's tags
     open: int
     oldest_at: datetime  # the oldest counted decision's said time, else its write time
-    oldest_key: str  # that decision's key
+    oldest_key: str  # that decision's key, id and writer agent
+    oldest_id: str
+    oldest_agent: str
 
 
 async def count_by_owner(
@@ -68,20 +79,26 @@ async def count_by_owner(
     owners."""
     if not owners:
         return []
+    params: dict[str, Any] = {"org": org}
     tags = sorted(owners)
-    params: dict[str, Any] = {
-        "org": org,
-        "owner_tags": tags,
-        "owner_people": [owners[t] for t in tags],
-    }
+    pairs = ch_params.bound_rows(
+        params, "owners", ("tag", "person"), ("String", "UInt32"), [(t, owners[t]) for t in tags]
+    )
     sql = await label_scope.filled(
-        _COUNT.replace("/*open*/", open_owned_sql()),
+        _COUNT.replace("/*open*/", open_owned_sql(params, tags)).replace("/*owners*/", pairs),
         params,
         org=org,
         targets=None if namespace is None else [namespace],
     )
     rows = await (ch or _default_client()).query_all(sql, params)
     return [
-        OwnerCount(int(r["person"]), int(r["open"]), r["oldest_at"], str(r["oldest_key"]))
+        OwnerCount(
+            int(r["person"]),
+            int(r["open"]),
+            r["oldest_at"],
+            str(r["oldest_key"]),
+            str(r["oldest_id"]),
+            str(r["oldest_agent"]),
+        )
         for r in rows
     ]

@@ -86,7 +86,11 @@ class _Lane:
         monkeypatch.setattr(catalog_store, "newest_probes", newest_probes)
         monkeypatch.setattr(catalog_stats, "require_stats_fleet", fleet)
         monkeypatch.setattr(catalog_leg.pass_context, "note_failure", note_failure)
-        monkeypatch.setattr(metrics_gauges, "set_cards_probe_failing", self.gauge.append)
+        monkeypatch.setattr(metrics_gauges, "set_pass_count", self.published)
+
+    def published(self, gauge: str, n: int) -> None:
+        if gauge == metrics_gauges.CARDS_PROBE_FAILING:
+            self.gauge.append(n)
 
     def card(self, src: KnowledgeSource, *, ran_ago: timedelta | None, failing: bool = False):
         self.sources.append(src)
@@ -217,11 +221,12 @@ def test_a_failed_read_is_noted_and_publishes_nothing(lane: _Lane) -> None:
 def test_the_gauge_reports_for_an_hour_after_its_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = [1_000.0]
     monkeypatch.setattr(metrics_gauges.time, "time", lambda: clock[0])
-    monkeypatch.setattr(metrics_gauges, "_cards_probe_failing", [])
-    metrics_gauges.set_cards_probe_failing(3)
-    assert [o.value for o in metrics_gauges._cards_probe_failing_sources(None)] == [3]
+    monkeypatch.setattr(metrics_gauges, "_pass_counts", {})
+    observe = metrics_gauges._pass_count(metrics_gauges.CARDS_PROBE_FAILING)
+    metrics_gauges.set_pass_count(metrics_gauges.CARDS_PROBE_FAILING, 3)
+    assert [o.value for o in observe(None)] == [3]
     clock[0] += 3_601
-    assert metrics_gauges._cards_probe_failing_sources(None) == []
+    assert observe(None) == []
 
 
 @pytest.fixture
@@ -274,7 +279,7 @@ def test_the_lane_runs_beside_the_retags(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(catalog_leg, "due", lambda w, state, now: True)
     monkeypatch.setattr(catalog_leg, "waits", lambda w, state, now: False)
-    monkeypatch.setattr(catalog_leg.metrics_gauges, "set_tags_pending", lambda n: None)
+    monkeypatch.setattr(catalog_leg.metrics_gauges, "set_pass_count", lambda gauge, n: None)
     asyncio.run(run_test())
 
 

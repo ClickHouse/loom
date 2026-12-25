@@ -461,14 +461,15 @@ LISTERS: dict[str, Lister] = {
 # write, `LEARNING` shows an admin more seeders than a caller below, `LINK_SUGGESTION`
 # shows a held row's suggestions only to who sees the held row, `CHANGE_REQUEST` counts
 # the memories the caller may read, `MISLEADING_MEMORY` lists the rows in the caller's
-# read scope, and `NAMES_REPLACED` reads its rows in the caller's label scope.
+# read scope, `NAMES_REPLACED` reads its rows in the caller's label scope, and
+# `DECISION_OWNER_INACTIVE` counts and names only the decisions the caller's label
+# condition admits.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         ANSWER_REPORT,
         CHANNEL_PENDING_NOTICE,
         CHANNEL_PROPOSED,
         CURATOR_DRAFT_KIND,
-        DECISION_OWNER_INACTIVE,
         "definition_dispute",
         DISCUSSION_DECISION,
         DOCUMENT_DRAFT,

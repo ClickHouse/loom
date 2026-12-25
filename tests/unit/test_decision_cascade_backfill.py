@@ -98,7 +98,10 @@ class _World:
         self.deadline = 100.0
         self.reviewed_orgs: list[str] | Exception = []
         self.review_legs: list[str] = []
-        self.gauged: list[list[str]] = []  # the orgs of each owners gauge published
+        self.gauged: list[str] = []  # the orgs the owners gauge read, in order
+        self.gauge_cost = 0.0  # the clock time each org's read takes
+        self.owners: list[int] = []  # each owners gauge published
+        self.stored_first: list[bool] = []  # whether the cursor was stored before each read
         self.leg_answers: dict[str, Any] = {}
         self.leg_cost = 0.0
 
@@ -193,8 +196,16 @@ class _World:
             self.clock.mono += self.leg_cost
             return got
 
-        async def publish_aged(orgs: Any) -> None:
-            self.gauged.append(list(orgs))
+        async def aged_open(org: str, now: datetime) -> int:
+            ctx = pass_context.current()
+            self.stored_first.append(ctx is not None and "namespaces" in ctx.public_counts)
+            self.gauged.append(org)
+            self.clock.mono += self.gauge_cost
+            return 2
+
+        def published(gauge: str, n: int) -> None:
+            if gauge == dc.metrics_gauges.DECISION_OWNERS_INACTIVE:
+                self.owners.append(n)
 
         for name, fake in (
             ("edge_namespaces", edge_namespaces),
@@ -216,7 +227,8 @@ class _World:
         monkeypatch.setattr(decision_reviews, "reviewed_orgs", reviewed_orgs)
         monkeypatch.setattr(decision_review, "review_records_leg", review_records_leg)
         monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: refused is not None)
-        monkeypatch.setattr(dc.decision_owners, "publish_aged", publish_aged)
+        monkeypatch.setattr(dc.decision_owners, "aged_open", aged_open)
+        monkeypatch.setattr(dc.metrics_gauges, "set_pass_count", published)
         monkeypatch.setattr(dc, "time", self.clock)
         monkeypatch.setattr(dc, "_SEEN", OrderedDict())
         monkeypatch.setattr(dc, "_DISCOVERED", set())
@@ -526,11 +538,21 @@ async def test_the_namespaces_are_taken_round_robin_from_the_cursor(
 async def test_each_pass_publishes_the_owners_gauge_over_the_orgs_of_its_ring(
     world: _World,
 ) -> None:
-    """Fails when a pass leaves the gauge of decisions whose owner left unpublished, or
-    counts an org twice or one outside its ring."""
+    """Fails when a pass leaves the gauge of decisions whose owner left unpublished, counts
+    an org twice or one outside its ring, or reads it before the pass's counts are
+    stored."""
     world.discovered = [("o", "n1"), ("o", "n2"), ("p", "n1")]
     await world.run()
-    assert world.gauged == [["o", "p"]]
+    assert (world.gauged, world.owners, world.stored_first) == (["o", "p"], [4], [True, True])
+
+
+async def test_a_pass_out_of_time_publishes_no_owners_gauge(world: _World) -> None:
+    """Fails when the gauge reads an org past the pass's share of its deadline, or
+    publishes the smaller count of the orgs it read."""
+    world.discovered = [("o", "n1"), ("p", "n1")]
+    world.gauge_cost = dc.STOP_SHARE * world.deadline + 1
+    await world.run()
+    assert (world.gauged, world.owners) == (["o"], [])
 
 
 async def test_a_failed_discovery_keeps_the_namespaces_found_before(world: _World) -> None:

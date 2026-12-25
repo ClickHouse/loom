@@ -830,7 +830,9 @@ class _OwnersWhoLeft:
 
 def _left(person: int, open_count: int) -> decision_owners_store.OwnerCount:
     """The open decisions of the `person`th owner who left, the oldest said at `AT`."""
-    return decision_owners_store.OwnerCount(person, open_count, AT, f"decision:topic-{person}")
+    return decision_owners_store.OwnerCount(
+        person, open_count, AT, f"decision:topic-{person}", f"id-{person}", "bot"
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -2140,11 +2142,13 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         assert k.listing_role in LISTING_ROLES == ("viewer", "writer", "admin")
         assert k.rule_version >= 1
     # decision.review admits a participant with read access for a meeting it was in, and a
-    # writer for any decision. memory.proposal_decide admits a writer for the session
+    # writer for any decision, the decisions of an owner who left included.
+    # memory.proposal_decide admits a writer for the session
     # memories it wrote in its own namespace; an accept takes an admin who did not propose
     # the row. knowledge.source.update changes a source only for an admin of its namespace.
     assert above_op == [
         "discussion_decision",
+        "decision_owner_inactive",
         "proposal",
         "channel_pending_notice",
         "channel_proposed",
@@ -2184,9 +2188,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A meeting or chat decision is every reader's to see, a writer's to review and a
         # participant's to confirm.
         "discussion_decision": ("viewer", "decision.review", "writer", 1),
-        # The open decisions of an owner who left are a writer's to see and to record again
-        # with a new owner.
-        "decision_owner_inactive": ("writer", "decision.record", "writer", 1),
+        # The open decisions of an owner who left are a writer's to see and to review.
+        "decision_owner_inactive": ("writer", "decision.review", "writer", 1),
         # A seeder's candidate is every reader's to see, as learnings.list shows it, and
         # its admins' to decide.
         "learning": ("viewer", "learnings.review", "admin", 1),
@@ -2281,13 +2284,16 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # caller for an entry's count of other writers' rows alone: its total is the
     # namespace's whoever reads. The suggestion kind reads its caller for the held rows it
     # sees, as the proposals do, whatever its role, the misleading kind for its read scope,
-    # and the kinds of the change requests and of the replaced decisions for its label scope.
+    # the kinds of the change requests and of the replaced decisions for its label scope,
+    # and the kind of owners who left counts and names the decisions the caller's label
+    # condition admits, whatever its role.
     by_reach = {
         "upstream_changed",
         LINK_SUGGESTION,
         "change_request",
         "misleading_memory",
         "names_replaced",
+        "decision_owner_inactive",
     }
     assert by_reach.isdisjoint(worklist_app.ANY_CALLER)
     assert worklist_app.LISTERS["misleading_memory"] is clean_up.misleading_memories
@@ -2730,7 +2736,6 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     stale_terms: _StaleTerms,
     entity_suggestions: list[tuple[str, int, datetime]],
     answer_reports: list[dict[str, Any]],
-    owners_who_left: _OwnersWhoLeft,
 ) -> None:
     """Fails when a kind is named in `ANY_CALLER` and its lister reads the caller: the
     answer made for one caller would be served to another."""
@@ -2738,7 +2743,6 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     answer_reports.append(
         {"run_id": "assistant-" + "a" * 32, "labeler": "ada", "label": "wrong", "ts": AT}
     )
-    owners_who_left.counts.append(_left(1, 3))
     slack_sources.waiting("eng-slack", "C0API")
     slack_sources.proposed("ops-slack", "C0OPS")
     entity_suggestions.append(("person", 4, AT))
@@ -2775,7 +2779,6 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "channel_pending_notice": 1,
         "channel_proposed": 1,
         "curator_draft": 1,
-        "decision_owner_inactive": 1,
         "definition_dispute": 1,
         "discussion_decision": 1,
         "document_draft": 0,
@@ -5013,7 +5016,7 @@ def test_an_owner_who_left_is_listed_to_a_writer_with_the_count_of_open_decision
     assert (kind.total, kind.truncated, kind.settle_op, kind.settle_role) == (
         2,
         True,
-        "decision.record",
+        "decision.review",
         "writer",
     )
     (entry,) = out.entries
@@ -5021,8 +5024,10 @@ def test_an_owner_who_left_is_listed_to_a_writer_with_the_count_of_open_decision
         "Ann Lee",
         3,
         "memory",
-        "",
+        "decision:topic-1",
     )
+    # The oldest decision's id and writer: what decision.review and `loom review show` take.
+    assert (entry.ref, entry.agent) == ("id-1", "bot")
     assert entry.waiting_since == AT
     assert '"open_count":3' in entry.model_dump_json()
     # The second person's oldest decision quotes no owner: the entry says who it is for.
