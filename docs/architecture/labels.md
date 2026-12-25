@@ -1612,7 +1612,10 @@ with no token: `begin_erasure` stores `labels.reach_plan` in the request row's `
 The plan admits every reached row with auth off or for an org-wide admin; otherwise, for
 each reached namespace whose target the requester administers, the label set ids of its
 rows the requester's label scope reads (0 for a target's own rows), at most
-`label_removals_max` of them. Postgres's ledger row keeps the request row's `detail` as
+`label_removals_max` of them. An admin check of a reached target that cannot be read
+refuses the erasure with a retryable 503 `grants_unread` before any saga starts: every run
+and replay of the saga erases by the plan, so a target the requester may administer is
+never left out as one it does not. Postgres's ledger row keeps the request row's `detail` as
 the saga registered it, so after a restore of either store `loom reconcile` runs the step
 again with the same plan, and the reached rows the restore brought back go again; the step
 marks nothing in the ledger row, since its Postgres and ClickHouse deletes are one step.
