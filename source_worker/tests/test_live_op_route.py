@@ -270,6 +270,17 @@ async def test_a_parameter_is_one_encoded_segment_on_the_profiles_host() -> None
         assert (request.url.host, request.headers["host"]) == (str(PIN), "pages.example.com")
 
 
+async def test_an_operation_header_replaces_the_default_accept_in_any_spelling() -> None:
+    origin = Origin(_items)
+    accept = {"Accept": "application/vnd.acme+json"}
+    call = {"path": ["v1", "items", {"$param": "id"}], "headers": accept}
+    live = Live(origin, [http_op(call=call)])
+    status, answer = await live.call("get_item", {"id": "one"})
+    assert (status, answer["status"]) == (200, "ok")
+    (request,) = origin.requests
+    assert request.headers.get_list("accept") == ["application/vnd.acme+json"]
+
+
 async def test_a_redirect_is_not_followed() -> None:
     origin = Origin(
         lambda request: httpx.Response(302, headers={"location": "https://elsewhere.example.com/"})
