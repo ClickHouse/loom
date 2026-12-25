@@ -10,7 +10,8 @@ the five classes that neither a graph nor `UNINDEXED` accounts for; a gate that 
 another migration than the one that creates the tables; and a Python twin of a SQL term
 (`item_key`, `version_of`, `servable`, `scope_of`) that computes otherwise than ClickHouse
 does on the same row, so every index row a write sends reads as dead to the build and
-every base row as missing.
+every base row as missing; and a walk's batch whose rows span more agents' scopes than
+one insert may span partitions, so its fill fails at that batch on every pass.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from server.core.vectors.index.class_store import ClassIndexStore
 from server.core.vectors.index.classes import (
     BASES,
     CLASS_INDEX_MIGRATION,
@@ -40,7 +42,7 @@ from server.core.vectors.index.classes import (
     servable,
     version_of,
 )
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = (ROOT / "schemas" / "schema.sql").read_text()
@@ -295,3 +297,70 @@ def test_each_python_term_computes_what_its_sql_term_does_in_clickhouse(
         path=tmp_path,
     )
     assert int(bound[0]["n"]) == len(rows)
+
+
+# More agents than one insert may span partitions, each with one thread of two turns.
+_AGENTS = 150
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_walk_fills_a_namespace_of_more_agents_than_one_insert_spans(
+    tmp_path: Path,
+) -> None:
+    """Thread `t-<i>` holds two turns of agent `a-<i>`, so the threads' key order visits
+    150 scopes. One fill of them all is refused; the walk's batches end at the 100th
+    scope's last key, and their fills copy every turn."""
+    turns = [
+        {
+            "org": "acme",
+            "namespace": "webapp",
+            "agent": f"a-{i:03}",
+            "thread_id": f"t-{i:03}",
+            "msg_id": f"m-{m}",
+            "role": "user",
+            "embedding_model": "m",
+            "embedding_dim": 3072,
+            "ts": str(_AT),
+        }
+        for i in range(_AGENTS)
+        for m in range(2)
+    ]
+    columns = ", ".join(turns[0])
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("conversation_embeddings"),
+        ddl("session_summaries"),
+        ddl("conversations_hnsw"),
+        ddl("conversations_hnsw_staging"),
+    )
+    await ch.execute(
+        f"INSERT INTO loom.conversation_embeddings ({columns}, embedding) SELECT {columns}, "
+        f"arrayWithConstant(3072, 0.5) FROM format(JSONEachRow, $${json.dumps(turns)}$$)"
+    )
+    store = ClassIndexStore("conversations", ch=ch)  # type: ignore[arg-type]
+    batch = 1000
+
+    async def fill(after: str, upto: str, *, staged: bool) -> None:
+        await store.fill(
+            "acme", "webapp", model="m", dim=3072, after=after, upto=upto, rows=batch, staged=staged
+        )
+
+    end = json.dumps([0, item_key("conversation_embeddings", turns[-1])])
+    with pytest.raises(AssertionError, match="TOO_MANY_PARTS"):
+        await fill("", end, staged=False)
+
+    ends: list[str] = []
+    after, last = "", False
+    while not last:
+        upto, last = await store.batch_end("acme", "webapp", model="m", after=after, rows=batch)
+        if upto:
+            await fill(after, upto, staged=True)
+            ends.append(upto)
+            after = upto
+    cut = json.dumps([0, item_key("conversation_embeddings", turns[199])])
+    assert ends == [cut, end]
+    copied = await ch.query_one(
+        "SELECT count() AS n, uniqExact(scope) AS scopes FROM loom.conversations_hnsw_staging"
+    )
+    assert (int(copied["n"]), int(copied["scopes"])) == (2 * _AGENTS, _AGENTS)

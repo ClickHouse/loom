@@ -190,6 +190,29 @@ async def test_a_page_the_site_calls_complete_is_answered(graph: dict[str, Any])
     assert graph["counts"] == [80]
 
 
+async def test_a_page_counted_in_other_units_than_rows_weighs_its_share_in_them(
+    graph: dict[str, Any],
+) -> None:
+    """30 edges of 3 entities, for 10 entities asked: at 320 candidates the ceiling's
+    1,000 would keep about 9 entities, so the read scans without asking for them. Counted
+    as rows, the page would look full enough to ask."""
+    graph["found"] = 10_000
+    keyed: list[bool] = []
+
+    async def edges(keys: list[Any] | None, limit: int, *, codes: bool) -> list[dict[str, Any]]:
+        keyed.append(keys is not None)
+        return [{"entity_text": f"e{i % 3}"} for i in range(30)]
+
+    def entities(rows: list[dict[str, Any]]) -> int:
+        return len({r["entity_text"] for r in rows})
+
+    await class_index.nearest(
+        BASE, "o", "n", model="m", vector=[0.1, 0.2], limit=10, run=edges, size=entities
+    )
+    assert graph["counts"] == [80, 320]
+    assert keyed == [True, True, False]
+
+
 async def test_a_failed_graph_read_scans_and_skips_the_scope_for_a_while(
     graph: dict[str, Any],
 ) -> None:

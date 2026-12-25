@@ -3582,9 +3582,9 @@ class KnowledgeSettings(BaseModel):
     vector_method_default_conversations: Annotated[
         Literal["exact", "codes_first", "hnsw"], LIVE
     ] = "codes_first"
-    # The default vector search method of entity vectors and entity summaries: `exact`,
-    # `codes_first` (exact on a table without a codec) or `hnsw`, read as the code
-    # default is.
+    # The default vector search method of entity vectors: `exact`, `codes_first` (exact
+    # on a table without a codec) or `hnsw`, read as the code default is; entity
+    # summaries are always scanned.
     vector_method_default_entities: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
         "codes_first"
     )

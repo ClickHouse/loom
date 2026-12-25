@@ -269,7 +269,10 @@ These tables stay committed:
 - **`entity_canonical_map`, `user_state`, `namespace_visits`** (partitioned by `org`) and
   **`working_memory`** (by `org` and `namespace`): a shared flush still makes a part per
   partition, and one that spans more than `max_partitions_per_insert_block` partitions would
-  fail every insert waiting on it.
+  fail every insert waiting on it. So would one of the vector index tables
+  (`chunk_vectors`, `memory_vectors`, the [class graph tables](#the-class-graph-tables)),
+  partitioned by namespace and model: each of their committed inserts spans at most 100
+  partitions.
 - **`memory_ask_precedents`**: a precedent's answer quotes memory content, and it is written
   after the request returns, where no erasure waits for it. A batch wait would widen the
   window in which a precedent lands after an erasure removed its sources.
@@ -2629,7 +2632,10 @@ their scan (`classes.UNINDEXED` says why).
 base table, so a read of one base table searches graphs of its rows alone. A
 conversation's rows go to their agent's scope, `agent:<agent>`; every other row goes to
 the namespace-wide scope `''`. One build of a namespace fills every base table and scope
-of the class, under the namespace's `build` row.
+of the class, under the namespace's `build` row. Its fill copies a batch of a base table
+in one `INSERT … SELECT`, which may span at most 100 partitions, so a batch of the
+conversation tables ends before the first key of its 101st agent's scope
+(`class_store.batch_end_sql`).
 
 **A key that sorts as its base row does.** A row carries `item_key`, the base row's key
 columns after `(org, namespace, embedding_model)`, each written as hexadecimal and joined
@@ -2644,12 +2650,12 @@ table that holds the same rows. A row also carries the base row's version (its
 its batch before the batch, once the namespace's method for the class is `hnsw` and its
 `build` row names a model and a width (`class_index.write_rows`,
 `tests/unit/test_class_index_insert_sites.py`); a failed index insert fails the write.
-The insert is a [batched insert](#batched-inserts) that builds no graph: the rows that
-concurrent writes, such as the appends of a busy agent, send to one partition share a
-part, and each merge of a partition's parts builds the graph of the part it writes, so
-fewer parts take fewer graph builds. A version row that copies a stored
-row (a saved-message mark, a turn handed to another agent's copy) and a tombstone send
-none: the next audit counts the copy that names a row no longer live.
+The insert is committed and builds no graph, as the document index's is, in blocks of at
+most 100 partitions: a shared [batched insert](#batched-inserts) flush could join more
+partitions than one insert may span, and fail every insert waiting on it. A merge of a
+partition's parts builds the graph of the part it writes. A version row that copies a
+stored row (a saved-message mark, a turn handed to another agent's copy) and a tombstone
+send none: the next audit counts the copy that names a row no longer live.
 
 **A search proposes keys, and the base row decides.** A read of a scope whose method is
 `hnsw` asks the graph for candidates, as a document search does, and runs its own

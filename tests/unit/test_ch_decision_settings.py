@@ -120,6 +120,7 @@ from server.erasure.store import (
     speaker_items,
     speaker_suppressions,
     steps_held,
+    steps_index_vectors,
     steps_living_documents,
     steps_memory,
     steps_pg,
@@ -2559,6 +2560,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", "helpdesk", ["ada", "user:ada"]
     ),
     "group consent listing": lambda c: consent.admin_listing("acme", view=None, limit=10),
+    # The namespaces whose vector index an erasure drops: those holding a row of the
+    # user, and the namespace of an erased session when its conversation graph holds a turn.
+    "erased user's index namespaces": lambda c: steps_index_vectors.namespaces_of_user(
+        "acme",
+        "ada",
+        table="loom.conversations_hnsw",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erased session's graph turns": lambda c: steps_index_vectors.holds_session_turns(
+        "acme",
+        "team",
+        "s-1",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),

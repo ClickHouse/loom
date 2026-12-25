@@ -25,6 +25,7 @@ from typing import Any, Final
 
 from server.core.ch import statement_timeout
 from server.core.ch_class_settings import traffic_class_settings
+from server.core.ch_writes import MAX_PARTITIONS_PER_INSERT
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import staging
 from server.core.vectors.index import warm as warm_replicas
@@ -140,13 +141,26 @@ def _missing_rows(spec: BaseSpec, table: str, lower: bool, upper: bool) -> str:
 @cache
 def batch_end_sql(table: str, lower: bool) -> str:
     """Where a batch of the base table's rows after `{after}` ends: the key of the last
-    of the next `n` rows of the model, and how many there were."""
+    of the next `n` rows of the model, and how many there were. A fill copies a batch in
+    one insert, which may span at most 100 partitions, so a batch of a table whose rows
+    go to their agent's scope ends before the first key of its 101st scope, and `rest`
+    counts the rows of the next `n` it leaves to the next batch."""
     spec = BASES[table]
     after = f" AND c > {{after:{spec.key_type}}}" if lower else ""
+    scope = f", {spec.index_scope_sql} AS s" if spec.agent_scoped else ""
+    rows = (
+        f"SELECT {spec.key_sql} AS c{scope} FROM loom.{spec.table} "
+        f"WHERE {_OF_INDEX} AND {spec.allowed_sql}{after} ORDER BY c LIMIT {{n:UInt32}}"
+    )
+    if not spec.agent_scoped:
+        return f"SELECT max(c) AS upto, count() AS n FROM ({rows})"
+    # The scopes of the rows up to each key, the key's own rows included (the frame's
+    # default), so a batch ends between two keys.
+    cap = MAX_PARTITIONS_PER_INSERT
     return (
-        f"SELECT max(c) AS upto, count() AS n FROM (SELECT {spec.key_sql} AS c "
-        f"FROM loom.{spec.table} WHERE {_OF_INDEX} AND {spec.allowed_sql}{after} "
-        "ORDER BY c LIMIT {n:UInt32})"
+        f"SELECT maxIf(c, scopes <= {cap}) AS upto, count() AS n, "
+        f"countIf(scopes > {cap}) AS rest FROM "
+        f"(SELECT c, uniqExact(s) OVER (ORDER BY c) AS scopes FROM ({rows}))"
     )
 
 
@@ -365,8 +379,8 @@ class ClassIndexStore:
         self, org: str, namespace: str, *, model: str, after: str, rows: int
     ) -> tuple[str, bool]:
         """The cursor a batch of about `rows` base rows after `after` ends at, and whether
-        it is the namespace's last. A batch ends in one base table. ('', True) when no
-        row follows `after`."""
+        it is the namespace's last. A batch ends in one base table and spans at most 100
+        scopes (`batch_end_sql`). ('', True) when no row follows `after`."""
         start, low = self._place(after)
         for at in range(start, len(self.bases)):
             spec = self.bases[at]
@@ -379,7 +393,8 @@ class ClassIndexStore:
             if row and n:
                 upto = row["upto"]
                 values = upto if len(spec.key) > 1 else (upto,)
-                last = n < rows and at == len(self.bases) - 1
+                rest = int(row.get("rest") or 0)
+                last = n < rows and not rest and at == len(self.bases) - 1
                 return self._cursor(at, key_text(spec.table, values)), last
         return "", True
 

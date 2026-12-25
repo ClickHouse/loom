@@ -35,8 +35,8 @@ async def run_conversations_pass() -> dict[str, int]:
 
 
 async def run_entities_pass() -> dict[str, int]:
-    """Build, verify and drop the entity vector index (entity vectors and summaries) of
-    each namespace whose entity method is `hnsw`."""
+    """Build, verify and drop the entity vector index (entity vectors) of each namespace
+    whose entity method is `hnsw`."""
     return await _run_pass("entities")
 
 

@@ -127,10 +127,13 @@ async def _ann_entity_boosts(
             rows: list[dict[str, Any]] = await ch.query_all(sql, params=params)
             return rows
 
+        def entities(rows: list[dict[str, Any]]) -> int:
+            # A page's rows are edges, and `top_entities` counts entities.
+            return len({r.get("entity_text") for r in rows})
+
         def enough(rows: list[dict[str, Any]]) -> bool:
             # A page is whole once it holds `top_entities` entities or `max_pairs` edges.
-            entities = {r.get("entity_text") for r in rows}
-            return len(rows) >= max_pairs or len(entities) >= top_entities
+            return len(rows) >= max_pairs or entities(rows) >= top_entities
 
         # The boost runs as a task beside the vector legs, so it is charged to no `stage_ms`
         # stage; this span is the only place its wall is attributable.
@@ -151,6 +154,7 @@ async def _ann_entity_boosts(
                         vector=emb,
                         limit=top_entities,
                         run=edge_rows,
+                        size=entities,
                         enough=enough,
                     )
                 else:

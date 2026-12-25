@@ -4006,9 +4006,9 @@ settings:
   # code default is. [live]
   # vector_method_default_conversations: "codes_first"
 
-  # The default vector search method of entity vectors and entity summaries: `exact`,
-  # `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default
-  # is. [live]
+  # The default vector search method of entity vectors: `exact`, `codes_first` (exact on
+  # a table without a codec) or `hnsw`, read as the code default is; entity summaries
+  # are always scanned. [live]
   # vector_method_default_entities: "codes_first"
 
   # The default vector search method of tracker items: `exact`, `codes_first` (exact on

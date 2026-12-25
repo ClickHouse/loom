@@ -30,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from typing import Any
 
+from server.core.ch import decision_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index.classes import CLASS_INDEXES
 from server.core.vectors.index.staging import checked_ids
@@ -250,11 +251,12 @@ async def holds_session_turns(
     org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
 ) -> bool:
     """Whether the namespace's conversation graph, or its staging table, holds a turn of
-    the session (`predicates.SESSION_TURN_COPIES`)."""
+    the session (`predicates.SESSION_TURN_COPIES`): whether a session erasure drops the
+    namespace's index, so a decision read."""
     client = ch or _default_client()
     params = {"org": org, "ns": namespace, "sid": session_id}
     for sql in (SESSION_TURNS, STAGING_SESSION_TURNS):
-        if await client.query_all(sql, params=params):
+        if await client.query_all(sql, params=params, settings=decision_settings()):
             return True
     return False
 
@@ -263,14 +265,16 @@ async def namespaces_of_user(
     org: str, user_id: str, *, table: str = CHUNK_TABLE, ch: _CHClient | None = None
 ) -> list[str]:
     """Every namespace of the org whose index in `table`, or its staging table, holds a
-    row of the user: the namespaces a user erasure drops. The other rows of their
-    partitions leave too: they are copies of rows the source table still holds. The
-    staging table is read first: a build's rows move from it into the index table (the
-    swap copies them, then the build drops its own), so a swap and a drop that land
-    between the two reads leave the rows where the second read finds them."""
+    row of the user: the namespaces a user erasure drops, so a decision read. The other
+    rows of their partitions leave too: they are copies of rows the source table still
+    holds. The staging table is read first: a build's rows move from it into the index
+    table (the swap copies them, then the build drops its own), so a swap and a drop that
+    land between the two reads leave the rows where the second read finds them."""
     client = ch or _default_client()
     found: set[str] = set()
     for of in (STAGING_OF[table], table):
-        rows = await client.query_all(_USER_NAMESPACES[of], params={"org": org, "uid": user_id})
+        rows = await client.query_all(
+            _USER_NAMESPACES[of], params={"org": org, "uid": user_id}, settings=decision_settings()
+        )
         found.update(str(row["namespace"]) for row in rows)
     return sorted(found)

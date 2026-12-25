@@ -35,7 +35,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
-from server.core.ch_writes import batched_insert_settings, partition_blocks
+from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
 from server.core.errors import BackendTimeoutError
 from server.core.logging_config import log_value
@@ -121,19 +121,15 @@ def index_rows(
     return out
 
 
-def write_settings() -> dict[str, Any]:
-    """Settings of a write's insert of index rows: batched and waited
-    (`batched_insert_settings`), with no graph built. The rows that concurrent writes
-    send to one partition share a part, and each merge of a partition's parts builds the
-    graph of the part it writes, so an agent's busy appends do not make a part a turn."""
-    return {**batched_insert_settings(), "materialize_skip_indexes_on_insert": 0}
-
-
-async def write_rows(base: str, rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> None:
+async def write_rows(
+    base: str, rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None
+) -> None:
     """Send the index rows of a batch of `base` rows (`index_rows`) before the batch
-    itself, in blocks of at most 100 partitions, each org's targets read from its cached
-    state concurrently. An org whose state cannot be read takes none: the build's walk
-    copies its rows. With the index turned off for the deployment no statement is sent.
+    itself, each org's targets read from its cached state concurrently. An org whose
+    state cannot be read takes none: the build's walk copies its rows. With the index
+    turned off for the deployment no statement is sent. Each block of at most 100
+    partitions is one committed insert that builds no graph (`INDEX_INSERT_SETTINGS`):
+    a shared asynchronous flush could merge more partitions than one insert may span.
     Raises when an insert fails, so the caller's insert of the batch does not run."""
     if not rows or switched_off():
         return
@@ -150,7 +146,7 @@ async def write_rows(base: str, rows: Sequence[Mapping[str, Any]], *, ch: Any = 
     client = ch or _default_client()
     for block in partition_blocks(out, lambda r: tuple(r[c] for c in _PARTITION)):
         try:
-            await client.insert(index.index_table, block, settings=write_settings())
+            await client.insert(index.index_table, block, settings=vi.INDEX_INSERT_SETTINGS)
         except Exception as e:
             log.warning(
                 "class vector index insert failed for %s, base %s, namespace %s: %s",
@@ -221,15 +217,17 @@ async def nearest(
     filtered: bool = False,
     spans_scopes: bool = False,
     max_distance: float | None = None,
+    size: Callable[[list[dict[str, Any]]], int] = len,
     enough: Callable[[list[dict[str, Any]]], bool] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The rows `run` reads for the `limit` nearest of `base` in the namespace's `scope`,
     under the scope's method (module docstring). `max_distance`: the read keeps no row
     farther, so a graph whose candidates pass it has given every row the read can keep.
-    `enough`: whether a page over the graph's candidates is complete, for a read whose
-    page is not `limit` rows; by default a page of `limit` rows is. An unreadable state
-    serves the class's scan."""
+    `size`: how much of `limit` a page holds, for a read whose `limit` counts something
+    other than rows; by default its rows. `enough`: whether a page over the graph's
+    candidates is complete; by default one of `limit`. An unreadable state serves the
+    class's scan."""
     spec = BASES[base]
     index = CLASS_INDEXES[spec.cls]
     method = await methods.method_for(org, namespace, spec.cls, scope, spec=index)
@@ -275,11 +273,12 @@ async def nearest(
         beyond = max_distance is not None and any(
             float(r["distance"]) > max_distance for r in found
         )
-        complete = enough(rows) if enough is not None else len(rows) >= limit
+        held = size(rows)
+        complete = enough(rows) if enough is not None else held >= limit
         if complete or not full or beyond:
             return rows
         # At the share of the candidates this page kept, the ceiling's would leave it short.
-        if count >= ceiling or len(rows) * ceiling < limit * count:
+        if count >= ceiling or held * ceiling < limit * count:
             break
         count = min(count * 4, ceiling)
     return await run(None, limit, codes=True)
