@@ -123,6 +123,11 @@ function doc(id: string, revision = "r1"): PushDocument {
 const OPTS: PushSessionOptions = { namespace: "docs", source: "pages" };
 const FULL: PushSessionOptions = { ...OPTS, full: true };
 
+// What a refused call rejects with: the class and a word of the message.
+function refused(word: string) {
+  return { category: "input", message: expect.stringContaining(word) };
+}
+
 function stores(fake: FakeTurn, ids: Iterable<string>, revision = "r1"): void {
   for (const id of ids) fake.copies.set(id, { revision, searchable: true });
 }
@@ -331,11 +336,12 @@ describe("PushSession", () => {
 
   it("ends the turn with an error when the session's code throws", async () => {
     const { fake, bot } = harness();
+    const boom = new Error("the owner's export failed");
     const run = PushSession.run(bot, OPTS, async (push) => {
       await push.put(doc("a"));
-      throw new Error("the owner's export failed");
+      throw boom;
     });
-    await expect(run).rejects.toThrow("the owner's export failed");
+    await expect(run).rejects.toBe(boom);
     expect(fake.ops("knowledge.source.worker.put_batch")).toEqual([]);
     expect(fake.ops("knowledge.source.worker.commit")).toEqual([
       expect.objectContaining({ done: true, error: "internal" }),
@@ -350,6 +356,7 @@ describe("PushSession", () => {
     const err = await PushSession.run(bot, OPTS, async (push) => {
       await push.put(doc("a"));
     }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PushError);
     expect(err).toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
     expect(fake.ops("knowledge.source.worker.commit")).toEqual([
       expect.objectContaining({ done: true, error: "internal" }),
@@ -416,7 +423,7 @@ describe("PushSession", () => {
     vi.stubGlobal("crypto", {});
     try {
       const { fake, bot } = harness();
-      await expect(PushSession.open(bot, OPTS)).rejects.toThrow("Web Crypto");
+      await expect(PushSession.open(bot, OPTS)).rejects.toMatchObject(refused("Web Crypto"));
       expect(fake.sent).toEqual([]);
     } finally {
       vi.unstubAllGlobals();
@@ -453,6 +460,7 @@ describe("PushSession", () => {
     expect(err).toBeInstanceOf(PushNotDue);
     expect(slept).toEqual(waits);
     expect((err as PushNotDue).retryAfterS).toBe(retryAfterS);
+    expect((err as PushNotDue).retryable).toBe(retryAfterS > 0);
     expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(waits.length + 1);
     if ("attention" in answer) expect((err as Error).message).toContain("waits for a person: blocked (x)");
   });
@@ -463,7 +471,9 @@ describe("PushSession", () => {
     const { fake, bot } = harness();
     fake.fullTurn = false;
     stores(fake, ["old"]);
-    await expect(PushSession.open(bot, FULL)).rejects.toThrow("not full");
+    const err = await PushSession.open(bot, FULL).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PushError);
+    expect((err as PushError).message).toContain("not full");
     const commits = fake.ops("knowledge.source.worker.commit");
     expect(commits).toEqual([expect.objectContaining({ done: true, listing: "complete", observations: [] })]);
     expect(commits[0]).not.toHaveProperty("absence_checked");
@@ -510,7 +520,7 @@ describe("PushSession", () => {
     const access = { emails: ["a@example.com"], checked_at: new Date(now).toISOString() };
     const result = await PushSession.run(bot, FULL, async (push) => {
       expect(await push.keep(["kept-fresh", "kept-stale", "kept-unread"])).toEqual(["kept-stale", "kept-unread"]);
-      await expect(push.put({ ...doc("kept-fresh"), access })).rejects.toThrow("once");
+      await expect(push.put({ ...doc("kept-fresh"), access })).rejects.toMatchObject(refused("once"));
       for (const id of ["fresh", "stale", "kept-stale"]) await push.put({ ...doc(id), access });
       return push.finish();
     });
@@ -520,6 +530,21 @@ describe("PushSession", () => {
       .map((e) => e.document_id);
     expect(sent).toEqual(["stale", "kept-stale"]);
     expect(result).toMatchObject({ written: 2, unchanged: 2, retired: 0 });
+  });
+
+  it("keeps documents only in a full session", async () => {
+    const { bot } = harness();
+    await PushSession.run(bot, OPTS, async (push) => {
+      await expect(push.keep(["a"])).rejects.toMatchObject(refused("full session"));
+    });
+  });
+
+  it("puts a document once a session", async () => {
+    const { bot } = harness();
+    await PushSession.run(bot, OPTS, async (push) => {
+      await push.put(doc("a"));
+      await expect(push.put(doc("a"))).rejects.toMatchObject(refused("once"));
+    });
   });
 
   // A full request still waits, so the turn is full: the incremental session's listing names
@@ -546,8 +571,8 @@ describe("PushSession", () => {
     stores(fake, ["a", "b"]);
     const result = await PushSession.run(bot, FULL, async (push) => {
       const tags = Array.from({ length: 33 }, (_, i) => `t${i}`);
-      await expect(push.put({ ...doc("a"), tags })).rejects.toThrow("tags");
-      await expect(push.put({ ...doc("x"), id: "" })).rejects.toThrow("id");
+      await expect(push.put({ ...doc("a"), tags })).rejects.toMatchObject(refused("tags"));
+      await expect(push.put({ ...doc("x"), id: "" })).rejects.toMatchObject(refused("id"));
       await push.put(doc("b", "r2"));
       return push.finish();
     });

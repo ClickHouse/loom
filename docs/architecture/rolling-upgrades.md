@@ -13987,8 +13987,9 @@ in ClickHouse as before.
      rewritten remote names. An operator's entry whose remote is a path on
      the machine and whose name is written as a URL on a host in brackets takes the
      id a checkout names on N and another on N-1: name an entry over a path
-     `[host]/owner/name`, which both builds read alike, and key by that name where
-     the address holds no `.`. A square bracket stands in a
+     `[host]/owner/name`, which both builds read alike, and key by that name; for an
+     address that holds a `.`, the rule "A name that starts with an IPv6 address in
+     brackets is keyed by the whole address" holds. A square bracket stands in a
      remote only around the address in its host position: N refuses, with the same
      code, and the same words where no other sentence of the parser refuses the
      value first, a remote that holds one anywhere else, written or
@@ -20620,7 +20621,81 @@ in ClickHouse as before.
      the delivery records are gone. `tests/unit/test_owner_notices.py` checks the gate;
      the mixed-version gate does not check this rule.
 
-853. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
+853. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
+     (no migration; no stored form: the registry stores no key and no id). The rule is
+     about an operator's entry whose remote `repo_key` reads no host from (a path, a
+     `file://` URL, or any other text it reads neither as a URL with a host nor as
+     `login@host:path`) and whose name has a path after a first part that holds a `.` and,
+     percent-decoded, is an IPv6 address in brackets with nothing, or a `:` with digits or
+     without, after them, such as `[2001:db8::0.0.0.1]/owner/name`, written with a dotted
+     quad, and about a branch `code.repo.add_branch` copies from such an entry. N keys
+     such a name as written, percent-decoded and lower-cased, with the port that follows
+     the brackets (`repo_key`), as both builds key a name whose address holds no `.`, and
+     where the remote is a path on the machine N gives the entry the id a checkout names
+     whose remote spells the address as the name spells it, percent-decoded. N keys the
+     name so where the key keeps its first part: no `..` segment follows the address, and
+     the first part holds no `@`, `?` or `#`, each written or percent-encoded; any other
+     name both builds key alike. N-1, the build before this rule, derives another key for
+     such a name and, over a path on the machine, another id. Both are derived at each
+     read from the stored name and remote, so N reads a row N-1 wrote with N's key and id,
+     and no registry row is rewritten. Each build compares the keys it derives itself, so
+     which entries are one repository, and which trunk a branch of such an entry is given,
+     follow the build that serves the call. What rule 619 says of the two keys of an entry
+     on a host in brackets holds for these two: the name of the claim an add holds on the
+     repository and branch, so the branches of such an entry are added one call at a time
+     until every replica runs N, and again during a rollback; the shape
+     `code.paths_status` answers and the header a staged batch of an `external` entry
+     keeps, so a complete snapshot of such an entry is shipped once the indexer instance
+     and every replica and worker run N; the mirror of a branch row, which each host of N
+     clones again under N's name before its sweep removes the directory under N-1's (rule
+     583); and the `repo_key` `code.repos` answers, which the clients compare with the
+     host and path of a checkout's origin, with the key a shown reference states. The
+     Markdown documents of such an entry follow its id on the build whose worker leads
+     (rules 403 and 416), and the documents of a synced source on its trunk take the
+     `repo:<id>` tag of the build that writes or rewrites them (the rule "Card tags reach
+     every copy"); the rest stays under the id it was written with, as
+     [operator-configured repositories](../features/code-index/repositories.md#operator-configured-repositories)
+     says for an edit of such an entry's `repo`. A legal hold placed on the repository and
+     an instruction ref keep the id they stored: an operator places the hold again by the
+     entry's `repo:<id>` after the first ingest pass of N. The provider, the PR source and
+     the coverage host of such an entry are the same on both builds. No fleet gate. After
+     a rollback N-1 derives its own key and id again: its next pass brings the Markdown
+     documents back under its id and retires those under N's, a source's documents take
+     its tag again, and the other rows keep the id they were written with. To keep one key
+     and one id while both builds serve, write the address in the name in hex groups
+     before the upgrade (`[2001:db8::1]/owner/name`): both builds read that name alike,
+     and the entry has the id of that spelling. `tests/unit/test_code_remote_spec.py` and
+     `tests/unit/test_repo_config_inheritance.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+854. **`namespace.register` answers whether it created the namespace, and its audit row
+     records it** (no migration; a wire field added: `created` on the answer; a stored
+     form: the audit subject keys `registered` and `created`). N's `namespace.register`
+     answers `created`, true when the call created the namespace and false when it wrote
+     the settings of a registered one or wrote nothing, and the call's audit row holds
+     the answer's `registered` and `created`. `registered` is false for a call that wrote
+     nothing: a dry run, or a previewed change sent without `preview_sha256`. N-1 answers
+     without `created`, whichever the call did, and stores its row without the two keys:
+     a client that reads an absent `created` as false takes a creation N-1 served for a
+     change until the upgrade ends, and on a retry of a key N-1 answered until that
+     stored answer expires (24 hours). N's dashboard words a `namespace.register` row by
+     them: a preview for `registered` false or an input that holds `dry_run` true, else a
+     creation for `created` true, a change of the namespace's settings for `created`
+     false, and "Created or changed namespace" for a row without `created`. That last
+     wording is every other row N-1 stores, the row of a previewed change sent without
+     `preview_sha256` included, though that call wrote nothing. A tab on N-1's bundle
+     words every `namespace.register` row as a creation, N's rows included, until it
+     reloads. A creation whose call fails after the registry row is written leaves no
+     audit row on either build, and N records the retry, which finds the namespace
+     registered, as a change. A row's hash is taken over its subject as stored, so the
+     verifier passes rows with the keys and rows without them on both builds. A rollback
+     leaves N's rows with the keys, which N-1 serves as stored and words as a creation;
+     it needs no step. `tests/unit/test_identity_audit_subjects.py`,
+     `frontend/src/views/admin/Audit.test.tsx` and
+     `frontend/src/views/admin/auditGroups.test.ts` check N's side; the mixed-version
+     gate does not check this rule.
+
+855. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
      migration; wire change: `memory.set` gains `wait_for_verdict`, and `conflict_verdict`
      gains `pending`). N answers the write of a new key that `set_after_answer` takes once
      its `loom.memory` row is stored, with `conflict_verdict` `pending`, and embeds, judges

@@ -15,7 +15,7 @@ import logging
 import math
 import string
 import sys
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -416,6 +416,8 @@ class _PackState:
     item_discussion: dict[str, list[ContextDiscussion | None]] = field(default_factory=dict)
     # The sections the request's `deadline_ms` stopped (`ContextPackOutput.partial`).
     cut: list[str] = field(default_factory=list)
+    # The advisory sections still running when the others had finished (`_ADVISORY`).
+    not_ready: list[str] = field(default_factory=list)
     # The read behind `taken_up_others`, started by the first section that asks.
     taken_up: asyncio.Future[list[str]] | None = None
     # Whether the memories section's search is sent `namespace_scope: taken_up`.
@@ -2835,6 +2837,9 @@ async def _pack_runs(st: _PackState) -> None:
 # reads take no slot, as outside a pack; a search one runs (the stack's procedure match and
 # knowledge layer) counts on the pack's claim.
 _SEARCHES = frozenset({"memories", "procedures", "knowledge", "conversations"})
+# Sections a pack that runs others waits for only while those run: each is cached per
+# process, and a cold read goes on without the pack (`SingleFlight.run`).
+_ADVISORY = frozenset({"namespace_health", "mentor"})
 
 
 async def _as_listing[T](work: Awaitable[T]) -> T:
@@ -2873,23 +2878,35 @@ def _sections_until(input: ContextPackInput) -> float | None:
     return asyncio.get_running_loop().time() + left
 
 
-async def _sections_by(
-    until: float, sections: dict[str, Awaitable[Any]], cut: list[str]
-) -> list[Any]:
-    """Each section's result at loop time `until`, in the dict's order. A section still
-    running then yields None and is named in `cut`, and its task is cancelled; an inference
-    thread or a ClickHouse statement it started is not stopped with it. The sections are
-    started with that cut declared, a fixed one (`cut_deadline`): a search's wait for the
-    local reranker's slot ends before it, and no wait is taken for an inference that would
-    end past it."""
+async def _await_sections(
+    until: float | None, sections: dict[str, Awaitable[Any]], advisory: Collection[str]
+) -> tuple[list[Any], list[str], bool]:
+    """Each section's result, in the dict's order, once every section but the `advisory`
+    ones has finished, or at loop time `until`; the sections still running then, and whether
+    `until` came first. A section still running yields None and its task is cancelled; an
+    inference thread or a ClickHouse statement it started is not stopped with it. A section
+    the wait holds (one not `advisory`) that ends cancelled ends the wait: the others are
+    cancelled, then `CancelledError` is raised. With `until`, the sections are started with
+    that cut declared, a fixed one (`cut_deadline`): a search's wait for the local
+    reranker's slot ends before it, and no wait is taken for an inference that would end
+    past it."""
     loop = asyncio.get_running_loop()
-    with cut_deadline.cut_at(until):
+    with cut_deadline.cut_at(until) if until is not None else nullcontext():
         tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
     try:
-        left = max(0.0, until - loop.time())
-        done, _ = await asyncio.wait(tasks.values(), timeout=left)
-        cut.extend(name for name, task in tasks.items() if task not in done)
-        return [task.result() if task in done else None for task in tasks.values()]
+        held = {task for name, task in tasks.items() if name not in advisory}
+        timed_out = False
+        while held:
+            left = None if until is None else max(0.0, until - loop.time())
+            done, held = await asyncio.wait(held, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                timed_out = True
+                break
+            if any(task.cancelled() for task in done):
+                raise asyncio.CancelledError
+        stopped = [name for name, task in tasks.items() if not task.done()]
+        answers = [task.result() if task.done() else None for task in tasks.values()]
+        return answers, stopped, timed_out
     finally:
         for task in tasks.values():
             task.cancel()
@@ -2998,20 +3015,27 @@ async def _gather_sections(
     }
     if not input.reviewed_only:
         sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
-    if until is None:
-        answers = await gather_or_cancel(*sections.values())
-    else:
-        cut: list[str] = []
-        answers = await _sections_by(until, sections, cut)
+    # A pack that runs no other section waits for the advisory ones like any section. A
+    # section whose scope already failed (`st.failed`) returns at once and does not count.
+    runs_others = any(
+        _runs(st.wanted, input, name) and name not in st.failed
+        for name in _PACK_SECTIONS
+        if name not in _ADVISORY
+    )
+    advisory = _ADVISORY if runs_others else ()
+    answers, stopped, timed_out = await _await_sections(until, sections, advisory)
+    if timed_out:
         # an unfinished count leaves no section out: the pack answers no count. Nor do the
         # private notes, whose read runs, and is cut, for a caller who has none too.
-        st.cut.extend(name for name in cut if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
+        st.cut.extend(name for name in stopped if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
         # the decisions section is written from the memories section's hits
         if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
             st.cut.append("decisions")
         # and so is the taken-up section, for a request the scope applied to
         if "memories" in st.cut and st.asked_taken_up:
             st.cut.append("taken_up_memories")
+    else:
+        st.not_ready.extend(stopped)
     # A section that counts what the request's per-item scope leaves out and did not finish
     # leaves the count partial, which would read as exact: the pack answers none.
     if any(name in st.cut or name in st.failed for name in _COUNTING_SECTIONS):
@@ -3083,6 +3107,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         item_guidance={name: list(items) for name, items in prefix.item_guidance.items()},
         item_discussion={name: list(items) for name, items in prefix.item_discussion.items()},
         cut=list(prefix.cut),
+        not_ready=list(prefix.not_ready),
         scoped_ended=prefix.scoped_ended,
         # the resolved value only: no render waits for the read
         out_of_date_slot=prefix.out_of_date_slot,
@@ -3394,16 +3419,19 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
 
 def _pack_leg(st: _PackState, name: str) -> LegCoverage:
     """Section `name`'s leg: skipped when `reviewed_only` left it out (`filtered_out`) or
-    its producer did not run it (`_skip_reason`); cut off when the deadline stopped it;
-    unavailable with the code of the error its producer or renderer raised; partly
-    searched when the knowledge section's source states could not be read
-    (`sources_unread`); else searched."""
+    its producer did not run it (`_skip_reason`); cut off when the deadline stopped it, or
+    when it is advice the other sections finished before (`not_ready`); unavailable with
+    the code of the error its producer or renderer raised; partly searched when the
+    knowledge section's source states could not be read (`sources_unread`); else
+    searched."""
     if st.section_meta.get(name, {}).get("skipped") == "reviewed_only":
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
     if (reason := _skip_reason(st.input, name)) is not None:
         return LegCoverage(leg=name, state="skipped", reason=reason)
     if name in st.cut:
         return LegCoverage(leg=name, state="cut_off", reason="deadline")
+    if name in st.not_ready:
+        return LegCoverage(leg=name, state="cut_off", reason="not_ready")
     if name in st.failed:
         return LegCoverage(leg=name, state="unavailable", reason=st.failed[name])
     if name == "knowledge" and isinstance(st.sources, SourcesUnread):

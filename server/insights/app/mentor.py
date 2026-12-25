@@ -62,8 +62,8 @@ from typing import Any
 from server.auth import org_host
 from server.auth.context import current_auth, org_quota_key
 from server.auth.jwt import AuthInfo
-from server.core import pg
-from server.core.background import create_deferred_task
+from server.core import ch, cut_deadline, pg
+from server.core.background import create_deferred_task, outside_request
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError
 from server.core.single_flight import SingleFlight
@@ -152,15 +152,20 @@ _reads: TtlCache[tuple[str, str, str, int], _AgentRead] = TtlCache(
 )
 # The agent's read while it runs: callers that overlap wait for the one read.
 _reading: SingleFlight[tuple[str, str, str, int], _AgentRead] = SingleFlight()
-# (org, namespace, agent, window seconds, the calling token's claims, None with no
-# principal bound, and the host org of its request, '' off an org host) -> the profile as
-# that token is told it there: the agent's read, the repositories `code.repos` lists to the
-# token as readable, the `code.*` calls made in their namespaces and the hints those fire.
-# The listing's gate reads the host org, so a token is counted on each host apart. An
-# entry ends with the read it was built from.
-_cache: TtlCache[tuple[str, str, str, int, AuthInfo | None, str], _Kept] = TtlCache(
+# A token's profile key (`_profile_key`): org, namespace, agent, window seconds, the token's
+# claims (None with no principal bound) and the host org of its request ('' off an org
+# host).
+type _ProfileKey = tuple[str, str, str, int, AuthInfo | None, str]
+# The token's profile key -> the profile as that token is told it there: the agent's read,
+# the repositories `code.repos` lists to the token as readable, the `code.*` calls made in
+# their namespaces and the hints those fire. The listing's gate reads the host org, so a
+# token is counted on each host apart. An entry ends with the read it was built from.
+_cache: TtlCache[_ProfileKey, _Kept] = TtlCache(
     lambda: settings.mentor_ttl_seconds, name="insights.mentor_profiles", maxsize=8192
 )
+# The token's profile while it is read: callers that overlap wait for the one read, and one
+# that stops waiting (a pack done with its other sections) leaves it to fill `_cache`.
+_telling: SingleFlight[_ProfileKey, MentorProfile | None] = SingleFlight()
 # (org, namespace, caller, user, session key) -> the per-call channel's state: the codes
 # shown, the hints sent and, for at most `SET_KEYS_MAX` keys, how often each was set,
 # counted under a digest of the key (`mentor_rules._set_key_digest`). It holds no memory
@@ -219,6 +224,13 @@ def _shown_codes(profile: MentorProfile | None) -> set[str]:
     return {str(c) for c in shown}
 
 
+def _profile_key(
+    identity: tuple[str, str, str], window_seconds: int, auth: AuthInfo | None
+) -> _ProfileKey:
+    """The token's profile key on the host of the request in hand."""
+    return (*identity, window_seconds, auth, org_host.current())
+
+
 def _cache_put(
     identity: tuple[str, str, str],
     ttl_s: float,
@@ -232,7 +244,7 @@ def _cache_put(
     """Keep `value` as the profile `auth` is told on the host of the request in hand.
     `read` is the agent's read it was built from, whose `shown` set every token's entry
     of the agent shares."""
-    key = (*identity, window_seconds, auth, org_host.current())
+    key = _profile_key(identity, window_seconds, auth)
     _cache.put(key, _Kept(value, read.shown, read), ttl_s=ttl_s, started=started)
 
 
@@ -248,9 +260,9 @@ def _kept(
     entry whose read ended, was dropped or was replaced by a later read ends here: every
     live entry of an agent shares one `shown` set. Asking marks the agent's read as in
     use."""
-    key = (str(org), str(namespace), str(agent), window_seconds)
-    kept = _cache.get((*key, auth, org_host.current()))
-    if kept is None or _reads.get(key) is not kept.read:
+    identity = (str(org), str(namespace), str(agent))
+    kept = _cache.get(_profile_key(identity, window_seconds, auth))
+    if kept is None or _reads.get((*identity, window_seconds)) is not kept.read:
         return None
     return kept
 
@@ -478,10 +490,8 @@ async def _read_and_keep(identity: tuple[str, str, str], window_seconds: int) ->
     """Read the agent and keep the read; a failed one is remembered for
     `FAILURE_TTL_SECONDS` at most. Its statements carry their own tag and the org's
     quota key. Never raises."""
-    from server.core.ch import set_query_tag, set_quota_key
-
-    set_query_tag("insights.mentor_read")
-    set_quota_key(org_quota_key(identity[0]))
+    ch.set_query_tag("insights.mentor_read")
+    ch.set_quota_key(org_quota_key(identity[0]))
     started = time.monotonic()
     try:
         profile: MentorProfile | None = await _compute(*identity, window_seconds)
@@ -618,6 +628,21 @@ async def mentor_profile(
     hit = _kept(*identity, auth, window_seconds)
     if hit is not None:
         return hit.profile
+    # The caller's context, for its host (`_profile_key`), quota key and statement timeout;
+    # without its request blocks or cut, since the read outlives the caller.
+    return await _telling.run(
+        _profile_key(identity, window_seconds, auth),
+        lambda: _tell_and_keep(identity, window_seconds, auth),
+        context=cut_deadline.leave_cuts(outside_request()),
+    )
+
+
+async def _tell_and_keep(
+    identity: tuple[str, str, str], window_seconds: int, auth: AuthInfo | None
+) -> MentorProfile | None:
+    """Read the profile as `auth` is told it, and keep it in `_cache`. It runs on past the
+    caller that started it, so its statements carry their own tag. Never raises."""
+    ch.set_query_tag("insights.mentor_profile")
     read = await _agent_read(identity, window_seconds)
     started = time.monotonic()
     profile, decided = None, read.profile is None
