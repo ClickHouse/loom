@@ -46,7 +46,7 @@ STATED_RELATION: Final = "references"
 # The origin a trust entry names for the links a worker's row declares, and their asserter.
 ENTRY_RULE: Final = "entry"
 ENTRY_FIELD: Final = "links"
-ENTRY_LINKS_ASSERTER: Final = "field:links"
+ENTRY_LINKS_ASSERTER: Final = field_asserter(ENTRY_FIELD)
 
 
 def _values(metadata: Mapping[str, Any], path: str) -> list[Any]:

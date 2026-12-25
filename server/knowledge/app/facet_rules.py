@@ -21,7 +21,7 @@ from server.knowledge.domain.facets import (
     INPUT_TEXT,
     RULE_UNKNOWN,
     TEMPLATE_UNMATCHED,
-    UNDECLARED,
+    UNDECLARED_COUNT,
     FacetInput,
     FacetRule,
     FacetValue,
@@ -44,7 +44,7 @@ def facets_contributor(item: DeriveInput) -> Contribution:
     stored = item.profile
     rules, undeclared = _declared(stored.profile.facets, item.metadata)
     unread = stored.unread_facet_rules()
-    undeclared_counts = {f"{COUNT_PREFIX}{UNDECLARED}": undeclared} if undeclared else {}
+    undeclared_counts = {UNDECLARED_COUNT: undeclared} if undeclared else {}
     if not rules:
         return Contribution(
             facets=facets.FacetResult(unread=unread),

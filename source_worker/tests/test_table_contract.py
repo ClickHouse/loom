@@ -439,19 +439,24 @@ async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(passwor
     assert "count" not in table.kinds() and not any(page.complete for page in pages)
 
 
-async def test_rows_no_listing_names_may_share_an_id(password: Path) -> None:
+async def test_rows_no_listing_names_may_share_an_id_or_run_ahead_of_the_clock(
+    password: Path,
+) -> None:
     """Fails when two rows with an empty id, or two sharing an id past the bound, which no
-    listing names, refuse the table at its full listing or keep its snapshot listing from
+    listing names, refuse the table at its turn's checks, whether they share an id or
+    run an hour ahead of the table server's clock, or keep its snapshot listing from
     being complete."""
-    long = "x" * (table_reader.MAX_ID_BYTES + 1)
-    unnamed = [Row("", START_MS + 10_000), Row("", START_MS + 11_000)]
-    unnamed += [Row(long, START_MS + 12_000), Row(long, START_MS + 13_000)]
+    long, ahead = "x" * (table_reader.MAX_ID_BYTES + 1), START_MS + 3_600_000
+    unnamed = [Row("", START_MS + 10_000), Row("", ahead)]
+    unnamed += [Row(long, START_MS + 12_000), Row(long, ahead)]
     table = Table([*_rows(3), *unnamed])
     reader = table.reader(profile(password))
     pages = await _listed(reader)
     assert _ids(pages) == ["row-1", "row-2", "row-3"] and pages[-1].complete
     assert reader.kit == KitResult(True)
-    assert table.of("unique") == [{"id_bytes": str(table_reader.MAX_ID_BYTES)}]
+    bound = str(table_reader.MAX_ID_BYTES)
+    assert table.of("clock") == [{"skew": "300", "id_bytes": bound}]
+    assert table.of("unique") == [{"id_bytes": bound}]
 
 
 async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> None:

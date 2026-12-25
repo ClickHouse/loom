@@ -13785,7 +13785,7 @@ export interface KnowledgeSourceSync {
   links_retracted?: number;
   /** The links the last sync pass did not store because an attribute, an address or the validity was not of its type, or their asserter was outside the writer's clas */
   links_invalid?: number;
-  /** The links the last sync pass did not store because their item already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. */
+  /** The links the last sync pass did not store because their item already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. For a source  */
   links_capped?: number;
   /** The links the last sync pass did not store because the namespace's relation registry refused them, by reason: relation_unknown, relation_retired, derived_relati */
   links_refused?: Record<string, number>;
@@ -15401,12 +15401,14 @@ export interface KnowledgeSourceWorkerCounts {
   redactions_drop?: number;
   /** Documents not sent: their record does not have the shape the reader's field profile needs. */
   profile_refused?: number;
-  /** Declared links of the turn's uploads not kept with their copy, which the worker could not read or the put found malformed, and links of its copies whose attribu */
+  /** Declared links of the turn's uploads not kept with their copy, which the worker could not read or the put found malformed, and links of its copies their derive  */
   links_invalid?: number;
   /** Declared facet values of the turn's uploads not kept with their copy: the worker could not read them, or the put found them malformed. */
   facets_invalid?: number;
   /** Links of the turn's copies the relation registry refused, by reason, as the puts answered them. */
   links_refused?: Record<string, number>;
+  /** Links of the turn's copies not stored because their copy already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links, as the puts answered them. */
+  links_capped?: number;
   /** Facet values of the turn's copies their derive did not store, as the puts answered them: a value its rule's type could not read or past a bound, or one declared */
   facets_dropped?: number;
 }
@@ -15633,6 +15635,7 @@ export interface KnowledgeSourceWorkerPutOutput {
   links_invalid?: number;
   facets_invalid?: number;
   links_refused?: Record<string, number>;
+  links_capped?: number;
   facets_dropped?: number;
   budget?: KnowledgeSourceWorkerBudget | null;
 }
@@ -15696,6 +15699,7 @@ export interface KnowledgeSourceWorkerBatchResult {
   links_invalid?: number;
   facets_invalid?: number;
   links_refused?: Record<string, number>;
+  links_capped?: number;
   facets_dropped?: number;
 }
 

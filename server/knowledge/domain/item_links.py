@@ -406,6 +406,10 @@ INVALIDS: Final = frozenset(
         "validity",
     }
 )
+# Why a contributor held back a link it read: a target that holds a contact, a person's
+# while `person_edges` is off, or a value that names no link. Counted on the owner's
+# derivation record, never stored.
+HELD_BACK: Final = frozenset({"contact_dropped", "person_edges_off", "field_value"})
 # The derivation record's count of an item whose last derive failed alone, on an error no
 # retry would pass: the sync's catch-up leaves its `pending` record for a while.
 FAILED_ALONE: Final = "failed_alone"

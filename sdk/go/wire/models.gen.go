@@ -14857,6 +14857,7 @@ type KnowledgeSourceWorkerBatchResult struct {
 	LinksInvalid  *int64            `json:"links_invalid,omitempty"`
 	FacetsInvalid *int64            `json:"facets_invalid,omitempty"`
 	LinksRefused  *map[string]int64 `json:"links_refused,omitempty"`
+	LinksCapped   *int64            `json:"links_capped,omitempty"`
 	FacetsDropped *int64            `json:"facets_dropped,omitempty"`
 }
 
@@ -14983,6 +14984,7 @@ type KnowledgeSourceWorkerCounts struct {
 	LinksInvalid     *int64            `json:"links_invalid,omitempty"`
 	FacetsInvalid    *int64            `json:"facets_invalid,omitempty"`
 	LinksRefused     *map[string]int64 `json:"links_refused,omitempty"`
+	LinksCapped      *int64            `json:"links_capped,omitempty"`
 	FacetsDropped    *int64            `json:"facets_dropped,omitempty"`
 }
 
@@ -15147,6 +15149,7 @@ type KnowledgeSourceWorkerPutOutput struct {
 	LinksInvalid  *int64                                `json:"links_invalid,omitempty"`
 	FacetsInvalid *int64                                `json:"facets_invalid,omitempty"`
 	LinksRefused  *map[string]int64                     `json:"links_refused,omitempty"`
+	LinksCapped   *int64                                `json:"links_capped,omitempty"`
 	FacetsDropped *int64                                `json:"facets_dropped,omitempty"`
 	Budget        Optional[KnowledgeSourceWorkerBudget] `json:"budget,omitempty"`
 }

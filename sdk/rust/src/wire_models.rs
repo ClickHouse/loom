@@ -80005,6 +80005,12 @@ pub struct KnowledgeSourceWorkerCounts {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub links_capped: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub facets_dropped: Option<Integer>,
 }
 impl Default for KnowledgeSourceWorkerCounts {
@@ -80035,6 +80041,7 @@ impl KnowledgeSourceWorkerCounts {
             links_invalid: None,
             facets_invalid: None,
             links_refused: None,
+            links_capped: None,
             facets_dropped: None,
         }
     }
@@ -80119,6 +80126,10 @@ impl KnowledgeSourceWorkerCounts {
         links_refused: std::collections::HashMap<String, Integer>,
     ) -> Self {
         self.links_refused = Some(links_refused);
+        self
+    }
+    pub fn links_capped(mut self, links_capped: impl Into<Integer>) -> Self {
+        self.links_capped = Some(links_capped.into());
         self
     }
     pub fn facets_dropped(mut self, facets_dropped: impl Into<Integer>) -> Self {
@@ -81090,6 +81101,8 @@ pub struct KnowledgeSourceWorkerPutOutput {
     pub facets_invalid: Integer,
     #[serde(default = "default_knowledge_source_worker_put_output_links_refused")]
     pub links_refused: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_source_worker_put_output_links_capped")]
+    pub links_capped: Integer,
     #[serde(default = "default_knowledge_source_worker_put_output_facets_dropped")]
     pub facets_dropped: Integer,
     #[serde(default = "default_knowledge_source_worker_put_output_budget")]
@@ -81355,6 +81368,8 @@ pub struct KnowledgeSourceWorkerBatchResult {
     pub facets_invalid: Integer,
     #[serde(default = "default_knowledge_source_worker_batch_result_links_refused")]
     pub links_refused: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_source_worker_batch_result_links_capped")]
+    pub links_capped: Integer,
     #[serde(default = "default_knowledge_source_worker_batch_result_facets_dropped")]
     pub facets_dropped: Integer,
 }
@@ -168495,6 +168510,9 @@ fn default_knowledge_source_worker_put_output_links_refused(
 ) -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_knowledge_source_worker_put_output_links_capped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_worker_put_output_facets_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -168522,6 +168540,9 @@ fn default_knowledge_source_worker_batch_result_facets_invalid() -> Integer {
 fn default_knowledge_source_worker_batch_result_links_refused(
 ) -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_source_worker_batch_result_links_capped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_worker_batch_result_facets_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")

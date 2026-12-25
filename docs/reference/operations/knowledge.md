@@ -2644,9 +2644,10 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `status` | `str` | `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`. |
 | `source_uri` | `str` | With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror. |
 | `reason` | `str` | With `access_missing`: `absent`, `too_many_entries` or `checked_at`. |
-| `links_invalid` | `int` | The upload's declared links not kept, malformed or over a bound, and its copy's links whose attribute or address the write found not of its type. |
+| `links_invalid` | `int` | The upload's declared links not kept, malformed or over a bound, and its copy's links its derive held back (`item_links.HELD_BACK`) or whose attribute or address the write found not of its type. |
 | `facets_invalid` | `int` | The upload's declared facet values not kept: malformed, or over a bound. |
 | `links_refused` | `dict[str, int]` | Its copy's links the relation registry refused, by reason, such as `relation_unknown`. |
+| `links_capped` | `int` | Its copy's links past the per-item cap (LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX). |
 | `facets_dropped` | `int` | Its copy's facet values not stored: one its rule's type could not read or past a bound, or one declared under a field no facet rule's id names. |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`: the turn's renewed share. |
 

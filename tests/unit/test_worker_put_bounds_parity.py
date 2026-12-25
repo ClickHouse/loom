@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from server.knowledge.domain import entry_links
+from tests.unit._module_assignments import assigned
 
 _WORKER = Path(__file__).resolve().parents[2] / "source_worker/loom_source_worker/readers/table.py"
 _PAIRS = (
@@ -22,20 +23,8 @@ _PAIRS = (
 )
 
 
-def _assigned(path: Path, name: str) -> object:
-    """The literal value assigned to `name` at the top of the module at `path`: read
-    with `ast`, since the worker package is not installed beside the server's unit
-    tests."""
-    for node in ast.parse(path.read_text()).body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == name for target in node.targets
-        ):
-            return ast.literal_eval(node.value)
-    raise AssertionError(f"{path} assigns no {name}")
-
-
 @pytest.mark.parametrize(("worker", "server"), _PAIRS)
 def test_the_worker_trims_entries_to_the_bounds_the_put_keeps(worker: str, server: str) -> None:
     """Fails when the worker's bound drifts from the put's: over it, every put that fills
     the worker's bound is refused whole; under it, entries the put keeps are dropped."""
-    assert _assigned(_WORKER, worker) == getattr(entry_links, server)
+    assert ast.literal_eval(assigned(_WORKER, worker)) == getattr(entry_links, server)

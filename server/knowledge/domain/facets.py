@@ -108,6 +108,9 @@ UNDECLARED: Final = "undeclared"
 # The prefix of an item's facet counts on its derivation record (`facet:<reason>`) and
 # of its facet drops in a profile preview (`facet:<rule id>:<reason>`).
 COUNT_PREFIX: Final = "facet:"
+# The derivation record's count of the values a worker's row declares under a field no
+# rule's id names.
+UNDECLARED_COUNT: Final = f"{COUNT_PREFIX}{UNDECLARED}"
 STACK_LINES_MAX: Final = 400  # not a setting: the lines of a stack section read
 FRAME_CHARS_MAX: Final = 1_000  # not a setting: a frame's characters kept before normalising
 _SIGNATURE_CHARS: Final = 16

@@ -2019,13 +2019,17 @@ class KnowledgeSourceSync(BaseModel):
         description="The links the last sync pass did not store because an attribute, an "
         "address or the validity was not of its type, or their asserter was outside the "
         "writer's classes or of no known kind. For a source assigned to a worker subject, "
-        "also the links its uploads declared that were malformed or past a bound; 0 for "
-        "one whose copies are in a mirror.",
+        "also the links its uploads declared that were malformed or past a bound, and "
+        "those its copies' derives held back: a target that holds a contact, a person's "
+        "while the profile's person_edges is off, or a value that names no link; 0 for one "
+        "whose copies are in a mirror.",
     )
     links_capped: int = Field(
         default=0,
         description="The links the last sync pass did not store because their item already "
-        "states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first.",
+        "states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. For a "
+        "source assigned to a worker subject, as its last turn's uploads counted them; 0 "
+        "for one whose copies are in a mirror.",
     )
     links_refused: dict[str, int] = Field(
         default_factory=dict,

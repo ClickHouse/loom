@@ -313,6 +313,7 @@ def test_a_mirrored_sync_block_shows_no_count_of_its_copies(world: ops._World) -
         "uploaded": 5,
         "too_large": 1,
         "links_invalid": 1,
+        "links_capped": 4,
         "links_refused": {"relation_unknown": 2},
         "facets_dropped": 3,
     }
@@ -328,14 +329,16 @@ def test_a_mirrored_sync_block_shows_no_count_of_its_copies(world: ops._World) -
     assert (shown.documents_seen, shown.changed, shown.removed) == (0, 0, 0)
     assert (shown.unconverted, shown.unconverted_reasons) == (0, {})
     assert (shown.absent_held, shown.copies, shown.reader_stats) == (0, 0, {})
-    assert (shown.links_invalid, shown.links_refused, shown.facets_dropped) == (0, {}, 0)
+    assert (shown.links_invalid, shown.links_capped, shown.links_refused) == (0, 0, {})
+    assert shown.facets_dropped == 0
     plain = sources._assigned_sync(world.assign("guide"), detail, ops.START)
     assert (plain.documents_seen, plain.changed, plain.removed) == (7, 5, 2)
-    assert (plain.links_invalid, plain.links_refused, plain.facets_dropped) == (
+    assert (plain.links_invalid, plain.links_capped, plain.links_refused) == (
         1,
+        4,
         {"relation_unknown": 2},
-        3,
     )
+    assert plain.facets_dropped == 3
 
 
 def test_a_bound_left_out_outlives_the_turn_that_reads_each_list_again(

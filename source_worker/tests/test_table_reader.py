@@ -263,7 +263,7 @@ async def test_a_turn_reports_its_contract_and_ends_on_the_check_that_fails(
             "the user holds INSERT ON feed.documents; a table source reads with SELECT only",
         ),
         ({"described": {"item_id": "String"}}, "mapping_changed", "columns", "title (title) is"),
-        ({"ahead": True}, "protocol", "clock", "the newest updated_at"),
+        ({"now_ms": START_MS - 600_000}, "protocol", "clock", "the newest updated_at"),
     ):
         table, loom = Table(_rows(2)), _Held()
         for name, value in change.items():
@@ -361,6 +361,7 @@ async def test_a_turn_sends_each_rows_links_and_facets_and_counts_what_it_left_o
     refused = {
         "links_invalid": 1,
         "links_refused": {"relation_unknown": 2, "self_link": "1"},
+        "links_capped": 1,
         "facets_dropped": 2,
     }
 
@@ -392,7 +393,11 @@ async def test_a_turn_sends_each_rows_links_and_facets_and_counts_what_it_left_o
     # 1 the worker could not read on each of two rows, and 1 the server refused.
     assert (report.counts["links_invalid"], report.counts["facets_invalid"]) == (3, 1)
     counted = loom.sent("commit")[-1]["counts"]
-    assert (counted["links_invalid"], counted["facets_dropped"]) == (3, 2)
+    assert (counted["links_invalid"], counted["links_capped"], counted["facets_dropped"]) == (
+        3,
+        1,
+        2,
+    )
     assert counted["links_refused"] == report.counts["links_refused"] == {"relation_unknown": 2}
 
 

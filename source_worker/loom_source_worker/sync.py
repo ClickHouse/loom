@@ -121,8 +121,8 @@ A document's declared links and facets (`SyncDocument.entry_links`, `.entry_face
 ride its upload, by put or in a batch, and the server keeps the well-formed ones with the
 copy. Those the reader could not read and those the server did not keep count
 `links_invalid` and `facets_invalid`, and what the copy's derive did not store, as each
-answer counts it, `links_invalid`, `links_refused` by reason and `facets_dropped`, which
-the source's sync block shows. A reader that reads under a table contract
+answer counts it, `links_invalid`, `links_refused` by reason, `links_capped` and
+`facets_dropped`, which the source's sync block shows. A reader that reads under a table contract
 (`sync_types.ReportsContract`) has every last commit of the turn carry it as
 `table_contract`, with what the turn's contract checks found, also when they ended the
 turn, unless the turn binds a revision of the spec. An older server ignores all three and
@@ -249,11 +249,13 @@ _COUNTS = (
     "withheld_n1",
     # The links and facet values of the turn's puts that were not kept with their copy:
     # the reader could not read them, or the server found them malformed; and the links
-    # the copies' derives found invalid.
+    # the copies' derives held back or found invalid.
     "links_invalid",
     "facets_invalid",
-    # The facet values the copies' derives did not store. The links the relation
-    # registry refused are counted apart, by reason (`_Turn._links_refused`).
+    # The links past their copy's cap and the facet values the copies' derives did not
+    # store. The links the relation registry refused are counted apart, by reason
+    # (`_Turn._links_refused`).
+    "links_capped",
     "facets_dropped",
 )
 # What a put may answer besides `stored`; each is a count of the same name.
@@ -1652,7 +1654,8 @@ class _Turn(_Paced):
             raise LoomError("UNREADABLE")
         for name, unread in zip(("links_invalid", "facets_invalid"), one.unread, strict=True):
             counts[name] += unread + _answered(answer.get(name))
-        counts["facets_dropped"] += _answered(answer.get("facets_dropped"))
+        for name in ("links_capped", "facets_dropped"):
+            counts[name] += _answered(answer.get(name))
         refused = answer.get("links_refused")
         if isinstance(refused, dict):
             # The server's own reasons, which its commit takes back as they are.

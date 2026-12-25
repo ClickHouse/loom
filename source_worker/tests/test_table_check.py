@@ -238,7 +238,7 @@ def test_a_row_ahead_of_the_clock_and_an_id_held_twice_each_fail(
     """Fails when a row whose time is ahead of the table server's clock, or two current
     rows of one id, pass, or when either failure stops the checks after it."""
     table = Table([Row("row-1", START_MS), Row("row-2", START_MS + 1), Row("row-1", START_MS + 2)])
-    table.ahead = True
+    table.now_ms = START_MS - 600_000
     code, lines, _ = _check(monkeypatch, capsys, table, document(password))
     assert code == 1
     assert lines[6:] == [

@@ -439,7 +439,9 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         ge=0,
         description="Declared links of the turn's uploads not kept with their copy, which "
         "the worker could not read or the put found malformed, and links of its copies "
-        "whose attribute or address the write found not of its type.",
+        "their derive held back, for a target that holds a contact, a person's while the "
+        "profile's person_edges is off or a value that names no link, or whose attribute "
+        "or address the write found not of its type.",
     )
     facets_invalid: int = Field(
         default=0,
@@ -451,6 +453,12 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         default_factory=dict,
         description="Links of the turn's copies the relation registry refused, by reason, "
         "as the puts answered them.",
+    )
+    links_capped: int = Field(
+        default=0,
+        ge=0,
+        description="Links of the turn's copies not stored because their copy already "
+        "states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links, as the puts answered them.",
     )
     facets_dropped: int = Field(
         default=0,
@@ -1007,7 +1015,7 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     input with `reason` `revision_turn`. The well-formed `links` and `facets` are kept
     with the copy, and the answer counts the others (`links_invalid`, `facets_invalid`)
     and what the copy's derive did not store (`links_invalid`, `links_refused`,
-    `facets_dropped`)."""
+    `links_capped`, `facets_dropped`)."""
 
     model_config = _PRIVATE
 
@@ -1027,12 +1035,15 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
     # every other answer, so a worker that sends no list reads the answer it read before.
     reason: str = Field(default="", exclude_if=lambda reason: not reason)
     # The upload's declared links not kept, malformed or over a bound, and its copy's
-    # links whose attribute or address the write found not of its type.
+    # links its derive held back (`item_links.HELD_BACK`) or whose attribute or address
+    # the write found not of its type.
     links_invalid: int = 0
     # The upload's declared facet values not kept: malformed, or over a bound.
     facets_invalid: int = 0
     # Its copy's links the relation registry refused, by reason, such as `relation_unknown`.
     links_refused: dict[str, int] = Field(default_factory=dict)
+    # Its copy's links past the per-item cap (LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX).
+    links_capped: int = 0
     # Its copy's facet values not stored: one its rule's type could not read or past a
     # bound, or one declared under a field no facet rule's id names.
     facets_dropped: int = 0
@@ -1147,12 +1158,15 @@ class KnowledgeSourceWorkerBatchResult(BaseModel):
     # With `failed`: seconds to wait before sending the entry again; 0 for no wait.
     retry_after_s: int = 0
     # The entry's declared links not kept, malformed or over a bound, and its copy's
-    # links whose attribute or address the write found not of its type.
+    # links its derive held back (`item_links.HELD_BACK`) or whose attribute or address
+    # the write found not of its type.
     links_invalid: int = 0
     # The entry's declared facet values not kept: malformed, or over a bound.
     facets_invalid: int = 0
     # Its copy's links the relation registry refused, by reason, such as `relation_unknown`.
     links_refused: dict[str, int] = Field(default_factory=dict)
+    # Its copy's links past the per-item cap (LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX).
+    links_capped: int = 0
     # Its copy's facet values not stored: one its rule's type could not read or past a
     # bound, or one declared under a field no facet rule's id names.
     facets_dropped: int = 0

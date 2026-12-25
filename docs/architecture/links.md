@@ -918,11 +918,13 @@ profile change when it is next written: no backfill runs over an assigned source
 profile takes no strip rule and no extractor with a key output
 (`source_profile.validate_worker_rules`): the put stores the text and chunks it was
 sent, so neither would run. A put binds `item_links_write.counts_into` around its
-write, and its answer counts what the copy's derive did not store (invalid and refused
-links, dropped and undeclared facet values); the worker sums the answers into its
-turn's counts, which the source's sync block shows as a native source's turn shows its
-`LinkTally`, since the derives of one turn run in many requests and no process sees
-them all.
+write, and its answer counts what the copy's derive did not store (held back, invalid,
+refused and capped links, dropped and undeclared facet values); the worker sums the
+answers into its turn's counts, which the source's sync block shows as a native source's
+turn shows its `LinkTally`, since the derives of one turn run in many requests and no
+process sees them all. The put and each batch also bind `source_profile.pass_profiles`
+to a memo the turn keeps for 30 seconds (`source_worker_turns.turn_profiles`), so the
+derives of a turn's copies read the source's profile once, not once a put.
 
 **Kind rules.** A source kind may ship default rules (`KindSpec.default_profile`), which
 a derive applies under the source's own (`source_profile.with_defaults`, never stored),

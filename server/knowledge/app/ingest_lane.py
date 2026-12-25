@@ -75,7 +75,14 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
     KnowledgeSourceWorkerPutBatchOutput,
 )
-from server.knowledge.app import catalog_tags, extractors, item_links_write, screening, writes
+from server.knowledge.app import (
+    catalog_tags,
+    extractors,
+    item_links_write,
+    screening,
+    source_profile,
+    writes,
+)
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
@@ -528,7 +535,10 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                     src.org, lane.home, uris, include_superseded=True
                 )
             }
-        with item_links_write.counts_into(lane.derived):
+        with (
+            item_links_write.counts_into(lane.derived),
+            source_profile.pass_profiles(turns.turn_profiles(turn)),
+        ):
             done = await writes.store_source_batch(
                 KnowledgeBulkAddInput(
                     org=src.org, namespace=lane.home, source_class="imported", entries=entries

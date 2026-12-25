@@ -1089,7 +1089,7 @@ table-check: 8 passed, 1 failed
 | `grants`           | `SHOW GRANTS`, `SHOW GRANTS FINAL` and the enabled roles show read grants only.                                                                        |
 | `columns`          | Each mapped column exists with an admitted type.                                                                                                       |
 | `access_columns`   | A namespace profile's table has no access column, or the profile sets `acl_columns: ignore`.                                                           |
-| `clock`            | No row's `updated_at` is more than 300 seconds ahead of the table server's clock, so a listing by time names every row.                                |
+| `clock`            | No row a listing names has an `updated_at` more than 300 seconds ahead of the table server's clock, so a listing by time names every row.              |
 | `unique_id`        | No two rows of the item that a listing names, by an id of 1 to 2,048 bytes, share an id, as the table is read (with `FINAL` when the profile sets it). |
 | `snapshot_count`   | With `deletion_mode: snapshot`: the count a listing reads with its first page is the item's `count()`.                                                 |
 | `access_freshness` | With `access: per_document`: never fails; says how many rows have no `acl_checked_at` or one older than `permission_lag_s`.                            |
@@ -1139,9 +1139,11 @@ backfill derives the source's copies again.
 What the derive did not store is counted on the copy's derivation record, where a value
 of a field no rule names is `facet:undeclared`, and in the answer to its put. The turn
 adds those answers to its counts, and the source's row shows them as the last turn's:
-`links_refused`, by reason, `links_invalid`, beside the links the upload left out, and
-`facets_dropped`, beside the facet values it left out. A source whose copies are in a
-mirror shows none of them.
+`links_refused`, by reason; `links_invalid`, beside the links the upload left out, with
+the links the derive held back, for a target that holds a contact, a person while
+`person_edges` is off or an entry that names no link; `links_capped`, the links past the
+copy's link cap; and `facets_dropped`, beside the facet values the upload left out. A
+source whose copies are in a mirror shows none of them.
 
 A server of the release before this one stores neither: a put names `links` and `facets`
 among its ignored fields, a batch drops them from each entry, and the copy is uploaded
@@ -1220,7 +1222,7 @@ does not hold.
 | A session whose `readonly` setting is not 2                                                                                                                                                        | The turn ends `blocked` with `tool_not_allowed`. Set `readonly = 2` on the user, then run `sync_now`.                   |
 | A user or role that holds more than read grants, or a namespace profile's table that has access columns                                                                                            | The turn ends `blocked` with `tool_not_allowed`, and the Contract section names the grant or the columns.               |
 | A mapped column that is missing or of a type the reader does not admit, such as an `updated_at` finer than a millisecond                                                                           | The turn ends `blocked` with `mapping_changed` before any row is read, and the Contract section names the column.       |
-| A row whose `updated_at` is more than 300 seconds ahead of the table server's clock, or two rows of one id at a full listing                                                                       | The turn ends `failed` with `protocol`, before any row is read.                                                         |
+| A row a listing names whose `updated_at` is more than 300 seconds ahead of the table server's clock, or two such rows of one id at a full listing                                                  | The turn ends `failed` with `protocol`, before any row is read.                                                         |
 | A password file that cannot be read                                                                                                                                                                | The turn ends `needs_reconnect`.                                                                                        |
 | 429, or 503 with `Retry-After`                                                                                                                                                                     | The turn ends `failed` with `rate_limited`.                                                                             |
 | A connection that fails, a private address the profile does not allow, any other status that is not 200, an answer that was cut or that an exception ended                                         | The turn ends `failed` with `upstream_unavailable`.                                                                     |

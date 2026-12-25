@@ -234,9 +234,8 @@ class Table(httpx.AsyncBaseTransport):
             for logical, column in {**COLUMNS, **OPTIONAL}.items()
             if logical not in ACCESS_COLUMNS
         }
-        # Whether the newest row's time is ahead of the table server's clock.
-        self.ahead = False
-        # The table server's clock in milliseconds, which access freshness reads.
+        # The table server's clock in milliseconds, which the clock check and access
+        # freshness read.
         self.now_ms = START_MS
 
     def kinds(self, *, kit: bool = False) -> list[str]:
@@ -328,7 +327,9 @@ class Table(httpx.AsyncBaseTransport):
 
     def _clock(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         assert values["skew"] == "300", values
-        return [{"ok": int(not self.ahead)}]
+        # `max` of no row is the time's default, 1970.
+        newest = max((row.at for row in self._inside(values)), default=0)
+        return [{"ok": int(newest <= self.now_ms + int(values["skew"]) * 1000)}]
 
     def _unique(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         inside = self._inside(values)

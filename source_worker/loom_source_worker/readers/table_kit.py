@@ -12,8 +12,8 @@ The checks, in the order they run:
 5. `columns`: each mapped column exists, of a type ADMITTED_TYPES names for it.
 6. `access_columns`: a namespace profile reads from a table with no access column, or
    says it reads none (`acl_columns: ignore`).
-7. `clock`: no row's `updated_at` is ahead of the table server's clock by more than
-   CLOCK_SKEW_S, so a listing by time names every row.
+7. `clock`: no row a listing names has an `updated_at` ahead of the table server's
+   clock by more than CLOCK_SKEW_S, so a listing by time names every row.
 8. `unique_id`: no two current rows a listing names share an id.
 9. `snapshot_count`: a snapshot listing's count is the scope's `count()`.
 10. `access_freshness`: how many per-document rows are served to nobody for an access

@@ -11,6 +11,7 @@ import base64
 import dataclasses
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Any
 
@@ -38,14 +39,25 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
 )
 from server.knowledge.api.ops_source_worker import knowledge_source_worker_put_batch
-from server.knowledge.app import extractors, ingest_lane, legal_holds, screening, writes
+from server.knowledge.app import (
+    document_effects,
+    extractors,
+    ingest_lane,
+    item_links_write,
+    legal_holds,
+    screening,
+    writes,
+)
 from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.app.anchoring import AnchorOutcome
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import access_list, screen
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
+from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_controls import Controls
 from server.knowledge.domain.sources import mirror_uri_suffix
 from server.knowledge.store import chunks as knowledge_repo
@@ -241,6 +253,38 @@ def test_each_answered_entry_counts_the_links_and_facets_its_copy_left_out(
     ]
 
 
+# What the derive of each copy a write stores counts in `_derives`: a link the registry
+# refused, one the write found invalid, one past the item's cap, a facet value its rule
+# dropped and one of a field no rule's id names.
+DERIVED = WriteCounts(
+    invalid=1,
+    refused={"relation_unknown": 1},
+    capped=1,
+    facets_dropped=1,
+    reasons={"attribute_type": 1, "relation_unknown": 1, "facet:undeclared": 1},
+)
+
+
+def _derives(monkeypatch: pytest.MonkeyPatch, *, clean: Sequence[str] = ()) -> list[str]:
+    """Each copy a write stores derived, among its effects, as `DERIVED`, or with
+    nothing to count when its address is among `clean`, its counts kept where the
+    write's link writes keep them (`item_links_write.counts_into`); the copies derived,
+    in order. A put's answer is held to the real derive in `test_entry_links_derive.py`:
+    this one keys each count to its batch entry."""
+    derived: list[str] = []
+
+    async def effects(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
+        owners = item_links_write._OWNERS.get()
+        for c in ctxs:
+            if owners is not None and c.row is not None:
+                owners[c.source_uri] = WriteCounts() if c.source_uri in clean else DERIVED
+                derived.append(c.source_uri)
+        return [AnchorOutcome() for _ in ctxs]
+
+    monkeypatch.setattr(document_effects, "after_publish_many", effects)
+    return derived
+
+
 def test_each_stored_entry_answers_what_its_copys_derive_did_not_store(
     world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -250,17 +294,19 @@ def test_each_stored_entry_answers_what_its_copys_derive_did_not_store(
     src = world.assign()
     claim = ops._claim().claim
     copies = [assigned_uri(src.source_id, d) for d in ("page-1", "page-2")]
-    derived = ops._derives(monkeypatch, clean=copies[1:])
+    derived = _derives(monkeypatch, clean=copies[1:])
     malformed = _entry("page-1", links=[{"relation": ""}])
     answer = _batch(claim, malformed, _entry("page-2"))
     assert derived == copies
     assert [
-        (r.status, r.links_invalid, r.links_refused, r.facets_dropped) for r in answer.results
-    ] == [("stored", 2, {"relation_unknown": 1}, 2), ("stored", 0, {}, 0)]
+        (r.status, r.links_invalid, r.links_refused, r.links_capped, r.facets_dropped)
+        for r in answer.results
+    ] == [("stored", 2, {"relation_unknown": 1}, 1, 2), ("stored", 0, {}, 0, 0)]
     again = _batch(claim, malformed)
     assert [
-        (r.status, r.links_invalid, r.links_refused, r.facets_dropped) for r in again.results
-    ] == [("unchanged", 1, {}, 0)]
+        (r.status, r.links_invalid, r.links_refused, r.links_capped, r.facets_dropped)
+        for r in again.results
+    ] == [("unchanged", 1, {}, 0, 0)]
 
 
 def test_a_batch_sent_again_is_unchanged_and_writes_nothing(

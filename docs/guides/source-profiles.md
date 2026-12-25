@@ -14,7 +14,7 @@ subject. A source worker's own registration takes none: its items are its worker
 assigned source's copies take its profile when they are next uploaded, with no backfill.
 Their derive reads every rule but strip rules and extractors with a key output, which
 only the server's own sync applies, so such a source's profile refuses both
-(`worker_source_rule`)
+(`worker_source_rule`) and the dashboard's editor lists no strip rules for it
 ([links and facets](document-worker-as-a-service.md#links-and-facets)).
 
 ## What a profile holds

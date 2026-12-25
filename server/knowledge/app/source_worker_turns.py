@@ -171,6 +171,7 @@ from server.knowledge.app import (
     source_claims,
     source_controls,
     source_exclusions,
+    source_profile,
     source_retirements,
     suppression,
     writes,
@@ -199,8 +200,8 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
-from server.knowledge.domain.facets import COUNT_PREFIX, UNDECLARED
-from server.knowledge.domain.item_links import WriteCounts
+from server.knowledge.domain.facets import UNDECLARED_COUNT
+from server.knowledge.domain.item_links import HELD_BACK, WriteCounts
 from server.knowledge.domain.source_contract import WordResult, check_link_pattern
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
@@ -257,8 +258,6 @@ SOURCE_COPY_LABEL_TEXT = (
 )
 # Why the audit row of a retirement a commit's observations asked for says it happened.
 _REPORTED = retirement_queue.REPORTED
-# A derive's count of the facet values a row declares under a field no rule's id names.
-_UNDECLARED: Final = f"{COUNT_PREFIX}{UNDECLARED}"
 # The word a claim adds to `server_features` once every live process stores the access
 # list a mirrored source's upload carries.
 ACCESS_LISTS_FEATURE = "access_lists"
@@ -276,6 +275,11 @@ UPSTREAM_DISABLED_FEATURE = domain.UPSTREAM_DISABLED
 # compile its allow patterns once, and screen under a policy at most 30 s old.
 _turn_policies: TtlCache[tuple[str, str, str, str, str], screening.ScreenPolicy] = TtlCache(
     30, name="knowledge.worker_screen_policy"
+)
+# A turn's profile reads, by source and holder (`turn_profiles`): its puts' derives read
+# the source's stored profile once, and a profile change reaches them within 30 s.
+_turn_profiles: TtlCache[tuple[str, str, str, str, str], source_profile.ProfileMemo] = TtlCache(
+    30, name="knowledge.worker_profiles"
 )
 
 
@@ -2094,15 +2098,18 @@ def upload_counts(
 ) -> dict[str, Any]:
     """What an answer counts of an upload: the declared links and facet values its copy
     does not keep (`Upload.links_invalid`, `.facets_invalid`), and with the counts of its
-    copy's derive (`derived`; None when no write derived it) the links the write found
-    invalid or the relation registry refused, by reason, and the facet values its rules
-    dropped or no rule's id names, which the source's sync block shows once the worker
-    adds them to its turn's counts."""
+    copy's derive (`derived`; None when no write derived it) what of its links and facet
+    values that derive did not store: the links held back (`HELD_BACK`) or found invalid
+    with `links_invalid`, those the relation registry refused, by reason, those past the
+    item's cap, and the facet values its rules dropped or no rule's id names. The worker
+    adds them to its turn's counts, which the source's sync block shows."""
     counts: dict[str, Any] = {"links_invalid": links_invalid, "facets_invalid": facets_invalid}
     if derived is not None:
-        counts["links_invalid"] += derived.invalid
+        held = sum(derived.reasons.get(reason, 0) for reason in HELD_BACK)
+        counts["links_invalid"] += derived.invalid + held
         counts["links_refused"] = dict(derived.refused)
-        counts["facets_dropped"] = derived.facets_dropped + derived.reasons.get(_UNDECLARED, 0)
+        counts["links_capped"] = derived.capped
+        counts["facets_dropped"] = derived.facets_dropped + derived.reasons.get(UNDECLARED_COUNT, 0)
     return counts
 
 
@@ -2227,6 +2234,19 @@ async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
     return policy
 
 
+def turn_profiles(turn: Turn) -> source_profile.ProfileMemo:
+    """The profile reads a write of the turn's copies binds (`source_profile.pass_profiles`),
+    so each derive of them reads the source's stored profile once a turn
+    (`_turn_profiles`)."""
+    src = turn.src
+    key = (src.org, src.namespace, src.name, src.source_id, turn.holder)
+    memo = _turn_profiles.get(key, MISS)
+    if memo is MISS:
+        memo = {}
+        _turn_profiles.put(key, memo)
+    return memo
+
+
 def refuse_revision_put(turn: Turn, document_id: str) -> None:
     """A turn bound to a revision of the source's spec puts its access probe alone, by
     put or in a batch: any other copy would be read through a spec no namespace admin
@@ -2263,7 +2283,10 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
     upload = checked_upload(input)
     derived: dict[str, WriteCounts] = {}
     async with mirror_scope(turn.src, home):
-        with item_links_write.counts_into(derived):
+        with (
+            item_links_write.counts_into(derived),
+            source_profile.pass_profiles(turn_profiles(turn)),
+        ):
             answer = await _store_upload(
                 turn, input, upload, text, permissions, home, now, declared
             )

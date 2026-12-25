@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.tracker.app import onboarding as server
+from tests.unit._module_assignments import assigned
 
 _ROOT = Path(__file__).resolve().parents[2]
 _PAIRS = (("_READ_ACCESS", "READ_ACCESS"), ("_ENABLED_ROLES", "ENABLED_ROLES"))
@@ -27,25 +28,15 @@ def worker(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     return importlib.import_module("loom_source_worker.readers.grants")
 
 
-def _assigned(path: Path, name: str) -> str:
-    """The source of the value assigned to `name` at the top of the module at `path`."""
-    for node in ast.parse(path.read_text()).body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == name for target in node.targets
-        ):
-            return ast.dump(node.value)
-    raise AssertionError(f"{path} assigns no {name}")
-
-
 @pytest.mark.parametrize(("ours", "theirs"), _PAIRS)
 def test_the_worker_reads_the_servers_access_types_and_roles_statement(
     ours: str, theirs: str
 ) -> None:
     """Fails when the worker's read set or enabled-roles statement drifts from the
     server's, so a user one admits the other refuses."""
-    assert _assigned(_ROOT / "server/tracker/app/onboarding.py", ours) == _assigned(
-        _ROOT / "source_worker/loom_source_worker/readers/grants.py", theirs
-    )
+    server_side = assigned(_ROOT / "server/tracker/app/onboarding.py", ours)
+    worker_side = assigned(_ROOT / "source_worker/loom_source_worker/readers/grants.py", theirs)
+    assert ast.dump(server_side) == ast.dump(worker_side)
 
 
 _CASES: list[tuple[list[str], list[dict[str, Any]]]] = [

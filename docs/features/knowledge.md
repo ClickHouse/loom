@@ -1811,9 +1811,13 @@ way; an answer that stores no copy, such as `too_large`, counts none. Under the 
 profile, the copy's derive states each link as a `declared` link (asserter
 `field:links`, trust origin `entry` and field `links`), checked against the relation
 registry, and reads each facet field by the facet rule of its id. The answer counts what
-that derive did not store too: `links_invalid`, `links_refused` by reason and
-`facets_dropped`, which the worker adds to its turn's counts and the source's sync block
-shows ([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)).
+that derive did not store too: `links_invalid` adds the links it held back, for a target
+that holds a contact, a person while `person_edges` is off or an entry that names no
+link, and those of a mistyped attribute or address; `links_refused` counts by reason the
+links the registry refused, `links_capped` those past the item's link cap, and
+`facets_dropped` the facet values it dropped. The worker adds them to its turn's counts,
+and the source's sync block shows them
+([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)).
 
 A `put` of new text under an address a
 [required regression suite](regression-suites.md#a-document) covers answers 409
@@ -3254,10 +3258,10 @@ with no backfill: each copy takes it when it is next written, with the links and
 its row declares. Its put stores the text it was sent, so such a profile refuses strip
 rules and extractors with a key output (`worker_source_rule`)
 ([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)). The
-dashboard edits
-it in a source's details → **Content** → **Link profile**, and the server CLI with
-`loom knowledge source update --profile-file <file>` (a dry run unless `--apply`). The
-rules, the preview and recipes are in [source profiles](../guides/source-profiles.md).
+dashboard edits a profile in a source's details → **Content** → **Link profile**, and
+the server CLI with `loom knowledge source update --profile-file <file>` (a dry run
+unless `--apply`). The rules, the preview and recipes are in
+[source profiles](../guides/source-profiles.md).
 
 A profile's `facets` are rules that read typed field values of each item (a keyword,
 enum, number, version, datetime, duration, boolean, person or address) from a metadata

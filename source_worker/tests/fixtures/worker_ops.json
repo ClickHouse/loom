@@ -465,6 +465,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "links_capped": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "links_invalid": {
               "default": 0,
               "minimum": 0,
@@ -1532,6 +1537,10 @@
           "default": 0,
           "type": "integer"
         },
+        "links_capped": {
+          "default": 0,
+          "type": "integer"
+        },
         "links_invalid": {
           "default": 0,
           "type": "integer"
@@ -1796,6 +1805,10 @@
               "type": "integer"
             },
             "facets_invalid": {
+              "default": 0,
+              "type": "integer"
+            },
+            "links_capped": {
               "default": 0,
               "type": "integer"
             },

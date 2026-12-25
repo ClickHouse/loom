@@ -427,8 +427,8 @@ class _Statements:
                 + " FORMAT JSON"
             )
         # The contract's checks (`table_kit`): the user's grants and its roles', the
-        # table's columns, the newest row's time against the table server's clock, the
-        # scope's ids and, for a per-document table, its rows' access check times.
+        # table's columns, the newest time and the ids of the rows a listing names, as
+        # it reads them, and, for a per-document table, its rows' access check times.
         where = f" WHERE {within}" if within else ""
         self.grants = "SHOW GRANTS FORMAT JSON"
         self.grants_final = "SHOW GRANTS FINAL FORMAT JSON"
@@ -437,12 +437,13 @@ class _Statements:
             "SELECT name, type FROM system.columns "
             "WHERE database = {db:String} AND table = {t:String} FORMAT JSON"
         )
+        # Over the rows a listing names: a row with no id or one past the bound is never
+        # listed, so it neither moves a listing's time past the clock nor names a
+        # document twice.
         self.clock = (
             f"SELECT max({at}) <= now64(3) + toIntervalSecond({{skew:UInt32}}) AS ok "
-            f"FROM {source}{where} FORMAT JSON"
+            f"{scope} FORMAT JSON"
         )
-        # Over the rows a listing names: a row with no id or one past the bound is
-        # never listed, so two of them name no document twice.
         self.unique = f"SELECT count() AS n, uniqExact(sipHash128({key})) AS u {scope} FORMAT JSON"
         self.freshness = ""
         if acl:
@@ -636,7 +637,7 @@ class _Session:
         ]
 
     async def _clock(self, pinned: httpx.URL) -> list[Finding]:
-        values = {"skew": str(CLOCK_SKEW_S), **self.scope}
+        values = {"skew": str(CLOCK_SKEW_S), "id_bytes": str(MAX_ID_BYTES), **self.scope}
         return [judge_clock(await self._send(pinned, self._statements.clock, values, 1))]
 
     async def _send(

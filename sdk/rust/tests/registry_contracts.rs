@@ -6691,6 +6691,11 @@ fn knowledge_source_worker_put() {
         "knowledge.source.worker.put:links_refused"
     );
     assert_eq!(
+        encoded["links_capped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.put:links_capped"
+    );
+    assert_eq!(
         encoded["facets_dropped"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.worker.put:facets_dropped"

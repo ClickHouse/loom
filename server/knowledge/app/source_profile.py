@@ -188,17 +188,17 @@ _KNOWN: TtlCache[tuple[str, str, str, str], int] = TtlCache(
     300, name="knowledge.extractors.known", maxsize=4096
 )
 
-# Each source's stored profile by (org, registration namespace, name), read once a sync
-# pass (`pass_profiles`).
-_PASS: ContextVar[dict[tuple[str, str, str], StoredProfile] | None] = ContextVar(
-    "source_profiles", default=None
-)
+# Each source's stored profile by (org, registration namespace, name).
+type ProfileMemo = dict[tuple[str, str, str], StoredProfile]
+# The profiles read once a sync pass or a worker's turn (`pass_profiles`).
+_PASS: ContextVar[ProfileMemo | None] = ContextVar("source_profiles", default=None)
 
 
 @contextlib.contextmanager
-def pass_profiles(memo: dict[tuple[str, str, str], StoredProfile]) -> Iterator[None]:
-    """The block's profile reads, a sync pass's, keep each source's profile in `memo`: a
-    change applied during the pass is read by the next one."""
+def pass_profiles(memo: ProfileMemo) -> Iterator[None]:
+    """The block's profile reads, a sync pass's or a worker turn's puts', keep each
+    source's profile in `memo`: a change applied while one is held is read once a fresh
+    memo is bound."""
     token = _PASS.set(memo)
     try:
         yield
@@ -256,9 +256,9 @@ async def for_sources(
     derive of its items applies and `behind` compares their records with, from the rows
     of the source's own id (`_of`). That id is the one `ids` gives, else the one the name
     is registered under now, read for the keys that hold rows alone. One statement per
-    namespace, memoised in the bound sync pass; a key with no rows of its id reads the
-    defaults. ProfileUnreadable for a row that does not decode, so nothing is derived
-    under it; a failed read raises as the store raised it, so a retry may pass."""
+    namespace, memoised in the bound memo (`pass_profiles`); a key with no rows of its id
+    reads the defaults. ProfileUnreadable for a row that does not decode, so nothing is
+    derived under it; a failed read raises as the store raised it, so a retry may pass."""
     memo = _PASS.get()
     found: dict[tuple[str, str], StoredProfile] = {}
     missing: dict[str, list[str]] = {}

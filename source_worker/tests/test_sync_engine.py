@@ -61,6 +61,7 @@ _NO_COUNTS = dict.fromkeys(
         "withheld_n1",
         "links_invalid",
         "facets_invalid",
+        "links_capped",
         "facets_dropped",
     ),
     0,

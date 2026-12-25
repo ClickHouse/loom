@@ -29995,6 +29995,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     links_invalid: NotRequired[int]
     facets_invalid: NotRequired[int]
     links_refused: NotRequired[dict[str, int]]
+    links_capped: NotRequired[int]
     facets_dropped: NotRequired[int]
 
 
@@ -30208,6 +30209,7 @@ class KnowledgeSourceWorkerPutOutput(TypedDict, total=False):
     links_invalid: NotRequired[int]
     facets_invalid: NotRequired[int]
     links_refused: NotRequired[dict[str, int]]
+    links_capped: NotRequired[int]
     facets_dropped: NotRequired[int]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
@@ -30267,6 +30269,7 @@ class KnowledgeSourceWorkerBatchResult(TypedDict, total=False):
     links_invalid: NotRequired[int]
     facets_invalid: NotRequired[int]
     links_refused: NotRequired[dict[str, int]]
+    links_capped: NotRequired[int]
     facets_dropped: NotRequired[int]
 
 

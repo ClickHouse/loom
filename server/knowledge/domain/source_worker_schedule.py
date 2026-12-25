@@ -616,6 +616,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
         "links_invalid": counts.get("links_invalid", 0),
+        "links_capped": counts.get("links_capped", 0),
         "links_refused": links_refused(detail),
         "facets_dropped": counts.get("facets_invalid", 0) + counts.get("facets_dropped", 0),
         "disabled": disabled_record(detail) if state.status == UPSTREAM_DISABLED else None,

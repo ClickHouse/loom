@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -21,18 +22,24 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectOutput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import item_links_write, source_profile
-from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.app import document_effects, item_links_write, source_profile
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.anchoring import AnchorOutcome
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.source_profile import ProfileAnswer
 from server.knowledge.domain import source_profile as profiles
+from server.knowledge.domain.addresses import person_address
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.declared_links import ENTRY_LINKS_ASSERTER, entry_links
-from server.knowledge.domain.item_links import Contributor, WriteCounts
+from server.knowledge.domain.item_links import Contributor
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, WorkerSourceHistory
+from server.settings import settings
+from tests.unit import test_source_worker_ops as ops
 from tests.unit.test_item_links_write import NS, SID, Store, doc, stored
 from tests.unit.test_item_links_write import links as links  # the fixture
+from tests.unit.test_source_worker_ops import library as library  # the fixture
+from tests.unit.test_source_worker_ops import world as world  # the fixture
 
 COPY = assigned_uri(SID, "row-1")
 TARGET = "https://wiki.example.com/runbook"
@@ -55,14 +62,16 @@ def _profile(**keys: Any) -> SourceProfile:
     return SourceProfile.model_validate(keys)
 
 
-def _store_profile(store: Store, p: SourceProfile) -> None:
-    """`p` as the stored profile of the worker source `helper`, at version 1."""
-    store.registered[(NS, "helper")] = SID
+def _store_profile(
+    store: Store, p: SourceProfile, *, namespace: str = NS, name: str = "helper", sid: str = SID
+) -> None:
+    """`p` as the stored profile of the worker source `name`, at version 1."""
+    store.registered[(namespace, name)] = sid
     store.profiles = [
         {
-            "namespace": NS,
-            "source_name": "helper",
-            "source_id": SID,
+            "namespace": namespace,
+            "source_name": name,
+            "source_id": sid,
             "kind": kind,
             "rule_id": rule_id,
             "value": json.dumps(value),
@@ -175,23 +184,58 @@ async def test_declared_facets_of_a_copy_with_no_profile_are_undeclared(links: S
     assert record["counts"]["facet:undeclared"] == 1
 
 
-async def test_what_a_copys_derive_did_not_store_reaches_its_puts_answer(links: Store) -> None:
-    """Fails when a put's answer leaves out a link the registry refused, one the write
-    found invalid, a facet value its rule dropped or one of a field no rule's id names:
-    the worker adds them to its turn's counts, which the source's sync block shows. An
-    upload no write derived counts what its copy does not keep alone."""
-    owners: dict[str, WriteCounts] = {}
-    declared = [_link("no_such"), _link("tracks", weight="heavy"), _link()]
-    facets = {"priority": ["high", "urgent!"], "team": ["core"]}
-    with item_links_write.counts_into(owners):
-        await _derive(links, _profile(facets=[PRIORITY]), declared=declared, facets=facets)
-    assert turns.upload_counts(1, 2, owners[COPY]) == {
-        "links_invalid": 2,
-        "facets_invalid": 2,
-        "links_refused": {"relation_unknown": 1},
-        "facets_dropped": 2,
-    }
-    assert turns.upload_counts(1, 2, None) == {"links_invalid": 1, "facets_invalid": 2}
+def test_a_put_answers_what_its_copys_derive_did_not_store(
+    world: ops._World, library: ops._Library, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a put's answer leaves out what its copy's derive did not store, which
+    the worker adds to its turn's counts: a link the registry refused, one the write
+    found invalid, one held back for a contact or for a person while `person_edges` is
+    off, one past the item's cap, a facet value its rule's type could not read or one of
+    a field no rule's id names; when it answers them for a put no write derived; or when
+    a turn's puts read the source's profile more than once."""
+    src = world.assign()
+    _store_profile(
+        links, _profile(facets=[PRIORITY]), namespace=ops.HOME, name="notes", sid=src.source_id
+    )
+    monkeypatch.setattr(settings, "knowledge_links_per_item_max", 1)
+
+    async def derive(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
+        # A write's effects, less the anchors no unit store holds: the copy's derive.
+        await item_links_write.on_wave(ctxs)
+        return [AnchorOutcome() for _ in ctxs]
+
+    monkeypatch.setattr(document_effects, "after_publish_many", derive)
+    claim = ops._claim().claim
+    declared = [
+        _link(),
+        _link(target="https://wiki.example.com/escalation"),
+        _link("no_such"),
+        _link("tracks", weight="heavy"),
+        _link(target="mailto:ada@example.com"),
+        _link(target=person_address("ada")),
+        {"relation": ""},
+    ]
+    upload = ops._upload(links=declared, facets={"priority": ["high", "urgent!"], "team": ["x"]})
+    answer = ops._put(claim, upload)
+    copy = assigned_uri(src.source_id, "page-1")
+    assert len(links.live(copy, ops.HOME)) == 1
+    assert links.live_facet_values(copy, ops.HOME) == {"priority": ["high"]}
+    assert (answer.status, answer.links_invalid, answer.links_refused, answer.links_capped) == (
+        "stored",
+        4,
+        {"relation_unknown": 1},
+        1,
+    )
+    assert (answer.facets_invalid, answer.facets_dropped) == (0, 2)
+    again = ops._put(claim, upload)
+    assert (again.status, again.links_invalid, again.links_refused, again.links_capped) == (
+        "unchanged",
+        1,
+        {},
+        0,
+    )
+    assert ops._put(claim, ops._upload("page-2", links=[_link()])).links_invalid == 0
+    assert links.profile_reads == [(ops.HOME, ["notes"])]
 
 
 # ---- the profile of an assigned source ----
