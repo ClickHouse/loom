@@ -1321,6 +1321,14 @@ function ConflictsPanel() {
   const [error, setError] = useState<unknown>(null);
   const [index, setIndex] = useState(0);
   const [draft, setDraft] = useState<{ scope: string; text: string } | null>(null);
+  const reasonField = useRef<HTMLTextAreaElement>(null);
+  const reasonScope = useRef("");
+  const resumeTyping = useRef<{
+    scope: string;
+    start: number;
+    end: number;
+    direction: HTMLTextAreaElement["selectionDirection"];
+  } | null>(null);
   const selectedNow = useRef("");
   const resumeAfterRead = useRef<{ selection: string; limit: number } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1350,6 +1358,7 @@ function ConflictsPanel() {
   if (queueFor !== queueKey) {
     rowsOnlyReload.current = null;
     resumeAfterRead.current = null;
+    resumeTyping.current = null;
     visit.current += 1;
     setQueueFor(queueKey);
     setLastDecision(null);
@@ -1411,6 +1420,15 @@ function ConflictsPanel() {
         selection: selectedNow.current,
         limit: Math.max(CONFLICT_PAGE, rowsNow.current.length),
       };
+      const field = reasonField.current;
+      if (field && field === document.activeElement) {
+        resumeTyping.current = {
+          scope: reasonScope.current,
+          start: field.selectionStart,
+          end: field.selectionEnd,
+          direction: field.selectionDirection,
+        };
+      }
     }
     rowsOnlyReload.current = null;
     setLastDecision(null);
@@ -1577,6 +1595,21 @@ function ConflictsPanel() {
       .finally(() => countsOut.current.delete(countHere));
   };
 
+  // The skeleton replaces the reason field. Resume only if the reviewer
+  // hasn't moved focus and the decision still means the same thing.
+  useLayoutEffect(() => {
+    const saved = resumeTyping.current;
+    if (!saved || (rows === null && !error)) return;
+    resumeTyping.current = null;
+    if (document.activeElement !== document.body) return;
+    const field = reasonField.current;
+    if (field && !field.disabled && reasonScope.current === saved.scope) {
+      field.focus();
+      field.setSelectionRange(saved.start, saved.end, saved.direction);
+    } else if (comparison.current) comparison.current.focus();
+    else focusViewHeading();
+  }, [rows, error]);
+
   useEffect(() => {
     const at = focusAdded.current;
     if (at === null || loadingMore) return;
@@ -1597,14 +1630,23 @@ function ConflictsPanel() {
     readsOut.current.add(goneHere);
     setLoadingMore(true);
     try {
-      const r = await listConflicts(
-        { org: identity.org, namespace: identity.namespace },
-        {
-          limit: forSuggestions ? CONFLICT_LIMIT : CONFLICT_PAGE,
-          before_version: next,
-          signal: queueReadSignal(signal),
-        },
-      );
+      const stop = queueReadSignal(signal);
+      const page = () =>
+        listConflicts(
+          { org: identity.org, namespace: identity.namespace },
+          {
+            limit: forSuggestions ? CONFLICT_LIMIT : CONFLICT_PAGE,
+            before_version: next,
+            signal: stop,
+          },
+        );
+      let r = await page();
+      // An off-screen peer has no submitted version. It could be an old row
+      // or a new conflict. Recheck this cursor once per intervening write.
+      while (current() && r.rows.some((c) => goneHere.has(decisionKey(c.memory_id)))) {
+        goneHere.clear();
+        r = await page();
+      }
       if (!current()) return;
       peersLoaded.current = forSuggestions;
       if (!forSuggestions) {
@@ -1614,7 +1656,7 @@ function ConflictsPanel() {
         setSuggestionPage(0);
       }
       // Against the rows as they are now: a conflict decided while this read was out stays gone.
-      const added = r.rows.filter((c) => !goneHere.has(decisionKey(c.memory_id)) && undecided(c));
+      const added = r.rows.filter(undecided);
       const joined = (prev: ConflictRow[]) => {
         const have = new Set(prev.map((c) => c.memory_id));
         return [...prev, ...added.filter((c) => !have.has(c.memory_id))];
@@ -1905,6 +1947,7 @@ function ConflictsPanel() {
   // A late reply, a page of peers or a swap can change what the next decision
   // means. Never record a reason written for another comparison.
   const draftScope = JSON.stringify([selection, current.memory_id, peerId, allConflicts, !!restate]);
+  reasonScope.current = draftScope;
   const reason = draft?.scope === draftScope ? draft.text : "";
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
@@ -2314,6 +2357,7 @@ function ConflictsPanel() {
           </Button>
         )}
         <TextAreaField
+          ref={reasonField}
           label="Reason for the decision"
           value={reason}
           onChange={(text) => setDraft({ scope: draftScope, text })}

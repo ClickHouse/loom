@@ -3494,13 +3494,16 @@ describe("ReviewQueue", () => {
     expect(screen.getByText("value of a/y")).toBeInTheDocument();
   });
 
-  it.each(["absent", "visible", "changed"])(
+  it.each(["absent", "visible", "changed", "focus moved"])(
     "retains a draft only for the same comparison when a late reply names a peer now %s",
     async (state) => {
       let reads = 0;
+      let release: () => void = () => {};
+      const pending = new Promise<void>((done) => (release = done));
       vi.mocked(listConflicts).mockImplementation(async (id) => {
         if (id.namespace === "ns-b") return { rows: [conflict("other")], next_before_version: null };
         if (++reads === 1) return { rows: pairOf("a", "b", 8).slice(0, 1), next_before_version: 9 };
+        if (state === "focus moved" && reads > 2) await pending;
         const selected = pairOf("d", "e", state === "changed" && reads > 2 ? 10 : 4);
         const extra = state === "absent" ? [] : pairOf("b", "c", 7);
         return { rows: [conflict("other-row"), ...extra, ...selected], next_before_version: null };
@@ -3522,10 +3525,22 @@ describe("ReviewQueue", () => {
       await user.click(await screen.findByRole("button", { name: "d and e" }, WAIT));
       const reason = () => screen.getByRole("textbox", { name: "Reason for the decision" });
       await user.type(reason(), "only for these versions");
+      (reason() as HTMLTextAreaElement).setSelectionRange(5, 8, "backward");
       await act(async () => answer());
+      const exceptions = screen.getByRole("button", { name: "Exceptions" });
+      if (state === "focus moved") {
+        exceptions.focus();
+        await act(async () => release());
+      }
       const draft = await screen.findByRole("button", { name: "d and e" }, WAIT);
       if (state !== "changed") expect(draft).toHaveAttribute("aria-current", "true");
       expect(reason()).toHaveValue(state === "changed" ? "" : "only for these versions");
+      if (state === "focus moved") expect(exceptions).toHaveFocus();
+      else if (state === "changed") expect(screen.getByRole("region", { name: "Compare memories" })).toHaveFocus();
+      else {
+        expect(reason()).toHaveFocus();
+        expect(reason()).toMatchObject({ selectionStart: 5, selectionEnd: 8, selectionDirection: "backward" });
+      }
       if (state === "absent") expect(reads).toBe(2);
     },
   );
@@ -4158,13 +4173,64 @@ describe("ReviewQueue", () => {
     await screen.findByText(/Conflict 1 of 2/, {}, WAIT);
   });
 
+  it.each(["Load more", "Show resolver suggestions"])(
+    "keeps a newly flagged pair on a later page when an earlier decision finishes during %s",
+    async (button) => {
+      const cursor = "1780000000000000050";
+      let reads = 0;
+      let pages = 0;
+      let release: () => void = () => {};
+      const pending = new Promise<void>((r) => (release = r));
+      vi.mocked(listConflicts).mockImplementation(async (id, opts) => {
+        if (id.namespace === "ns-b") return { rows: [conflict("other")], next_before_version: null };
+        if (opts?.before_version) {
+          expect(opts.before_version).toBe(cursor);
+          if (++pages === 1) await pending;
+          const [b, c] = pairOf("b", "c", 8);
+          return { rows: [{ ...b, conflict_with: ["id-a", "id-c"] }, c], next_before_version: null };
+        }
+        return {
+          rows: ++reads === 1 ? pairOf("a", "b", 1).slice(0, 1) : pairOf("d", "e", 12),
+          next_before_version: Number(cursor),
+          next_version_cursor: cursor,
+        };
+      });
+      vi.mocked(listAuditLog).mockResolvedValue({ rows: [], next_cursor: null });
+      let finish: () => void = () => {};
+      vi.mocked(resolveConflict).mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            finish = () => r({ resolved: true, affected_memory_ids: ["id-a", "id-b"], total: 0 });
+          }),
+      );
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Allow all" }, WAIT));
+      seed("ns-b", "admin");
+      await screen.findByText("value of other", {}, WAIT);
+      seed("ns-a", "admin");
+      await screen.findByText("value of d", {}, WAIT);
+      await user.type(screen.getByRole("textbox", { name: "Reason for the decision" }), "only d and e");
+      await user.click(screen.getByRole("button", { name: button }));
+      expect(pages).toBe(1);
+      await act(async () => finish());
+      await act(async () => release());
+      expect(screen.getByRole("button", { name: "b and c" })).toBeVisible();
+      expect(screen.getByRole("textbox", { name: "Reason for the decision" })).toHaveValue("only d and e");
+      expect(reads).toBe(2);
+      expect(pages).toBe(2);
+    },
+  );
+
   it("a Load more out while a resolve writes an off-screen peer leaves that peer out", async () => {
     let older: (v: { rows: ConflictRow[]; next_before_version: null }) => void = () => {};
-    vi.mocked(listConflicts).mockImplementation(async (_id, opts) =>
-      opts?.before_version
-        ? new Promise((r) => (older = r))
-        : { rows: [conflict("a/x"), conflict("a/y")], next_before_version: 7 },
-    );
+    let pages = 0;
+    vi.mocked(listConflicts).mockImplementation(async (_id, opts) => {
+      if (!opts?.before_version) return { rows: [conflict("a/x"), conflict("a/y")], next_before_version: 7 };
+      if (++pages === 1) return new Promise((r) => (older = r));
+      return { rows: [conflict("a/old")], next_before_version: null };
+    });
     vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: true, affected_memory_ids: ["id-a/peer"] });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
@@ -4177,6 +4243,7 @@ describe("ReviewQueue", () => {
     await act(async () => older({ rows: [conflict("a/peer"), conflict("a/old")], next_before_version: null }));
     await waitFor(() => expect(within(table).getByRole("button", { name: "a/old" })).toBeInTheDocument(), WAIT);
     expect(within(table).queryByRole("button", { name: "a/peer" })).toBeNull();
+    expect(pages).toBe(2);
   });
 
   it("deciding the last loaded conflict keeps the one before it open through a Load more", async () => {
