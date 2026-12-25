@@ -4,18 +4,22 @@ its answer must hold, and how long a document is kept. No refusal is kept."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import Callable, Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
-from server.auth import client_metadata
+from server.auth import client_metadata, oauth
 from server.auth.client_metadata import ClientMetadataRefused
+from server.core import hosts, ttl_cache
 from server.settings import settings
 from tests.unit import _hosts
+from tests.unit.clock_fake import ManualClock
 from tests.unit.no_egress import no_sockets
 
 URL = "https://app.example.com/oauth/client.json"
@@ -225,6 +229,29 @@ async def test_a_host_that_resolves_to_a_private_address_is_refused_unasked(
     assert host.requests == []
 
 
+async def test_a_private_host_the_operator_lists_is_asked_by_its_name(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a host in `oauth_client_metadata_private_hosts` is refused for its private
+    address, or is asked at an address in place of its name: the operator listed the name."""
+    monkeypatch.setattr(settings, "oauth_client_metadata_private_hosts", "app.example.com")
+    _hosts.resolves(monkeypatch, lambda name: ["10.0.0.5"])
+    assert (await client_metadata.resolve(URL, issuer="")).client_id == URL
+    [sent] = host.requests
+    assert str(sent.url) == URL and "sni_hostname" not in sent.extensions
+
+
+async def test_a_private_host_off_the_allowlist_is_still_refused_unasked(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "oauth_client_metadata_private_hosts", "app.example.com")
+    monkeypatch.setattr(settings, "outbound_hosts_allowlist", "other.example.com")
+    looked_up: list[str] = []
+    _hosts.resolves(monkeypatch, lambda name: looked_up.append(name) or ["10.0.0.5"])
+    assert await _refused() == "host_not_allowlisted"
+    assert looked_up == [] and host.requests == []
+
+
 async def test_the_issuers_own_url_is_refused_unasked(host: Host) -> None:
     assert await _refused(issuer=URL) == "own_issuer"
     assert host.requests == []
@@ -261,6 +288,23 @@ async def test_a_whole_fetch_is_bounded_by_its_timeout(
     assert time.monotonic() - started < 3
 
 
+async def test_a_slow_name_lookup_is_bounded_by_the_fetch_timeout(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the lookup runs before the deadline starts: a nameserver that never
+    answers would hold every registration and authorization open past the setting."""
+    monkeypatch.setattr(settings, "oauth_client_metadata_fetch_timeout_s", 1.0)
+
+    async def never_answers(name: str) -> list[str]:
+        await asyncio.sleep(30)
+        return [PUBLIC]
+
+    monkeypatch.setattr(hosts, "_resolve_in_loop", never_answers)
+    started = time.monotonic()
+    assert await _refused() == "fetch_failed"
+    assert time.monotonic() - started < 3 and host.requests == []
+
+
 @pytest.mark.parametrize(
     ("cache_control", "kept"),
     [
@@ -279,11 +323,21 @@ def test_a_document_is_kept_for_its_max_age_within_the_bounds(
     assert client_metadata._lifetime(cache_control) == kept
 
 
-async def test_the_answers_max_age_is_the_kept_documents_lifetime(host: Host) -> None:
+async def test_a_document_is_served_kept_for_its_answers_lifetime_then_asked_again(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock(t=1000.0)
+    seam = SimpleNamespace(monotonic=clock.monotonic)
+    monkeypatch.setattr(client_metadata, "time", seam)
+    monkeypatch.setattr(ttl_cache, "time", seam)
     host.answer = lambda r: Host.json(_document(), **{"cache-control": "max-age=10"})
     await client_metadata.resolve(URL, issuer="")
-    left = client_metadata._documents._items[URL].expires - time.monotonic()
-    assert 55 < left <= 60
+    clock.advance(59)
+    await client_metadata.resolve(URL, issuer="")
+    assert len(host.requests) == 1  # kept the 60 s floor, not the answer's 10
+    clock.advance(2)
+    await client_metadata.resolve(URL, issuer="")
+    assert len(host.requests) == 2
 
 
 @pytest.mark.parametrize(
@@ -313,4 +367,4 @@ def test_a_clients_name_keeps_printable_characters_cut_to_its_bound() -> None:
         _document(client_name="Acme\u202e\x00 Notes" + "x" * 200)
     )
     assert document.client_name.startswith("Acme Notes")
-    assert len(document.client_name) == client_metadata.NAME_MAX
+    assert len(document.client_name) == oauth.CLIENT_NAME_MAX

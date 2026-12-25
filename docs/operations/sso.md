@@ -896,39 +896,42 @@ loom bot create --name notes --org acme --namespace-role support=writer \
 
 Loom fetches the document only from a host listed in `LOOM_OUTBOUND_HOSTS_ALLOWLIST`, whatever
 `LOOM_OUTBOUND_HOSTS_MODE` says, so add the client's host there first. A host off the list is
-refused before any lookup or request. The URL is https with a path, and has no user name, query,
-fragment or dot segment. It is compared as given, so `.../client.json` and
-`.../client.json/` are two clients. The host must resolve to public addresses only, and the
-one GET goes to the address that was checked, follows no redirect, ends within
-`LOOM_OAUTH_CLIENT_METADATA_FETCH_TIMEOUT_S` (5 s by default) and reads at most 5120 bytes,
-uncompressed. The document must name exactly that URL as its `client_id`. It must hold no
-client secret, authenticate with `token_endpoint_auth_method` `none`, and name the
-authorization code grant, the `code` response type and from 1 to 10 redirect URIs. A
-registration whose document fails any of these saves nothing and answers 422
-`CLIENT_METADATA_REFUSED` with a `reason`: `not_https_url`, `own_issuer`,
-`host_not_allowlisted`, `host_not_public`, `fetch_failed`, `too_large`, `not_json`,
-`client_id_mismatch`, `invalid_document` or `not_public_client`. Each org registers a URL
-once: a second active bot of the org with the same URL answers 409 `CLIENT_ID_URL_TAKEN`,
-naming the bot that holds it. Another org may register the same URL for its own bot.
+refused before any lookup or request. The URL is https with a path, and has no user name,
+query, fragment or dot segment. It is compared as given, so `.../client.json` and
+`.../client.json/` are two clients. The host must resolve to public addresses only, unless
+`LOOM_OAUTH_CLIENT_METADATA_PRIVATE_HOSTS` lists it too, for a client whose document an
+internal host serves. The one GET goes to the address that was checked, follows no redirect,
+ends within `LOOM_OAUTH_CLIENT_METADATA_FETCH_TIMEOUT_S` (5 s by default), the name's lookup
+included, and reads at most 5120 bytes, uncompressed. The document must name exactly that URL
+as its `client_id`. It must hold no client secret, authenticate with
+`token_endpoint_auth_method` `none`, and name the authorization code grant, the `code` response
+type and from 1 to 10 redirect URIs. A registration whose document fails any of these saves
+nothing and answers 422 `CLIENT_METADATA_REFUSED` with a `reason`: `not_https_url`,
+`own_issuer`, `host_not_allowlisted`, `host_not_public`, `fetch_failed`, `too_large`,
+`not_json`, `client_id_mismatch`, `invalid_document` or `not_public_client`. Each org registers
+a URL once: a second active bot of the org with the same URL answers 409 `CLIENT_ID_URL_TAKEN`,
+naming the bot that holds it. Another org may register the same URL for its own bot. The answer
+to `bots.create` names the URL as the bot's `client_id`, the one the client presents.
 
-The client starts at `/oauth/authorize` with its URL as `client_id`, PKCE `S256` and one of
-the document's redirect URIs. A loopback `http` redirect URI may differ from the
-document's only by its port. A URL no org registers is answered `invalid_client` and is never
-fetched. Each process keeps a fetched document for its `Cache-Control` `max-age`, at least
-60 s and at most `LOOM_OAUTH_CLIENT_METADATA_MAX_AGE_S` (an hour by default), and keeps no
-refusal. Once the person signs in, with a password or at the identity provider, the page
-shows the bot that the person's own org registers the URL to. It shows the namespaces the
-bot would read as them, as for a bot that reads as a person, and the client's host. A person
-whose org registers the client under no bot is told so, and no other org is named. Approve
-records the consent and sends the browser back with a single-use code. Approve records
-nothing when the bot was disabled or the URL moved to another bot since the page. Deny
-records nothing. The client redeems the code at `/oauth/token` with its `client_id` and PKCE
-verifier alone. The token reads as the person under the consent and names its kind
-`public_client` in the `ck` claim, so its writes follow the person rules
-([writer rules](../architecture/labels.md#writer-rules)). It comes with no refresh token, so
-the client authorizes again for the next one. `LOOM_AUTH_DELEGATION_ENABLED` governs public clients as it governs
-every bot that reads as a person. `loom bot list` labels such a bot "public client: reads as
-the people who approve it" and names its URL.
+The client starts at `/oauth/authorize` with its URL as `client_id`, PKCE `S256` and one of the
+document's redirect URIs. A loopback `http` redirect URI may differ from the document's only by
+its port. A URL no org registers is answered `invalid_client` and is never fetched. Each
+process keeps a fetched document for its `Cache-Control` `max-age`, at least 60 s and at most
+`LOOM_OAUTH_CLIENT_METADATA_MAX_AGE_S` (an hour by default), and keeps no refusal. Once the
+person signs in, with a password or at the identity provider, the page shows the bot that the
+person's own org registers the URL to. It shows the namespaces the bot would read as them, as
+for a bot that reads as a person, and the client's host. A person whose org registers the
+client under no bot is told so, and no other org is named. Approve records the consent and
+sends the browser back with a single-use code; its `auth.connect_approved` audit row names the
+bot and the recorded `ns_roles`. Approve records nothing when the bot was disabled or the URL
+moved to another bot since the page, or the org was suspended. Deny records nothing. The client
+redeems the code at `/oauth/token` with its `client_id` and PKCE verifier alone. The token
+reads as the person under the consent and names its kind `public_client` in the `ck` claim, so
+its writes follow the person rules ([writer rules](../architecture/labels.md#writer-rules)). It
+comes with no refresh token, so the client authorizes again for the next one.
+`LOOM_AUTH_DELEGATION_ENABLED` governs public clients as it governs every bot that reads as a
+person. `loom bot list` names such a bot's URL as `client <url>` and labels it "public client:
+reads as the people who approve it".
 
 ## Sessions and logout
 

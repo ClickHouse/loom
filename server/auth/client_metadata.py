@@ -14,9 +14,11 @@ again at each authorization (`server.auth.oauth`).
 3. A document this process read within the lifetime it was kept for answers.
 4. The host resolves, once, to public addresses only (`webhooks.pinned_target`), and the one
    GET goes to the address vetted there, with the name as `Host` and TLS server name: a
-   second lookup could reach an address that was never vetted. No redirect is followed, the
-   whole call ends at `oauth_client_metadata_fetch_timeout_s`, and the answer is read
-   uncompressed up to `MAX_DOCUMENT_BYTES`.
+   second lookup could reach an address that was never vetted. A host the operator lists in
+   `oauth_client_metadata_private_hosts` may resolve to a private address, and is reached by
+   its name. No redirect is followed, the whole call, the lookup included, ends at
+   `oauth_client_metadata_fetch_timeout_s`, and the answer is read uncompressed up to
+   `MAX_DOCUMENT_BYTES`.
 5. A 200 whose body is a JSON object naming exactly this URL as `client_id`, holding no
    client secret, authenticating at the token endpoint with `none`, and a valid document
    (`ClientMetadataDocument`): at least one redirect URI, the authorization code grant and
@@ -35,7 +37,7 @@ import asyncio
 import json
 import re
 import time
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -54,10 +56,6 @@ MAX_DOCUMENT_BYTES: Final = 5 * 1024
 # not a setting: the shortest a document is kept, whatever its answer said
 MIN_CACHE_S: Final = 60
 URL_MAX: Final = 2048
-# not a setting: the dynamic registration's bound on the redirect URIs of one client
-REDIRECT_URIS_MAX: Final = 10
-# not a setting: the dynamic registration's cut of a client's name
-NAME_MAX: Final = 120
 _CACHE_MAX: Final = 256  # not a setting: the public clients one process reads at once
 
 Refusal = Literal[
@@ -72,7 +70,6 @@ Refusal = Literal[
     "invalid_document",
     "not_public_client",
 ]
-REFUSALS: Final = frozenset(get_args(Refusal))
 _SECRET_KEYS: Final = ("client_secret", "client_secret_expires_at")
 _MAX_AGE = re.compile(r"max-age\s*=\s*\"?(\d+)\"?")
 
@@ -110,10 +107,10 @@ class ClientMetadataDocument(BaseModel):
     model_config = ConfigDict(extra="ignore", frozen=True)
 
     client_id: str = Field(max_length=URL_MAX)
-    # Untrusted: shown escaped, printable characters only, cut to `NAME_MAX`.
+    # Untrusted: shown escaped, cut as a dynamically registered client's name is.
     client_name: str = ""
-    client_uri: str = Field("", max_length=URL_MAX)
-    redirect_uris: tuple[str, ...] = Field(min_length=1, max_length=REDIRECT_URIS_MAX)
+    # As many as a dynamically registered client names, each one it may name.
+    redirect_uris: tuple[str, ...]
     grant_types: tuple[str, ...] = ("authorization_code",)
     response_types: tuple[str, ...] = ("code",)
     token_endpoint_auth_method: str = "none"
@@ -123,13 +120,17 @@ class ClientMetadataDocument(BaseModel):
     @field_validator("client_name")
     @classmethod
     def _shown_name(cls, name: str) -> str:
-        return "".join(c for c in name if c.isprintable())[:NAME_MAX]
+        from server.auth.oauth import shown_client_name
+
+        return shown_client_name(name)
 
     @field_validator("redirect_uris")
     @classmethod
     def _redirects(cls, uris: tuple[str, ...]) -> tuple[str, ...]:
-        from server.auth.oauth import valid_redirect_uri
+        from server.auth.oauth import MAX_REDIRECT_URIS, valid_redirect_uri
 
+        if not 0 < len(uris) <= MAX_REDIRECT_URIS:
+            raise ValueError(f"name 1 to {MAX_REDIRECT_URIS}")
         if not all(valid_redirect_uri(u) for u in uris):
             raise ValueError("each is absolute, with no fragment: https, loopback http or an app")
         return uris
@@ -235,32 +236,22 @@ async def resolve(url: str, *, issuer: str) -> ClientMetadataDocument:
 
 async def _fetch(url: str, host: str) -> tuple[object, str]:
     """The parsed JSON body of the one GET of `url` and its `Cache-Control`, sent to the
-    address its host was vetted at."""
-    refusal, target, host_header, server_name = await webhooks.pinned_target(
-        url, schemes=("https",)
-    )
-    if refusal:
-        raise ClientMetadataRefused("host_not_public", f"{host}: {refusal}")
-    headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
-    extensions: dict[str, Any] = {}
-    if host_header:
-        headers["Host"] = host_header
-    if server_name:
-        extensions["sni_hostname"] = server_name
+    address its host was vetted at, the lookup and the GET within one deadline."""
     timeout = settings.oauth_client_metadata_fetch_timeout_s
     try:
-        async with (
-            asyncio.timeout(timeout),
-            new_client(timeout=timeout, follow_redirects=False) as client,
-            client.stream("GET", target, headers=headers, extensions=extensions) as response,
-        ):
-            status = response.status_code
-            encoding = response.headers.get("content-encoding", "").strip().lower()
-            cache_control = response.headers.get("cache-control", "")
-            # Read only uncompressed: a compressed body would be inflated past the bound's
-            # bytes before it is counted.
-            readable = status == 200 and encoding in ("", "identity")
-            body = await read_capped(response, MAX_DOCUMENT_BYTES) if readable else b""
+        async with asyncio.timeout(timeout):
+            target, headers, extensions = await _pinned(url, host)
+            async with (
+                new_client(timeout=timeout, follow_redirects=False) as client,
+                client.stream("GET", target, headers=headers, extensions=extensions) as response,
+            ):
+                status = response.status_code
+                encoding = response.headers.get("content-encoding", "").strip().lower()
+                cache_control = response.headers.get("cache-control", "")
+                # Read only uncompressed: a compressed body would be inflated past the
+                # bound's bytes before it is counted.
+                readable = status == 200 and encoding in ("", "identity")
+                body = await read_capped(response, MAX_DOCUMENT_BYTES) if readable else b""
     except TimeoutError:
         raise _fetch_failed(f"{host} did not answer within {timeout:g} s") from None
     except httpx.HTTPError as e:
@@ -277,6 +268,27 @@ async def _fetch(url: str, host: str) -> tuple[object, str]:
         raise ClientMetadataRefused("not_json", _SAID["not_json"]) from None
 
 
+async def _pinned(url: str, host: str) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """(request URL, headers, extensions) of the GET of `url`: to the public address its
+    host resolves to, once, with the name as `Host` and TLS server name; to the name itself
+    for a host the operator lists in `oauth_client_metadata_private_hosts`, which may
+    resolve to a private address."""
+    refusal, target, host_header, server_name = await webhooks.pinned_target(
+        url,
+        schemes=("https",),
+        private_hosts=settings.oauth_client_metadata_private_host_set(),
+    )
+    if refusal:
+        raise ClientMetadataRefused("host_not_public", f"{host}: {refusal}")
+    headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
+    extensions: dict[str, Any] = {}
+    if host_header:
+        headers["Host"] = host_header
+    if server_name:
+        extensions["sni_hostname"] = server_name
+    return target, headers, extensions
+
+
 def _fetch_failed(why: str) -> ClientMetadataRefused:
     return ClientMetadataRefused(
         "fetch_failed", f"the client's metadata document could not be fetched: {why}"
@@ -291,9 +303,9 @@ def _document(url: str, raw: object) -> ClientMetadataDocument:
         raise ClientMetadataRefused("not_json", _SAID["not_json"])
     if raw.get("client_id") != url:
         raise ClientMetadataRefused("client_id_mismatch", _SAID["client_id_mismatch"])
-    if any(k in raw for k in _SECRET_KEYS) or raw.get("token_endpoint_auth_method", "none") != (
-        "none"
-    ):
+    holds_secret = any(k in raw for k in _SECRET_KEYS)
+    auth_method = raw.get("token_endpoint_auth_method", "none")
+    if holds_secret or auth_method != "none":
         raise ClientMetadataRefused("not_public_client", _SAID["not_public_client"])
     try:
         return ClientMetadataDocument.model_validate(raw)
@@ -332,17 +344,16 @@ def redirect_allowed(document: ClientMetadataDocument, redirect_uri: str) -> boo
     return asked is not None and any(_loopback_parts(u) == asked for u in document.redirect_uris)
 
 
-_LOOPBACK: Final = frozenset({"127.0.0.1", "::1", "localhost"})
-
-
 def _loopback_parts(uri: str) -> tuple[str, str, str] | None:
     """(host, path, query) of a loopback http URI, its port aside; None for any other."""
+    from server.auth.oauth import LOOPBACK_HOSTS
+
     try:
         parts = urlsplit(uri)
         parts.port  # noqa: B018 — a port that is no number raises here
     except ValueError:
         return None
-    if parts.scheme != "http" or parts.hostname not in _LOOPBACK or parts.username:
+    if parts.scheme != "http" or parts.hostname not in LOOPBACK_HOSTS or parts.username:
         return None
     return parts.hostname, parts.path, parts.query
 

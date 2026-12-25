@@ -107,10 +107,11 @@ with `public_client` (`server/auth/client_metadata.py`,
 [public clients](../operations/sso.md#public-clients)). Loom fetches the document only
 when some org registers the URL, and only from a host `outbound_hosts_allowlist` lists,
 whatever `outbound_hosts_mode` says: a registration cannot make the server send a request
-to a host the operator never listed. The host is resolved once, to public addresses only,
-and the one GET goes to the checked address (`webhooks.pinned_target`), follows no
-redirect and reads a bounded, uncompressed answer, so a name that resolves elsewhere on a
-second lookup reaches nothing. The document never decides who the client reads as: after
+to a host the operator never listed. The host is resolved once, to public addresses only
+unless the operator lists it in `oauth_client_metadata_private_hosts` too, and the one GET
+goes to the checked address (`webhooks.pinned_target`), follows no redirect and reads a
+bounded, uncompressed answer within one deadline, the lookup included, so a name that
+resolves elsewhere on a second lookup reaches nothing. The document never decides who the client reads as: after
 sign-in, the bot is the one the person's own org registers the URL to
 (`machines.by_client_id_url`), read again under the bot's claim when the person approves.
 Another org's registration of the same URL is never read, shown or used. The page records

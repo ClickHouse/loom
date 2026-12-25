@@ -256,6 +256,18 @@ def _client_unrecorded(request_id: str, shown: str = "") -> Response:
     )
 
 
+def _client_untold(request_id: str, shown: str) -> Response:
+    """A public client's consent recorded, but no code signed for it: its ticket is not
+    spent, so the same choice sent again renews the consent and sends a code."""
+    return _page(
+        "<h2>Approved, but the client was not told</h2><p>Loom recorded your approval but "
+        "could not send the client its answer. Go back and submit your choice again.</p>"
+        f"<p>Request id: <code>{html.escape(request_id)}</code></p>",
+        503,
+        shown=shown,
+    )
+
+
 def _client_expired(shown: str = "") -> Response:
     return _said("This approval has expired", "Start again from the client.", 400, shown=shown)
 
@@ -304,10 +316,14 @@ def _request_id(request_id: str = "") -> str:
     return rid
 
 
-def _org_refused(e: LoomServerError, shown: str) -> Response | None:
-    """The page for the link's org that the cell check refused: held by another cell, which
-    the page never names, suspended, or with no registry row here; None for another error."""
+def _org_refused(e: LoomServerError, shown: str, *, client: bool = False) -> Response | None:
+    """The page for the link's org, or with `client` a public client's, that the cell check
+    refused: held by another cell, which the page never names, suspended, or with no
+    registry row here; None for another error."""
     if isinstance(e, WrongCellError):
+        if client:
+            text = "Start again from the client."
+            return _said("This approval is not served here", text, 409, shown=shown)
         return _said("This link is not served here", "Ask the bot for a new one.", 409, shown=shown)
     if isinstance(e, OrgSuspendedError):
         text = "Loom approves nothing for its bots while it is suspended."
@@ -859,61 +875,33 @@ async def public_client_page(
 async def decide_public_client(
     tid: str, ticket: Mapping[str, Any], decision: str, *, iss: str
 ) -> Response:
-    """Approve or deny the public client the ticket's page showed. Approve records the
-    consent on the ticket's namespaces and roles, less any the bot no longer holds, while the
-    person's org still registers the client's URL to the ticket's bot
-    (`consent.approve_public`; else the expired page and nothing recorded), then spends the
-    ticket and sends the browser to the client with a code and `iss`. Deny spends it and
-    sends the browser back with `access_denied`, recording nothing. A failure before the
-    ticket is spent leaves the same choice to be sent again; of two submits, the one that
-    spends the ticket answers."""
+    """Approve or deny the public client the ticket's page showed, in an org this cell still
+    holds active (`_client_org_refusal`). Approve records the consent on the ticket's
+    namespaces and roles, less any the bot no longer holds, while the person's org still
+    registers the client's URL to the ticket's bot (`_approve_public`; else the expired page
+    and nothing recorded), then spends the ticket and sends the browser to the client with a
+    code and `iss`. Deny spends it and sends the browser back with `access_denied`,
+    recording nothing. A failure before the ticket is spent leaves the same choice to be sent
+    again. Of two submits, the one that spends the ticket answers the client: an Approve that
+    loses to a Deny has recorded its consent, which stays live, listed in the person's
+    `delegation.list`, until they revoke it, though the client was sent no code."""
     rid = _request_id()
     identity = ticket["identity"]
     subject, org = str(identity[0]), str(identity[1])
     shown = str(ticket.get("email") or subject)
-    client_id, redirect_uri = str(ticket["client_id"]), str(ticket["redirect_uri"])
-    state = str(ticket["mcp_state"])
+    if refused := await _client_org_refusal(org, rid, shown):
+        return refused
     approved = decision == "approve"
-    sign_in = ticket.get("sign_in") or {}
-    code, recorded = "", []
+    code = ""  # what an Approve sends the client
+    recorded: list[list[str]] = []  # and the namespace roles it recorded
     if approved:
-        try:
-            changed = bool(org_connections.Via.from_pending(sign_in).connection_id) and (
-                await oauth.pending_connection(sign_in) is None
-            )
-        except LoomServerError as e:
-            return _failed(e, rid, shown, _client_unrecorded)
-        if changed:  # the org connection changed since the sign-in: nothing is recorded
-            await _take(tid)
-            return _client_expired(shown)
-        # The consent's journal records name the writing principal: the person.
-        set_current_auth(_person(identity, datetime.now(UTC)))
-        try:
-            granted, code = await consent.approve_public(
-                org,
-                str(ticket["bot"]),
-                subject,
-                client_id=client_id,
-                roles=[(str(ns), str(role)) for ns, role in ticket["roles"]],
-                redirect_uri=redirect_uri,
-                code_challenge=str(ticket["code_challenge"]),
-                signed_in_at=int(ticket["signed_in_at"]),
-            )
-        except consent.ClientNotRegistered:
-            await _take(tid)
-            return _client_expired(shown)
-        except consent.NothingOffered:
-            await _take(tid)
-            return _nothing(shown)
-        except consent.DelegationDisabled:
-            return _turned_off(shown)
-        except consent.SignInRevoked:
-            return _revoked(shown)
-        except LoomServerError as e:
-            return _failed(e, rid, shown, _client_unrecorded)
-        recorded = [list(pair) for pair in granted.roles]
+        done = await _approve_public(tid, ticket, rid, shown)
+        if isinstance(done, Response):
+            return done
+        code, recorded = done
     if await oauth.store.take_pending(tid) is None:
         return _client_expired(shown)  # the other submit answered
+    client_id, redirect_uri = str(ticket["client_id"]), str(ticket["redirect_uri"])
     await audit.emit(
         "auth.connect_approved" if approved else "auth.connect_denied",
         org=org,
@@ -923,9 +911,70 @@ async def decide_public_client(
             "client_id": client_id,
             "redirect_uri": redirect_uri,
             "bot": str(ticket["bot"]),
-            **({"roles": recorded} if approved else {}),  # what the consent recorded
+            # What the consent recorded, named as `auth.delegation_granted` names it.
+            **({"ns_roles": recorded} if approved else {}),
         },
     )
     metrics.record_delegation(outcome="approved" if approved else "denied")
     answer = {"code": code} if approved else {"error": "access_denied"}
-    return oauth.back_to_client(redirect_uri, answer, state, iss=iss)
+    return oauth.back_to_client(redirect_uri, answer, str(ticket["mcp_state"]), iss=iss)
+
+
+async def _client_org_refusal(org: str, rid: str, shown: str) -> Response | None:
+    """The page that answers a public client's Approve or Deny instead, for an org this cell
+    no longer holds active since the page (suspended, with no registry row, or held
+    elsewhere), as `_open` checks a link's org; None to carry on. The answer's writes are
+    bounded by the deadline drawn here."""
+    write_deadline.start()  # before the check that admits the org
+    try:
+        await tenancy.ensure_held(org, None)  # no principal: nothing is placed
+    except LoomServerError as e:
+        return _org_refused(e, shown, client=True) or _failed(e, rid, shown, _client_unrecorded)
+    return None
+
+
+async def _approve_public(
+    tid: str, ticket: Mapping[str, Any], rid: str, shown: str
+) -> tuple[str, list[list[str]]] | Response:
+    """Record the consent the ticket's page showed (`consent.approve_public`): the client's
+    code and the namespace roles recorded, or the page that answers instead. The ticket is
+    spent here only when nothing it holds can be approved any more."""
+    identity = ticket["identity"]
+    sign_in = ticket.get("sign_in") or {}
+    try:
+        changed = bool(org_connections.Via.from_pending(sign_in).connection_id) and (
+            await oauth.pending_connection(sign_in) is None
+        )
+    except LoomServerError as e:
+        return _failed(e, rid, shown, _client_unrecorded)
+    if changed:  # the org connection changed since the sign-in: nothing is recorded
+        await _take(tid)
+        return _client_expired(shown)
+    # The consent's journal records name the writing principal: the person.
+    set_current_auth(_person(identity, datetime.now(UTC)))
+    try:
+        granted, code = await consent.approve_public(
+            str(identity[1]),
+            str(ticket["bot"]),
+            str(identity[0]),
+            client_id=str(ticket["client_id"]),
+            roles=[(str(ns), str(role)) for ns, role in ticket["roles"]],
+            redirect_uri=str(ticket["redirect_uri"]),
+            code_challenge=str(ticket["code_challenge"]),
+            signed_in_at=int(ticket["signed_in_at"]),
+        )
+    except consent.ClientNotRegistered:
+        await _take(tid)
+        return _client_expired(shown)
+    except consent.NothingOffered:
+        await _take(tid)
+        return _nothing(shown)
+    except consent.DelegationDisabled:
+        return _turned_off(shown)
+    except consent.SignInRevoked:
+        return _revoked(shown)
+    except consent.ClientNotTold:
+        return _client_untold(rid, shown)
+    except LoomServerError as e:
+        return _failed(e, rid, shown, _client_unrecorded)
+    return code, [list(pair) for pair in granted.roles]
