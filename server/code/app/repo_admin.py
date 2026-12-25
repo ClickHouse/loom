@@ -427,6 +427,15 @@ def _way_to_another_namespace(indexer: str = "local", base_namespace: str = "") 
     return "; give the index another name"
 
 
+async def _require_reached(org: str, namespace: str) -> None:
+    """A token with a role map or a write claim adds an index only under a name it writes,
+    as `namespace.register` registers one. Asked before the taken-name check, and refused
+    with the answer to a name in use, so it does not tell whether the name is taken."""
+    from server.identity.app.namespace import refuse_unreached_name
+
+    await refuse_unreached_name(org, namespace, current_caller()[0])
+
+
 async def _namespace_taken(org: str, namespace: str) -> bool:
     from server.code.domain.index.repos import repo_for_namespace
     from server.identity.app.registration import namespace_claimable
@@ -859,6 +868,8 @@ async def _add_extra_branches(
     """The other branches chosen at add time, each its own
     index sharing the mirror. Refusals are per branch and never undo the
     ones already registered."""
+    from server.identity.app.namespace import scoped_token_reaches
+
     also: list[dict[str, str]] = []
     skipped: list[dict[str, str]] = []
     for raw in input.branches:
@@ -889,7 +900,9 @@ async def _add_extra_branches(
             # The namespace that holds it may be restricted: it is not named.
             skipped.append({"branch": branch, "reason": "already indexed here"})
             continue
-        if await _namespace_taken(input.org, namespace):
+        # A name the token does not write answers as a taken one (`_require_reached`).
+        reached = await scoped_token_reaches(input.org, namespace, Role.WRITER)
+        if not reached or await _namespace_taken(input.org, namespace):
             skipped.append({"branch": branch, "reason": f"the namespace {namespace} is taken"})
             continue
         try:
@@ -1074,6 +1087,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     namespace = explicit or reg.namespace_for(repo, branch, input.name)
     if reason := _refused_name(namespace):
         raise ValidationError(f"index_namespace: {reason}", code="BAD_NAMESPACE")
+    await _require_reached(input.org, namespace)
     await _require_repo_room(input.org)
     await _require_unindexed(input.org, repo, git_remote, branch)
     if await _namespace_taken(input.org, namespace):
@@ -1161,6 +1175,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
     namespace = reg.namespace_for(repo, branch, input.name)
+    await _require_reached(input.org, namespace)
     await _require_unindexed(input.org, repo, git_remote, branch, by_path=by_path)
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
@@ -1837,6 +1852,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     # takes none of this answer: it reads the entry again under its claim.
     await _taken_from(input, src, current)
     namespace = reg.namespace_for(src.repo, branch, stem)
+    await _require_reached(input.org, namespace)
     from server.code.app.index.gitrepo import is_path_entry
 
     if by_path := is_path_entry(src):

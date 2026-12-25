@@ -1034,14 +1034,21 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
     return existing if existing.get("contact_email") else None
 
 
+async def refuse_unreached_name(org: str, namespace: str, caller: str) -> None:
+    """Refuse a new name a scoped token does not write (`scoped_token_reaches`) with the
+    answer to a name in use, so the refusal does not tell whether the name is taken. Every
+    path that makes a namespace for its caller asks this before its taken-name check."""
+    if not await scoped_token_reaches(org, namespace, Role.WRITER):
+        raise await registration.not_admin_error(org, namespace, caller)
+
+
 async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> None:
     """Refuse a first registration of, or a restore into, a name a scoped token does not
     write, one single sign-on reserves, one in use, or one of another alphabet than the
     rule's that holds no rows (`refuse_new_name`). The scoped token's refusal comes first
     and gives the in-use answer, so it does not tell whether the name is in use, a
     reserved name included."""
-    if not await scoped_token_reaches(org, namespace, Role.WRITER):
-        raise await registration.not_admin_error(org, namespace, caller)
+    await refuse_unreached_name(org, namespace, caller)
     refuse_sso_name(namespace)
     if await registration.refused_as_in_use(org, namespace, ch=ch):
         raise await registration.not_admin_error(org, namespace, caller)

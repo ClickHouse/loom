@@ -1414,8 +1414,12 @@ with the answer to a name already in use, before the single sign-on reservation 
 `u-<local>-<8 hex>` names is checked, so none of the three can be told apart, nor a free
 reserved name from a registered one. A token without a map but with a write claim is held
 to it the same way: `namespace.register` and `namespace.restore` take a new name only
-inside the claim, as `collection.create` does. A join writes a grant for the token's
-subject and leaves the token as it was: its map stays its ceiling.
+inside the claim, as `collection.create` does. So do `code.repo.add` and
+`tracker.source.add`, which make namespaces and name none for the gate, and
+`code.repo.add_branch` for the branch's new namespace, which a role map must name too:
+each refuses a name outside the token's reach before it checks whether the name is taken,
+with the answer to a name in use. A join writes a grant for the token's subject and
+leaves the token as it was: its map stays its ceiling.
 
 ### Presence across namespaces
 
