@@ -49,6 +49,10 @@ def test_every_postgres_table_has_a_class() -> None:
 _PAGE_GROUPS = {
     "cell and tenancy tables": {
         "cell_first",
+        "cell_move_claimed",
+        "cell_move_dirty",
+        "cell_move_objects",
+        "cell_move_units",
         "cell_probe",
         "cell_readers",
         "cell_self",

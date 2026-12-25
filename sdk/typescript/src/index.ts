@@ -70,6 +70,7 @@ export {
   NotAppliedError,
   NotFound,
   OlderReplicaError,
+  OrgMoving,
   PastTimeNotAnswered,
   PreconditionFailed,
   RateLimited,

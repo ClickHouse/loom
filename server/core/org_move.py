@@ -1,0 +1,80 @@
+"""An org's move between cells, as a cell's processes read it (docs/architecture/cells.md,
+"Moving an org"). Each process holds the tenancy rows that are not `held` beside its org
+registry (`server.core.org_registry`) and answers an org by its row's state: the tenancy
+check (`server.auth.tenancy`), the worker passes (`org_registry.work_refused`) and the
+ClickHouse mutations (`ch.mutate_org`). This build writes no state but `held`.
+
+A process counts each `ch.mutate_org` call in flight for the orgs it touches, so its
+acknowledgement of a change that fenced one of them waits until ClickHouse can no longer run
+what the call sent (`org_registry.acknowledge`).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import itertools
+import math
+import time
+from collections.abc import Collection, Iterator
+
+# The ClickHouse migration whose build reads a tenancy row's move state: every step of a
+# move that writes a state waits for every live process of both cells at it or later
+# (`instances.every_live_replica_at`). Tied to the file by tests/unit/test_org_move.py.
+READER_MIGRATION = 435
+
+HELD = "held"
+STATES = (HELD, "draining", "moving", "sealed", "moved", "incoming")
+# The states whose org this cell's worker passes leave out.
+REFUSES_WORK = frozenset({"moving", "sealed", "moved", "incoming"})
+# The states in which a process may still send a ClickHouse mutation of the org.
+MUTABLE = frozenset({HELD, "draining"})
+# The key a call that names no org is counted under: it may touch any org.
+ANY_ORG = "*"
+# The states that refuse such a call. A `moved` row is never deleted, and its org's rows
+# left here are residue no reader is served and removal deletes, so a statement over every
+# org's rows may touch them.
+FENCES_ANY = frozenset({"moving", "sealed", "incoming"})
+
+
+@dataclasses.dataclass(frozen=True)
+class Listing:
+    """A tenancy row that is not `held`, as a process holds it."""
+
+    state: str
+    peer_cell: str
+    peer_host: str
+
+
+_ids = itertools.count()
+# Each counted call's orgs, and until when it counts (monotonic): inf while it runs.
+_in_flight: dict[int, tuple[frozenset[str], float]] = {}
+_now = time.monotonic  # the seam the tests replace
+
+
+def _reset_for_tests() -> None:
+    _in_flight.clear()
+
+
+@contextlib.contextmanager
+def counted(orgs: Collection[str], linger_s: float) -> Iterator[None]:
+    """Count the block in flight for `orgs` (`ANY_ORG` for a call that names none) until it
+    returns; one that raises stays counted `linger_s` more, the longest ClickHouse may still
+    run what it was sent."""
+    call = next(_ids)
+    _in_flight[call] = (frozenset(orgs), math.inf)
+    try:
+        yield
+    except BaseException:
+        _in_flight[call] = (frozenset(orgs), _now() + linger_s)
+        raise
+    _in_flight.pop(call, None)
+
+
+def in_flight() -> frozenset[str]:
+    """The orgs some counted call may still be mutating."""
+    now = _now()
+    for call, (_, until) in list(_in_flight.items()):
+        if until <= now:
+            _in_flight.pop(call, None)
+    return frozenset().union(*(orgs for orgs, _ in _in_flight.values()))

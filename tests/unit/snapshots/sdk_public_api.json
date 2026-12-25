@@ -5702,6 +5702,7 @@
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "OrgMoving",
     "PartResult",
     "PastTimeNotAnswered",
     "Postable",

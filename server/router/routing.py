@@ -27,6 +27,8 @@ from server.core import org_names
 from server.core.cell import normalise_host
 
 log = logging.getLogger("loom.router")
+# A cell's directory state once it is emptied and taken out of service.
+RETIRED = "retired"
 _NO_ORGS: Mapping[str, str] = MappingProxyType({})
 # A label `inet_aton` reads as a number (decimal, octal or hex).
 _NUMBER = re.compile(r"0[xX][0-9a-fA-F]*|[0-9]+")
@@ -90,8 +92,9 @@ def build(
     passthrough: str,
     org_host_suffix: str = "",
 ) -> Table:
-    """The table from the directory's `cells` rows (cell, host, state, is_first,
-    issuers, upstream_url, org_host_suffix) and `hosts` rows (host, cell)."""
+    """The table from the directory's `cells` rows (cell, host, state, is_first, issuers,
+    upstream_url, org_host_suffix) and `hosts` rows (host, cell). A `retired` cell is left
+    out: its host answers 421 and no token is routed by its issuers."""
     suffix = normalise_host(org_host_suffix)
     routes: dict[str, CellRoute] = {}
     org_host_cells: dict[str, CellRoute] = {}
@@ -100,6 +103,8 @@ def build(
     shared_issuers: set[str] = set()
     first: CellRoute | None = None
     for row in cells:
+        if row["state"] == RETIRED:
+            continue
         upstream = str(row["upstream_url"] or "")
         if upstream and not usable_upstream(upstream):
             log.warning(

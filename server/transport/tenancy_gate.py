@@ -129,6 +129,7 @@ class TenancyMiddleware:
             )
             # The sign-up org a route falls back to is not the token's: no principal, so
             # it is recorded or refused, never placed, as for a sign-up.
+            tenancy.serving(tenancy.call_class(path, scope.get("method", "POST")))
             await tenancy.acted_for_and_held(org, caller, principal=org == info.org)
         except PermissionError as e:
             log.info("tenancy middleware refused caller: %s", e)

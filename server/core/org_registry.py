@@ -8,9 +8,13 @@ process instead holds the orgs of the deployment's own directory (`loom.org_dire
 that are not active, read again each `jwt_revocation_cache_ttl_seconds` and refused, as
 the token state is, once older than `jwt_revocation_max_stale_seconds` (`local_states`).
 
-A worker pass takes an org's work only while the org is active here: `work_refused` once
-before its pick reads, `takes_work` for every item (the rule is in
-server/workers/registry.py).
+A process that holds the registry also holds this cell's tenancy rows that are not `held`
+(an org a move lists, `server.core.org_move`), loaded and read past the same cursor: every
+write of a row's move state takes its `change_seq` under the same writer lock.
+
+A worker pass takes an org's work only while the org is active here and no move lists it in
+a state that refuses work: `work_refused` once before its pick reads, `takes_work` for every
+item (the rule is in server/workers/registry.py).
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import ch_params, election_fence, org_names, pg
+from server.core import ch_params, election_fence, org_move, org_names, pg
 from server.core.errors import BackendUnavailableError, caller_text
 from server.core.listed_names import quoted_name
 from server.core.polled_copy import PolledCopy
@@ -46,30 +50,54 @@ ORGS_SEQ_LOCK = 0x6C6F6F6D_6F726773  # "loomorgs"
 READER_ROW_DAYS = 1  # not a setting: far past a fence's window (`fence_window`)
 SWEEP_EVERY_S = 600.0  # not a setting: the rows it deletes are a day old
 
-_MAX_SEQ = "SELECT coalesce(max(change_seq), 0) FROM loom.orgs"
+_MAX_SEQ = (
+    "SELECT greatest((SELECT coalesce(max(change_seq), 0) FROM loom.orgs), "
+    "(SELECT coalesce(max(change_seq), 0) FROM loom.tenancy))"
+)
 _REQUIRED = "SELECT EXISTS (SELECT 1 FROM loom.org_registry_state)"
 _LOAD = (
     "SELECT org, state, legacy_name FROM loom.orgs WHERE state <> 'deleted' AND org > $1 "
     "ORDER BY org LIMIT $2"
 )
+# The tenancy rows a move lists, on the partial index of rows that are not `held`.
+_LOAD_LISTED = (
+    "SELECT org, state, peer_cell, peer_host, change_seq FROM loom.tenancy "
+    "WHERE state <> 'held' AND org > $1 ORDER BY org LIMIT $2"
+)
+# Both tables' changes in one seq order: their seqs come from one sequence.
 _DELTA = (
-    "SELECT org, state, legacy_name, change_seq FROM loom.orgs "
-    "WHERE change_seq > $1 ORDER BY change_seq LIMIT $2"
+    "SELECT 'org' AS kind, org, state, legacy_name, change_seq, "
+    "NULL::text AS peer_cell, NULL::text AS peer_host FROM loom.orgs WHERE change_seq > $1 "
+    "UNION ALL SELECT 'tenancy', org, state, false, change_seq, peer_cell, peer_host "
+    "FROM loom.tenancy WHERE change_seq > $1 ORDER BY change_seq LIMIT $2"
 )
 _ACK = (
-    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq) VALUES ($1, now(), $2) "
-    "ON CONFLICT (participant) DO UPDATE SET read_at = excluded.read_at, "
-    "orgs_seq = excluded.orgs_seq"
+    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s) "
+    "VALUES ($1, now(), $2, $3) ON CONFLICT (participant) DO UPDATE SET "
+    "read_at = excluded.read_at, orgs_seq = excluded.orgs_seq, window_s = excluded.window_s"
 )
 _ENROLL = (
-    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq) VALUES ($1, now(), 0) "
-    "ON CONFLICT (participant) DO UPDATE SET read_at = excluded.read_at, orgs_seq = 0"
+    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s) "
+    "VALUES ($1, now(), 0, $2) ON CONFLICT (participant) DO UPDATE SET "
+    "read_at = excluded.read_at, orgs_seq = 0, window_s = excluded.window_s"
+)
+# The first org a move lists in a state that refuses a ClickHouse mutation of $1, for a
+# process that holds no map; with $2 (a mutation of any org) also any org `FENCES_ANY`
+# names.
+_UNMUTABLE = (
+    "SELECT org, state FROM loom.tenancy WHERE (org = ANY($1::text[]) "
+    "AND state NOT IN ('held', 'draining')) OR ($2 AND state IN ('moving', 'sealed', "
+    "'incoming')) ORDER BY org LIMIT 1"
 )
 _ROW = (
     "SELECT EXISTS (SELECT 1 FROM loom.org_registry_state) AS required, "
     "(SELECT state FROM loom.orgs WHERE org = $1 AND state <> 'deleted') AS state"
 )
-_REFUSED = "SELECT org FROM loom.orgs WHERE state <> 'deleted' AND state <> 'active' ORDER BY org"
+_REFUSED = (
+    "SELECT org FROM loom.orgs WHERE state <> 'deleted' AND state <> 'active' "
+    "UNION SELECT org FROM loom.tenancy WHERE state IN ('moving', 'sealed', 'moved', 'incoming') "
+    "ORDER BY org"
+)
 _CHANGED = "SELECT org FROM loom.orgs WHERE change_seq > $1"
 _LOCAL_STATES = "SELECT org, state FROM loom.org_directory FINAL WHERE state != 'active'"
 _LOCAL_CHANGED = (
@@ -90,8 +118,10 @@ class RegistryRead:
     loaded: dict[str, str] | None  # the first read's map of live orgs; None after it
     loaded_legacy: frozenset[str]  # the first read's live orgs marked legacy_name
     cursor: int  # the `change_seq` that `rows` start after
-    rows: list[Any]  # the rows changed past the cursor, in seq order
+    rows: list[Any]  # the rows changed past either table's cursor, in seq order
     required: bool  # whether the registry is required
+    # The first read's tenancy rows that are not `held`, with each row's seq; None after it.
+    listed: dict[str, tuple[org_move.Listing, int]] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -127,6 +157,12 @@ _swept_at = -math.inf
 # starts, until that read is acknowledged.
 _acknowledged_at = -math.inf
 _now = time.monotonic  # the seam the tests replace
+# The tenancy rows a move lists (not `held`), and for each in a state that refuses a
+# ClickHouse mutation the seq of the change that took it there.
+_listed: dict[str, org_move.Listing] = {}
+_fenced_at: dict[str, int] = {}
+# Called with the orgs whose listing a read changed, after it is applied.
+_listing_listeners: list[Callable[[set[str]], None]] = []
 # The worker of the pass this task runs, and the orgs with no live row it has warned of.
 _pass: contextvars.ContextVar[tuple[str, set[str]] | None] = contextvars.ContextVar(
     "loom_org_registry_pass", default=None
@@ -180,6 +216,8 @@ def _reset_for_tests() -> None:
     global _holds, _loaded, _orgs, _legacy, _cursor, _required, _swept_at, _acknowledged_at
     _holds = _loaded = _required = False
     _orgs, _legacy, _cursor, _swept_at, _acknowledged_at = {}, set(), 0, -math.inf, -math.inf
+    _listed.clear()
+    _fenced_at.clear()
     _local._reset_for_tests(None, read_age_s=None, due_in_s=0)
 
 
@@ -214,10 +252,29 @@ async def _load(conn: Any) -> tuple[dict[str, str], frozenset[str], int]:
     return orgs, frozenset(legacy), cursor
 
 
+async def _load_listed(conn: Any) -> dict[str, tuple[org_move.Listing, int]]:
+    """Every tenancy row that is not `held`, after the cursor `_load` took: a row written
+    since has a larger seq, so the next delta delivers it too."""
+    listed: dict[str, tuple[org_move.Listing, int]] = {}
+    after = ""
+    while True:
+        rows = await conn.fetch(_LOAD_LISTED, after, PAGE)
+        for r in rows:
+            listed[r["org"]] = (_listing(r), int(r["change_seq"]))
+        if len(rows) < PAGE:
+            return listed
+        after = rows[-1]["org"]
+
+
+def _listing(r: Any) -> org_move.Listing:
+    return org_move.Listing(str(r["state"]), r["peer_cell"] or "", r["peer_host"] or "")
+
+
 async def read(conn: Any) -> RegistryRead:
     """The registry's part of a cell-state read, on its transaction: the load on the
     first read, then the rows past the cursor."""
     loaded, legacy, cursor = (None, frozenset(), _cursor) if _loaded else await _load(conn)
+    listed = None if _loaded else await _load_listed(conn)
     rows: list[Any] = []
     after = cursor
     while True:
@@ -226,19 +283,29 @@ async def read(conn: Any) -> RegistryRead:
         if len(page) < PAGE:
             break
         after = page[-1]["change_seq"]
-    return RegistryRead(loaded, legacy, cursor, rows, bool(await conn.fetchval(_REQUIRED)))
+    required = bool(await conn.fetchval(_REQUIRED))
+    return RegistryRead(loaded, legacy, cursor, rows, required, listed)
 
 
 def apply(found: RegistryRead) -> None:
     """Install what a read found once its transaction committed; `cell.refresh` runs one
-    read at a time. A deleted row leaves the map."""
+    read at a time. A deleted row leaves the map, and a tenancy row back to `held` the
+    listing."""
     global _orgs, _legacy, _cursor, _required, _loaded
+    before = dict(_listed)
     if found.loaded is not None:
         _orgs, _legacy, _cursor = found.loaded, set(found.loaded_legacy), found.cursor
         _loaded = True
         log.info("org registry: %d live orgs loaded at change_seq %d", len(_orgs), _cursor)
+    if found.listed is not None:
+        _listed.clear()
+        _fenced_at.clear()
+        for org, (listing, seq) in found.listed.items():
+            _list(org, listing, seq)
     for r in found.rows:
-        if r["state"] == "deleted":
+        if r.get("kind") == "tenancy":
+            _list(r["org"], _listing(r), int(r["change_seq"]))
+        elif r["state"] == "deleted":
             _orgs.pop(r["org"], None)
             _legacy.discard(r["org"])
         else:
@@ -249,6 +316,97 @@ def apply(found: RegistryRead) -> None:
                 _legacy.discard(r["org"])
         _cursor = int(r["change_seq"])
     _required = found.required
+    changed = {org for org in before.keys() | _listed.keys() if before.get(org) != _listed.get(org)}
+    if changed:
+        for listener in _listing_listeners:
+            listener(changed)
+
+
+def _list(org: str, listing: org_move.Listing, seq: int) -> None:
+    """Install one tenancy row: a `held` row leaves the listing."""
+    if listing.state == org_move.HELD:
+        _listed.pop(org, None)
+    else:
+        _listed[org] = listing
+    if listing.state in org_move.MUTABLE:
+        _fenced_at.pop(org, None)
+    else:
+        _fenced_at.setdefault(org, seq)
+
+
+def on_listing_change(listener: Callable[[set[str]], None]) -> None:
+    """Call `listener` with the orgs whose listing a read changed (appeared, changed state
+    or peer, or went back to `held`), once the read is applied."""
+    _listing_listeners.append(listener)
+
+
+def listing(org: str) -> org_move.Listing | None:
+    """`org`'s tenancy row as this process last read it, when a move lists it (not `held`);
+    None otherwise, and in a process that holds no registry."""
+    return _listed.get(org)
+
+
+def check_mutation(orgs: Collection[str]) -> None:
+    """Refuse a ClickHouse mutation of `orgs` unless this process's last read lists each
+    `held` or `draining`, and, for `org_move.ANY_ORG`, no org in a state of `FENCES_ANY`,
+    and its cell gate is open: 503 `ORG_MOVING`, or 503 while the gate is shut. Reads
+    nothing; a process that holds no registry reads the rows itself
+    (`check_mutation_read`)."""
+    from server.core import cell
+    from server.core.errors import OrgMovingError
+
+    if reason := cell.gate_reason():
+        raise BackendUnavailableError(
+            f"this cell sends no mutation now: {reason}", operation="org_registry"
+        )
+    for org in sorted(_listed):
+        state = _listed[org].state
+        if (org in orgs and state not in org_move.MUTABLE) or (
+            org_move.ANY_ORG in orgs and state in org_move.FENCES_ANY
+        ):
+            raise OrgMovingError(org, state)
+
+
+async def check_mutation_read(orgs: Collection[str]) -> None:
+    """`check_mutation` for a process that holds no registry (a CLI): one read of the rows
+    of `orgs` that refuse a mutation."""
+    from server.core.errors import OrgMovingError
+
+    named = sorted(o for o in orgs if o != org_move.ANY_ORG)
+    try:
+        row = await pg.fetchrow(_UNMUTABLE, named, org_move.ANY_ORG in orgs)
+    except Exception as e:  # re-raised as 503: an unread tenancy refuses, never mutates
+        raise BackendUnavailableError(
+            f"this cell cannot read its tenancy rows: {caller_text(e)}", operation="org_registry"
+        ) from e
+    if row is not None:
+        raise OrgMovingError(str(row["org"]), str(row["state"]))
+
+
+def acknowledged_seq() -> int:
+    """The seq this process acknowledges: its cursor, but below the change that fenced an
+    org a `ch.mutate_org` call of this process may still be mutating, so an acknowledgement
+    at or past that change means no such mutation is in flight."""
+    busy = org_move.in_flight()
+    if not busy:
+        return _cursor
+    every = org_move.ANY_ORG in busy
+    fenced = [
+        seq
+        for org, seq in _fenced_at.items()
+        if org in busy or (every and _listed[org].state in org_move.FENCES_ANY)
+    ]
+    return min([_cursor, *(seq - 1 for seq in fenced)])
+
+
+def window_s() -> float:
+    """The window this process writes on its reader row: how old the row may be before a
+    move's seal passes it unacknowledged (`fence_window`), plus the longest a ClickHouse
+    mutation it sent may still run (`ch.write_limit_s`). Each row carries its writer's own
+    settings, whatever the mover's are."""
+    from server.core import ch
+
+    return fence_window() + ch.write_limit_s()
 
 
 def skip_window() -> float:
@@ -276,7 +434,7 @@ async def enroll() -> None:
     if skip:
         return
     async with pg.transaction() as conn:
-        await conn.execute(_ENROLL, str(process_identity()))
+        await conn.execute(_ENROLL, str(process_identity()), window_s())
 
 
 async def acknowledge() -> bool:
@@ -286,7 +444,7 @@ async def acknowledge() -> bool:
     try:
         async with pg.transaction() as conn:
             await conn.execute(LOCAL_COMMIT)
-            await conn.execute(_ACK, str(process_identity()), _cursor)
+            await conn.execute(_ACK, str(process_identity()), acknowledged_seq(), window_s())
     except Exception as e:  # noqa: BLE001 — a failed acknowledgement fails the read, not the loop
         log.warning("org registry: acknowledgement not written: %s", e)
         return False
@@ -321,7 +479,8 @@ def org_host_org(org: str) -> bool:
 
 async def work_refused() -> list[str] | None:
     """The sorted orgs a pass's picks leave out: suspended or deleting, never deleted
-    (`takes_work` refuses those); None while this process may pick nothing."""
+    (`takes_work` refuses those), and on a cell every org a move lists `moving`, `sealed`,
+    `moved` or `incoming`; None while this process may pick nothing."""
     if not settings.cell:
         if not gates_locally():
             return []
@@ -333,7 +492,9 @@ async def work_refused() -> list[str] | None:
     if _holds:
         if gate_shut():
             return None
-        return sorted(org for org, state in _orgs.items() if state != "active")
+        refused = {org for org, state in _orgs.items() if state != "active"}
+        refused |= {org for org, found in _listed.items() if found.state in org_move.REFUSES_WORK}
+        return sorted(refused)
     try:
         rows = await pg.fetch(_REFUSED)
     except Exception as e:  # re-raised as 503: an unread registry refuses, never serves
@@ -368,6 +529,9 @@ def takes_work(org: str, refused: Collection[str] | None) -> bool:
     if not _holds:
         return org not in refused
     if gate_shut():
+        return False
+    found = _listed.get(org)
+    if found is not None and found.state in org_move.REFUSES_WORK:
         return False
     answer = RegistryAnswer(_orgs.get(org), _required)
     if answer.missing:

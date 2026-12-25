@@ -187,6 +187,27 @@ async def test_census_stops_reading_at_first_unsupported_cell(
     assert visited == ["later", "other"]
 
 
+@pytest.mark.asyncio
+async def test_census_leaves_out_a_retired_cell(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Connection:
+        async def cursor(self, _sql: str, **options: Any) -> Any:
+            for name, state in [("later", "serving"), ("gone", "retired")]:
+                record = _row(cell=name, deployment_id="deployment-" + name, state=state)
+                record.pop("closed")
+                record.pop("credential_sha256")
+                record.pop("credential_next_sha256")
+                record["mutation_generation"] = str(record["mutation_generation"])
+                yield {"payload": json.dumps(record)}
+
+    @asynccontextmanager
+    async def connection() -> Any:
+        yield Connection()
+
+    monkeypatch.setattr(directory, "_administration_read", connection)
+    answer = await directory.administration_cells()
+    assert [target["cell"] for target in answer["cells"]] == ["later"]
+
+
 def test_operator_reads_over_many_cells_do_not_draw_on_the_lookup_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

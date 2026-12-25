@@ -118,7 +118,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import label_scope, pg
-from server.core.ch import sequential_reads
+from server.core.ch import mutate_org, sequential_reads
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
@@ -252,7 +252,8 @@ async def run_scrubs(
         n = int((row or {}).get("n") or 0)
         counts[s.table] = counts.get(s.table, 0) + n
         if apply and n:
-            await ch.execute(s.update_sql(), params=s.params)
+            orgs = [s.params["org"]] if "org" in s.params else None
+            await mutate_org(orgs, s.update_sql(), params=s.params, client=ch)
             if s.update == _EMBEDDINGS_PURGE:
                 await index_state.request_purge(
                     MEMORY_INDEX, s.params["org"], s.params["ns"], actor=_PURGE_ACTOR, ch=ch
@@ -306,11 +307,13 @@ async def delete_code_answers_quoting(
 ) -> None:
     """Every cached code.ask answer whose memory excerpts held any of `keys`: one
     lightweight delete, which the asking request does not wait on."""
-    await (ch or _default_client()).execute(
+    await mutate_org(
+        [org],
         "DELETE FROM loom.code_answers "
         "WHERE org = {org:String} AND hasAny(memory_keys, {keys:Array(String)}) "
         "SETTINGS lightweight_deletes_sync = 0",
         params={"org": org, "keys": keys},
+        client=ch or _default_client(),
     )
 
 
@@ -402,9 +405,11 @@ async def redact_versions(
         "rb": reason_blob,
     }
     for update in (_MEMORY_SCRUB, _VERSIONS_SCRUB):
-        await ch.execute(
+        await mutate_org(
+            [org],
             f"{update}{mark}\nWHERE {_REDACTED_ROWS}\nSETTINGS mutations_sync = 2",
             params=params,
+            client=ch,
         )
     return copies
 

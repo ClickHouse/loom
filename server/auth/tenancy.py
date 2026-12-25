@@ -21,8 +21,15 @@ decides:
   Once the registry is required, an org with no row (404 `ORG_NOT_FOUND`) is refused only
   where this cell would serve, record or place it, so another cell's org still answers
   `WRONG_CELL`;
-- an org the cell holds (a `loom.tenancy` row, or one this process has already seen
-  held: a held org is never wrong to serve) passes with no further read;
+- an org a move lists (its tenancy row is not `held`, `server.core.org_move`) is answered by
+  its row's state before any cache, in a process that holds the registry: served while
+  `draining` (but a call that starts work the drain waits for, `batch`) and `moving` (reads
+  and revocations only), 503 `ORG_MOVING` while `sealed`, and 409 `WRONG_CELL` naming the
+  peer cell and host once `moved` or while `incoming`. A process that holds none (a CLI)
+  counts only a `held` row as held; the store's fence and the mutation check refuse what it
+  would write of a fenced org;
+- an org the cell holds (a `held` tenancy row, or one this process has already seen
+  held and no move lists since) passes with no further read;
 - in `recording` (the first cell before its attach finishes) the org is recorded by
   one statement that inserts its row only while the mode is still `recording`, and only
   while the directory answers that this cell is `attaching` (`server.core.cell_router`);
@@ -42,14 +49,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import logging
-import math
 import time
 from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from server.core import cell, cell_router, org_registry, write_deadline
+from server.core import cell, cell_router, org_move, org_registry, write_deadline
 from server.core.cell import ORG_FREE, TENANCY_ADD
 from server.core.errors import (
     BackendUnavailableError,
@@ -59,6 +66,7 @@ from server.core.errors import (
     NotFoundError,
     OrgDeleteGraceError,
     OrgExistsError,
+    OrgMovingError,
     OrgNameRetiredError,
     OrgNotFoundError,
     OrgNotSuspendedError,
@@ -83,12 +91,15 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-# Orgs this process has seen held. Only grows: a tenancy row is never deleted.
+# Orgs this process has seen held. A cell-state read that finds an org's move listing
+# changed evicts it (`_evict`), as from the two caches below.
 _held: set[str] = set()
-# Orgs the router answered are placed in another cell, and where: a placement never
-# changes, so a client calling the wrong cell costs no router call after the first.
-# Past the cap the least recently used is forgotten and asked for again.
-_elsewhere: TtlCache[str, str] = TtlCache(math.inf, name="auth.tenancy_elsewhere", maxsize=10_000)
+# Orgs the router answered are placed in another cell, and where, for
+# LOOM_TENANCY_MODE_CACHE_S: a move changes a placement, so a client calling the wrong cell
+# costs one router call a window. Past the cap the least recently used is forgotten.
+_elsewhere: TtlCache[str, str] = TtlCache(
+    lambda: settings.tenancy_mode_cache_s, name="auth.tenancy_elsewhere", maxsize=10_000
+)
 # Orgs `is_held` read as not held, and when (monotonic): read again after
 # LOOM_TENANCY_MODE_CACHE_S, so a caller acting in another org reads it once a window.
 _not_held: TtlCache[str, float] = TtlCache(
@@ -106,7 +117,21 @@ _absent: TtlCache[str, float] = TtlCache(
 _placing: dict[str, asyncio.Task[tuple[str, str]]] = {}
 _placement_reads: dict[str, asyncio.Task[str | None]] = {}
 
-_HOLDS = "SELECT 1 FROM loom.tenancy WHERE org = $1"
+_HOLDS = "SELECT 1 FROM loom.tenancy WHERE org = $1 AND state = 'held'"
+# The states in which this cell serves an org a move lists.
+_SERVED = frozenset({"draining", "moving"})
+# The request paths that only take access away, served while an org's writes are fenced.
+REVOCATIONS = frozenset(
+    {
+        "/v1/grants.revoke",
+        "/v1/delegation.revoke",
+        "/v1/admin/revoke_subject",
+        "/v1/admin/bots.disable",
+        "/v1/admin/sso.unlink",
+        "/v1/me/service_accounts.revoke",
+        "/oauth/revoke",
+    }
+)
 # Records the org only while the mode is `recording`; the mode row is read FOR SHARE, so
 # attach's write of `enforced` waits for a running insert and a later insert reads it. The
 # lock is held to the insert's commit, a round trip of the writer's own: a writer that stalls
@@ -116,11 +141,52 @@ _RECORD = (
     "INSERT INTO loom.tenancy (org) SELECT $1::text FROM loom.tenancy_mode "
     "WHERE mode = 'recording' FOR SHARE ON CONFLICT (org) DO NOTHING RETURNING 1"
 )
-_HELD = "SELECT org FROM loom.tenancy"
+_HELD = "SELECT org FROM loom.tenancy WHERE state = 'held'"
+
+
+def _evict(orgs: set[str]) -> None:
+    """Forget what this process cached of `orgs`, whose move listing a read changed: the
+    next call reads each again."""
+    for org in orgs:
+        _held.discard(org)
+        _elsewhere.pop(org)
+        _not_held.pop(org)
+
+
+org_registry.on_listing_change(_evict)
+
+
+def call_class(path: str, method: str = "POST") -> str:
+    """How `ensure_held` judges a call to `path` for an org a move lists: `narrows` for a
+    revocation, `batch` for an op that starts work a move's drain waits for (an import, a
+    bulk load, a source's ingestion: any op not `interactive`), `read` for a read-only op or
+    any other GET, and `write` for every other call. A job an interactive op enqueues is
+    refused by the store's fence while the org drains."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    if path in REVOCATIONS:
+        return "narrows"
+    op = OPERATIONS_BY_NAME.get(path.removeprefix("/v1/")) if path.startswith("/v1/") else None
+    if op is None:
+        return "read" if method in ("GET", "HEAD") else "write"
+    if op.criticality != "interactive" or op.ingest:
+        return "batch"
+    return "read" if op.read_only else "write"
+
+
+# The class of the call this task serves (`call_class`), set by the transport before its
+# tenancy check (`serving`), so a check a handler makes for another org judges the same
+# call; a check outside any call counts as a write.
+_call: contextvars.ContextVar[str] = contextvars.ContextVar("loom_tenancy_call", default="write")
+
+
+def serving(call: str) -> None:
+    """Judge the rest of this task's tenancy checks as a call of class `call`."""
+    _call.set(call)
 
 
 async def held_orgs() -> list[str]:
-    """Every org this cell holds, one for each `loom.tenancy` row: an org with no
+    """Every org this cell holds, one for each `held` `loom.tenancy` row: an org with no
     namespace yet and a deleted org, whose row is kept, among them. No org, and no read,
     with `LOOM_CELL` unset. Read on every call, since `_held` knows only the orgs this
     process has served and a list read once misses an org recorded since. A read that
@@ -145,9 +211,14 @@ def attributable(org: str) -> bool:
 async def is_held(org: str, *, unread_raises: bool = False) -> bool:
     """Whether this cell holds `org`, read from its row on a cache miss, placing and
     recording nothing; an unread row counts as not held (with `unread_raises`, raises the
-    cell check's 503), and a not-held answer may be up to LOOM_TENANCY_MODE_CACHE_S old.
-    An org known placed elsewhere is not held, with no read: a placement never changes."""
-    if not settings.cell or org in ORG_FREE or org in _held:
+    cell check's 503), and a not-held answer may be up to LOOM_TENANCY_MODE_CACHE_S old. An
+    org a move lists is held while this cell still serves it (`draining`, `moving`), and an
+    org known placed elsewhere is not held, with no read."""
+    if not settings.cell or org in ORG_FREE:
+        return True
+    if (listed := org_registry.listing(org)) is not None:
+        return listed.state in _SERVED
+    if org in _held:
         return True
     if org in _elsewhere:
         return False
@@ -224,16 +295,18 @@ def refused_because(e: PermissionError, auth: AuthorizationClaims | None) -> str
 
 
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:
-    """Pass when this cell holds `org`, recording or placing it as the mode allows.
-    Raise `PermissionError` (403) first for a principal that may not act in the org,
+    """Pass when this cell holds `org`, recording or placing it as the mode allows. An org a
+    move lists is answered by its row's state and the class of the call this task serves
+    (`serving`), before any cache or the registry (`_answer_listed`). Raise
+    `PermissionError` (403) first for a principal that may not act in the org,
     `OrgSuspendedError` (403) for an org whose registry row is not active,
     `OrgNotFoundError` (404) for one the required registry has no row for that this cell
     holds or would record or place, `WrongCellError` (409) for another cell's org,
     `ValidationError` (422) for a new org longer than `cell.ORG_MAX_BYTES`,
     `BackendUnavailableError` (503) when the cell cannot tell, `TenancyRefusedError` (503,
     not retried) when the `loom.tenancy` guard refuses its row because this process's
-    sessions lost the marker. Nothing is written for an org refused. With `LOOM_CELL`
-    unset only an org the deployment's own directory suspended is refused
+    sessions lost the marker. Nothing is written for an org refused. With `LOOM_CELL` unset
+    only an org the deployment's own directory suspended is refused
     (`org_registry.gates_locally`)."""
     if org is None or org in ORG_FREE:
         return
@@ -243,6 +316,9 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
     # it records, places and learns nothing: not whether this cell holds the org, nor
     # where it is placed.
     _refuse_another_org(org, auth)
+    if (listed := org_registry.listing(org)) is not None:
+        await _answer_listed(org, listed, _call.get())
+        return
     # An org with a row is judged by its state, held or not: a row that is not active is
     # refused here. A cell's registry holds only the orgs placed on it, so an org with no
     # row is refused below only where this cell would serve, record or place it.
@@ -317,6 +393,22 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
     _held.add(org)
 
 
+async def _answer_listed(org: str, listed: org_move.Listing, call: str) -> None:
+    """Answer a call in an org a move lists, by its row's state: 409 `WRONG_CELL` naming the
+    peer once `moved` or while `incoming`; 503 `ORG_MOVING` while `sealed`, for a `batch`
+    call while `draining`, and for any call but a read or a revocation while `moving`;
+    otherwise the org is served, judged by the registry as a held org is."""
+    if listed.state in ("moved", "incoming"):
+        raise WrongCellError(org, cell=listed.peer_cell, host=listed.peer_host, reason=listed.state)
+    if (
+        listed.state not in _SERVED
+        or (listed.state == "draining" and call == "batch")
+        or (listed.state == "moving" and call not in ("read", "narrows"))
+    ):
+        raise OrgMovingError(org, listed.state)
+    await _require_admitted(org, await org_registry.lookup(org))
+
+
 def _refuse_remembered(
     org: str, found: org_registry.RegistryAnswer, auth: AuthorizationClaims | None
 ) -> None:
@@ -378,8 +470,9 @@ async def _refuse_unregistered(org: str, found: org_registry.RegistryAnswer) -> 
 
 async def placed_elsewhere(org: str) -> bool:
     """Whether the router places `org` in another cell; the read places nothing. Another
-    cell's placement is read once, since it never changes; an org on no cell, or on this
-    one, is read again at each call, since it can be placed, or held here, at any time.
+    cell's placement is read once a LOOM_TENANCY_MODE_CACHE_S window, since a move can
+    change it; an org on no cell, or on this one, is read again at each call, since it can
+    be placed, or held here, at any time.
     False off a cell, for an org this cell holds, and for one no other cell holds."""
     if not settings.cell or await is_held(org):
         return False
