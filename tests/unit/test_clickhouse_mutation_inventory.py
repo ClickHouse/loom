@@ -910,6 +910,9 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         ("server/memory/store/decision_purge.py", "delete_rows"): 1,
         ("server/memory/store/decision_purge.py", "delete_graph"): 1,
         ("server/memory/store/decision_purge.py", "delete_derived"): 1,
+        # The twin purge's delete, from the twin its caller passes, a helper whose call is
+        # listed in `_UNREAD_HELPER_CALLS`.
+        ("server/code/store/index/prefix_twin.py", "purge_sql"): 1,
     }
 )
 
@@ -920,6 +923,9 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
 # adding a table to `_PROJECTED`.
 _UNREAD_HELPER_CALLS = Counter(
     {
+        # The twin the vector-table map names for a label: `loom.code_chunks_prefix` by
+        # default, which carries no projection.
+        ("server/code/store/index/prefix_twin.py", "purge_twin", "purge_sql"): 1,
         # A Postgres statement, for each table of the lists the loop unpacks.
         ("server/core/authority_copy.py", "forget_org", "_batch_sql"): 1,
         # A method's parameter: the ClickStack backend's OpenTelemetry tables, in the
