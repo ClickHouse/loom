@@ -121,11 +121,11 @@ they take thinking only with a token budget, which Loom does not send, and refus
 `adaptive`. On `anthropic`, a refusal whose message starts with the thinking field or
 with `adaptive thinking` fails its answer with `provider_refused`, and later answers to
 that model go without thinking until a restart. Any other refusal goes through the effort
-rules: one that names the effort key is learned as a refusal of the effort, which leaves
-the effort out of that model's answers until a restart, even once the setting is cleared.
-A refusal Loom learns nothing from fails every answer to that model until the setting is
-cleared, as every refusal does on `bedrock`, and on `anthropic` its log line says the
-request asked for thinking. The other providers ignore the setting. In a rolling upgrade,
+rules: one that names the effort key and no effort level is learned as a refusal of the
+effort, which leaves the effort out of that model's answers until a restart, even once the
+setting is cleared. A refusal of thinking Loom learns nothing from fails every answer to
+that model until the setting is cleared, as it does on `bedrock`, and on `anthropic` its
+log line says the request asked for thinking. The other providers ignore the setting. In a rolling upgrade,
 set it once every replica runs a build that knows it. Thinking counts toward
 `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` as reasoning does, and a turn whose thinking uses up
 that cap fails as `model_failed`. The cap changes only at a restart, while

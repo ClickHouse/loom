@@ -1882,12 +1882,13 @@ its answer as `provider_refused`, and Loom then leaves `thinking` out of that mo
 later answers until a restart, as it does a refused effort field. A 400 that only names
 thinking later, as one about a replayed block does (`messages.1.content.0: ...`), leaves
 thinking on. Such a 400, like a refusal of thinking worded otherwise, goes through the
-effort rules: one that names the effort key is learned as a refusal of the effort, which
-leaves the effort out of that model's answers until a restart, even once
-`assistant_thinking` is cleared. A refusal Loom learns nothing from fails every answer to
-that model until the setting is cleared, as every refusal does on the `bedrock` route,
-which learns nothing from one; on the `anthropic` route its log line says the request
-asked for thinking, without its message.
+effort rules: one that quotes the effort key (`` `effort` `` or `output_config.effort`)
+and no effort level is learned as a refusal of the effort, which leaves the effort out of
+that model's answers until a restart, even once `assistant_thinking` is cleared. A
+refusal of thinking Loom learns nothing from fails every answer to that model until the
+setting is cleared, as it does on the `bedrock` route, which learns nothing from a
+refusal; on the `anthropic` route its log line says the request asked for thinking,
+without its message.
 Thinking spends output tokens: `assistant_max_output_tokens` bounds a turn's thinking and
 its text together, as it bounds an effort's reasoning, and a turn whose thinking uses up
 the cap is cut, which fails the answer as `model_failed`.
