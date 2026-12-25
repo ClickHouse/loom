@@ -559,9 +559,11 @@ async def test_search_reads_a_traceback_from_the_report_sent_with_its_query(code
 async def test_search_answers_a_path_inside_the_scope_of_the_request(code_env) -> None:
     """A path, a file name or a path:line serves the definitions of its live file, and only
     from the namespace asked: not another branch's or another org's copy of the file, not a
-    file outside `path_prefix`, and none once the file is removed."""
+    file outside `path_prefix`, and none once the file is removed. A line in no definition
+    serves its text, and a file the index knows only by its row abstains."""
     from server.code.api.models_search import CodeSearchInput
-    from server.code.app.index.ingest import tombstone_file
+    from server.code.app.index.gitrepo import BlobTooLarge
+    from server.code.app.index.ingest import record_oversize, tombstone_file
     from server.code.app.search.handler import handle_code_search
     from server.embedding.fake import fake_model_name
     from server.settings import settings
@@ -603,6 +605,23 @@ async def test_search_answers_a_path_inside_the_scope_of_the_request(code_env) -
     ]
     assert (await search("app.py", path_prefix="tools/"))[1] == [("tools/app.py", "tool")]
     assert (await search(path, namespace=branch))[1] == [(path, "elsewhere")]
+
+    rules = b"import re\nimport sys\n\n\ndef words():\n    return re, sys\n"
+    await _ingest(repo, org, ns, source=rules, path="src/rules.py")
+    (unit,) = (await search("rules.py:2"))[0].results
+    assert unit.start_line <= 2 <= unit.end_line and "import sys" in unit.body
+    large = BlobTooLarge("src/large.py", 9, "0" * 40, 8, b"")
+    await record_oversize(
+        repo,
+        org,
+        ns,
+        path="src/large.py",
+        too_large=large,
+        commit_sha="a" * 40,
+        embedding_model=model,
+    )
+    out, served = await search("src/large.py")
+    assert out.abstain_code == "no_match" and "no text" in out.abstain_reason and not served
 
     await tombstone_file(repo, org, ns, path=path, embedding_model=model)
     out, served = await search(path)

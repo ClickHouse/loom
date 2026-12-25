@@ -12,6 +12,7 @@ import pytest
 
 from server.code.app import search as cs
 from server.code.app.search.symbol import _case_folded_symbol_spelling, _identifier_probe
+from server.code.store.index.symbols import FUNCTION_PATHS
 from server.settings import settings
 
 
@@ -46,7 +47,8 @@ class _Repo:
         # name -> the kind of its row
         self.symbols = symbols or {}
         self.symbol_names: list[str] = []
-        # path -> its definitions: (qualified name, kind, first line, last line)
+        # path -> its chunks: (qualified name, kind, first line, last line), each a
+        # definition too unless its kind is `other`
         self.files = files or {}
 
     async def live_paths_named(self, org, ns, name, limit=4000, *, prefix=""):
@@ -71,7 +73,7 @@ class _Repo:
                 "signature": "()",
                 "tier": "treesitter",
             }
-            for path in paths
+            for path in paths[:FUNCTION_PATHS]
             for name, kind, start, end in reversed(self.files[path])
             if kind in kinds
         ]
@@ -139,10 +141,10 @@ class _Embedder:
         return [0.1, 0.2, 0.3]
 
 
-def _search(repo: _Repo, query: str, **kw: Any) -> cs.CodeSearchResult:
+def _search(repo: _Repo, query: str, *, top_k: int = 3, **kw: Any) -> cs.CodeSearchResult:
     with patch.object(settings, "code_fusion_signals", False):
         return asyncio.run(
-            cs.search(repo, "o", "n", query=query, top_k=3, embedder=_Embedder(), **kw)
+            cs.search(repo, "o", "n", query=query, top_k=top_k, embedder=_Embedder(), **kw)
         )
 
 
@@ -252,6 +254,7 @@ def test_mixed_case_and_qualified_queries_are_not_folded() -> None:
 # ---- a file path is answered from the file table ----------------------------
 
 _APP = [
+    ("", "other", 1, 9),
     ("app::App", "class", 10, 60),
     ("app::App::run", "method", 40, 50),
     ("app::main", "function", 70, 80),
@@ -259,7 +262,11 @@ _APP = [
 _FILES = {
     "src/server/app.py": _APP,
     "web/App.tsx": [("App", "function", 3, 9)],
-    "web/api.ts": [("Options", "interface", 1, 20), ("call", "function", 30, 40)],
+    "web/api.ts": [
+        ("Options", "interface", 1, 20),
+        ("", "other", 21, 29),
+        ("call", "function", 30, 40),
+    ],
     "web/types.ts": [("Reply", "interface", 5, 20)],
     "src/Columns/IColumn.h": [("DB::IColumn", "class", 20, 400)],
 }
@@ -273,10 +280,8 @@ _FILES = {
         ("src/server/app.py", ["app::App", "app::App::run", "app::main"]),
         ("./src/server/app.py", ["app::App", "app::App::run", "app::main"]),
         ("app.py", ["app::App", "app::App::run", "app::main"]),
-        ("server/app.py:2", ["app::App", "app::App::run", "app::main"]),  # above every definition
         ("web/App.tsx:4", ["App"]),
         ("web/api.ts:10", ["Options"]),  # a container the outline leaves out
-        ("web/api.ts:25", ["call"]),  # in no definition: the file as its outline lists it
         ("types.ts:10", ["Reply"]),
         ("src/Columns/IColumn.h", ["DB::IColumn"]),
         ("IColumn.h", ["DB::IColumn"]),
@@ -292,6 +297,44 @@ def test_a_path_serves_the_definitions_of_its_file(query: str, served: list[str]
     assert set(repo.calls) <= {"symbols", "files", "definitions"}
     assert repo.calls.count("files") == repo.calls.count("definitions") == 1
     assert out.retrieval_work["embedding_calls"] == 0
+
+
+@pytest.mark.parametrize(
+    ("query", "served"),
+    [
+        ("server/app.py:2", [("", 1)]),  # above every definition
+        ("web/api.ts:25", [("", 21)]),  # between two
+        ("web/api.ts:900", [("call", 30)]),  # past the end: the file as its path alone
+    ],
+)
+def test_a_line_in_no_definition_serves_the_text_around_it(
+    query: str, served: list[tuple[str, int]]
+) -> None:
+    repo = _Repo(files_mentioning=5000, files=_FILES)
+    out = _search(repo, query)
+    assert [(u.symbol, u.start_line) for u in out.units] == served
+    assert out.route == "symbol_exact" and "lexical" not in repo.calls
+
+
+@pytest.mark.parametrize("query", ["src/big.py", "big.py", "big.py:42"])
+def test_an_indexed_file_without_text_abstains_before_any_leg(query: str) -> None:
+    repo = _Repo(files_mentioning=5000, files={"src/big.py": []})
+    out = _search(repo, query)
+    assert out.abstain and out.abstain_code == "no_match" and out.units == []
+    assert repr(query) in out.abstain_reason and "no text" in out.abstain_reason
+    assert out.retrieval_risk == "abstain" and out.retrieval_confidence == 0.0
+    assert repo.calls[-3:] == ["files", "definitions", "chunks"]
+
+
+def test_a_file_whose_every_definition_was_seen_abstains_before_any_leg() -> None:
+    path = "src/server/app.py"
+    seen = [f"{path}#{name}" for name, kind, *_ in _APP if kind != "other"]
+    repo = _Repo(files_mentioning=5000, files=_FILES)
+    out = _search(repo, path, exclude_unit_ids=seen)
+    assert out.abstain and out.abstain_code == "no_match" and out.units == []
+    assert repr(path) in out.abstain_reason and "exclude_unit_ids" in out.abstain_reason
+    assert repo.calls == ["files", "definitions"]
+    assert [u.symbol for u in _search(repo, path, exclude_unit_ids=seen[:2]).units] == ["app::main"]
 
 
 @pytest.mark.parametrize("query", ["x/app.py", "app.py", "app.py:42", "src/Column.h", "Column.h"])
@@ -358,6 +401,25 @@ def test_a_name_several_files_carry_serves_them_in_turn() -> None:
     # a path written from the root names that file alone
     files["app.py"] = two
     assert paths("app.py") == [("app.py", "c")]
+
+
+def test_a_line_is_looked_for_in_more_files_than_the_page_holds() -> None:
+    files = {
+        "web/app.py": [("short", "function", 1, 9)],
+        "src/server/app.py": _APP,
+    }
+    out = _search(_Repo(files_mentioning=0, files=files), "app.py:42", top_k=1)
+    assert [(u.path, u.symbol) for u in out.units] == [("src/server/app.py", "app::App::run")]
+
+
+def test_a_name_more_files_carry_than_one_read_takes_serves_definitions_only() -> None:
+    names = [f"m{i:03}/app.py" for i in range(FUNCTION_PATHS + 5)]
+    files = {p: [("a", "function", 1, 2), ("b", "function", 4, 5)] for p in names}
+    repo = _Repo(files_mentioning=0, files=files)
+    seen = [f"{p}#a" for p in names[:FUNCTION_PATHS]]
+    out = _search(repo, "app.py", exclude_unit_ids=seen)
+    assert [u.unit_id for u in out.units] == [f"{p}#b" for p in names[:3]]
+    assert "chunks" not in repo.calls
 
 
 def test_a_file_that_defines_nothing_keeps_its_turn_beside_one_that_does() -> None:

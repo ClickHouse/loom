@@ -30,6 +30,8 @@ from server.core.final_reads import keyed_by_index
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
 FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
+# not a setting: the paths one `functions_for_paths` call reads; it drops the rest
+FUNCTION_PATHS = 200
 # What can enclose a line that sits in no function; the lane languages' containers too
 ENCLOSING_KINDS: tuple[str, ...] = (
     "class",
@@ -574,7 +576,7 @@ class SymbolsMixin(CodeRepoBase):
             + (" AND tier = 'treesitter'" if source_only else "")
         )
         keyed = keyed_by_index("loom.code_symbols", SYMBOL_KEY, where)
-        for i in range(0, len(paths[:200]), step):
+        for i in range(0, len(paths[:FUNCTION_PATHS]), step):
             batch = paths[i : i + step]
             rows.extend(
                 await self._ch.query_all(

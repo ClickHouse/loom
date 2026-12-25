@@ -226,9 +226,9 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     the parser says `DB::f` — so also collapse a parser row onto a compiler
     row when both sit in the same file, carry the same bare name and the
     compiler row's definition line falls inside the parser row's span. The
-    parser span (end_line) and name (`parser_name`, which the file's registrations
-    use) are carried onto the surviving compiler row, whose own span is a single
-    line. Without this, one real definition read as
+    parser span (end_line), signature (the compiler's is a placeholder) and name
+    (`parser_name`, which the file's registrations use) are carried onto the surviving
+    compiler row, whose own span is a single line. Without this, one real definition read as
     `ambiguous: true` to a bot that cannot supply further qualification."""
     best: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     order: list[tuple[str, str, str, str]] = []
@@ -266,6 +266,9 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if s_start == t_start or (t_start <= s_start <= t_end):
                 if int(s.get("end_line") or 0) <= s_start < t_end:
                     s["end_line"] = t_end
+                # a row already joined has its own parser row's signature
+                if t.get("signature") and "tier_ids" not in s:
+                    s["signature"], s["signature_tier"] = t["signature"], t["tier"]
                 # The parser id survives on the compiler row: parser-tier
                 # edges point at it, and a graph walk seeded by the compiler
                 # id alone would lose the callers only the parser saw.

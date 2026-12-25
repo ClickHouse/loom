@@ -2168,12 +2168,16 @@ or without a line (`src/app.py`, `app.py`, `web/App.tsx:18`), is then looked up 
 
 - With a line, the innermost definition around it, read as `code.symbol` reads a
   `path:line` but with the kinds that hold other lines too: a class, an interface, an
-  enum, a trait.
-- Without one, or with a line in no definition, the file's definitions in source order, as
-  `code.outline` lists them. A file with none of those serves its chunks, or the one
-  around the line.
+  enum, a trait. A line in no definition serves the chunk around it. Of the files that
+  share a name, the first 40 are read and those that reach the line answer.
+- Without one, or when no file reaches the line, the file's definitions in source order,
+  with the kinds `code.outline` lists. A file with none of those serves its chunks.
 - A whole path names its file alone. Files that share a name take turns, those outside
   tests and vendored code first.
+
+A file with nothing to serve ends the search with `no_match` instead of an answer from
+other files: the index holds only its row (it is over the size limit, or it gave no
+chunk), or `exclude_unit_ids` holds all of its results.
 
 When neither table answers, a name's last component confines the legs to the chunks that
 contain it, or ends the search when no chunk does or when more files than

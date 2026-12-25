@@ -29,11 +29,15 @@ from server.code.domain.units import (
     unit_from_symbol,
 )
 from server.code.store.index import CodeRepo, collapse_outline_rows, is_noise_path
-from server.code.store.index.symbols import AFTER_DEFINITIONS, ENCLOSING_KINDS
+from server.code.store.index.symbols import AFTER_DEFINITIONS, ENCLOSING_KINDS, FUNCTION_PATHS
 from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
+
+# not a setting: the files of one name a `path:line` looks for its line in, two statements
+_LINE_FILES = 40
+_FILE_MATCH = "file-table match on the path"
 
 
 async def _symbol_shaped_route(
@@ -59,11 +63,10 @@ async def _symbol_shaped_route(
     False to run them as before."""
     result.route = "symbol_exact"
     limit = top_k + len(exclude_unit_ids or ())
-    units, matched = await _exact_units(
+    found, matched = await _exact_units(
         repo, org, ns, model, query.strip(), path_prefix, limit, work
     )
-    if exclude_unit_ids:
-        units = _exclude(units, exclude_unit_ids, work)
+    units = _exclude(found, exclude_unit_ids, work) if exclude_unit_ids else found
     if units:
         for u in units:
             u.via = "symbol"
@@ -80,6 +83,21 @@ async def _symbol_shaped_route(
         result.retrieval_confidence = 0.95
         result.route_agreement = 1.0
         result.score_explanation = f"{matched}; embeddings not consulted"
+        return None
+    if matched == _FILE_MATCH:
+        # the legs would answer a file the index knows with other files
+        result.abstain = True
+        result.abstain_code = "no_match"
+        result.abstain_reason = f"{query.strip()!r} names an indexed file, and " + (
+            "exclude_unit_ids holds every result found for it: drop ids to see them again, "
+            "or list the file with code.outline"
+            if found
+            else "the index holds no text for it (over the size limit, or nothing in it to "
+            "index): read the file itself"
+        )
+        result.retrieval_risk = "abstain"
+        result.retrieval_confidence = 0.0
+        result.score_explanation = f"{matched}; nothing to serve"
         return None
     absent, probed_files = await _absent_identifier(
         repo, org, ns, model, query, path_prefix, result, work
@@ -122,9 +140,9 @@ async def _exact_units(
     work: dict[str, Any],
 ) -> tuple[list[CodeUnit], str]:
     """(the units `token` names, how it names them): by its spelling in the symbol table,
-    by that in upper case, then by a path in the file table. A heading or a test's
-    statement spelled like a file (`## values.yaml`) answers only when no file has the
-    name."""
+    by that in upper case, then by a path in the file table, which can name a file with
+    nothing to serve (`_FILE_MATCH` and no unit). A heading or a test's statement spelled
+    like a file (`## values.yaml`) answers only when no file has the name."""
     file = parse_file(token)
     mentions: list[CodeUnit] = []
     if names_symbol(token):
@@ -152,10 +170,10 @@ async def _exact_units(
     if file:
         work["path_queries"] = 1
         with code_span("search.path_leg") as sp:
-            units = await _path_route(repo, org, ns, model, *file, path_prefix, limit)
-            span_attrs(sp, results=len(units))
-        if units:
-            return units, "file-table match on the path"
+            served = await _path_route(repo, org, ns, model, *file, path_prefix, limit)
+            span_attrs(sp, results=len(served or ()))
+        if served is not None:
+            return served, _FILE_MATCH
     return mentions, "exact symbol-table match"
 
 
@@ -168,41 +186,47 @@ async def _path_route(
     line: int,
     path_prefix: str,
     limit: int,
-) -> list[CodeUnit]:
-    """At most `limit` units of the live files `path` names under `path_prefix`: a file's
-    definitions as code.outline lists them, or the chunks of a file that defines nothing (a
-    document, a configuration). `line` serves the innermost one around it in each file, a
-    container the outline leaves out (an interface, an enum) included; without one, the
-    files take turns in source order. A path that is a file's whole path names that file
-    alone; of the files it ends, those outside tests and vendored code come first, then the
-    shallowest."""
+) -> list[CodeUnit] | None:
+    """At most `limit` units of the live files `path` names under `path_prefix`; None when
+    it names none. With a `line`, each file that reaches it serves the innermost definition
+    around it, a container the outline leaves out (an interface, an enum) included, or the
+    chunk around a line in no definition. Without one, or when no file reaches it, the files
+    take turns in source order, each with its definitions of the kinds code.outline lists,
+    or the chunks of a file that defines nothing (a document, a configuration). A path that
+    is a file's whole path names that file alone; of the files it ends, those outside tests
+    and vendored code come first, then the shallowest."""
 
     def around(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return definitions_at_lines(rows, [line])[line][:1] if line else []
+        return definitions_at_lines(rows, [line])[line][:1]
+
+    def outline(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [r for r in rows if r["kind"] in OUTLINE_DEFAULT_KINDS]
 
     named = await repo.live_paths_named(org, ns, path, prefix=path_prefix)
+    if not named:
+        return None
+    # which file reaches a line is known only once its definitions are read
+    most = _LINE_FILES if line else min(limit, FUNCTION_PATHS)
     files = (
         [path]
         if path in named
-        else sorted(named, key=lambda p: (is_noise_path(p), p.count("/"), p))[:limit]
+        else sorted(named, key=lambda p: (is_noise_path(p), p.count("/"), p))[:most]
     )
     kinds = (*OUTLINE_DEFAULT_KINDS, *ENCLOSING_KINDS) if line else OUTLINE_DEFAULT_KINDS
-    rows = await definitions_at_head(repo, org, ns, files, kinds=kinds)
-    parts: list[list[dict[str, Any]]] = []
-    for p in files:
-        defined = collapse_outline_rows([r for r in rows if r["path"] == p])
-        outline = [r for r in defined if r["kind"] in OUTLINE_DEFAULT_KINDS]
-        parts.append(around(defined) or outline)
-    bare = [p for p, part in zip(files, parts, strict=True) if not part]
-    chunks = await repo.live_chunks_for_paths(org, ns, bare, model)
-    parts = [
-        part or sorted(chunks[p], key=lambda r: (int(r["start_line"]), str(r["chunk_id"])))
-        for p, part in zip(files, parts, strict=True)
-    ]
-    # a line that no part holds is read as the path alone
-    found = [r for part in parts for r in around(part)] or [
-        r for turn in zip_longest(*parts) for r in turn if r
-    ]
+    rows: dict[str, list[dict[str, Any]]] = {p: [] for p in files}
+    for r in await definitions_at_head(repo, org, ns, files, kinds=kinds):
+        rows[r["path"]].append(r)
+    defined = {p: collapse_outline_rows(rows[p]) for p in files}
+    serve = around if line else outline
+    bare = [p for p in files if not serve(defined[p])]
+    texts = {
+        p: sorted(chunks, key=lambda r: (int(r["start_line"]), str(r["chunk_id"])))
+        for p, chunks in (await repo.live_chunks_for_paths(org, ns, bare, model)).items()
+    }
+    found = [r for p in files for r in around(defined[p]) or around(texts[p])] if line else []
+    if not found:
+        turns = zip_longest(*(outline(defined[p]) or texts[p] for p in files))
+        found = [r for turn in turns for r in turn if r]
     return [unit_from_symbol(r) if "symbol_id" in r else unit_from_chunk(r) for r in found[:limit]]
 
 

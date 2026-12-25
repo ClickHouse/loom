@@ -280,6 +280,7 @@ def _twin(parser: dict[str, Any], compiler: dict[str, Any]) -> dict[str, Any]:
     """One definition's two rows as one: the compiler identity, which carries the call
     edges, with the parser's extent, commit and signature, read from the live file (a
     compiler signature can be an overload placeholder)."""
+    signed = parser if parser.get("signature") else compiler
     return {
         **compiler,
         "tier_ids": list(dict.fromkeys((str(compiler["symbol_id"]), str(parser["symbol_id"])))),
@@ -287,7 +288,8 @@ def _twin(parser: dict[str, Any], compiler: dict[str, Any]) -> dict[str, Any]:
         "start_line": parser["start_line"],
         "end_line": parser["end_line"],
         "extent_commit": parser["extent_commit"],
-        "signature": parser.get("signature") or compiler.get("signature", ""),
+        "signature": signed.get("signature", ""),
+        "signature_tier": signed["tier"],
     }
 
 
