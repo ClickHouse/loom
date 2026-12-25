@@ -11,7 +11,15 @@ import { Modal } from "../../components/ui/Modal";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import { focusViewHeading } from "../../lib/place";
-import { kindLabel, noItemWords, removalAsk, requesterOutcome, stateLabel, stateTone } from "../../lib/reportWords";
+import {
+  hasReportedWriter,
+  kindLabel,
+  noItemWords,
+  removalAsk,
+  requesterOutcome,
+  stateLabel,
+  stateTone,
+} from "../../lib/reportWords";
 import { REVISION_RUNS_RELEASE_BEHIND, RUNS_OF_REVISION } from "../../lib/runsWords";
 import { useStore } from "../../lib/state";
 import { versionTime } from "../../lib/versionTime";
@@ -324,7 +332,7 @@ function ReportBody({
 
   let item: ReactNode;
   if (noItem !== null) item = noItem;
-  else if (!isDocument && report.target_agent)
+  else if (hasReportedWriter(report))
     // The whole identity the server served, exactly: the row the report is about, and no
     // other holder of the key.
     item = (

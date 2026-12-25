@@ -146,27 +146,44 @@ _TRACKER = {
     "user": "u",
     "namespaces": [{"namespace": "n"}],
 }
+# `_TRACKER` without `name`, which the model requires: the `missing` error's input is the
+# whole call, the password included.
+_UNNAMED_TRACKER = {k: v for k, v in _TRACKER.items() if k != "name"}
 _WORKER = {"org": "o", "namespace": "n", "name": "w", "blob": _CANARY * 10_000}
 
 
 @pytest.mark.parametrize(
-    "real, body",
+    "real, body, expected",
     [
-        ("tracker.source.add", {**_TRACKER, "password": _CANARY}),
-        ("tracker.source.add", {**_TRACKER, "password": {"secret": _CANARY}}),
-        ("knowledge.source.worker_register", _WORKER),
-        ("memory.search", {**IDENT, "query": "q", "top_k": _CANARY * 10_000}),
+        (
+            "tracker.source.add",
+            {**_UNNAMED_TRACKER, "password": _CANARY},
+            ("missing", ["name"]),
+        ),
+        (
+            "tracker.source.add",
+            {**_TRACKER, "password": {"secret": _CANARY}},
+            ("string_type", ["password"]),
+        ),
+        ("knowledge.source.worker_register", _WORKER, ("missing", ["worker_id"])),
+        (
+            "memory.search",
+            {**IDENT, "query": "q", "top_k": _CANARY * 10_000},
+            ("int_parsing", ["top_k"]),
+        ),
     ],
     ids=["a-string-beside-an-absent-field", "an-object", "an-unread-field", "a-refused-string"],
 )
 def test_a_listed_error_holds_no_value_of_the_call(
-    env: dict[str, Any], real: str, body: dict[str, Any]
+    env: dict[str, Any], real: str, body: dict[str, Any], expected: tuple[str, list[str]]
 ) -> None:
-    """Fails when an error a refusal lists, over HTTP or over MCP, carries `input` or any
-    text of the call's values, or when the HTTP answer holds that text elsewhere."""
+    """Fails when the refusal does not list the error whose input holds the call's value
+    (`expected`, its type and place), when an error it lists, over HTTP or over MCP,
+    carries `input` or any text of the call's values, or when the HTTP answer holds that
+    text elsewhere."""
     over_http, over_mcp = _refused(env["wired"], env["ops"][real], body)
     errors = over_http.json()["detail"]["errors"]
-    assert errors
+    assert expected in [(error["type"], error["loc"]) for error in errors], errors
     for listed in (errors, over_mcp["structuredContent"]["errors"]):
         assert all(set(error) <= {"type", "loc", "msg", "ctx"} for error in listed)
         assert _CANARY not in json.dumps(listed)

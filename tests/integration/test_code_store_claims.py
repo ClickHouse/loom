@@ -226,6 +226,31 @@ async def _freeing_loses_its_claim_as_it_deletes(s: Any) -> None:
     assert await _count(s, "code_chunks", s.store) == 1
 
 
+async def _recovery_loses_the_stores_lease(s: Any) -> None:
+    from server.code.workers import embed_recovery
+
+    named = embed_recovery._named
+
+    async def losing(*args: Any, **kwargs: Any) -> Any:
+        found = await named(*args, **kwargs)
+        _lose(s.held)  # after the read under the lease, before the vectors are written
+        return found
+
+    async def not_erased(*_: Any) -> bool:
+        return False
+
+    s.mp.setattr(embed_recovery, "_named", losing)
+    s.mp.setattr(embed_recovery.erasing, "being_erased", not_erased)
+    await write_chunk_rows(
+        s.repo, s.org, "shared", new=[_own(s.org, "a.py", "f", "alpha", ns="shared", stub=True)]
+    )
+    assert await _store_rows(s.repo, s.org, s.store) == {"alpha": 0}
+    vector = {**_own(s.org, "a.py", "f", "alpha", ns="shared"), "namespace": s.store}
+    with pytest.raises(EntryLockLost):
+        await embed_recovery._insert_replacements(s.repo, "code_chunks", [vector])
+    assert await _store_rows(s.repo, s.org, s.store) == {"alpha": 0}
+
+
 async def _writer_loses_its_claim(s: Any) -> None:
     async with grants.branch_claim(s.org, "shared"):
         _lose(s.held)
@@ -286,6 +311,7 @@ LOST: dict[str, Driver] = {
     "pin, as it clears an earlier copy": _pin_loses_its_claim_as_it_clears_an_earlier_copy,
     "pin, before it fills a prefix twin": _pin_loses_its_claim_before_it_fills_the_twin,
     "the freeing, as it deletes": _freeing_loses_its_claim_as_it_deletes,
+    "the embedding recovery, as it writes to the store": _recovery_loses_the_stores_lease,
     "a writer of the branch (backfill, re-embed, describe, heal)": _writer_loses_its_claim,
     "the freeing's claim on a branch": _freeing_loses_a_branchs_claim,
     "the worker pass (poller, refresh, both authorities)": _pass_loses_a_branchs_claim,
@@ -297,9 +323,11 @@ async def test_a_claim_lost_in_the_middle_stops_the_operation(entry: str, scene:
     await LOST[entry](scene)
 
 
+@pytest.mark.parametrize("write", ["a row (pin, access change)", "the removal's"])
 async def test_a_registry_row_is_not_sent_once_a_lease_of_its_operation_is_lost(
     env: Any,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    write: str,
 ) -> None:
     """The lease is lost while the governed write reads the stored row, after the caller's last
     check: no attempt is sent, to the registry of either authority."""
@@ -316,7 +344,6 @@ async def test_a_registry_row_is_not_sent_once_a_lease_of_its_operation_is_lost(
 
         return await governed(table, rows, lost_first, **kwargs)
 
-    monkeypatch.setattr(governance_journal, "governed_write", losing)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     row = {
         "org": org,
@@ -331,8 +358,12 @@ async def test_a_registry_row_is_not_sent_once_a_lease_of_its_operation_is_lost(
         "pinned": 1,
         "version": 1,
     }
+    monkeypatch.setattr(governance_journal, "governed_write", losing)
     with entry_lock.fenced(lease), pytest.raises(EntryLockLost):
-        await repo.insert_code_repo_row(row)
+        if write == "the removal's":
+            await repo.deactivate_code_repo(org, "shared")
+        else:
+            await repo.insert_code_repo_row(row)
     assert await repo.code_repo_row(org, "shared") is None
 
 

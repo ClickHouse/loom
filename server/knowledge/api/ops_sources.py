@@ -97,6 +97,9 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     # Which bots read a mirrored source's documents is a namespace admin's choice.
     if input.reads_as is not None:
         named.append("reads_as")
+    # Trusting the org's directory for a source's groups widens who reads its copies.
+    if input.group_evidence is not None:
+        named.append("group_evidence")
     return tuple(named)
 
 

@@ -273,6 +273,9 @@ async def insert_request_checkpoint(
 # ledger never holds: `begin_erasure` stores every list as an object. A speaker scope's are
 # `SPEAKER_SCOPE_NAMESPACES`.
 LIST_NAMESPACES = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
+# The namespaces past its scope where a speaker saga erased or scrubbed a decision or
+# derived row, as its `detail` holds them.
+REACHED_NAMESPACES = "JSONExtract(detail, 'reached', 'Array(String)')"
 # Leaves out the sagas whose scope names mirrors and code stores only (`scopes.only_reserved`),
 # which only a platform admin's list shows.
 NOT_ONLY_RESERVED = (
@@ -284,16 +287,18 @@ NOT_ONLY_RESERVED = (
 
 async def speaker_requesters(
     org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]]:
+) -> dict[str, tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...]]]:
     """Per speaker saga of `erasure_ids` still in the ledger, its requester as stored, the
     namespaces its scope names, none for a scope the parser refuses
-    (`SPEAKER_SCOPE_NAMESPACES`), and those its `namespaces` key holds
-    (`SPEAKER_SCOPE_HELD`). A saga past the ledger's 90 days is absent."""
+    (`SPEAKER_SCOPE_NAMESPACES`), those its `namespaces` key holds (`SPEAKER_SCOPE_HELD`),
+    and those past them it reached (`REACHED_NAMESPACES`). A saga past the ledger's 90 days
+    is absent."""
     if not erasure_ids:
         return {}
     rows = await (ch or _default_client()).query_all(
         "SELECT toString(id) AS erasure_id, requester,"
-        f" {SPEAKER_SCOPE_NAMESPACES} AS namespaces, {SPEAKER_SCOPE_HELD} AS held"
+        f" {SPEAKER_SCOPE_NAMESPACES} AS namespaces, {SPEAKER_SCOPE_HELD} AS held,"
+        f" {REACHED_NAMESPACES} AS reached"
         " FROM loom.erasure_requests FINAL"
         " WHERE id IN {ids:Array(UUID)} AND org = {org:String} AND scope_type = 'speaker'"
         f" AND {LIVE_LEDGER}"
@@ -305,6 +310,7 @@ async def speaker_requesters(
             str(r["requester"]),
             tuple(str(n) for n in r["namespaces"]),
             tuple(str(n) for n in r["held"]),
+            tuple(str(n) for n in r["reached"]),
         )
         for r in rows
     }

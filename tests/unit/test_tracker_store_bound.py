@@ -234,18 +234,34 @@ async def test_numbers_over_many_repositories_are_read_in_bound_parts(
     assert {n: r["repo"] for n, r in rows.items()} == {i + 1: repo for i, repo in enumerate(repos)}
 
 
-async def test_similar_items_read_nothing(gate) -> None:
-    """No worker indexes a binding on Loom's store, and the text legs would scan every
-    body: `tracker.similar` answers no items, each leg `not_computed`, with no read."""
+def _searching(monkeypatch: pytest.MonkeyPatch, *hits: dict[str, Any]) -> None:
+    """Loom's search, answering `hits` in its knowledge section."""
+    from server.memory.api.models_loom_search import SearchOutput
+    from server.memory.app.loom_search import handler
+
+    async def handle_search(request: Any) -> SearchOutput:
+        return SearchOutput.model_construct(knowledge={"results": list(hits)}, coverage=None)
+
+    monkeypatch.setattr(handler, "handle_search", handle_search)
+
+
+async def test_similar_items_come_from_loom_s_search_alone(
+    monkeypatch: pytest.MonkeyPatch, gate
+) -> None:
+    """No worker indexes a binding on Loom's store, and the tracker's text legs would scan
+    every body: `tracker.similar` answers from Loom's search alone, and its every read of
+    the documents (the query item, its hits) is bound to the items it names."""
     from server.tracker.api.models import TrackerSimilarInput
     from server.tracker.app.similar import handle_tracker_similar
 
+    _searching(monkeypatch, {"source_uri": f"github://{tl.REPO}/issues/9", "namespace": "team"})
     out = await handle_tracker_similar(
         TrackerSimilarInput(org=tl.ORG, namespace=tl.NAMESPACE, text="widget crash", issue_number=7)
     )
-    assert out.items == [] and not out.tracker_unavailable
-    assert out.legs and set(out.legs.values()) == {"not_computed"}
-    assert gate.statements == [] and gate.edge_calls == []
+    assert set(out.legs) == {"search"} and not out.tracker_unavailable
+    read = [s for s in gate.statements if _DOCUMENTS in s.sql]
+    assert {s.tag for s in read} == {"similar_item_issue", "similar_item_pr", "similar_mentions"}
+    assert all(_addresses(s.params) for s in read)
 
 
 async def test_similar_items_answer_unavailable_with_tracker_reads_off(
@@ -270,7 +286,8 @@ async def test_a_binding_another_process_registered_is_read_as_one(
 ) -> None:
     """Missing from this process's snapshot, the binding is looked up after the refresh a
     read's admission makes: `tracker.similar`, and the store check `tracker.links` makes,
-    see it as a binding on Loom's store, with no read."""
+    see it as a binding on Loom's store, whose similar items are Loom's search's, with no
+    read of the tracker's own."""
     from server.tracker.api.models import TrackerSimilarInput
     from server.tracker.app import registry_sources
     from server.tracker.app.similar import handle_tracker_similar
@@ -285,13 +302,12 @@ async def test_a_binding_another_process_registered_is_read_as_one(
             registry_sources.reset_for_tests([tl.loom_row(spec=SPEC)])
 
     gate = tl.install(monkeypatch, _Refreshing())
+    _searching(monkeypatch)
     try:
         out = await handle_tracker_similar(
-            TrackerSimilarInput(
-                org=tl.ORG, namespace=tl.NAMESPACE, text="widget crash", issue_number=7
-            )
+            TrackerSimilarInput(org=tl.ORG, namespace=tl.NAMESPACE, text="widget crash")
         )
-        assert out.legs and set(out.legs.values()) == {"not_computed"}
+        assert out.legs == {"search": "empty"}
         assert gate.statements == [] and gate.edge_calls == []
         registry_sources.reset_for_tests()
         assert await tracker_source(tl.ORG, tl.NAMESPACE).reads_loom()

@@ -1662,6 +1662,21 @@ submitted and reads the members as it runs, so a row it can take was inserted af
 row, and a row inserted later is not its to take. A test lists every statement that reads or writes a
 chunk table without that function, whatever the call that sends it (`tests/unit/test_code_chunk_read_guard.py`).
 
+`code_symbols` is sorted by tier and qualified name, so the definitions of one file are
+spread over the namespace. A read of the definitions of some paths (`keyed_by_index` in
+`core/final_reads.py`, by the key `SYMBOL_KEY`) first reads the keys of the rows its
+conditions keep, without `FINAL`, which the `path` bloom index narrows to the granules that
+hold the paths, then reads those keys under `FINAL` by the primary key, every version of
+each, with the same conditions. The newest version of a key the read returns meets the
+conditions itself, so its key is among those read. Under `FINAL`, exact mode adds back every
+granule whose key range meets one the path index kept, which for one file can be most of the
+namespace, and exact mode cannot be turned off there: a definition that moves between files
+keeps its key under a new path. Paths that hold a large share of the namespace's keys gain
+nothing: their keys pick most of the granules exact mode would read, and the key read comes
+on top, so such a read costs up to the plain read plus the key read. `scip_covered_paths`
+reads by its conditions alone: it reads one tier's key columns, paths, versions and
+tombstones, and a key read first would read all of them but the versions twice.
+
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal
 ([agent-use telemetry](agent-use-telemetry.md)).

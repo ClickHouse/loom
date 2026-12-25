@@ -2,20 +2,34 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 from loom.agent import Agent
 from loom.curator_run import run
 from loom.errors import AuthInsufficient
+from loom.session_protection import SessionProtection
 
 from tests.integration._eventually import eventually
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on_sync, unique_org
+from tests.integration._spawn import loom_server
+
+
+@pytest.fixture(scope="module")
+def team_url(control_plane_url: str) -> Iterator[str]:
+    # Without sign-in every namespace belongs to the sole caller. Curator requires a team.
+    if auth_on_sync(control_plane_url):
+        yield control_plane_url
+    else:
+        with loom_server("curator-team", {"LOOM_AUTH_REQUIRED": "true"}) as url:
+            yield url
 
 
 @pytest.fixture
-async def team(control_plane_url: str, mint_test_token: Any):
+def team_client(team_url: str, mint_test_token: Any, tmp_path: Path) -> Callable[[str], Agent]:
     org = unique_org("review-run")
     namespace = "shared-team"
 
@@ -23,14 +37,49 @@ async def team(control_plane_url: str, mint_test_token: Any):
         token = mint_test_token(
             org=org, namespaces=[namespace], roles=[role], subject=role, is_service_account=False
         )
-        return Agent(org, namespace, "bot", api_key=token, base_url=control_plane_url)
+        # A second server on Lite cannot prove an unprotected client may write.
+        return Agent(
+            org,
+            namespace,
+            "editor" if role == "viewer" else "bot",
+            api_key=token,
+            base_url=team_url,
+            session_protection=SessionProtection.create(base=tmp_path / role),
+            declare_session_protection=True,
+        )
 
-    async with client("admin") as admin, client("writer") as writer:
+    return client
+
+
+@pytest.fixture
+async def team(team_client: Callable[[str], Agent]):
+    async with team_client("admin") as admin, team_client("writer") as writer:
         await admin.call("namespace.register", {"owner_email": "admin"})
         yield admin, writer
 
 
-async def test_decisions_expiry_and_recovery(team: tuple[Agent, Agent]) -> None:
+@pytest.fixture
+async def reader(team_client: Callable[[str], Agent]):
+    async with team_client("viewer") as client:
+        yield client
+
+
+async def test_a_review_leaves_the_callers_personal_namespace_alone(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    org = unique_org("personal-review")
+    owner = "individual"
+    token = mint_test_token(
+        org=org, namespaces=[owner], roles=["admin"], subject=owner, is_service_account=False
+    )
+    async with Agent(org, owner, "bot", api_key=token, base_url=control_plane_url) as admin:
+        await admin.call("namespace.register", {"owner_email": owner})
+        assert (await admin.call("namespace.get"))["own"]
+        with pytest.raises(ValueError, match="active shared memory namespace"):
+            await run(admin, now=datetime.now(UTC))
+
+
+async def test_decisions_expiry_and_recovery(team: tuple[Agent, Agent], reader: Agent) -> None:
     admin, writer = team
     for key, kind in (("trial", "fact"), ("approved", "fact"), ("private-note", "preference")):
         await writer.call(
@@ -39,6 +88,7 @@ async def test_decisions_expiry_and_recovery(team: tuple[Agent, Agent]) -> None:
                 "memory_key": key,
                 "value": "A distinct proposal about " + key,
                 "memory_type": kind,
+                "files": ["orders.py"] if kind == "fact" else [],
                 "proposed": True,
             },
         )
@@ -80,6 +130,8 @@ async def test_decisions_expiry_and_recovery(team: tuple[Agent, Agent]) -> None:
     }
     assert not (await admin.call("memory.get", {"memory_key": "log"}))["expires_at"]
     assert (await admin.call("memory.proposals"))["total"] == 3
+    before = await reader.call("memory.for_file", {"path": "orders.py"})
+    assert before["hits"] == [] and before["rendered"] == ""
     for item in preview["items"]:
         item["selected"] = item["action"] != "trial"
     receipt = await run(admin, now=datetime.now(UTC), plan=preview, apply=True)
@@ -88,6 +140,17 @@ async def test_decisions_expiry_and_recovery(team: tuple[Agent, Agent]) -> None:
     assert (await admin.call("memory.proposals"))["total"] == 1
     accepted = await admin.call("memory.get", {"memory_key": "approved"})
     assert accepted["status"] == "active" and accepted["verified_by"]
+
+    # Both proposals name this file. Only the approved fact reaches the next editor.
+    async def file_context() -> dict[str, Any] | None:
+        out = await reader.call("memory.for_file", {"path": "orders.py"})
+        return out if out["hits"] else None
+
+    context = await eventually(file_context, description="the approved fact reaches the editor")
+    assert [hit["memory_key"] for hit in context["hits"]] == ["approved"]
+    assert accepted["value"] in context["rendered"]
+    assert "A distinct proposal about trial" not in context["rendered"]
+
     for key in ("log", "setting", "bypass", "pinned", "bound", "approved"):
         saved = await admin.call("memory.get", {"memory_key": key})
         if key in ("log", "setting", "bypass"):
@@ -108,6 +171,32 @@ async def test_decisions_expiry_and_recovery(team: tuple[Agent, Agent]) -> None:
     assert (await admin.call("memory.proposals"))["total"] == 2
     for key in ("log", "setting", "bypass"):
         assert not (await admin.call("memory.get", {"memory_key": key}))["expires_at"]
+
+
+async def test_expiry_preview_skips_rows_it_cannot_check_by_key(team: tuple[Agent, Agent]) -> None:
+    admin, writer = team
+    saved = {}
+    for key, text in (
+        ("", "An event without a key"),
+        ("chunk:note", "A passage key"),
+        ("log", "A normal event"),
+    ):
+        row = await writer.call(
+            "memory.set", {"memory_key": key, "value": text, "memory_type": "episodic"}
+        )
+        saved[key] = row["memory_id"]
+    preview = await run(admin, now=datetime.now(UTC))
+    assert [(item["memory_key"], item["action"]) for item in preview["items"]] == [
+        ("log", "expire")
+    ]
+    manual = next(note for note in preview["notes"] if "memory.get_by_id" in note)
+    assert saved[""] in manual and saved["chunk:note"] in manual and saved["log"] not in manual
+    preview["items"][0]["selected"] = True
+    receipt = await run(admin, now=datetime.now(UTC), plan=preview, apply=True)
+    assert receipt["items"][0]["result"] == "applied"
+    for key, mid in saved.items():
+        row = await admin.call("memory.get_by_id", {"memory_id": mid})
+        assert row["found"] and bool(row["expires_at"]) == (key == "log")
 
 
 async def test_selected_changes_expire_on_edit(team: tuple[Agent, Agent]) -> None:

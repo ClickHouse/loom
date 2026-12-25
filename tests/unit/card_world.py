@@ -112,12 +112,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[CardWorld]:
     async def row_reach(org: str, namespace: str, role: Any) -> bool:
         return namespace not in w.unreached
 
+    holding = source_ops.leases.holding
+
     @contextlib.asynccontextmanager
-    async def lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+    async def lease(name: str, **options: Any) -> AsyncIterator[bool]:
+        # Each namespace's sources lease, in the order `sources_leases` takes them.
+        if not name.startswith("knowledge-source:"):
+            async with holding(name, **options) as held:
+                yield held
+            return
+        namespace = name.rsplit(":", 1)[1]
         w.leases.append(namespace)
         w.held.append(namespace)
         try:
-            yield
+            yield True
         finally:
             w.held.remove(namespace)
 
@@ -126,6 +134,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[CardWorld]:
     monkeypatch.setattr(catalog_admin.store, "get_source", get_source)
     monkeypatch.setattr(catalog_admin.store, "list_sources", list_sources)
     monkeypatch.setattr(catalog_admin.lifecycle.namespace_lifecycle.authz, "row_reach", row_reach)
-    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops.leases, "holding", lease)
     with acting_as(principal("admin", org=ORG, namespaces=(NS,), subject="sa:admin")):
         yield w

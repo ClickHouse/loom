@@ -215,11 +215,17 @@ class CodeReposMixin(CodeRepoBase):
         fetch token mirrored (RMT); False when the namespace has no active row. The live
         row is filtered in a subquery: a REPLACE alias is visible to the WHERE of its own
         SELECT, so `... REPLACE (false AS active) ... WHERE active` would test `false` and
-        write nothing."""
+        write nothing. No attempt is sent once a lease the removal holds is lost, as for
+        `insert_code_repo_row`."""
+
+        async def write() -> bool:
+            with _fenced():
+                return await self._deactivate(org, ns)
+
         return await governance_journal.governed_write(
             "loom.code_repos",
             [{"org": org, "namespace": ns}],
-            lambda: self._deactivate(org, ns),
+            write,
             sets={"active": False, "github_token_enc": ""},
         )
 

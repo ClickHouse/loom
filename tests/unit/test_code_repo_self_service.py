@@ -4373,6 +4373,8 @@ _REMOTES_NO_ROW_HOLDS = {
     # every character of a remote prints
     "del-in-the-path": "git@git.example:acme/api\x7f.git",
     "tab-after-the-scheme": "https:\t//git.example/acme/api.git",
+    # the user info of an SSH URL holds no `:`
+    "colon-ends-the-user-info": "ssh://git:@git.example:2222/acme/api.git",
 }
 
 

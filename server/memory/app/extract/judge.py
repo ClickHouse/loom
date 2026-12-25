@@ -72,7 +72,7 @@ async def _judge_facts(
         verdicts = payload.get("verdicts", [])
         if not isinstance(verdicts, list):
             raise ValueError("verdicts is not a list")
-    except (json.JSONDecodeError, ValueError, AttributeError) as e:
+    except (ValueError, AttributeError, RecursionError) as e:
         log.warning("extraction judge reply unreadable (every fact kept): %s", e)
         return {}, result
 

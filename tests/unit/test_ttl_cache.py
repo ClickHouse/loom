@@ -571,6 +571,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/operations/content.py::_holds_content": "none: a model class",
     "server/operations/content.py::_verdicts": "none: a model class",
     "server/operations/content.py::content_names": "none: a model class",
+    "server/operations/read_projection.py::wire_names": "none: a model class",
     "server/settings/_describe.py::descriptions": "none: a settings class",
     "server/settings/_env.py::json_map_items": "none: a setting's value",
     "server/settings/_live.py::_adapter": "none: a settings class and a field",

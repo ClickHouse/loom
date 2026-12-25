@@ -24,7 +24,7 @@ from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
 from server.erasure.app import speaker_preview as sp
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
-from server.erasure.store import derived_rows, speaker_items
+from server.erasure.store import derived_rows, outside_rows, speaker_items
 from server.knowledge.app import legal_holds, person_directory, source_retirements
 from server.knowledge.app import mirrors as app_mirrors
 from server.knowledge.app import speaker_documents as docs
@@ -205,6 +205,10 @@ class World:
     elsewhere: dict[str, tuple[str, str]] = field(default_factory=dict)
     code_namespaces_asked: list[list[str]] = field(default_factory=list)
     code_rows: dict[str, list[tuple[str, dict[str, Any]]]] = field(default_factory=dict)
+    # The rows earlier erasures left outside their reach, by namespace, and the
+    # (namespaces, person hashes) each count was asked for
+    outside: dict[str, list[outside_rows.Listed]] = field(default_factory=dict)
+    outside_asked: list[tuple[list[str] | None, list[str]]] = field(default_factory=list)
 
     def live(self, ns: str) -> list[Doc]:
         return [d for d in self.docs if d.ns == ns and not d.deleted]
@@ -470,6 +474,24 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     for name in ("documents_from", "memory_edges", "memory_heads"):
         monkeypatch.setattr(derived_rows, name, no_derived)
+
+    async def outside_counts(org: str, nss: Any, person: Any, **_: Any) -> dict[str, int]:
+        w.outside_asked.append((None if nss is None else list(nss), sorted(person)))
+        return {
+            ns: len(rows) for ns, rows in w.outside.items() if rows and (nss is None or ns in nss)
+        }
+
+    async def outside_listed(
+        org: str, nss: Any, person: Any, *, kinds: Any, limit: int, after: Any = None, **_: Any
+    ) -> list[outside_rows.Listed]:
+        rows = sorted(
+            (r for ns in nss for r in w.outside.get(ns, []) if r.kind in kinds),
+            key=lambda r: (r.namespace, r.row_key),
+        )
+        return [r for r in rows if after is None or (r.namespace, r.row_key) > after][:limit]
+
+    monkeypatch.setattr(outside_rows, "counts", outside_counts)
+    monkeypatch.setattr(outside_rows, "listed", outside_listed)
     return w
 
 
@@ -1480,15 +1502,18 @@ async def test_each_page_hands_its_rows_to_the_writer_before_the_next_page_loads
 async def test_a_namespace_answered_with_nothing_listed_keeps_its_marker(world: World) -> None:
     out = await _preview(world)
     assert out.namespaces[0].documents == []
-    assert [k[1:] for k in world.record] == [(speaker_items.PREVIEW_NAMESPACE, "eng", "")]
+    assert sorted(k[1:] for k in world.record) == [
+        (speaker_items.PREVIEW_NAMESPACE, "eng", ""),
+        (speaker_items.PREVIEW_PERSON, "", ""),
+    ]
 
 
-async def test_a_namespace_left_unchecked_writes_no_record(world: World) -> None:
+async def test_a_namespace_left_unchecked_writes_only_the_person_row(world: World) -> None:
     world.docs = [_ana()]
     world.owed_too_many = {"eng"}
     out = await _preview(world)
     assert out.unchecked_namespaces == ["eng"]
-    assert world.record == {}
+    assert [k[1:] for k in world.record] == [(speaker_items.PREVIEW_PERSON, "", "")]
 
 
 async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(

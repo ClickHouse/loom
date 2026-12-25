@@ -15,7 +15,7 @@ from server.code.domain.index.compiler_tiers import TIERS
 from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.sql import _batched, _hex, like_contains
+from server.code.store.index.sql import SYMBOL_KEY, _batched, _hex, like_contains
 from server.code.store.index.symbol_rank import (
     SYMBOL_GENERATED_PATH_RE,
     SYMBOL_NOISE_PATH_RE,
@@ -25,6 +25,7 @@ from server.code.store.index.symbol_rank import (
     return_type_from_signature,
 )
 from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_width
+from server.core.final_reads import keyed_by_index
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
@@ -545,20 +546,17 @@ class SymbolsMixin(CodeRepoBase):
         with_revision: bool = False,
         source_only: bool = False,
     ) -> list[dict[str, Any]]:
-        """Live function/method symbols defined in the given paths, both
-        tiers (scip preferred), or the parser tier's rows alone, uncollapsed
-        (`source_only`, named as a parse of the file names them). Powers
-        code.ask mechanism expansion: match question terms against the
-        symbol table of the retrieved files to find the implementing
-        function whose chunk retrieval ranked below the context cutoff.
-        `per_statement` paths share one statement (the read is a skip-index
-        scan that costs the same whatever the IN list holds; the weekly
-        builder passes a whole round).
-        The ORDER BY closes with (path, start_line, symbol_id): two
-        single-line compiler rows tie on (tier, extent), and the row order
-        decides which symbol's callees fill a chunk's risk hop first, so
-        without the tie-break the same file read alone and read in a batch
-        could give different callee lists."""
+        """Live function/method symbols defined in the given paths, both tiers (scip
+        preferred), or the parser tier's rows alone, uncollapsed (`source_only`, named as a
+        parse of the file names them). Powers code.ask mechanism expansion: match question
+        terms against the symbol table of the retrieved files to find the implementing
+        function whose chunk retrieval ranked below the context cutoff. `per_statement`
+        paths share one statement, which reads their keys first (`keyed_by_index`); the risk
+        builder passes `unit_risk.SYMBOL_PATHS_PER_STATEMENT`. The ORDER BY closes with
+        (path, start_line, symbol_id): two single-line compiler rows tie on (tier, extent),
+        and the row order decides which symbol's callees fill a chunk's risk hop first, so
+        without the tie-break the same file read alone and read in a batch could give
+        different callee lists."""
         if not paths:
             return []
         # Batched by path so a diff touching many files drops none of them and
@@ -567,6 +565,13 @@ class SymbolsMixin(CodeRepoBase):
         rows: list[dict[str, Any]] = []
         step = max(1, int(per_statement))
         revision_col = ", toString(indexed_commit) AS extent_commit" if with_revision else ""
+        where = (
+            "org = {org:String} AND namespace = {ns:String} AND path IN {paths:Array(String)}"
+            " AND kind IN {kinds:Array(String)} AND tombstoned_at IS NULL"
+            + (" AND end_line > start_line" if with_extent_only else "")
+            + (" AND tier = 'treesitter'" if source_only else "")
+        )
+        keyed = keyed_by_index("loom.code_symbols", SYMBOL_KEY, where)
         for i in range(0, len(paths[:200]), step):
             batch = paths[i : i + step]
             rows.extend(
@@ -575,16 +580,9 @@ class SymbolsMixin(CodeRepoBase):
                 SELECT symbol_id, qualified_name, name, signature, path,
                        start_line, end_line, tier, kind{revision_col}
                 FROM loom.code_symbols FINAL
-                WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND path IN {{paths:Array(String)}}
-                  AND kind IN {{kinds:Array(String)}}
-                  AND tombstoned_at IS NULL
-                """
-                    + ("  AND end_line > start_line\n" if with_extent_only else "")
-                    + ("  AND tier = 'treesitter'\n" if source_only else "")
-                    + """
+                WHERE 1{keyed}
                 ORDER BY tier DESC, end_line - start_line DESC, path, start_line, symbol_id
-                LIMIT {limit:UInt32}
+                LIMIT {{limit:UInt32}}
                 """,
                     {
                         "org": org,
@@ -606,13 +604,10 @@ class SymbolsMixin(CodeRepoBase):
         kinds: tuple[str, ...] = ("function", "method", "class", "struct", "fixture"),
         limit: int = 3000,
     ) -> list[dict[str, Any]]:
-        """Every live declaration of the requested kinds in ONE file, in
-        source order — the read behind code.outline ("what is in this
-        file?"). One statement: `code_symbols` is keyed (org, namespace,
-        tier, qualified_name, symbol_id), so the path predicate is served by
-        `idx_code_symbols_path` (bloom_filter, GRANULARITY 4) exactly as
-        `functions_for_paths` pays for it; plain WHERE, as everywhere in the
-        code plane.
+        """Every live declaration of the requested kinds in ONE file, in source order — the
+        read behind code.outline ("what is in this file?"). One statement, which reads the
+        file's keys first (`keyed_by_index`) as `functions_for_paths` does; plain WHERE,
+        as everywhere in the code plane.
 
         Two-tier collapse, per declaration (qualified_name, start_line): the
         compiler tier records a one-line span for classes and for functions
@@ -624,32 +619,35 @@ class SymbolsMixin(CodeRepoBase):
         Tombstones are excluded; the caller budgets rows whole."""
         if not path:
             return []
+        where = (
+            "org = {org:String} AND namespace = {ns:String} AND path = {path:String}"
+            " AND kind IN {kinds:Array(String)} AND tombstoned_at IS NULL"
+        )
+        keyed = keyed_by_index("loom.code_symbols", SYMBOL_KEY, where)
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT symbol_id, qualified_name, name, signature, path,
                    start_line, end_line, tier, kind
             FROM loom.code_symbols FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND path = {path:String}
-              AND kind IN {kinds:Array(String)}
-              AND tombstoned_at IS NULL
+            WHERE 1{keyed}
             ORDER BY start_line ASC, end_line - start_line DESC, tier DESC
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {"org": org, "ns": ns, "path": path, "kinds": list(kinds), "limit": limit},
         )
         return collapse_outline_rows(rows)
 
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
-        """Paths the compiler tier has at least one live symbol in — the
-        per-file coverage fact behind `epistemic: exact`. Read from the live
-        symbol table, not from code_scip_parts: the parts are upload blobs
-        keyed by batch with no path column and a seven-day TTL, so they
-        cannot say which files the tier covers now. `tier` leads the sort key
-        after the identity and the path
-        bloom filter prunes the rest; plain WHERE. The paths travel in lists that each
-        fit one HTTP form field (`chunks`), so a round of long paths is read in parts
-        rather than refused whole."""
+        """Paths the compiler tier has at least one live symbol in — the per-file coverage
+        fact behind `epistemic: exact`. Read from the live symbol table, not from
+        code_scip_parts: the parts are upload blobs keyed by batch with no path column and a
+        seven-day TTL, so they cannot say which files the tier covers now. `tier` leads the
+        sort key after the identity, so the read stays inside the compiler tier's rows, and
+        it reads only the key columns, paths, versions and tombstones: reading the paths'
+        keys first (`keyed_by_index`) would read all of them but the versions twice,
+        which costs more than it saves past a few dozen paths. The paths travel in lists
+        that each fit one HTTP form field (`chunks`), so a round of long paths is read in
+        parts rather than refused whole."""
         if not paths:
             return set()
         covered: set[str] = set()

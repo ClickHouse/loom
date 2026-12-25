@@ -52,6 +52,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_uri,
     decode_assigned_source,
     encode_assigned_source,
+    with_options,
 )
 from server.knowledge.domain.mcp_worker_source import (
     WorkerSourceRefused,
@@ -1212,6 +1213,36 @@ def test_a_name_is_refused_while_its_retirement_is_pending(registry: _Registry) 
     again = _assign()
     assert again.created is True and again.source_id != first
     assert registry.rows["notes"].active and registry.rows["notes"].source_id == again.source_id
+
+
+def test_a_removed_org_identity_sources_name_waits_for_its_evidence_retirement(
+    registry: _Registry,
+) -> None:
+    """Fails when a new source takes the name of a removed org identity source whose row
+    still holds the designation: the new row would hide it from the retirement pass, and
+    the removed directory's aliases and people would never be retired."""
+    _assign(identity_stream=True)
+    _remove()
+    registry.queue.clear()
+    registry.rows["notes"] = with_options(registry.rows["notes"], org_identity=True)
+    assert _refusal() == (409, "SOURCE_RETIRING")
+    registry.rows["notes"] = with_options(registry.rows["notes"], org_identity=False)
+    assert _assign().created is True
+
+
+def test_the_org_identity_source_keeps_its_identity_stream_on(registry: _Registry) -> None:
+    """Fails when an assignment turns the identity stream off on the org's designated
+    source, which would leave it designated with no turn to keep the org's memberships
+    within their bound."""
+    _assign(identity_stream=True)
+    registry.rows["notes"] = with_options(registry.rows["notes"], org_identity=True)
+    with pytest.raises(LoomServerError) as refused:
+        _assign(identity_stream=False)
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"]) == (422, "org_identity_source")
+    # An assignment that leaves the stream as it is keeps the designation.
+    _assign(generation=2)
+    assert registry.written[-1].org_identity and registry.written[-1].identity_stream
 
 
 def test_a_source_added_again_under_a_name_owns_no_old_copy(registry: _Registry) -> None:

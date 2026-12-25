@@ -56,10 +56,13 @@ _SECTIONS: Final = (
     "audit_log",
 )
 _SEP: Final = "  "
+# Beside the count of added rows a receipt does not list: the dashboard's words.
+_ADDED_UNLISTED: Final = "not listed: a receipt lists 500 at most, only rows you read"
 _DOT: Final = " · "
 _STALE: Final = (
-    "This person's words in a selected document changed since the preview, or Loom no "
-    "longer holds the preview (it is more than 89 days old)."
+    "This person's words in a selected document or an added row changed since the preview, "
+    "the preview holds an added row you may not read, or Loom no longer holds the preview "
+    "(it is more than 89 days old)."
 )
 
 
@@ -304,7 +307,7 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
     if n("decisions_outside_scope"):
         lines.append(
             "Decisions in namespaces this erasure could not reach: "
-            f"{n('decisions_outside_scope'):,} (an org admin's erasure deletes them)"
+            f"{n('decisions_outside_scope'):,} ({_left_how(s, 'deletes')})"
         )
     if holders := s.get("upstream_holders"):
         lines.append(
@@ -316,7 +319,61 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
     for key in ("unattributed", "scope_sentence"):
         if s.get(key):
             lines.append(_line(s.get(key)))
-    return lines + _derived_lines(s)
+    if reached := s.get("reached_namespaces") or []:
+        lines.append(f"Namespaces reached: {', '.join(_line(ns) for ns in reached)}")
+    return lines + _derived_lines(s) + _added_lines(s) + _outside_lines(s)
+
+
+def _added_lines(s: Mapping[str, Any]) -> list[str]:
+    """The rows added from the identifier search: how many the erasure kept, those erased
+    by kind, each one you read with its outcome's words (the dashboard's) and the source
+    that holds a synced one upstream, a repository document's follow-up, how many the
+    receipt does not list, and the namespaces reached only for them under their label.
+    Nothing from a server a release behind."""
+    total = int(s.get("added_rows_total") or 0)
+    if not total:
+        return []
+    erased = _by_kind(s.get("added_erased"))
+    lines = [f"Rows added from the identifier search: {total:,}{_DOT}erased {erased}"]
+    rows = s.get("added_rows") or []
+    for r in rows:
+        token = _escaped(f"{r.get('namespace')}/{r.get('key')}")
+        upstream = f"{_DOT}held upstream by {_line(src)}" if (src := r.get("source")) else ""
+        lines.append(f"  {_line(r.get('words'))}{_DOT}{token}{upstream}")
+        if follow := r.get("follow_up"):
+            lines.append(f"    {follow}")
+    if (unlisted := total - len(rows)) > 0:
+        lines.append(f"  {unlisted:,} more {_ADDED_UNLISTED}")
+    if namespaces := s.get("added_namespaces") or []:
+        label = _line(s.get("added_namespaces_label") or "")
+        names = ", ".join(_line(n) for n in namespaces)
+        lines.append(f"Namespaces reached for added rows: {names} ({label})")
+    return lines
+
+
+def _left_how(s: Mapping[str, Any], verb: str) -> str:
+    """What becomes of the copies the erasure counted outside its reach: left, on a
+    receipt that says how many of them it recorded for a later preview (`_outside_lines`),
+    else left for an org admin's erasure (a receipt whose steps ran on a build that
+    records no copies, or from a server a release behind)."""
+    if s.get("outside_left") is not None:
+        return "left"
+    return f"an org admin's erasure {verb} them"
+
+
+def _outside_lines(s: Mapping[str, Any]) -> list[str]:
+    """How many of the copies the erasure left outside its reach it recorded for a later
+    preview, which may be fewer than it counted (a decision found by its key alone is
+    counted, not recorded), and who erases those: the receipt's line, when it recorded
+    any. Nothing from a receipt that records no copies (`outside_left` None)."""
+    if s.get("outside_left") is None:
+        return []
+    recorded = int(s["outside_left"])
+    counted = int(s.get("decisions_outside_scope") or 0) + int(s.get("derived_outside_scope") or 0)
+    lines = [f"Copies recorded for a later preview: {recorded:,}"] if recorded or counted else []
+    if recorded and (line := s.get("outside_line")):
+        lines.append(_line(line))
+    return lines
 
 
 # A derived row's kind -> its noun, one and many, in the order the CLI lists the kinds.
@@ -351,7 +408,7 @@ def _derived_lines(s: Mapping[str, Any]) -> list[str]:
     if outside := int(s.get("derived_outside_scope") or 0):
         lines.append(
             f"Derived records in namespaces this erasure could not reach: {outside:,} "
-            "(an org admin's erasure reaches them)"
+            f"({_left_how(s, 'reaches')})"
         )
     if held := s.get("held_derived") or []:
         where = ", ".join(
@@ -656,12 +713,27 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
         with contextlib.suppress(FileNotFoundError):
             os.remove(path)
         line += f" Deleted {_escaped(path)}."
+        if _keeps_a_head(saved):
+            line += (
+                " It kept a repository document's current text: follow up from this "
+                "erasure's Preview again on the dashboard within 89 days of its request."
+            )
     status = cli_output.printed_command(
         ["loom", "erasure", "status", str(answer.get("erasure_id") or "")], session
     )
     print(f"{line} Follow it with: {status}")
     cli_output.print_notes(answer)
     return 0
+
+
+def _keeps_a_head(saved: Mapping[str, Any]) -> bool:
+    """Whether the saved preview keeps a repository document's current text: an added
+    row labelled head_kept that the request does not leave out."""
+    left = set((saved.get("request") or {}).get("added_left_out") or [])
+    return any(
+        r.get("label") == "head_kept" and f"{r.get('namespace')}/{r.get('key')}" not in left
+        for r in (saved.get("answer") or {}).get("added_rows") or []
+    )
 
 
 def scope_of(args: argparse.Namespace) -> tuple[str, str]:

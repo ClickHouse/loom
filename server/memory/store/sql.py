@@ -195,9 +195,9 @@ _SEQUENTIAL = "SETTINGS select_sequential_consistency = 1"
 # 200,000 keys); past this many it filters by the set unpruned.
 # not a setting: follows the cost of ClickHouse's index set, not a deployment's load
 _INDEX_SET_MAX_KEYS = 10_000
-# Ends a statement whose key-tuple pass finds the keys holding a pinned version: past the
-# cap the keys filter it unpruned.
-PINNED_KEYS_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
+# Ends a statement whose key-tuple pass hands the primary index its keys (those holding a
+# pinned version, those a change window touches): past the cap the keys filter it unpruned.
+INDEX_SET_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
 
 
 def read_your_writes_enabled() -> bool:
@@ -207,8 +207,8 @@ def read_your_writes_enabled() -> bool:
 
 
 def _is_full_row(row: dict[str, Any] | None) -> bool:
-    """A client that answers the whole row to a locating read (tests, a
-    future combined read) short-circuits the fetch."""
+    """Whether a located head holds the whole row: a head the Postgres authority serves
+    carries every column, so `whole_rows` does not read it again."""
     return row is not None and "value" in row
 
 

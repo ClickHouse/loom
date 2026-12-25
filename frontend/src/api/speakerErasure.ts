@@ -2,6 +2,7 @@
 // what an erasure of them would change. Imported by path, so it loads with the Erasures tab and
 // not at boot. Types mirror `server/erasure/api/models_speaker.py`.
 import { post } from "../api";
+import type { AddedRowsPage } from "../lib/addedRows";
 import { utcDay } from "../lib/format";
 
 export type MatchBasis = "email" | "uid" | "slack_id" | "name_only";
@@ -54,7 +55,22 @@ export interface SpeakerPreviewBody {
   /** An earlier answer's `turn_sha256s`, which the answer's `changes` compare with. */
   earlier?: PerDocument<string[]>;
   earlier_revisions?: PerDocument<number>;
+  /** An earlier answer's `preview_id`: the pages are added to its record, or its added rows
+   *  listed from `added_cursor`, without previewing again; sent with the same identifiers. */
+  preview_id?: string;
+  /** Pages of the rows the identifier search found, at most `MAX_ADDED_PAGES` a call. */
+  added_rows?: AddedRowsPage[];
+  added_cursor?: string;
+  /** A completed person erasure's id: its namespaces previewed again, carrying its added
+   *  rows and their leave-outs. */
+  from_erasure?: string;
+  /** `carried_next`'s cursor: the erasure's next added rows carried into `preview_id`'s
+   *  record. */
+  carried_cursor?: string;
 }
+
+/** The `added_rows` pages one preview call takes. */
+export const MAX_ADDED_PAGES = 20;
 
 export interface SpeakerPreviewDocument {
   source_uri: string;
@@ -181,6 +197,73 @@ export interface SpeakerDerivedRow {
   summary: string;
 }
 
+/** A decision, document, memory or shadow row an earlier erasure of the person left
+ *  outside its reach; this preview's confirmation judges it where its reach holds it. */
+export interface SpeakerOutsideRow {
+  kind: "decision" | "document" | "memory" | "shadow";
+  /** Where it is served from: a shadow row's target namespace. */
+  namespace: string;
+  /** A decision's or memory's key, or a document's address. */
+  key: string;
+  /** A decision's, memory's or shadow row's agent, user and session, which with its
+   *  namespace and key name it; empty for a document. */
+  agent: string;
+  user_id: string;
+  session_id: string;
+  /** `quotes`: it quoted the person's words when it was left; `names`: it named them. */
+  basis: "quotes" | "names";
+}
+
+/** What an erasure does with a row added from the identifier search, as a preview labels it. */
+export type AddedLabel =
+  | "covered_by_selection"
+  | "matched_item"
+  | "matched_name_only"
+  | "not_erased_outside"
+  | "head_kept"
+  | "erased_whole";
+
+/** How a line writes the person: an identifier (an email, a login or a raw mention), a
+ *  mention of a display name, or a name. */
+export type FormKind = "identifier" | "display_name" | "name";
+
+/** A row the requester added from the identifier search, as the preview record keeps it. */
+export interface SpeakerAddedRow {
+  namespace: string;
+  /** A document's address, or a memory's id. */
+  key: string;
+  kind: "document" | "memory";
+  label: AddedLabel;
+  /** The label's fixed words, the same on every client. */
+  words: string;
+  /** Whether the erasure changes the row by its label: leaving out any other row changes
+   *  nothing, as a covered row goes or stays with the preview's own selection. */
+  erases: boolean;
+  synced: boolean;
+  held: boolean;
+  repo_file: boolean;
+  /** In a namespace the preview did not search: the answer's `not_searched_line` applies. */
+  not_searched: boolean;
+  /** The lines that name the person, read from its current text now; `line` counts from 1,
+   *  `kind` is how the line writes the person. */
+  lines: { line: number; text: string; kind: FormKind }[];
+  lines_gone: number;
+  /** What the row says of its lines that matched and are gone from its current text, the
+   *  same words on every client; "" when none is gone. */
+  gone_line: string;
+  /** A high-sensitivity memory, listed without its value. */
+  value_withheld: boolean;
+}
+
+/** A key a call did not add, with why in the same words on every client. */
+export interface SpeakerAddedUnrecorded {
+  /** "" for a memory id sent with no namespace. */
+  namespace: string;
+  key: string;
+  reason: string;
+  words: string;
+}
+
 export interface SpeakerPreviewNamespace {
   namespace: string;
   documents: SpeakerPreviewDocument[];
@@ -217,6 +300,8 @@ export interface SpeakerPreview {
   /** The record of what the preview listed, which the server keeps for 90 days and the
    *  request names. */
   preview_id: string;
+  /** The hash the request sends: "" on a call that only lists a later page of the added
+   *  rows, whose earlier call answered it. */
   preview_sha256: string;
   /** Nothing matched and something could not be checked: an unchecked line, a namespace
    *  left unsearched, or a mirror line whose count the caller may not see. */
@@ -237,6 +322,42 @@ export interface SpeakerPreview {
   /** How an erasure judges derived rows: the same words on every preview and receipt;
    *  absent from an older server's answer. */
   derived_line?: string;
+  /** What the caller's confirmation reaches of the decisions and derived rows counted
+   *  outside its reach: `org` (an org-wide admin's) every one, those it can't read
+   *  included; `scope` only those in the namespaces it names. Absent from an older
+   *  server's answer. */
+  decisions_reach?: "org" | "scope";
+  /** The rows earlier erasures of the person left outside their reach, where the caller
+   *  administers (a shadow row only where it reads every namespace of its label), at
+   *  most 500; the rest counted in `outside_rows_more`. Absent from an older server's
+   *  answer. */
+  outside_rows?: SpeakerOutsideRow[];
+  outside_rows_more?: number;
+  /** Who erases a copy an erasure leaves outside its reach: the same words on every
+   *  preview and receipt. */
+  outside_line?: string;
+  // The fields below are absent from an older server's answer during an upgrade.
+  /** True on a call with `preview_id`: the added rows and, unless it only lists a later
+   *  page, the hash; the earlier answer's namespaces standing. */
+  continued?: boolean;
+  /** A page of the added rows (500 at most); `added_next` reads the next one. */
+  added_rows?: SpeakerAddedRow[];
+  added_rows_total?: number;
+  added_next?: { op: string; arguments: SpeakerPreviewBody } | null;
+  added_unrecorded?: SpeakerAddedUnrecorded[];
+  /** NS/KEY of the added rows a completed erasure left, carried by `from_erasure`, of every
+   *  row carried so far. */
+  added_left_out?: string[];
+  /** The call that carries the erasure's next added rows into the record; null once all
+   *  are carried. */
+  carried_next?: { op: string; arguments: SpeakerPreviewBody } | null;
+  not_searched_line?: string;
+  follow_up_line?: string;
+  /** The inputs this server did not read: an older server names `from_erasure` here. */
+  ignored_args?: string[];
+  /** What the answer left out, in the server's notes: an added row whose grant could not be
+   *  read is answered missing or left out of the list, and noted here. */
+  degraded?: string[];
 }
 
 /** The op's `client_timeout_s` of 60 s plus a margin for the network. */
@@ -264,6 +385,8 @@ export interface SpeakerErasureChoices {
   reportId?: string;
   /** The mirror codes whose copies the erasure leaves; every other mirror line is included. */
   leaveMirrors?: string[];
+  /** NS/KEY of the added rows the erasure leaves, besides those the answer carries. */
+  addedLeftOut?: string[];
 }
 
 /** The `erasure.request` body of a speaker erasure, without `org`. */
@@ -321,8 +444,12 @@ function added(values: string[], more: string[]): string[] {
  *  or a code-host, tracker or wiki user id) joins `upstream_ids` as `KIND:ID`: the erasure
  *  strips the change-history rows a login wrote, erases the items a user id keys, and
  *  keeps both out of later syncs. Each mirror line is included (`mirrors`), its copies
- *  erased too, unless `leaveMirrors` names its code. Throws for a kept title or a left
- *  mirror the answer does not list, and for a preview that names no identifier. */
+ *  erased too, unless `leaveMirrors` names its code. An added row the answer or the
+ *  choices leave out is named in `added_left_out`; every other one is erased by its label.
+ *  Leaving out a row the answer marks as not `erases` changes nothing: a covered
+ *  document is left out of the preview's selection, then previewed again. Throws for a
+ *  kept title or a left mirror the answer does not list, and for a preview that names no
+ *  identifier. */
 export function speakerRequestFromPreview(answer: SpeakerPreview, choices: SpeakerErasureChoices): ErasureRequestBody {
   const identifiers: SpeakerIdentifiers = {
     emails: added(choices.identifiers.emails ?? [], []),
@@ -372,6 +499,7 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
   if (upstream.length > 0) identifiers.upstream_ids = upstream;
   if (!namesAnyone(identifiers)) throw new Error(NO_IDENTIFIER);
   const codes = Object.keys(mirrors).sort();
+  const addedLeftOut = added(answer.added_left_out ?? [], choices.addedLeftOut ?? []);
   const scope = {
     preview_id: answer.preview_id ?? "",
     namespaces,
@@ -382,6 +510,8 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
     ...(codes.length > 0 ? { mirrors: Object.fromEntries(codes.map((c) => [c, mirrors[c]])) } : {}),
     include_naming_decisions: choices.includeNamingDecisions,
     retitle_later: choices.retitleLater,
+    // Only when there are any, as the Python SDK sends it.
+    ...(addedLeftOut.length > 0 ? { added_left_out: addedLeftOut } : {}),
   };
   return {
     scope_type: "speaker",

@@ -398,6 +398,39 @@ async def test_group_evidence_is_judged_by_its_read_time(world):
     )
 
 
+@pytest.mark.parametrize(
+    ("declared", "reads"),
+    [
+        ("", False),
+        ('{"mode":"org","authoritative_directory":false}', True),
+    ],
+)
+async def test_a_source_declaring_org_evidence_is_explained_by_the_orgs_rows(
+    world, declared, reads
+):
+    """Fails when a source that declares `group_evidence: org` is explained by its own
+    memberships, which leave Ana out, rather than the org identity source's, which the
+    read admits her by; or when a source that declares nothing is explained by the org's."""
+    world.sources = [_source(SHARED, group_evidence=declared)]
+    world.copy(SHARED, AccessList(groups=("g-eng",)))
+    own = {
+        "namespace": MIRROR,
+        "source_id": SHARED,
+        "group": "g-eng",
+        "members": ["bob@example.com"],
+        "read_at": NOW - timedelta(minutes=1),
+        "deleted": False,
+    }
+    world.members = [
+        own,
+        {**own, "namespace": "", "source_id": "org-identity", "members": ["ana@example.com"]},
+    ]
+    codes = ["namespace_grant", "listed_group"] if reads else ["namespace_grant", "not_listed"]
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=reads, codes=codes
+    )
+
+
 async def test_the_cap_is_answered_only_for_a_person_the_over_cap_row_names(world):
     """Fails when a person whose membership is only stale, judged with an over-cap row read
     as long ago that names nobody, is told the cap holds them, or when a person the row

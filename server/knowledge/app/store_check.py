@@ -6,7 +6,9 @@ Only positive evidence counts: a transcript is missing at the store when Zoom an
 has no transcript or no recording for the instance while it still shows the meeting
 series to the source's credential, or for a source that reads people's meetings, still
 knows the user it was listed for. A copy read from a meeting transcript is asked about as
-one, and is missing only when Zoom answers it deleted or in the trash. A refusal, a rate
+one, and is missing only when Zoom answers it deleted or in the trash. A transcriber's
+copy of a recording's audio or video is present while the recording holds that media or
+a transcript file, and is missing on the same answers as a transcript. A refusal, a rate
 limit, a server error or absence from a listing window is never a deletion.
 
 A check writes a `candidate` removal record (cause `store_deleted`) for each missing
@@ -30,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import functools
 import hashlib
 import itertools
 import logging
@@ -67,6 +70,7 @@ from server.knowledge.store import store_check as check_store
 from server.knowledge.store.store_check import CheckRow, StoredCheck, Transcript
 from server.llm import customer
 from server.observability import metrics
+from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import set_worker_identity
 
@@ -83,6 +87,9 @@ STORE_WAIT = timedelta(seconds=60)
 FOLLOW_WAIT = timedelta(hours=1)
 LEASE_TTL_S = 120.0  # not a setting: the shape of every per-source lease
 OPEN_HOSTS = 20  # not a setting: users a slice looks up when it opens before it fails NOTHING
+# not a setting: the most of a slice's time left an account's users listing takes, so the
+# slice keeps as long again to ask about its transcripts
+LISTING_SHARE = 0.5
 NO_CREDENTIAL = "Loom couldn't open this source's stored credential: rotate it."
 
 # The clock and the wait every pacer uses; tests replace both.
@@ -139,11 +146,13 @@ class Pacer:
 
 @dataclass(slots=True)
 class Lane:
-    """The sources of one credential: one pacer, one store session, and the wait the store
-    set the credential, which every later slice of the lane takes without asking."""
+    """The sources of one credential: one pacer, one store session, the account's users
+    once a slice listed them whole, and the wait the store set the credential. Every
+    later slice of the lane takes both without asking."""
 
     pacer: Pacer = field(default_factory=Pacer)
     token: str = ""
+    users: recording.UserListing | None = None
     waits_until: datetime | None = None
 
 
@@ -505,13 +514,19 @@ class _Series:
         return bool(self.ids) and all(self.visible[i] for i in self.ids)
 
 
+async def _paced(lane: Lane, until: float) -> None:
+    """Wait for the lane's next request; _Stop(TIME) when the pass is stopping or the turn
+    comes at or past `until`."""
+    if pass_context.stop_requested() or not await lane.pacer.wait(until):
+        raise _Stop(TIME)
+
+
 async def _listing(lane: Lane, token: str, mid: str, until: float) -> list[dict[str, Any]] | None:
     """The instances of meeting `mid` the store lists to the credential; None when it does
     not show the meeting (404, or a 403 for that meeting). _Stop when the slice ends
     first, the store limited the rate, refused the credential, or did not answer: with no
     answer about the series no recording answer is evidence."""
-    if pass_context.stop_requested() or not await lane.pacer.wait(until):
-        raise _Stop(TIME)
+    await _paced(lane, until)
     try:
         return await recording.zoom_instances(token, mid)
     except recording.NotFound:
@@ -546,8 +561,7 @@ async def _token(credential: str, lane: Lane, until: float) -> str:
 async def _user_known(lane: Lane, token: str, user: str, until: float) -> bool:
     """Whether the store still knows a user a scope reads (a 403 for that user is not);
     _Stop as for `_listing`."""
-    if pass_context.stop_requested() or not await lane.pacer.wait(until):
-        raise _Stop(TIME)
+    await _paced(lane, until)
     try:
         return await recording.get_user(token, user) is not None
     except recording.RateLimited:
@@ -562,8 +576,8 @@ async def _user_known(lane: Lane, token: str, user: str, until: float) -> bool:
 
 async def _series(src: KnowledgeSource, lane: Lane, token: str, until: float) -> _Series:
     """Which meetings the store shows, by the source's scope: its meeting ids
-    (`_meeting_series`) or the users it reads (`_user_series`). A config this build does
-    not read → NOTHING."""
+    (`_meeting_series`), the users it reads (`_user_series`) or the account's
+    (`_account_series`). A config this build does not read → NOTHING."""
     rs = recording_scope.stored_or_none(src.config)
     if rs is None:
         raise _Stop(NOTHING)
@@ -572,6 +586,8 @@ async def _series(src: KnowledgeSource, lane: Lane, token: str, until: float) ->
             return await _meeting_series(src, lane, token, until)
         case "users":
             return await _user_series(src, rs, lane, token, until)
+        case "account":
+            return await _account_series(src, rs, lane, token, until)
         case _:  # a scope added later has its own series here before it type-checks
             assert_never(rs.scope)
 
@@ -588,6 +604,47 @@ async def _user_series(
         if series.hosts[key]:
             return series
     raise _Stop(NOTHING)
+
+
+async def _account_series(
+    src: KnowledgeSource, rs: RecordingScope, lane: Lane, token: str, until: float
+) -> _Series:
+    """The account's active users (`_account_users`), each known to the store, the
+    excluded ones left out as the walk leaves them; none of a listing read whole →
+    NOTHING. A transcript of a user the listing does not name (one who left the account,
+    or past the bound or past what the slice could list) is asked about by its meeting,
+    as an id list's other meetings are."""
+    listing = lane.users or await _account_users(lane, token, until)
+    ex = rs.exclude_users
+    ids = (u.id for u in listing.users if u.id and not {u.id, u.email} & ex)
+    users = dict(recording_scope.walk_order(src.source_id, ids, ex))
+    if not users and listing.complete:
+        raise _Stop(NOTHING)
+    return _Series(ids=(), visible={}, by_uuid={}, users=users, hosts=dict.fromkeys(users, True))
+
+
+async def _account_users(lane: Lane, token: str, until: float) -> recording.UserListing:
+    """The account's active users, each page paced as any request: up to one past the
+    walk's bound, as the turn's listing reads, and no more than the pages LISTING_SHARE of
+    the slice's time left reads, so a slice never spends its time on a listing it cannot
+    finish. An account with more is read from its first page alone. A listing read whole
+    is kept for the lane's later slices. _Stop as for `_listing`."""
+    bound = int(settings.knowledge_recording_account_max_users)
+    pages = max(1, int((until - _clock()) * LISTING_SHARE / PACE_S))
+    most = min(bound + 1, pages * recording.USERS_PAGE)
+    try:
+        listing = await recording.list_users(
+            token, max_users=most, before_page=functools.partial(_paced, lane, until)
+        )
+    except recording.RateLimited:
+        raise _Stop(RATE) from None
+    except recording.CredentialRefused:
+        raise _Stop(REFUSED) from None
+    except (recording.VendorError, recording.PageTokenExpired):
+        raise _Stop(UNKNOWN) from None
+    if listing.complete:
+        lane.users = listing
+    return listing
 
 
 async def _meeting_series(src: KnowledgeSource, lane: Lane, token: str, until: float) -> _Series:
@@ -656,11 +713,12 @@ class _Run:
         assert self.series is not None  # opened
         if not recording.valid_uuid(t.uuid):
             return "unknown"  # no instance to ask about: no evidence
-        if pass_context.stop_requested() or not await self.lane.pacer.wait(self.until):
-            raise _Stop(TIME)
-        read = recording.meeting_transcript_state if t.meeting else recording.recording_state
+        await _paced(self.lane, self.until)
         try:
-            answer = await read(self.token, t.uuid)
+            if t.meeting:
+                answer = await recording.meeting_transcript_state(self.token, t.uuid)
+            else:  # a transcriber's copy stands while the media it was read from does
+                answer = await recording.recording_state(self.token, t.uuid, media=t.machine)
         except recording.RateLimited:
             raise _Stop(RATE) from None
         except recording.CredentialRefused as e:

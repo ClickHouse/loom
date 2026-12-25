@@ -182,8 +182,9 @@ a close writes above every fill made since it read the row (`run.complete` at th
 clock's version, the idle close one second of the nanosecond clock above the row it
 read), so a close that lands at the same moment stands with the summary it sent or
 kept, and of two saves that land together only one's additions are kept. A run the
-caller's token does not reach, a curator pass or request
-([ids the server reserves](#ids-the-server-reserves)) and a save that adds no done item
+caller's token does not reach, a run under an id the server reserves (an MCP session's
+run, a curator pass or a request:
+[ids the server reserves](#ids-the-server-reserves)) and a save that adds no done item
 or dead end are left alone. With conversation recording off, an automatic save
 (`precompact`, `session_end`, `stop`) stores nothing and fills nothing; a `manual` or
 `model` save stores the brief and fills the summary. A fill that fails never fails the
@@ -621,7 +622,7 @@ client, branch and worktree and, on your own run, who sees it; then its summary,
 requirements, commits and pull requests, intents, decisions and questions, its grade and
 its figures. The figures name the memories the run `used` and, when there are any, those
 that `misled` it and those it `likely used`; your own private notes among them, which
-only you see, are marked `(private)`. `<run>` is a run id; the start of one, four
+the team cannot read, are marked `(private)`. `<run>` is a run id; the start of one, four
 characters or more, matched against the runs active or closed in the last day, which
 exits 2 listing the runs when it matches several and names the run it opened on standard
 error when its id is longer; or `.` or a directory, for your active run whose worktree
@@ -1340,8 +1341,25 @@ holds an incomplete record that is not marked as such.
 `memory.set`, `memory.pin` and `knowledge.upsert` compute each write's label from the
 writer's run and what the write declares ([labels](../architecture/labels.md#computing-a-writes-label)):
 
-- **The run.** A bot's write reads its run's record and the runs it continues; when that
-  holds no read, its token run's. A person's write reads neither.
+- **The run.** A bot's write (its own token, a delegation it holds, a caller acting for a
+  person) reads its run's record and the runs it continues; when that holds no read, its
+  token run's. When the run did record reads, what only the token run read is left out
+  and named in the write's audit row (`token_run_excluded`). A person's write (their own
+  token, a personal agent's, a public client's) reads its run only in a namespace or
+  collection whose admin turned on `label_person_writes` (`namespace.register`,
+  `collection.settings_set`); there a run that lost reads
+  refuses the write 503 `derivation_pending` until the person writes from a new run, and a
+  personal agent's write that sends no run, `derived_from_run`, `derived_from` or `labels`
+  is refused 422 `derivation_required` with `setting: label_person_writes`.
+- **One person.** A bot's write for the audience `user:<person>`, or from reads made for
+  it, is that person's: its label carries the person's entry, it stores the person as its
+  `user_id` (another named user is refused 422 `person_entry_user`), and it is served to
+  the person and to that bot reading for the person alone. A label names one person at
+  most (422 `label_too_wide`, `cause: persons`): write for one person per run.
+- **`derived_from_complete`**, from a bot registered with `--declares-derivation`, builds
+  the label from `derived_from` and `labels` alone; what the runs read beyond them is named
+  in the audit row (`excluded_reads`). From any other writer it is refused 422
+  `declares_derivation_required`.
 - **`derived_from_run`** cites another run whose reads the write derives from: one of the
   writer's family, or of a bot that names the writer its companion writer, begun within
   `LOOM_RUN_READS_RETENTION_DAYS`. Any other run answers 422 `derivation_unknown`, one body
@@ -2416,15 +2434,17 @@ times, and after the session's end too. What a report adds once the run's client
 closed it has no outcome; on a run only the server closed, the report's outcome still
 applies.
 
-A run the server closed, which `metadata.closed_by` names (the
-[idle sweep](#a-run-its-client-never-completes), an [MCP session's](#mcp-sessions) end
-or idle close), judged nothing, so its client's close replaces it and says how the run
-ended. Two closes that both read the run active both apply as the first, and each credits
-what it reports, as long as neither reads the other's usage events. For two client closes,
-or a client's close and its MCP session's, the row that lands last keeps its status,
-`confidence` and `memories_used`: a row's version is the time it lands. The idle sweep's
-close takes the version of the row it read plus 1 s, below that of any client close since,
-so a client's close racing it stands whichever row lands last.
+A run the [idle sweep](#a-run-its-client-never-completes) closed, which
+`metadata.closed_by` names, judged nothing, so its client's close replaces it and says how
+the run ended. Two closes that both read the run active both apply as the first, and each
+credits what it reports, as long as neither reads the other's usage events. For two client
+closes, the row that lands last keeps its status, `confidence` and `memories_used`: a
+row's version is the time it lands. The idle sweep's close takes the version of the row it
+read plus 1 s, below that of any client close since, so a client's close racing it stands
+whichever row lands last. An [MCP session's](#mcp-sessions) own run takes no client's
+close: the server closes it at the session's end or once it is idle, names that close in
+`metadata.closed_by` too, and answers a `run.complete` on its id as for a run that does
+not exist ([ids the server reserves](#ids-the-server-reserves)).
 
 ## A run its client never completes
 
@@ -2521,7 +2541,8 @@ application began without knowing its id. Such a call [never closes the
 run](#one-close-a-run), whoever began it. The claim is not checked first: a run that is
 absent or out of the caller's reach answers as not found, as an id the caller sent does.
 With no header the call is refused for its missing `run_id`: it never reports on, or
-closes, the session's own run.
+closes, the session's own run. A call whose header or `run_id` names that run answers as
+not found ([ids the server reserves](#ids-the-server-reserves)).
 
 A call that takes the claimed run, a decision or a call of an SDK's connection, begins no
 session run: the session's run exists for the calls that fall back to it. A toolset
@@ -2613,10 +2634,15 @@ A `run.begin` that supplies an id of one of these shapes opens a run under an id
 server makes for that caller, as it does for an id another user holds. The answer carries
 the id to use, and the same begin sent again lands on the same run.
 
-The id of a curator pass or of a request is refused whether or not a row holds it.
-`run.complete` and `run.grade` on one answer as for a run that does not exist, and a
-grade addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a
-pass's row to whoever may read the namespace's runs. Neither row is an agent's work, so
+A `run.complete` on an id of one of these shapes answers as for a run that does not
+exist, whether or not a row holds it, and whether the call names the id in `run_id` or
+takes it from the `X-Loom-Run-Id` header. The server alone closes a session's run, which
+reports nothing, and a curator's row. A `session.brief_save` whose `run_id` is of one of
+these shapes stores the brief and fills no summary.
+
+`run.grade` on the id of a curator pass or of a request answers the same way, and a grade
+addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a pass's
+row to whoever may read the namespace's runs. Neither curator row is an agent's work, so
 three reads leave both out: `run.list(grade="ungraded")`, the run count of
 `namespace.inventory`, and the runs manifest of a context pack.
 

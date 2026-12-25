@@ -20,6 +20,7 @@ import pytest
 
 from server.core import pg
 from server.core.errors import ValidationError
+from server.core.schema import table_rebuild
 from server.erasure.store import exports
 from server.knowledge.app import (
     conversation_undo,
@@ -813,7 +814,7 @@ async def test_the_rebuild_drops_a_leftover_twin_first_and_its_own_on_failure(
     assert executed[-1].startswith("DROP TABLE")
     assert ("EXCHANGE TABLES loom.conversation_threads" in executed) is not fails
     assert [
-        r["title"] for r in ch.inserted(thread_rebuild.PROJECTION + thread_turns.TWIN_SUFFIX)
+        r["title"] for r in ch.inserted(thread_rebuild.PROJECTION + table_rebuild.TWIN_SUFFIX)
     ] == ([] if fails else ["a title"])
 
 

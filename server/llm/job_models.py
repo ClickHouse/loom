@@ -13,7 +13,6 @@ from typing import Any, Final, Literal
 
 from server.core.llm_provider import KEY_ENV_BY_PROVIDER
 
-_NOT_REAL = "Answers from this model are not real answers."
 _UNSETTLED = (
     "A memory that a later one replaces stays in search beside it, and flagged conflicts "
     "wait for a person."
@@ -86,7 +85,7 @@ JOBS: Final = (
     Job(
         "llm_fallback_model",
         "The fallback model",
-        "While the main model fails, its calls get no real answer either.",
+        "While the main model fails, its calls fail.",
         empty="off",
         main_fits=False,
     ),
@@ -115,9 +114,23 @@ JOBS: Final = (
         "The purpose line of drafted documents",
         "A purpose no docstring or README states is left out.",
     ),
-    Job("memory_ask_synth_model", "The strong tier of memory.ask", _NOT_REAL),
-    Job("memory_ask_synth_model_cheap", "The cheap tier of memory.ask", _NOT_REAL, empty="off"),
-    Job("memory_ask_mid_model", "The mid tier of memory.ask", _NOT_REAL, empty="off"),
+    Job(
+        "memory_ask_synth_model",
+        "The strong tier of memory.ask",
+        "A memory.ask that reaches it and knowledge.synthesize answer PROVIDER_REFUSED.",
+    ),
+    Job(
+        "memory_ask_synth_model_cheap",
+        "The cheap tier of memory.ask",
+        "The strong tier answers instead.",
+        empty="off",
+    ),
+    Job(
+        "memory_ask_mid_model",
+        "The mid tier of memory.ask",
+        "The strong tier answers instead.",
+        empty="off",
+    ),
     Job(
         "profile_consolidation_model",
         "The profile fold",
@@ -134,7 +147,11 @@ JOBS: Final = (
         off="LOOM_REFLECTION_DISTILL_ENABLED=false",
     ),
     Job("code_link_revise_model", "The check of claims whose code changed"),
-    Job("code_ask_llm_model", "The answer writer of code.ask", _NOT_REAL),
+    Job(
+        "code_ask_llm_model",
+        "The answer writer of code.ask",
+        "code.ask returns the sources it found and writes no answer.",
+    ),
     Job("code_search_hyde_model", "The HyDE passage of code.search", empty="off"),
     Job("code_search_concept_expand_model", "The concept expansion of code.search", empty="off"),
     Job(

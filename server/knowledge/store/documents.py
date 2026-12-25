@@ -35,7 +35,7 @@ from server.core.errors import (
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -1685,10 +1685,14 @@ def source_homes_term(params: dict[str, Any], homes: Sequence[tuple[str, str]]) 
     return f"{any_tag} AND {any_home}"
 
 
-def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str]) -> str:
-    """`prefix_term` as ' AND …'; '' when none."""
+def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str], *, contains: str = "") -> str:
+    """Exact directory prefixes and a literal path fragment, before pagination."""
     term = prefix_term(params, prefixes)
-    return f" AND {term}" if term else ""
+    where = f" AND {term}" if term else ""
+    if contains:
+        params["uri_contains"] = contains
+        where += " AND position(caseFoldUTF8(source_uri), caseFoldUTF8({uri_contains:String})) > 0"
+    return where
 
 
 def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:
@@ -1817,6 +1821,7 @@ async def list_with_chunk_counts(
     tags_none: Sequence[str] = (),
     dated: DateRange | None = None,
     uri_prefixes: list[str] | None = None,
+    uri_contains: str = "",
     order: str = "ingested",
     cursor: Position | None = None,
     limit: int = 50,
@@ -1854,7 +1859,7 @@ async def list_with_chunk_counts(
         tags_none=tags_none,
         dated=dated,
     )
-    extra_where += prefixes_sql(params, uri_prefixes or ())
+    extra_where += prefixes_sql(params, uri_prefixes or (), contains=uri_contains)
     extra_where += hidden_sql(params, hidden)
     extra_where += _past_sql(params, sort_keys, cursor)
     extra_where += property_equals_sql(params, org, namespaces, property_equals)
@@ -2507,15 +2512,18 @@ async def _refuse_held(rows: Sequence[DocumentInsertRow]) -> None:
 
 
 async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) -> None:
-    """`_refuse_held` over the tombstones of one namespace. A row is covered by the
-    source names of its own tags or of the address's head in ClickHouse (under the
+    """`_refuse_held` over the tombstones of one namespace, under the holds of its target:
+    a derived shadow has none of its own, and its target's cover it. A row is covered by
+    the source names of its own tags or of the address's head in ClickHouse (under the
     Postgres authority the row's head may not be there yet), by its address, or by the
     repository its address names; in a mirror, by the source targets of its namespace's
-    holds alone. It runs below authorization, so the refusal names no hold."""
+    holds alone. It runs below authorization, so the refusal names no hold; it names the
+    target, the namespace a caller addresses."""
+    target = target_of(ns)
     uris = list(dict.fromkeys(str(r["source_uri"]) for r in rows))
     try:
         with sequential_reads():
-            held = await holds_store.active_held_set(org, ns)
+            held = await holds_store.active_held_set(org, target)
             stored = await holds_store.source_tags_of(org, ns, uris) if held.has_sources() else {}
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadableError(unreadable_message("delete")) from e
@@ -2527,7 +2535,7 @@ async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) 
     if hit:
         raise LegalHoldError(
             "A namespace admin has preserved this document, so it can't be deleted or moved now.",
-            namespace=ns,
+            namespace=target,
             source_uri=hit[0],
             held=hit,
             held_count=len(hit),

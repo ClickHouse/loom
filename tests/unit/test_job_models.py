@@ -183,6 +183,24 @@ def test_a_job_of_several_models_is_listed_only_when_none_has_a_key() -> None:
     assert _environment(("openai",), **one_runs) == []
 
 
+def test_a_model_that_answers_calls_says_what_its_callers_get_without_its_key() -> None:
+    models = {
+        "llm_fallback_model": "While the main model fails, its calls fail.",
+        "memory_ask_synth_model": (
+            "A memory.ask that reaches it and knowledge.synthesize answer PROVIDER_REFUSED."
+        ),
+        "memory_ask_synth_model_cheap": "The strong tier answers instead.",
+        "memory_ask_mid_model": "The strong tier answers instead.",
+        "code_ask_llm_model": "code.ask returns the sources it found and writes no answer.",
+    }
+    found = _environment(("anthropic",), llm_provider="anthropic", **dict.fromkeys(models, "gpt-5"))
+    said = {p.code.partition(":")[2]: p.message for p in found}
+    for setting, effect in models.items():
+        assert said[setting].endswith(
+            f"its model gpt-5 needs OPENAI_API_KEY, which is not set. {effect}"
+        )
+
+
 def test_the_environment_forms_name_the_key_the_variable_and_the_switch() -> None:
     resolver = _environment(("anthropic",), llm_provider="anthropic")[0]
     assert resolver.message == RESOLVER_MESSAGE

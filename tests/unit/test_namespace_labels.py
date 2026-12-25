@@ -138,6 +138,18 @@ async def test_the_gate_reads_no_incarnation(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.label_state
+async def test_whether_a_target_labels_peoples_writes_reads_no_incarnation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Every person's write asks it: the strict fake fails an incarnations read.
+    ch = _reads(RecordingCH(), [{"namespace": HIDDEN, "label_person_writes": 1}])
+    ch.install(monkeypatch)
+    assert await namespace_labels.label_person_writes(ORG, HIDDEN)
+    assert not await namespace_labels.label_person_writes(ORG, OPEN)
+    assert len(ch.statements(kind="query_all")) == 1
+
+
+@pytest.mark.label_state
 @pytest.mark.parametrize("failing", ["settings", "incarnations"])
 async def test_a_failed_read_refuses_and_the_next_request_reads_again(
     failing: str, monkeypatch: pytest.MonkeyPatch
@@ -263,6 +275,22 @@ async def test_a_settings_write_moves_the_watermark_and_the_next_read_sees_it(
     assert quorum[0] is True
     stored.append({"namespace": HIDDEN, "default_label": ["hr"]})
     assert await namespace_labels.hidden_names(ORG) == [HIDDEN]
+
+
+@pytest.mark.label_state
+async def test_a_settings_write_that_changes_nothing_writes_no_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a value already stored writes a row and moves the watermark, which drops
+    every replica's cached settings, or when the answer does not say whether one changed."""
+    stored = [{"namespace": OPEN, "default_label": [], "label_person_writes": 1}]
+    ch = _reads(RecordingCH(), lambda sql, params: list(stored)).install(monkeypatch)
+    _quorum_inserts(ch, monkeypatch)
+    assert await namespace_labels.put_settings(ORG, OPEN, label_person_writes=True) is False
+    assert ch.inserted("namespace_label_settings") == [] and ch.inserted("acl_versions") == []
+    assert await namespace_labels.put_settings(ORG, OPEN, label_person_writes=False) is True
+    [row] = ch.inserted("namespace_label_settings")
+    assert row["label_person_writes"] == 0
 
 
 @pytest.mark.parametrize("field", ["incarnation", "colour"])

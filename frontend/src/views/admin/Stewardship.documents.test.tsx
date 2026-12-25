@@ -271,6 +271,28 @@ describe("the review of a document", () => {
     );
   });
 
+  it("shows the reviewed document revision even after the document changes", async () => {
+    seed("writer");
+    vi.mocked(getKnowledge).mockResolvedValue(served());
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item(),
+      reviews: [
+        {
+          reviewed_by: "human:peer@example.com",
+          reviewed_at: "2026-09-18T09:00:00Z",
+          result: "confirmed",
+          target_version_text: "1765000000000000123",
+          target_revision: 4,
+          of_current_content: false,
+        },
+      ],
+    });
+    const box = await review();
+    expect(await within(box).findByText("Revision 4")).toBeVisible();
+    expect(within(box).queryByText(/1765000000000000123/)).toBeNull();
+  });
+
   // Fails when a review is offered on content whose hash the server did not send: the
   // record would bind nothing the person read.
   it.each([
@@ -406,7 +428,7 @@ describe("the review of a document", () => {
     const box = await review();
     expect(
       await within(box).findByText(
-        "This item is unavailable: the document was deleted or moved. A namespace admin can end its stewardship.",
+        "This shared document is unavailable for review. Refresh the list or ask a namespace admin to check the assignment.",
       ),
     ).toBeVisible();
     expect(within(box).queryByRole("button", { name: "Record review" })).toBeNull();
@@ -426,7 +448,7 @@ describe("the item dialog of a document", () => {
       <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={() => {}} />,
     );
     const box = await screen.findByRole("dialog", { name: `Owner & review date · ${URI}` });
-    expect(box).toHaveTextContent("Who answers for this document, and how often it is reviewed.");
+    expect(box).toHaveTextContent("Choose who checks this document for accuracy and how often.");
     expect(getStewardship).toHaveBeenCalledWith(SCOPE, TARGET, expect.anything());
     await userEvent.type(await within(box).findByRole("combobox", { name: "Review owner" }), "ana@example.com");
     expect(within(box).getByRole("spinbutton", { name: "Review every (days)" })).toHaveValue(90);
@@ -438,7 +460,7 @@ describe("the item dialog of a document", () => {
       }),
     );
     expect(await within(box).findByRole("alert")).toHaveTextContent(
-      "This document takes no steward: it is not live any more, it belongs to one user, or it is a copy from a connected source.",
+      "Choose a shared document stored in this namespace. This one may be unavailable, personal or stored only in a source mirror.",
     );
     const gone = new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no live memory k in team" });
     expect(assignRefusal(gone).text).toMatch(/^This memory is not live any more/);

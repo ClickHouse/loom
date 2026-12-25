@@ -103,3 +103,39 @@ async def test_promotion_rechecks_the_source_after_preparing_its_projection(monk
             MemoryPromoteInput(org="o", namespace="n", agent="a", memory_key="k")
         )
     assert writes == []
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        {"namespace": "n~derived"},
+        {"input_namespaces": ["r1#0"]},
+        {"reach_removed": ["e1#0:everyone"]},
+    ],
+    ids=["shadow", "entry", "removal"],
+)
+async def test_a_labelled_row_is_refused_before_anything_is_written(
+    monkeypatch: pytest.MonkeyPatch, label: dict[str, Any]
+) -> None:
+    """Fails when a row stored in a derived shadow, or carrying a label entry or a
+    removal, reaches loom.shared, which carries no label: every reader of the namespace
+    would read text the label keeps from some of them."""
+    from server.core.errors import ValidationError
+
+    writes: list[Any] = []
+
+    async def _get(*_a: Any, **_k: Any) -> MemoryRow:
+        return _row("").model_copy(update=label)
+
+    async def _write(*a: Any, **_k: Any) -> None:
+        writes.append(a)
+
+    monkeypatch.setattr(memory_repo, "get_by_key", _get)
+    monkeypatch.setattr(shared, "insert_shared_row", _write)
+    monkeypatch.setattr(shared, "insert_shared_embedding", _write)
+    with pytest.raises(ValidationError) as e:
+        await promote.handle_memory_promote(
+            MemoryPromoteInput(org="o", namespace="n", agent="a", memory_key="k")
+        )
+    assert e.value.extra.get("reason") == "labelled_row"
+    assert writes == []

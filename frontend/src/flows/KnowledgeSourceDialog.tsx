@@ -40,7 +40,7 @@ import { useReadableRepos } from "../lib/readableRepos";
 import { useSourceAccount } from "./SourceAccountField";
 import { DatabaseRefusal, SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
-import { SlackAttestation, SlackRefusal } from "./SlackNotice";
+import { RecordingAttestation, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
 import { PRIVATE_TEAMS_ATTESTED_ID } from "./LinearTeamOptions";
 import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
@@ -87,7 +87,12 @@ import {
   rotateCredentialLabel,
   sharedOnlyKind,
   slackFollowOnly,
-  slackFormChange,
+  ATTENDEES_READ,
+  attendeesOnly,
+  needsParticipantsNotice,
+  noticeFormChange,
+  recordingAbout,
+  recordingRefusal,
   SOURCE_ADD_LABELS,
   SOURCE_FIELD_THEN,
   STORE_WORDS,
@@ -100,6 +105,7 @@ import {
   sourceLinks,
   sourceNameProblem,
   syncRequestWords,
+  transcriptionLines,
   WORKER_CONTROL_UNSERVED,
   type AccessRule,
   type AssignmentDraft,
@@ -108,6 +114,7 @@ import {
   type KnowledgeSourceCheckLine,
   type KnowledgeSourceCheckResult,
   type KnowledgeSourceProbe,
+  type KnowledgeSourceTranscription,
   type PendingChange,
   type PlaceNoun,
   type RemovalAsk,
@@ -139,6 +146,7 @@ function ProbeResult({
   subject,
   connected = false,
   slack = false,
+  transcribe = false,
   before,
   children,
 }: {
@@ -148,6 +156,8 @@ function ProbeResult({
   connected?: boolean;
   /** A slack source's probe: its channels, never documents. */
   slack?: boolean;
+  /** A recording source that transcribes a meeting with no transcript from its audio. */
+  transcribe?: boolean;
   /** What the review says ahead of the probe: where the copies go and through which account. */
   before?: ReactNode;
   children?: ReactNode;
@@ -185,13 +195,31 @@ function ProbeResult({
       )}
       {!connected && missingScopeLine(probe) && <p className="text-xs text-text-muted">{missingScopeLine(probe)}</p>}
       {!connected &&
-        missingScopesLines(probe).map((line) => (
+        missingScopesLines(probe, transcribe).map((line) => (
           <p key={line} className="text-xs text-text-muted">
             {line}
           </p>
         ))}
       {children}
     </div>
+  );
+}
+
+/** What transcribing the source's audio and video would take, as the probe's answer
+ *  projects it, or that it could not be read (`unread`): its lines, a warning as an alert. */
+function TranscriptionProjection({
+  transcription,
+  unread,
+}: {
+  transcription?: KnowledgeSourceTranscription | null;
+  unread?: boolean;
+}) {
+  return (
+    <>
+      {transcriptionLines(transcription, unread).map((line) =>
+        line.warning ? <Alert key={line.text} state="warning" text={line.text} /> : <p key={line.text}>{line.text}</p>,
+      )}
+    </>
   );
 }
 
@@ -256,8 +284,10 @@ export type AudienceConfirmed = { kind: "same" } | { kind: "changed" } | { kind:
  *  dialog owns the pick and its reads; the dialog sends every call to the pick and adds
  *  only to the one its check answered for. */
 export interface SourceDestination {
-  /** The select and the lines under it. */
-  field: ReactNode;
+  /** The select and the lines under it. `readers`, when the form decides who reads the
+   *  copies (a recording source kept for each meeting's attendees), is said under the select
+   *  in place of a namespace's readers. */
+  field: (readers?: string) => ReactNode;
   /** The collection or namespace picked; null for none. */
   namespace: string | null;
   title: string;
@@ -386,6 +416,9 @@ function SourceRegistration({
     /** A slack source: the notice to post and its channels as probed. */
     notice: string;
     channels: KnowledgeSourceChannel[];
+    /** A source with media: what transcribing it would take, or that it could not be read. */
+    transcription: KnowledgeSourceTranscription | null;
+    transcriptionUnread: boolean;
   } | null>(null);
   // A refused slack check or add, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
@@ -429,8 +462,8 @@ function SourceRegistration({
       setWithdrawn(null);
       setDatabase(null);
     }
-    // A slack or github statement never outlives what it was given for: the channels,
-    // window or notice, or the repositories and the installation.
+    // A slack, recording or github statement never outlives what it was given for: the
+    // channels, window or notice, or the repositories and the installation.
     setForm((f) => {
       const next = {
         ...f,
@@ -438,7 +471,7 @@ function SourceRegistration({
         ...(switched ? CLEARED_CREDENTIAL : {}),
         ...(key === "kind" && sharedOnlyKind(String(value)) ? { credentialMode: "shared" as const } : {}),
       };
-      return githubFormChange(f, slackFormChange(f, next));
+      return githubFormChange(f, noticeFormChange(f, next));
     });
   };
   // A pick the caller does not administer withdraws the shared credential, and with it a
@@ -538,14 +571,18 @@ function SourceRegistration({
   }, [restricted, form.linearInclude]);
   useEffect(() => {
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
-      setForm((f) => slackFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
+      setForm((f) => noticeFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
   }, [privateOffered, form.privateChannels, form.audienceAttested]);
   // Member access to a tracker's private teams goes with the list that offered it.
   useEffect(() => {
     if (!linearPrivateTeamMembers && form.privateTeams === "members") setForm((f) => ({ ...f, privateTeams: "" }));
   }, [linearPrivateTeamMembers, form.privateTeams]);
   const audience = form.privateChannels !== "namespace" || form.audienceAttested;
-  const attested = !slack || ((followOnly || (form.membersNotified && !!checked?.notice)) && audience);
+  // A recording source read by scope needs the statement that its notice was given.
+  const participantsNotice = needsParticipantsNotice(form);
+  const attested =
+    (!slack || ((followOnly || (form.membersNotified && !!checked?.notice)) && audience)) &&
+    (!participantsNotice || (form.participantsNotified && !!checked?.notice));
   // A github source: the checklist this check answered, and the person's statement for the
   // private repositories it found, which Add waits for.
   const github = form.kind === "github";
@@ -636,6 +673,8 @@ function SourceRegistration({
           rule: out.access_rule ?? null,
           notice: out.notice ?? "",
           channels: out.channels ?? out.probe.channels ?? [],
+          transcription: out.transcription ?? null,
+          transcriptionUnread: out.transcription_unread ?? false,
         });
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
@@ -671,9 +710,10 @@ function SourceRegistration({
       if (dryRun) setChecked(null);
       const lines = slack ? slackRefusalLines(e) : null;
       const pasted = notionWorkspace(form) ? databaseNotDataSource(e) : null;
+      const said = form.kind === "recording" ? recordingRefusal(e, form) : null;
       if (lines) setRefusal(lines);
       else if (pasted) setDatabase(pasted);
-      else setError(humanizeError(e));
+      else setError(said ?? humanizeError(e));
       if (github) setRefusedChecks(checkLines(e));
     } finally {
       running.current = false;
@@ -731,7 +771,9 @@ function SourceRegistration({
             ? "Choose your account and the content to keep in this destination."
             : slack && form.privateChannels
               ? SLACK_PRIVATE_ABOUT
-              : KIND_FORM[form.kind].about
+              : form.kind === "recording"
+                ? recordingAbout(form.recordingScope)
+                : KIND_FORM[form.kind].about
       }
       footer={
         worker ? (
@@ -840,6 +882,7 @@ function SourceRegistration({
         <ProbeResult
           connected={connected}
           slack={slack}
+          transcribe={form.kind === "recording" && form.recordingTranscribe}
           probe={slack ? { ...checked.probe, channels: checked.channels } : checked.probe}
           subject={
             slack
@@ -852,7 +895,7 @@ function SourceRegistration({
                 <p>
                   Destination: <strong>{destination.title}</strong>
                 </p>
-                <p>{destination.who}</p>
+                <p>{attendeesOnly(form) ? ATTENDEES_READ : destination.who}</p>
                 <p>
                   Account: {connected ? account.entry?.account_email || "My connected account" : "Shared credential"}
                 </p>
@@ -864,6 +907,7 @@ function SourceRegistration({
           {rule.stated && destination && <p>Of the people who can see {destination.title}:</p>}
           {rule.stated &&
             [rule.policy, ...rule.limits, rule.later].filter(Boolean).map((line) => <p key={line}>{line}</p>)}
+          <TranscriptionProjection transcription={checked.transcription} unread={checked.transcriptionUnread} />
         </ProbeResult>
       )}
       {!worker && lines && <SourceChecklist lines={lines} />}
@@ -885,6 +929,14 @@ function SourceRegistration({
           days={Number(form.backfillDays)}
           checked={form.membersNotified}
           onChange={(v) => set("membersNotified", v)}
+          disabled={busy !== null}
+        />
+      )}
+      {!worker && participantsNotice && checked && answered && rule.stated && (
+        <RecordingAttestation
+          notice={checked.notice}
+          checked={form.participantsNotified}
+          onChange={(v) => set("participantsNotified", v)}
           disabled={busy !== null}
         />
       )}
@@ -980,7 +1032,9 @@ export function CheckSourceDialog({
         (kind === "slack" ? (
           <SlackCheck result={result} />
         ) : (
-          <ProbeResult connected={connected} probe={result} subject="Reachable: it" />
+          <ProbeResult connected={connected} probe={result} subject="Reachable: it">
+            <TranscriptionProjection transcription={result.transcription} unread={result.transcription_unread} />
+          </ProbeResult>
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {/* A github source's checklist, reached or refused. */}

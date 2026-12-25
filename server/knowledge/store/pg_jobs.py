@@ -435,6 +435,56 @@ async def open_for_source(org: str, namespace: str, source_uri: str) -> bool:
     return hit is not None
 
 
+async def latest_media_jobs(
+    org: str, namespace: str, prefix: str, *, after: str = "", limit: int
+) -> dict[str, dict[str, Any]]:
+    """The latest live job (the last one queued) of each `source_uri` under `prefix` (one
+    source's media jobs), by URI: its `state`, `error_code`, `media`, `created_at`,
+    `updated_at` and `sha256`; the lowest `limit` URIs past `after`, as
+    `ingestions.latest_media_jobs` reads them. One read over the index
+    `knowledge_jobs_by_source`, the prefix as a range of the column's C order and each
+    URI's newest job first."""
+    if pg.unstorable([org, namespace, prefix, after]) or not prefix:
+        return {}
+    rows = await pg.fetch(
+        "SELECT DISTINCT ON (source_uri) row FROM loom.knowledge_jobs"
+        " WHERE org = $1 AND namespace = $2 AND source_uri >= $3 AND source_uri < $4"
+        f" AND source_uri > $5 AND {_LIVE} ORDER BY source_uri, created_at DESC LIMIT $6",
+        org,
+        namespace,
+        prefix,
+        _past(prefix),
+        after,
+        limit,
+    )
+    keys = ("state", "error_code", "media", "created_at", "updated_at", "sha256")
+    jobs = (_decode(r["row"]) for r in rows)
+    return {str(job["source_uri"]): {k: job[k] for k in keys} for job in jobs}
+
+
+async def open_media_items(org: str, namespace: str, prefix: str) -> int:
+    """How many `source_uri` under `prefix` (one source's media items) have a live job
+    still to run or running: a count over the open jobs' index `knowledge_jobs_open`, with
+    no job's row read."""
+    if pg.unstorable([org, namespace, prefix]) or not prefix:
+        return 0
+    found = await pg.fetchval(
+        "SELECT count(DISTINCT source_uri) FROM loom.knowledge_jobs"
+        " WHERE org = $1 AND namespace = $2 AND source_uri >= $3 AND source_uri < $4"
+        f" AND {OPEN_JOB} AND {_LIVE}",
+        org,
+        namespace,
+        prefix,
+        _past(prefix),
+    )
+    return int(found or 0)
+
+
+def _past(prefix: str) -> str:
+    """The first string past every one that starts with `prefix`, in C order."""
+    return prefix[:-1] + chr(ord(prefix[-1]) + 1)
+
+
 async def versions(org: str, namespace: str, limit: int) -> tuple[dict[str, int], bool]:
     """The versions of the namespace's live jobs a report compares: up to `limit` open
     ones and the `limit` most recently saved non-pending ones; and whether either read

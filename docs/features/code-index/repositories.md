@@ -75,7 +75,8 @@ whose login starts with `-` or whose path starts with `//`, and a remote that ho
 character that does not print, a tab among them; white space around a remote is
 dropped. A square bracket stands in a remote only
 around the address in its host position: a remote that holds one anywhere else, written
-or percent-encoded, or an SSH URL whose login holds a percent-encoded `/` or `:`, is
+or percent-encoded, or an SSH URL whose user info holds a `:`, written or
+percent-encoded, or a percent-encoded `/`, is
 refused with the same code, and in the same words where no other sentence of the parser
 refuses the value first, so the host and the port git reads from a remote `code.repo.add`
 takes are the ones the repository is named and keyed by. An address with a zone
@@ -220,7 +221,8 @@ Rules:
   `repo` that reading refuses answers `git`. An operator's entry whose HTTPS or SSH
   remote the parser refuses with its scheme, host and path taken and its port read as
   a number, as for a square bracket in its path, for a percent-encoded square bracket,
-  `/` or `:` in the login of an SSH URL, for brackets that hold `v`, hex digits, a `.`
+  `/` or `:` in the login of an SSH URL, for a `:` that ends the user info of an SSH
+  URL, for brackets that hold `v`, hex digits, a `.`
   and more text, for port 0, for a `login@host:path` whose login starts with `-` or
   whose path starts with `//`, or for a character that does not print, answers the
   provider of that host, `git` for a host other than GitHub, GitLab and Bitbucket, and

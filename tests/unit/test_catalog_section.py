@@ -10,14 +10,14 @@ import inspect
 import random
 import string
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from server.auth import reach
+from server.auth import audience_label, reach
 from server.core.ch import query_tag as query_tag_of
 from server.core.errors import EmbedTimeoutError
 from server.core.evidence import card_ref
@@ -773,6 +773,18 @@ async def test_the_similarity_floor_is_the_live_setting(
     assert statement.params["floor"] == 0.62 and "{floor:Float64}" in statement.sql
 
 
+def _labelled(monkeypatch: pytest.MonkeyPatch, label: str) -> list[set[str]]:
+    """Every namespace reads `label`; the namespace sets each lookup was asked for."""
+    asked: list[set[str]] = []
+
+    async def labels(org: str, namespaces: Iterable[str]) -> dict[str, str]:
+        asked.append(set(namespaces))
+        return dict.fromkeys(asked[-1], label)
+
+    monkeypatch.setattr(audience_label, "audience_labels", labels)
+    return asked
+
+
 async def test_a_hit_carries_its_cards_text_and_the_call_that_fetches_it(
     world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -780,6 +792,7 @@ async def test_a_hit_carries_its_cards_text_and_the_call_that_fetches_it(
         return [1.0, 0.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
+    asked = _labelled(monkeypatch, "group:eng")
     world.cards[("chat", SHARED.source_id)] = {
         "description": "Support chat. Every channel the team reads.",
         "item_descriptions": {"channel:b": "Billing questions."},
@@ -825,7 +838,9 @@ async def test_a_hit_carries_its_cards_text_and_the_call_that_fetches_it(
         "probe_state": None,
         "evidence": "discovery",
         "next": fetch,
+        "audience_label": "group:eng",
     }
+    assert asked == [{NS}], "one lookup for every hit"
     assert item["mode"] is not None
     assert (source["type"], source["description"]) == ("source", "Support chat.")
     assert source["next"] == fetch and source["source_uri"] == card_uri(NS, "chat")
@@ -957,6 +972,7 @@ async def test_an_operations_hit_calls_it_and_no_exclude_of_a_card_leaves_it_out
         return [1.0, 0.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
+    _labelled(monkeypatch, "internal")
     catalog.register_provider(_Ops())
     index.on(
         "similarity",
@@ -971,6 +987,9 @@ async def test_an_operations_hit_calls_it_and_no_exclude_of_a_card_leaves_it_out
         ("registration", "events"),
         ("operation", f"{NS}/events/recent"),
     ]
+    # The card lists the operation only to the roles and subjects it admits, not to every
+    # reader of the namespace.
+    assert [h.audience_label for h in hits] == ["internal", "item_access"]
     recent = hits[1]
     assert recent.next is not None and recent.next.op == "live.query"
     assert recent.source_uri == card_uri(NS, "events", "registration")

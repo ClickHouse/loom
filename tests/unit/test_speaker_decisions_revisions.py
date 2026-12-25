@@ -32,11 +32,11 @@ def _edge(revision: int, turn: int, *, uri: str = PLANNING, state: str = "live")
 
 def test_a_quote_is_the_persons_turn_only_in_the_map_of_the_revision_its_edge_cites() -> None:
     edge = _edge(2, 1)
-    assert speaker_decisions._quotes_turn([edge], {}, {(PLANNING, 2): frozenset({1})})
+    assert speaker_decisions._turn_quotes([edge], {}, {(PLANNING, 2): frozenset({1})})
     # Turn 1 of another revision is another turn, and the person's turn 2 is not quoted.
-    assert not speaker_decisions._quotes_turn([edge], {}, {(PLANNING, 3): frozenset({1})})
-    assert not speaker_decisions._quotes_turn([edge], {}, {(PLANNING, 2): frozenset({2})})
-    assert not speaker_decisions._quotes_turn([edge], {}, {(STANDUP, 2): frozenset({1})})
+    assert not speaker_decisions._turn_quotes([edge], {}, {(PLANNING, 3): frozenset({1})})
+    assert not speaker_decisions._turn_quotes([edge], {}, {(PLANNING, 2): frozenset({2})})
+    assert not speaker_decisions._turn_quotes([edge], {}, {(STANDUP, 2): frozenset({1})})
 
 
 # Fails when the judge of a decision needs a run of the person's words or a label at the

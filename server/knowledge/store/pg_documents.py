@@ -17,7 +17,7 @@ import weakref
 from collections.abc import AsyncIterator, Mapping, Sequence, Set
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core import (
     content_keys,
@@ -54,6 +54,10 @@ from server.settings import settings
 DOCUMENT_ROW = 1  # the loom.documents row
 RETIRE_OLDER = 2  # the source's chunk versions older than this one, superseded
 COMMIT_TOKEN = 1  # the lease token a commit's own publication holds
+# The `last_error` a delivery the publication withholds is parked with: an operator
+# reads it, a claim answers whether its row carries it (`Delivery.withheld`), and a hold
+# leaves a row that carries it as it is.
+PURGED_NOT_PUBLISHED: Final = "not published: a purged privacy removal at its address"
 
 # loom.documents' DateTime columns, kept as ISO text: what ClickHouse stores and reads.
 _DATETIME_COLS = frozenset(
@@ -82,7 +86,8 @@ class DocumentErased(NotFoundError):
 
 class Delivery(NamedTuple):
     """A committed row still owed to ClickHouse, as a claim holds it: `row` as stored,
-    sealed, with its source's content key."""
+    sealed, with its source's content key. `withheld`: the row carries
+    `PURGED_NOT_PUBLISHED` in `last_error`, so the publication parks it again unsent."""
 
     org: str
     namespace: str
@@ -93,6 +98,7 @@ class Delivery(NamedTuple):
     token: int
     attempts: int
     content_key: bytes | None = None
+    withheld: bool = False
 
     def document(self) -> dict[str, Any]:
         """The loom.documents row to publish, opened: a row that cannot be opened fails its
@@ -535,7 +541,9 @@ async def claim_due(limit: int, *, refused: Sequence[str]) -> tuple[list[Deliver
     publications a request did not finish, and the `time.monotonic()` past which their
     publication must send nothing more (`pg_lease.leased`). `attempts` counts the
     publishes ClickHouse refused before (`failed`). Those of the `refused` orgs and of
-    deleted ones are left out (`org_registry.work_refused`)."""
+    deleted ones are left out (`org_registry.work_refused`). Each claim answers whether
+    its row carries `PURGED_NOT_PUBLISHED` in `last_error` (`Delivery.withheld`): such a
+    row is claimed as any due row, and its publication parks it again."""
     lease_s = float(settings.pg_delivery_lease_seconds)  # the worker's, as memory's
     started = time.monotonic()  # before the claim: the lease runs from its start
     got = await pg.fetch(
@@ -549,10 +557,12 @@ async def claim_due(limit: int, *, refused: Sequence[str]) -> tuple[list[Deliver
         "(due.org, due.namespace, due.source_uri, due.version) "
         # The key of a row the claim sees was committed with it or before.
         f"RETURNING d.org, d.namespace, d.source_uri, d.version, d.row, {key_sql('d')} "
-        "AS content_key, d.targets, d.lease_token, d.attempts",
+        "AS content_key, d.targets, d.lease_token, d.attempts, "
+        "d.last_error = $4 AS withheld",
         limit,
         lease_s,
         list(refused),
+        PURGED_NOT_PUBLISHED,
     )
     claims = [
         Delivery(
@@ -565,6 +575,7 @@ async def claim_due(limit: int, *, refused: Sequence[str]) -> tuple[list[Deliver
             int(r["lease_token"]),
             int(r["attempts"]),
             None if r["content_key"] is None else bytes(r["content_key"]),
+            bool(r["withheld"]),
         )
         for r in got
     ]
@@ -574,7 +585,9 @@ async def claim_due(limit: int, *, refused: Sequence[str]) -> tuple[list[Deliver
 async def failed(delivery: Delivery, error: str, *, park: bool) -> None:
     """ClickHouse refused a publish of `delivery`: one more attempt counted and its error
     kept; `park`: past the attempts allowed, its lease made endless so no claim takes it
-    again until an operator acts, and the failure's time kept in `fenced_until`."""
+    again until an operator acts, and the failure's time kept in `fenced_until`. The
+    publication also parks with it, unsent, a delivery it withholds
+    (`PURGED_NOT_PUBLISHED`): a claim that takes that one again answers it withheld."""
     await pg.execute(
         "UPDATE loom.knowledge_deliveries SET attempts = attempts + 1, last_error = $6, "
         # Parked: the send that failed started before now, so the insert bound from now
@@ -636,9 +649,10 @@ async def owed_originals(org: str, namespace: str) -> set[str]:
 
 async def unpublished(org: str, namespace: str) -> tuple[int, int]:
     """The namespace's commits whose publication has not finished: (owed, parked), owed
-    ones still within a publisher's lease or due for the delivery worker, parked ones past
-    LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals. A delivery whose row landed but whose older
-    chunk versions are not retired yet counts too."""
+    ones still within a publisher's lease or due for the delivery worker, parked ones
+    that ClickHouse kept refusing, a reconcile holds or a publication withheld. A
+    delivery whose row landed but whose older chunk versions are not retired yet counts
+    too."""
     if pg.unstorable([org, namespace]):
         return 0, 0  # no delivery holds what Postgres cannot store
     row = await pg.fetchrow(
@@ -652,8 +666,8 @@ async def unpublished(org: str, namespace: str) -> tuple[int, int]:
 
 
 async def owed_ending(org: str, namespace: str, suffix: str) -> Literal["parked", "owed", ""]:
-    """`parked` when a delivery of a source whose address ends in `suffix` is parked
-    past LOOM_PG_DELIVERY_MAX_ATTEMPTS, else `owed` when one is still owed, else ""."""
+    """`parked` when a delivery of a source whose address ends in `suffix` is parked,
+    else `owed` when one is still owed, else ""."""
     if pg.unstorable([org, namespace, suffix]):
         return ""  # no delivery holds what Postgres cannot store
     row = await pg.fetchrow(
@@ -815,8 +829,8 @@ async def backlog(cap: int) -> pg_pipeline.Backlog:
 
 
 async def parked_count() -> int:
-    """Deliveries past LOOM_PG_DELIVERY_MAX_ATTEMPTS: documents committed in Postgres
-    that ClickHouse keeps refusing; an operator reads `last_error`."""
+    """Parked deliveries: documents committed in Postgres that ClickHouse kept refusing,
+    a reconcile holds or a publication withheld; an operator reads `last_error`."""
     return int(
         await pg.fetchval(
             "SELECT count(*) FROM loom.knowledge_deliveries "
@@ -1008,7 +1022,9 @@ async def hold_for_republish(
     """Owe again every head committed after `after` (its row, and the retirement of the
     older versions a restored ClickHouse may serve), as deliveries held parked and marked
     `pg_lease.HELD_BY_RECONCILE`, merged into one the head still owes. A head of
-    `leave_out` (org, namespace, source_uri) is not owed. Returns how many."""
+    `leave_out` (org, namespace, source_uri) is not owed, and a delivery of a head's
+    version that carries `PURGED_NOT_PUBLISHED` is left as it is and not counted.
+    Returns how many."""
     done = await pg.execute(
         "INSERT INTO loom.knowledge_deliveries AS d (org, namespace, source_uri, version, "
         "user_id, row, targets, lease_until, fenced_until, last_error) "
@@ -1020,12 +1036,13 @@ async def hold_for_republish(
         "ON CONFLICT (org, namespace, source_uri, version) DO UPDATE SET "
         "targets = d.targets | EXCLUDED.targets, lease_until = 'infinity', "
         "fenced_until = GREATEST(d.fenced_until, now()), last_error = EXCLUDED.last_error, "
-        "settled = false, attempts = 0",
+        "settled = false, attempts = 0 WHERE d.last_error <> $6",
         after,
         pg_lease.HELD_BY_RECONCILE,
         [k[0] for k in leave_out],
         [k[1] for k in leave_out],
         [k[2] for k in leave_out],
+        PURGED_NOT_PUBLISHED,
     )
     return int(done.split()[-1])
 
@@ -1054,7 +1071,8 @@ async def head_page(
 
 
 async def hold_heads(keys: Sequence[tuple[str, str, str]]) -> int:
-    """Owe these heads again, as `hold_for_republish` does for a window."""
+    """Owe these heads again, as `hold_for_republish` does for a window: a delivery
+    that carries `PURGED_NOT_PUBLISHED` is left as it is and not counted."""
     if not keys:
         return 0
     done = await pg.execute(
@@ -1067,11 +1085,12 @@ async def hold_heads(keys: Sequence[tuple[str, str, str]]) -> int:
         "ON CONFLICT (org, namespace, source_uri, version) DO UPDATE SET "
         "targets = d.targets | EXCLUDED.targets, lease_until = 'infinity', "
         "fenced_until = GREATEST(d.fenced_until, now()), last_error = EXCLUDED.last_error, "
-        "settled = false, attempts = 0",
+        "settled = false, attempts = 0 WHERE d.last_error <> $5",
         [k[0] for k in keys],
         [k[1] for k in keys],
         [k[2] for k in keys],
         pg_lease.HELD_BY_RECONCILE,
+        PURGED_NOT_PUBLISHED,
     )
     return int(done.split()[-1])
 
