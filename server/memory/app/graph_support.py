@@ -8,7 +8,7 @@ a sweep that keys links has gone past a namespace, a read of that namespace cann
 decide what a row holds from row links alone.
 
 No graph read tests a row's removals, and the graph keeps the entities, names and edges
-a build that does not run migration 416 projected from rows that carry them, so a request
+a build that does not run migration 420 projected from rows that carry them, so a request
 whose label scope leaves out rows of a namespace reads none of its graph (`withheld`)."""
 
 from __future__ import annotations

@@ -390,7 +390,7 @@ A memory written with a label or removals adds no entity, edge or relation to th
 stores the row but states none of its `relations` and projects no entity or edge, and the entity extractor never
 sends a labelled row, a row of a derived shadow, or a row that carries removals to its model. The communities pass
 takes only registered namespaces, those opted in to consolidation or whose graph was read lately, which no derived
-shadow is. A build that does not run migration 416 projects entities and edges from a row that carries removals, and
+shadow is. A build that does not run migration 420 projects entities and edges from a row that carries removals, and
 the graph keeps them, and no graph read tests a removal. So a reader for whom a removal of the namespace lapsed, or
 whose removals could not be read, is served none of the namespace's graph: no relation, neighbour, walk or path, no
 hub, ranked entity or community, no memory by a shared entity, and no graph-mode expansion, relation match or entity

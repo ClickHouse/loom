@@ -55,10 +55,10 @@ WRITE_LABELS_MIGRATION: Final = 394
 # and the write-labels capability is enforced, only once every live build runs it.
 LABELLED_BLOCKS_MIGRATION: Final = 408
 # The migration that adds the label columns to the derived tables that carry removals
-# (schemas/migrations/416_derived_label_columns.sql). A derivation writes them, and derives
+# (schemas/migrations/420_derived_label_columns.sql). A derivation writes them, and derives
 # from a row that carries removals, only once every live build runs it: an older build's
 # rewrite of a derived row drops the columns.
-DERIVED_LABEL_MIGRATION: Final = 416
+DERIVED_LABEL_MIGRATION: Final = 420
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(

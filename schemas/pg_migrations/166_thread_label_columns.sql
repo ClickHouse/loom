@@ -1,4 +1,4 @@
--- The Postgres half of schemas/migrations/416_derived_label_columns.sql for the thread
+-- The Postgres half of schemas/migrations/420_derived_label_columns.sql for the thread
 -- heads under the Postgres authority: a thread's title is derived from its turns, so the
 -- head carries their removals (docs/architecture/labels.md, "Derived rows"). Neither
 -- column is indexed, so a title write stays a HOT update. `label_set_id` holds the

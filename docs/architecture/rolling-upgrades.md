@@ -20458,14 +20458,14 @@ in ClickHouse as before.
      `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_handler.py` check
      N's side; the mixed-version gate does not check this rule.
 
-840. **A derived row carries its sources' removals, and a snapshot, a restore and a transfer
-     keep a row's label** (`416_derived_label_columns.sql`, `165_thread_label_columns.sql`,
-     `166_erasure_ledger_detail.sql`; `label_scope.DERIVED_LABEL_MIGRATION`). The migrations
+847. **A derived row carries its sources' removals, and a snapshot, a restore and a transfer
+     keep a row's label** (`420_derived_label_columns.sql`, `166_thread_label_columns.sql`,
+     `167_erasure_ledger_detail.sql`; `label_scope.DERIVED_LABEL_MIGRATION`). The migrations
      add `label_set_id` and `reach_removed` to `entity_summaries`, `entity_communities`,
      `conversation_threads` (both stores), `item_links`, `item_link_ends` (and its view),
      `document_facets` and `item_derivations`, each with the default N-1 reads as an
      unlabelled row. N-1 rewrites such a row without them, so until `machines.fleet_at` says
-     every live process runs migration 416, N's derivations leave out every source row that
+     every live process runs migration 420, N's derivations leave out every source row that
      carries removals (`labels.derive_from`), and N writes no derived row that needs them; a
      thread title N-1 writes over N's carries none, as before. N's reads of the seven tables
      take the label condition, which an unlabelled row passes. N-1 projects entities and
@@ -20473,7 +20473,7 @@ in ClickHouse as before.
      so N withholds a namespace's whole graph (facts, entities, names, aliases and
      communities) from a reader for whom a removal of the namespace lapsed or whose
      removals could not be read; N-1 serves it to that reader. Once every live process
-     runs migration 416, N's `namespace.snapshot` payload adds `input_namespaces` and
+     runs migration 420, N's `namespace.snapshot` payload adds `input_namespaces` and
      `reach_removed` to each memory of the namespace and of the derived shadow the caller
      reads; before, a memory with a
      label, a removal or a cited run refuses the snapshot with 409 `labels_not_in_release`,
@@ -20487,7 +20487,7 @@ in ClickHouse as before.
      deletion refusals still refuse it. N's import plan refuses a bundle with labelled rows
      until every live process stores them. N's namespace saga has a `label_reached.erase`
      step that N-1 lacks, so a saga N-1 resumed would complete without it: until every live
-     process runs migration 416, a `namespace` or `namespace_list` erasure whose plan
+     process runs migration 420, a `namespace` or `namespace_list` erasure whose plan
      reaches another namespace answers the same 503 and starts no saga. The reach is read
      from the label state (a label set or removal entry naming the erased name), not from
      the rows, so a name whose rows an earlier erasure deleted waits too, until the rollout
@@ -20500,10 +20500,10 @@ in ClickHouse as before.
      namespace's; N-1 reads none for a shadow and deletes a held shadow document as it did
      before, so during the upgrade only N's reads keep one. A rollback keeps the columns,
      which N-1 ignores, and the rows N stored in a shadow, which N-1 serves only to readers
-     of their label; `loom doctor --rollback-to` refuses a rollback below migration 416
+     of their label; `loom doctor --rollback-to` refuses a rollback below migration 420
      while a derived row in ClickHouse, or a thread head in Postgres, carries removals,
      which N-1 would serve to every reader of its namespace. A snapshot N took once every
-     live process ran migration 416 holds labelled rows, which N-1's restore writes into
+     live process ran migration 420 holds labelled rows, which N-1's restore writes into
      the target unlabelled; no check sees a payload its client keeps, so such a snapshot
      is restored by N alone, after a rollback too
      ([upgrades](../operations/upgrades.md#rolling-back-below-the-label-releases)).

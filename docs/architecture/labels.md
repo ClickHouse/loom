@@ -1047,7 +1047,7 @@ carry its head's label:
   them: the entity extractor drops such a row at every build and its candidate read leaves
   it out, and a `memory.set`, `memory.bulk_set` or revision of one states no relation and
   projects no entity or edge (`graph_holders.derives_graph`). A build that does not run
-  migration 416 projects entities and edges from a row that carries removals, and the
+  migration 420 projects entities and edges from a row that carries removals, and the
   graph keeps them, so the graph is withheld as below.
 - A row derived from heads, in `entity_summaries`, `entity_communities` or
   `conversation_threads` (and its Postgres twin), is written with `label_set_id = 0` and
@@ -1082,7 +1082,7 @@ carry its head's label:
 Reads of a `carries_removals` table take the label condition, as reads of a labelled table
 do. A thread title or an entity summary whose removals hide it from the reader is not
 served. No graph read tests a removal, and the graph keeps the entities, names and edges
-a build that does not run migration 416 projected from rows that carry removals, so a
+a build that does not run migration 420 projected from rows that carry removals, so a
 namespace's graph is withheld whole from a reader for whom any removal of the namespace
 lapsed or whose removals could not be read (`graph_support.withheld`). Such a reader is
 served no relation, neighbour, walk or path (`facts.*`), no hub or ranked entity
@@ -1111,7 +1111,7 @@ Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, a snapshot th
 hold a memory with a label, a removal or a cited run (`derived_from_run`), under either
 memory authority, refuses with 409 `PRECONDITION_FAILED` (`reason:
 "labels_not_in_release"`) and exports nothing, as the snapshot of a build that does not
-run migration 416 does: such a build ignores the label fields, and would restore the row
+run migration 420 does: such a build ignores the label fields, and would restore the row
 into the target without its label.
 
 `namespace.restore` stores a row with entries in the target's shadow under the set id of
@@ -1124,7 +1124,7 @@ under the other name (the shadow for a row restored into the target, the target 
 restored into the shadow) is tombstoned (`snapshot_rows.supersede_other_names`), so the
 key has one current version. A restored row keeps the payload's label: the restore adds
 no entry of what its caller read, and writes no incarnation. The payload of a build that
-does not run migration 416 has no label fields, and its rows restore plain. Such a build
+does not run migration 420 has no label fields, and its rows restore plain. Such a build
 ignores the label fields and restores every row into the target unlabelled. So a snapshot
 holds labelled rows only once every live build runs the migration, and one taken since is
 restored only by a build that runs it, after a rollback too: no check sees a payload its
@@ -1749,7 +1749,7 @@ roll back below that migration once a working-memory block is stored in a shadow
 `loom doctor --rollback-to` names each such block (`rollback_labelled_blocks`). No row
 reaches a reader its label leaves out.
 
-A build that does not run migration 416 (`label_scope.DERIVED_LABEL_MIGRATION`) drops the
+A build that does not run migration 420 (`label_scope.DERIVED_LABEL_MIGRATION`) drops the
 label columns of a derived row it rewrites: an entity summary, a community, a thread, a
 link, a facet or a derivation record. Until every live build runs the migration, a
 derivation leaves out every row that carries removals, so no derived row needs them. Such

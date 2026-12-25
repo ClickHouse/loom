@@ -1,6 +1,6 @@
 """A request whose label scope leaves out rows of a namespace reads none of its entity
 graph (`graph_support.withheld`): the graph keeps the entities, names and edges a build
-that does not run migration 416 projected from rows that carry removals, and no graph read
+that does not run migration 420 projected from rows that carry removals, and no graph read
 tests a removal. Each read of the graph answers such a request as if the namespace's graph
 were empty, and sends no statement for it."""
 

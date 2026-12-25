@@ -3736,7 +3736,7 @@ upstream ids and mirrors).
 Four releases are named by their migrations: the release that reads labels (migration
 350), the release that writes them (migration 394), the release that reads a
 working-memory block in a shadow (migration 408) and the release whose derived rows carry
-removals (migration 416). A build below the derived release serves a thread title, a
+removals (migration 420). A build below the derived release serves a thread title, a
 link, a facet or a derivation record that carries removals to every reader of its
 namespace; a build below the block release reads a block under its namespace alone; a
 build below the writing release stores a bot's write without the label its reads call
@@ -3794,7 +3794,7 @@ Ledger rows for private namespaces may be absent; the audit rows of `memory.set`
 could still write. On a build at or above the reading release, labelled rows stay hidden
 from every read until the roll-forward.
 
-A `namespace.snapshot` payload taken once every live process ran migration 416 holds each
+A `namespace.snapshot` payload taken once every live process ran migration 420 holds each
 labelled memory with its label fields. A build below the derived release ignores them: its
 `namespace.restore` writes every row of the payload into the target unlabelled, readable
 by every reader of the target. No check sees a payload a client keeps, so restore such a
