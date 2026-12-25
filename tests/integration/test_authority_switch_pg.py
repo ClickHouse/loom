@@ -166,11 +166,16 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
     """A completed and an abandoned request land with every column the Postgres ledger
     holds; the saga's Postgres steps and the shared versions it erased keep their defaults,
     and it owes no content key retirement or answer key rewrite, since an erasure under the
-    ClickHouse authority recorded none. One row a page: each page reads on from the last
-    row's `requested_at` and id, bound as read."""
+    ClickHouse authority recorded none. A namespace erasure keeps its reach plan without
+    the owner notices its run recorded; a user erasure keeps the person hashes it pinned,
+    as the Postgres ledger holds them, and not the rest of its `detail`, its run's
+    progress. One row a page: each page reads on from the last row's `requested_at` and
+    id, bound as read."""
     import asyncpg
 
+    from server.erasure.app.saga_steps import pin_detail
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
+    from server.erasure.domain.owner_notices import DETAIL_KEY
 
     org = unique_org("switch-ledger")
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
@@ -196,6 +201,7 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
                 "completed_at": now - timedelta(hours=1),
                 "purge": True,
                 "mirror_marked": True,
+                "detail": json.dumps({"reach": ["notes"], DETAIL_KEY: [{"owner": "o-1"}]}),
             },
             {
                 **base,
@@ -209,6 +215,7 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
                 "completed_at": now - timedelta(minutes=30),
                 "purge": False,
                 "mirror_marked": False,
+                "detail": pin_detail(["ph-1", "ph-2"], json.dumps({"step": 3})),
             },
         ],
     )
@@ -246,6 +253,8 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
             "completed_at": at - timedelta(hours=1),
             "abandoned_at": None,
             "mirror_marked": True,
+            "detail": json.dumps({"reach": ["notes"]}),
+            "person_hashes": None,
         },
         gave_up: {
             **common,
@@ -258,5 +267,7 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
             "completed_at": None,
             "abandoned_at": at - timedelta(minutes=30),
             "mirror_marked": False,
+            "detail": "",
+            "person_hashes": ["ph-1", "ph-2"],
         },
     }

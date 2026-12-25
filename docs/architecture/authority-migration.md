@@ -776,7 +776,10 @@ one. In order:
      (`served_namespaces`), plain for the first boot to seal; one whose body, checks or
      served namespaces Postgres cannot store is left out, and a retry of its key runs the
      op again; the read turns the query condition cache off, as a replay's does;
-   - `erasure_ledger`, the ended requests (completed or abandoned) in the ledger's days;
+   - `erasure_ledger`, the ended requests (completed or abandoned) in the ledger's days,
+     with what a replay after a ClickHouse restore erases by: a namespace erasure's
+     reach plan (`detail`, without its owner notices) and the person hashes a user
+     erasure pinned (`person_hashes`);
    - `scope_generations` at each namespace's journal floor, which the copy wrote at its
      last head's seq;
    - each floor's `through_at` (`memory_journal_floor`) at the switch time, since the

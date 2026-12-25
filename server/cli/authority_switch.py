@@ -522,13 +522,17 @@ def _text(v: Any) -> str:
 
 async def _copy_ledger(ch: Any, conn: Any) -> int:
     """The erasure ledger's ended requests (completed or abandoned) the Postgres ledger
-    keeps, in its shape (`pg_ledger._CH_ROWS`); the checks refused one that will still run."""
+    keeps, in its shape (`pg_ledger._CH_ROWS`), with what a replay after a ClickHouse
+    restore erases by: a namespace erasure's reach plan (`detail`), and the person hashes
+    a user erasure pinned (`person_hashes`), since the directory no longer ties the
+    user's emails once it ran. The checks refused a request that will still run."""
     from uuid import UUID
 
     from server.core.datetimes import as_aware_utc
+    from server.erasure.app.saga_steps import pinned_person_hashes
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
     from server.erasure.store.ledger import LIVE_LEDGER
-    from server.erasure.store.pg_ledger import _CH_ROWS
+    from server.erasure.store.pg_ledger import _CH_ROWS, _kept_detail
     from server.settings import settings
 
     select = (
@@ -542,10 +546,10 @@ async def _copy_ledger(ch: Any, conn: Any) -> int:
             continue
         await conn.execute(
             "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, purge, "
-            "requester, urgency, requested_at, completed_at, abandoned_at, mirror_marked) "
-            "SELECT * FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::bool[], "
-            "$6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[], $10::timestamptz[], "
-            "$11::bool[])",
+            "requester, urgency, requested_at, completed_at, abandoned_at, mirror_marked, "
+            "detail) SELECT * FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], "
+            "$5::bool[], $6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[], "
+            "$10::timestamptz[], $11::bool[], $12::text[])",
             [r["org"] for r in rows],
             [UUID(str(r["id"])) for r in rows],
             [r["scope_type"] for r in rows],
@@ -557,6 +561,13 @@ async def _copy_ledger(ch: Any, conn: Any) -> int:
             [as_aware_utc(r["completed_at"]) for r in rows],
             [as_aware_utc(r["abandoned_at"]) for r in rows],
             [bool(r["mirror_marked"]) for r in rows],
+            [_kept_detail(r) for r in rows],
+        )
+        # Apart: the pins differ in length, which one array of arrays cannot hold.
+        pins = [(r, pinned_person_hashes(r)) for r in rows]
+        await conn.executemany(
+            "UPDATE loom.erasure_ledger SET person_hashes = $3 WHERE org = $1 AND id = $2",
+            [(r["org"], UUID(str(r["id"])), h) for r, h in pins if h is not None],
         )
         n += len(rows)
     return n
