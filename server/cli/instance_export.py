@@ -863,22 +863,42 @@ async def _refuse_owed_deletions(ch: Any, exported: dict[str, list[str]]) -> Non
 def _owed_refusal(
     owed: dict[str, list[str]], unjudged: dict[str, list[outside_rows.Unjudged]], total: int
 ) -> TransferRefused:
-    """The refusal of the namespaces `owed` (their documents a held-back deletion still
-    owes) and `unjudged` (the erasures that left copies there unjudged) name, of the `total`
-    to export. A job keeps the first 2000 characters, so what to do and the namespaces'
-    names come first, then what each holds."""
+    """Refuse the namespaces in `owed` (documents a held-back deletion still owes there)
+    and `unjudged` (erasures that left copies there unjudged), of the `total` to export. A
+    job keeps the first 2000 characters, so the remedies and the namespaces' names come
+    before what each holds. A namespace holding copies no confirmation finds is told to stay
+    on the source, and the other remedies name only the rest."""
+    stuck = {w for w, left in unjudged.items() if any(not u.findable for u in left)}
     said = []
-    if owed:
+    if stuck:
+        k = len(stuck)
+        said.append(
+            f"{k} of the {total} namespaces to export {'holds' if k == 1 else 'hold'} copies "
+            "that quote or name a person, left by an erasure that kept no email, chat member "
+            "id or name of the person, as one that names the person by upstream ids alone "
+            "may: no confirmation finds or judges those copies (marked below as found by no "
+            f"confirmation), so leave {'that namespace' if k == 1 else 'those namespaces'} on "
+            "the source."
+        )
+    if rest := sorted(w for w in owed if w not in stuck):
         said.append(
             "An erasure or a removal a legal hold kept back still owes documents of "
-            f"{len(owed)} of the {total} namespaces to export, and the target would keep what "
-            "it deletes or rewrites: export each once those have run after its hold's "
-            "release (`loom holds list --namespace <ns> --include-released` names the holds, "
-            "and `loom holds show <hold> --namespace <ns> --waiting` lists what each keeps "
-            "waiting)."
+            f"{_some(len(rest), total, stuck)}, and the target would keep what it deletes or "
+            f"rewrites: export {_each(rest)} once those have run after its hold's release "
+            "(`loom holds list --namespace <ns> --include-released` names the holds, and `loom "
+            "holds show <hold> --namespace <ns> --waiting` lists what each keeps waiting)."
         )
-    if unjudged:
-        said += _unjudged_remedies(unjudged, total)
+    if judged := sorted(w for w in unjudged if w not in stuck):
+        said.append(
+            "A person erasure left copies that quote or name the person, which no confirmation "
+            f"has judged, in {_some(len(judged), total, stuck)}, and the target would keep "
+            f"them with no record that finds them: export {_each(judged)} once an admin whose "
+            "reach holds it has confirmed the person's erasure again with the identifiers its "
+            "first request gave (`erasure.list` with `person_email` finds a person's erasures "
+            "by an email; an org admin's confirmation reaches every namespace)."
+        )
+    if set(rest) & set(judged):
+        said.append("A namespace named under both exports once both are done.")
     leave = sorted(owed.keys() | unjudged.keys())
     these = f"these {len(leave)} namespaces" if len(leave) > 1 else "this namespace"
     held = "; ".join(f"{where} ({_held(owed.get(where), unjudged.get(where))})" for where in leave)
@@ -888,32 +908,16 @@ def _owed_refusal(
     )
 
 
-def _unjudged_remedies(unjudged: dict[str, list[outside_rows.Unjudged]], total: int) -> list[str]:
-    """What the refusal says of the namespaces `unjudged` names: a confirmation again
-    clears one, unless an erasure there kept no identifier a confirmation finds its copies
-    by, which only leaving the namespace out does."""
-    stuck = [w for w, left in unjudged.items() if any(not u.findable for u in left)]
-    said = [
-        "A person erasure left copies that quote or name the person, which no confirmation "
-        f"has judged, in {len(unjudged)} of the {total} namespaces to export, and the target "
-        "would keep them with no record that finds them."
-    ]
-    if len(stuck) < len(unjudged):
-        said.append(
-            ("Export each" if not stuck else "Export each one no erasure below is marked in")
-            + " once an admin whose reach holds it has confirmed the person's erasure again "
-            "with the identifiers its first request gave (`erasure.list` with `person_email` "
-            "finds a person's erasures by an email; an org admin's confirmation reaches every "
-            "namespace)."
-        )
+def _some(n: int, total: int, stuck: Collection[str]) -> str:
+    """`n` namespaces to export, counted among the others once some are told to stay."""
     if stuck:
-        said.append(
-            f"In {len(stuck)} of them an erasure kept no email, chat member id or name of the "
-            "person, as one that names them by upstream ids alone may, and is marked found by "
-            "no confirmation below: nothing judges its copies, so leave "
-            f"{'it' if len(stuck) == 1 else 'them'} on the source."
-        )
-    return said
+        return f"{n} other namespace{'' if n == 1 else 's'} to export"
+    return f"{n} of the {total} namespaces to export"
+
+
+def _each(names: Collection[str]) -> str:
+    """What a remedy calls the namespaces it covers: `it` for one, `each` for several."""
+    return "it" if len(names) == 1 else "each"
 
 
 def _held(documents: list[str] | None, left: list[outside_rows.Unjudged] | None) -> str:
