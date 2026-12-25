@@ -18,12 +18,22 @@ import httpx
 import pytest
 from conformance_fakes import outcome, qualified
 from loom_source_worker.conformance.fixtures import fixtures_digest
-from loom_source_worker.mapping import load
+from loom_source_worker.mapping import Mapping, load
 from loom_source_worker.page_step import NO_STEP, PageStep
 from loom_source_worker.readers.http_mapped import HttpSite
-from loom_source_worker.readers.mcp_mapped import mcp_reader
+from loom_source_worker.readers.mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import McpBinder
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
-from loom_source_worker.sync_types import CallsPerStep, Page, ReaderError, SourceReader, ToolResult
+from loom_source_worker.sync_types import (
+    CallsPerStep,
+    Page,
+    ReaderError,
+    SourceReader,
+    StepSpent,
+    ToolCaller,
+    ToolResult,
+)
+from loom_source_worker.upstream_http import Spacing
 from mapped_fakes import (
     HTTP_MAPPING,
     ORIGIN,
@@ -253,6 +263,20 @@ async def test_the_parts_of_a_page_share_its_retries() -> None:
     assert _paused(site) == [1, 2, 4]
 
 
+async def test_a_try_the_pace_would_start_past_the_deadline_ends_the_page() -> None:
+    """Fails when a retry the mapping's pace lets start only past the step's deadline is
+    asked again, smaller or after another pause: it sent nothing, and the turn reads it
+    as its time spent."""
+    raw = _listing("offset")
+    raw["pacing"] = {"requests_per_second": 0.01}
+    api = _Api()
+    api.failing = lambda params: True
+    site = Origin(api)
+    with pytest.raises(StepSpent):
+        await _pages(_reader(site, raw))
+    assert len(site.requests) == 1 and _paused(site) == [1]
+
+
 @pytest.mark.parametrize(("status", "code"), [(429, "rate_limited"), (403, "denied")])
 async def test_a_failure_a_smaller_page_does_not_answer_is_not_asked_again(
     status: int, code: str
@@ -344,7 +368,7 @@ class _Levels:
         self.failed = False
         self.refusals: list[str] = []
 
-    async def list_tools(self) -> list[Any]:
+    async def list_tools(self, *, deadline: float) -> list[Any]:
         if self.refusals:
             raise ReaderError(self.refusals.pop(0))
         return [tool("spaces"), tool("list"), tool("get")]
@@ -403,14 +427,22 @@ def _spaces() -> dict[str, Any]:
     }
 
 
-def _spaces_reader(server: _Levels, waits: list[float]) -> SourceReader:
-    """A reader of `_spaces()` over `server`, which adds each pause to `waits`."""
+def _tool_reader(mapping: Mapping, server: ToolCaller, waits: list[float]) -> SourceReader:
+    """A reader of `mapping` over the tool server `server` under `_STEP`, which adds each
+    pause to `waits`."""
 
     async def sleep(seconds: float) -> None:
         waits.append(seconds)
 
-    mapping = load(json.dumps(_spaces()).encode())
-    return mcp_reader(mapping, server, items=[], scope="space", step=_STEP, sleep=sleep)
+    binder = McpBinder(mapping, server)
+    return MappedReader(
+        mapping, binder, items=[], scope="space", spacing=Spacing(sleep=sleep), step=_STEP
+    )
+
+
+def _spaces_reader(server: _Levels, waits: list[float]) -> SourceReader:
+    """A reader of `_spaces()` over `server`, which adds each pause to `waits`."""
+    return _tool_reader(load(json.dumps(_spaces()).encode()), server, waits)
 
 
 async def test_a_level_keeps_its_smaller_size_and_the_others_keep_theirs() -> None:
@@ -449,7 +481,7 @@ class _NumberedSpaces:
         self.spaces = [f"s{n}" for n in range(count)]
         self.fits = fits
 
-    async def list_tools(self) -> list[Any]:
+    async def list_tools(self, *, deadline: float) -> list[Any]:
         return [tool("spaces"), tool("list"), tool("get")]
 
     async def call_tool(
@@ -501,11 +533,8 @@ async def test_a_walk_resumes_within_a_level_read_in_parts(fresh: bool) -> None:
     mapping = load(json.dumps(_numbered_spaces()).encode())
     waits: list[float] = []
 
-    async def sleep(seconds: float) -> None:
-        waits.append(seconds)
-
     def reader() -> SourceReader:
-        return mcp_reader(mapping, server, items=[], scope="space", step=_STEP, sleep=sleep)
+        return _tool_reader(mapping, server, waits)
 
     held = reader()
     listed: list[str] = []

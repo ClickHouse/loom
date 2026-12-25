@@ -436,13 +436,14 @@ A listing or a level whose call names `page_size` asks a failing page again smal
 the claim's `page_size_floor` and `page_retries` say (the `knowledge_page_size_floor`
 and `knowledge_page_retries` settings). A page that answers `timeout`,
 `upstream_unavailable` or `too_large` is asked again after a pause of 1 second, doubling
-up to 16, at half the size before and never below the floor, and the level's later
-pages of the turn are asked at the size that answered. A page still failing after the
-retries, or whose next try would start at or past the step's deadline, ends the listing
-with its last error. Any other code ends it at once, a refusal of the turn's share
-(`rate_limited`) included. Each call after a page's first waits for the turn's share,
-and the page counts once against `max_pages_per_turn`. A claim without the two fields
-asks no failing page again.
+up to 16, at half the size before and never below the floor, and the level's later pages
+of the turn are asked at the size that answered. A page still failing after the retries,
+or whose next try would start at or past the step's deadline, ends the listing with its
+last error. Any other code ends it at once, a refusal of the turn's share
+(`rate_limited`) included, and so does a retry the pace would start only past the step's
+deadline: it is not sent, as any call the pace cuts (`sync_types.StepSpent`). Each call
+after a page's first waits for the turn's share, and the page counts once against
+`max_pages_per_turn`. A claim without the two fields asks no failing page again.
 
 A position holds at any size: an offset or a cursor is sent as it was, with the smaller
 size. A page number names a page of the size asked, so a page number listing reads a

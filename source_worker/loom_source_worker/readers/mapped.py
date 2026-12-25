@@ -9,11 +9,11 @@ no credential and no organization: its binder is its whole reach. A call that ch
 a result cut short and a result the mapping cannot read all refuse; none becomes a
 partial document.
 
-Every call ends by its own deadline, `call_timeout_s` after it starts and never past the
-step's. A step of the turn (a page of the listing, a fetch, a removal check) may make
-more than one call: the pages of a listing level, a listing page asked again smaller
-(`page_step.call_stepping`) or read in parts at that size, and the follow-ups of a
-fetch. The turn's share of its upstream budget allows a step's first call, and the
+Every call ends by its own deadline, `call_timeout_s` after it starts and never past
+the step's. A step of the turn (a page of the listing, a fetch, a removal check) may
+make more than one call: the pages of a listing level, a listing page asked again
+smaller (`page_step.call_stepping`) or read in parts at that size, and the follow-ups of
+a fetch. The turn's share of its upstream budget allows a step's first call, and the
 reader awaits `before_call` before each call after it (`sync_types.CallsPerStep`). The
 mapping's `pacing` spaces every call at the upstream's own rate as well, with at most
 its `concurrency` in flight, so the slower of the two holds, and a call's deadline
@@ -23,8 +23,8 @@ beside the calls, its opening and tool listing, so it spaces and ends each of it
 requests itself, and the reader ends a call through it by the step's deadline alone
 (`Binder.spaces_requests`). A reader class holds one `Spacing` for every reader and
 session it builds, so the pace holds across the readers of a turn, its live checks and
-live operations included, across the turns a service runs at once, and from one turn to
-the next.
+live operations included, across the turns a service runs at once, and from one turn
+to the next.
 
 An answer is read in one order: the mapping's error states first, which end the turn;
 then a listing's expired cursor, the mapped denial and the transport's own class of an
@@ -404,8 +404,9 @@ class _PagesSpent(Exception):
 @dataclass(frozen=True, slots=True)
 class _Lister:
     """One level of a listing as the walk calls it: the listing itself (`depth` 0), or
-    one of its levels below it. A `sized` level's call sends its page size, so a
-    failing page of it may be asked again smaller."""
+    one of its levels below it. A `sized` level's call sends its page size, so a short
+    page ends an offset or page number level, and a failing page may be asked again
+    smaller."""
 
     depth: int
     call: Call

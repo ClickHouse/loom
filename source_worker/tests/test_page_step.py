@@ -16,7 +16,7 @@ from loom_source_worker.page_step import (
     pause_s,
     smaller,
 )
-from loom_source_worker.sync_types import ReaderError
+from loom_source_worker.sync_types import ReaderError, StepSpent
 
 # A step of three retries down to a page of one.
 _STEP = PageStep(1, 3)
@@ -117,6 +117,24 @@ async def test_a_failure_a_smaller_page_does_not_answer_raises_at_once(code: str
     with pytest.raises(ReaderError, match=f"^{code}$"):
         await _step(upstream, time)
     assert upstream.sizes == [8] and time.waits == []
+
+
+async def test_a_try_the_pace_did_not_send_raises_at_once() -> None:
+    """Fails when a try the turn's pace would start only past the deadline is asked
+    again: it sent nothing, its code is `timeout`, and the turn reads it as its time
+    spent."""
+    sizes: list[int] = []
+    time = _Time()
+
+    async def unsent(size: int) -> str:
+        sizes.append(size)
+        raise StepSpent(5.0, 30.0)
+
+    with pytest.raises(StepSpent):
+        await call_stepping(
+            unsent, size=8, step=_STEP, deadline=1e9, clock=time.clock, sleep=time.sleep
+        )
+    assert sizes == [8] and time.waits == []
 
 
 async def test_an_error_that_is_no_reader_error_raises_at_once() -> None:

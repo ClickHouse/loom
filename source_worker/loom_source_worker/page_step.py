@@ -6,9 +6,11 @@ again up to the claim's number of times (`PageStep.retries`), each at half the s
 before and never below the claim's floor (`PageStep.floor`), with a growing pause
 between tries. A page still failing raises the last error as it came, so the turn ends
 the listing there as it does for any failed page. Any other failure, such as a refusal
-or a rate limit, raises at once: a smaller page does not answer it. No try starts at or
-past the step's deadline. A page read in parts goes on from the tries its earlier parts
-spent (`tries`), so the retries and the pauses bound the whole page.
+or a rate limit, raises at once: a smaller page does not answer it. So does a try the
+turn's pace would start only past the step's deadline (`sync_types.StepSpent`): it sent
+nothing, and the turn reads it as its time spent. No try starts at or past the step's
+deadline. A page read in parts goes on from the tries its earlier parts spent (`tries`),
+so the retries and the pauses bound the whole page.
 
 Every try is the caller's own call, so it draws from the turn's upstream budget as any
 call does; a budget that refuses one raises `rate_limited`, which is never stepped.
@@ -25,7 +27,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from .sync_types import ReaderCode, ReaderError
+from .sync_types import ReaderCode, ReaderError, StepSpent
 
 log = logging.getLogger(__name__)
 
@@ -95,14 +97,14 @@ async def call_stepping[T](
     the next smaller size, after the pause `pause_s` gives; a page whose position fixes
     its size (not `resizable`) is asked again at the same size. The last error raises
     when the retries are spent or the next try would start at or past `deadline` (on
-    `clock`). Any other failure raises as it is."""
+    `clock`). Any other failure raises as it is, `StepSpent` included."""
     current = size
     while True:
         try:
             return await call(current), current, tries
         except ReaderError as e:
             wait = pause_s(tries)
-            if e.code not in STEP_CODES:
+            if e.code not in STEP_CODES or isinstance(e, StepSpent):
                 raise
             if tries >= step.retries or clock() + wait >= deadline:
                 # Only a page asked again is stuck: one asked once had no retry to spend,
