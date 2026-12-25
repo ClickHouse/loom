@@ -14,6 +14,7 @@ from server.memory.domain.decision_attribution import (
     commitment,
     explicit_maker,
     issue_assignee,
+    plain_statement,
     resolve_due,
 )
 
@@ -31,6 +32,15 @@ from server.memory.domain.decision_attribution import (
         ("we'll go with Priya's call on the retries", "Ben", "Priya"),
         # A decision not to do something is still that person's decision.
         ("Dana decided not to ship the exporter this quarter", "Ben", "Dana"),
+        # What was decided may itself be hedged or negated.
+        ("Dana decided we should keep the old endpoint", "Ben", "Dana"),
+        ("Dana decided we shouldn't ship the exporter", "Ben", "Dana"),
+        ("Dana decided that we would migrate in May", "Ben", "Dana"),
+        ("Dana approved it so we could ship", "Ben", "Dana"),
+        # Two clauses joined, not two people.
+        ("We reviewed it and Dana decided to ship", "Ben", "Dana"),
+        # Initials are one word: their dots end no sentence.
+        ("J.R. Smith decided to drop the old exporter", "Ben", "J.R. Smith"),
     ],
 )
 def test_an_attribution_names_its_subject(quote: str, speaker: str, maker: str) -> None:
@@ -62,6 +72,7 @@ def test_i_is_the_speaker(quote: str) -> None:
         "Maybe Dana decided already",
         "Dana probably made the call",
         "Did Dana sign off? Dana approved it?",
+        "Dana decided we should keep it?",
         # "I'd" reads "I would" as often as "I had".
         "I'd have approved it",
         # Negated before the verb, or a call nobody agreed with.
@@ -74,6 +85,11 @@ def test_i_is_the_speaker(quote: str) -> None:
         "The team decided to ship on Monday",
         "They made the call yesterday",
         "Someone signed off on it",
+        # People joined as a group are no one person.
+        "Dana and Sam decided to ship on Monday",
+        "Both Dana and Sam signed off",
+        "Dana and I decided to ship on Monday",
+        "Dana, Sam & Lee approved the plan",
     ],
 )
 def test_no_attribution(quote: str) -> None:
@@ -92,6 +108,8 @@ def test_no_attribution(quote: str) -> None:
         ("ok, assigned to me then", "Quinn", "Quinn"),
         # A hedge in another sentence of the quote leaves this one's commitment.
         ("Maybe it slips. I'll take the cutover.", "Quinn", "Quinn"),
+        ("We reviewed it and Dana will update the dashboards", "Quinn", "Dana"),
+        ("the cleanup is assigned to Priya and due Friday", "Quinn", "Priya"),
     ],
 )
 def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> None:
@@ -120,6 +138,13 @@ def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> N
         "We will ship it in May",
         "They will sort it out",
         "it will be done by Friday",
+        # People joined as a group commit no one person.
+        "Dana and Sam will take the cutover",
+        "Dana and I will take the cutover",
+        "the cleanup is assigned to Priya and Lee",
+        "the cleanup is assigned to me and Priya",
+        # An abbreviation's dot ends no sentence, so the condition before it still counts.
+        "If it holds, e.g. after the soak, Dana will ship it",
     ],
 )
 def test_no_commitment(quote: str) -> None:
@@ -160,6 +185,7 @@ _TOKYO = ZoneInfo("Asia/Tokyo")
         ("next week", UTC, date(2026, 11, 9)),
         ("by end of month", UTC, date(2026, 11, 30)),
         ("by 2026-12-01", _TOKYO, date(2026, 12, 1)),
+        ("by this Friday.", UTC, date(2026, 11, 6)),
     ],
 )
 def test_a_due_date_is_read_on_the_day_it_was_said(text: str, tz: ZoneInfo, due: date) -> None:
@@ -170,9 +196,47 @@ def test_a_said_time_with_no_zone_is_utc() -> None:
     assert resolve_due("tomorrow", _LATE.replace(tzinfo=None), _TOKYO) == date(2026, 11, 6)
 
 
-@pytest.mark.parametrize("text", ["soon", "in May", "after the launch", "2026-02-30"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "soon",
+        "in May",
+        "after the launch",
+        "2026-02-30",
+        # A listed phrase inside a longer one names another day, so none.
+        "by the end of next week",
+        "Friday after next",
+        "Friday next week",
+        "next Friday",
+        "ship it by Friday",
+    ],
+)
 def test_other_wording_names_no_date(text: str) -> None:
     assert resolve_due(text, _LATE, UTC) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "plain"),
+    [
+        ("I will ship the form by Friday", True),
+        ("Maybe it slips. I will ship the form by Friday.", True),
+        ("If the load test passes, I'll ship it Friday", False),
+        ("Can we have the form by Friday?", False),
+        ("I will not ship the form by Friday", False),
+        ("I won't have it by Friday", False),
+        ("We should have it by Friday", False),
+        ("", False),
+    ],
+)
+def test_a_plain_statement_has_no_hedge_condition_negation_or_question(
+    text: str, plain: bool
+) -> None:
+    assert plain_statement(text, text.find("Friday")) is plain
+
+
+def test_a_plain_statement_is_read_in_the_sentence_holding_the_words() -> None:
+    text = "I'll own it. Maybe Friday."
+    assert plain_statement(text, 0) and not plain_statement(text, text.find("Friday"))
 
 
 def test_a_relative_date_needs_a_said_time() -> None:

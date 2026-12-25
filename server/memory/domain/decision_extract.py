@@ -27,7 +27,6 @@ from typing import Any, Final, Literal
 from server.code.domain.anchor import mentions as code_mentions
 from server.code.domain.extract.lang_markdown import is_markdown_path
 from server.knowledge.domain.citations import compared_text, locate_each
-from server.knowledge.domain.discussion import ITEM_TYPES as STORED_ITEM_TYPES
 from server.knowledge.domain.discussion import Turn
 from server.knowledge.domain.section_split import SEPARATOR, Section, detect_sections
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window
@@ -47,9 +46,11 @@ from server.memory.domain.sensitivity import detect_sensitivity, reads_high
 # What the run reads: a design document, a merged pull request's description, or a
 # conversation (a meeting, a chat, an email or an issue thread).
 Profile = Literal["design_doc", "pr_description", "discussion"]
-# The stored item types read as a conversation (`profile_for`): every discussion's but a
-# plain document's.
-DISCUSSION_ITEM_TYPES: Final = frozenset(STORED_ITEM_TYPES) - {"other_document"}
+# The stored item types read as a conversation (`profile_for`). A new discussion item type
+# is mined as a design document until it is listed here.
+DISCUSSION_ITEM_TYPES: Final = frozenset(
+    {"meeting_transcript", "slack_thread", "slack_channel_day", "issue_thread", "email_thread"}
+)
 # not a setting: the decisions one PR description yields (PRD N1.14)
 PR_MAX_CANDIDATES: Final = 5
 # The ids of stored statements the support check reads beside the extractor's own rows: a
@@ -257,10 +258,10 @@ def system_prompt(
         return prompt
     lines = [" | ".join((collapse_ws(c), collapse_ws(s))) for c, s in known]
     return (
-        prompt + "\nDecisions already recorded from this document, as category | scenario. "
-        "When the text still records one of them, as it was or changed, reuse its category "
-        "and scenario exactly, and write its outcome and reasons as the text now gives "
-        "them:\n" + "\n".join(f"- {line}" for line in lines)
+        prompt + f"\nDecisions already recorded from this {_NOUN[profile]}, as category | "
+        "scenario. When the text still records one of them, as it was or changed, reuse its "
+        "category and scenario exactly, and write its outcome and reasons as the text now "
+        "gives them:\n" + "\n".join(f"- {line}" for line in lines)
     )
 
 
@@ -590,16 +591,19 @@ def _identity(category: str, scenario: str) -> tuple[str, str]:
 
 def parse_candidates(
     reply: str,
-    categories: Sequence[str] | None = None,
+    *,
+    profile: Profile = "design_doc",
+    categories: Sequence[str] = (),
     recorded: Sequence[tuple[str, str]] = (),
 ) -> list[Candidate] | None:
     """The candidates of one model reply (its code fence already removed by the caller);
     None when the reply is not the asked-for JSON. An item without a category, scenario,
     outcome or evidence is skipped; a reason or rejected option without evidence is
-    left out. With `categories` (a conversation's), the people items are read, and the
-    category is the listed one the reply names, else `other`, but for an item that
-    restates a decision of `recorded` ((category, scenario) of those already recorded
-    from the source), which keeps that decision's category as recorded, and so its key."""
+    left out. A conversation's reply (`profile` discussion) carries people items, and its
+    category is the one of `categories` the reply names, else `other`, but for an item
+    that restates a decision of `recorded` ((category, scenario) of those already
+    recorded from the source), which keeps that decision's category as recorded, and so
+    its key."""
     try:
         data = json.loads(reply)
     except (TypeError, ValueError):
@@ -607,14 +611,15 @@ def parse_candidates(
     items = data.get("decisions") if isinstance(data, dict) else data
     if not isinstance(items, list):
         return None
-    kept = {_identity(c, sc): c for c, sc in recorded}
+    conversation = profile == "discussion"
+    kept = {_identity(c, sc): c for c, sc in recorded} if conversation else {}
     out: list[Candidate] = []
     for item in items:
         if not isinstance(item, dict):
             continue
         category = _text(item.get("category"))
         maker = owner = due = ("", "")
-        if categories is not None:
+        if conversation:
             known = kept.get(_identity(category, _text(item.get("scenario"))))
             category = known or (category_in(category, categories) if category else "")
             maker = _person(item.get("decision_maker"), "name")

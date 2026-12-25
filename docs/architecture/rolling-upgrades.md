@@ -21950,7 +21950,8 @@ in ClickHouse as before.
      keeps that decision's category, so a decision N-1 mined keeps its key. N never
      writes the mining agent as a maker, before or after the people mark: it stores a
      mined decision's people only once `decision_gates.people_ready` holds, and before it
-     stores no decision maker either. N-1 writes the mining agent as the maker of what it
+     stores no decision maker either; once it holds, a decision N restates gains the
+     people its quotes state. N-1 writes the mining agent as the maker of what it
      mines until it stops, and a read serves that value as no one (`read_people`). A
      rollback keeps the column: a list stored stays, and an N-1 `namespace.register`
      during the rollback resets it; set it again after rolling forward.

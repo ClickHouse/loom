@@ -7,10 +7,12 @@ A decision maker is the subject of an attribution: "<P> decided", "<P> made the 
 "<P> signed off", "<P> approved", "we agreed with <P>'s call", or "I decided" said by P.
 An owner is the subject of a commitment: "I will", "I'll", "<P> will", "<P> owns",
 "assigned to <P>". A person is named by one to NAME_WORDS capitalised words; a pronoun,
-a group word ("we", "someone") or a sentence hedged, conditional or questioned in any of
-its clauses ("If the test passes, I'll ship it") names no one, nor does a sentence negated
-before its verb ("did not agree with <P>'s call") or, for a commitment, anywhere in it
-("is not assigned to <P>", "will, however, not take it").
+a group word ("we", "someone"), people joined as a group ("Dana and Sam") or a questioned
+sentence names no one, nor does a sentence hedged, conditional or negated before its verb
+("Maybe Dana decided", "did not agree with <P>'s call"), or for a commitment anywhere in
+it, in any of its clauses ("If the test passes, I'll ship it", "is not assigned to <P>",
+"will, however, not take it"). What was decided may itself be hedged or negated: "Dana
+decided we should wait" names Dana.
 """
 
 from __future__ import annotations
@@ -24,8 +26,10 @@ from typing import Final
 
 # not a setting: the most words a quoted name runs to ("Ana María López")
 NAME_WORDS: Final = 3
-# A word, apostrophes, dots and hyphens inside it ("O'Neil", "J.R.", "I'll"), or one mark.
-_TOKEN: Final = re.compile(r"[^\W_](?:[\w'’.-]*[^\W_])?|[^\w\s]")
+# An abbreviation of single letters each with its dot ("J.R.", "e.g."), whose dots end no
+# sentence; a word, with apostrophes, dots and hyphens inside it ("O'Neil", "I'll"); or
+# one mark.
+_TOKEN: Final = re.compile(r"\b(?:[^\W\d_]\.)+(?!\w)|[^\W_](?:[\w'’.-]*[^\W_])?|[^\w\s]")
 # What ends a sentence: a hedge, a negation or a question is read across its commas.
 _SENTENCE_END: Final = frozenset(".!?")
 # The first person, alone or contracted with "have". "I'd" is a hedge: it reads "I would"
@@ -46,6 +50,13 @@ _NOT_A_NAME: Final = frozenset(
         *("his", "her", "its", "we", "they", "you", "he", "she", "it", "everyone"),
         *("everybody", "someone", "somebody", "nobody", "anyone", "anybody", "team"),
     }
+)
+# Words that join people into a group, which names no one person: "Dana and Sam decided".
+_JOINERS: Final = frozenset({"and", "&", "or", "nor", "plus"})
+# Words that name a person on the other side of a joiner ("Dana and I", "me or Sam"), beside
+# a capitalised name.
+_PERSON_WORDS: Final = frozenset(
+    {"i", "me", "you", "he", "him", "she", "her", "we", "us", "they", "them"}
 )
 # Words that make a sentence no statement of what was decided or committed to.
 _HEDGES: Final = frozenset(
@@ -102,15 +113,23 @@ def _negated(words: Sequence[str]) -> bool:
 
 
 def _plain(words: Sequence[str], at: int, *, whole: bool = False) -> bool:
-    """Whether the sentence holding word `at` states what it says: no hedge or condition
-    in any of its clauses, no negation before word `at` (anywhere in it, when `whole`),
-    and no question."""
+    """Whether the sentence holding word `at` states what it says: no hedge, condition or
+    negation before word `at` (in any of its clauses, when `whole`), and no question."""
     start, end = _sentence(words, at)
-    if any(w.casefold() in _HEDGES for w in words[start:end]):
-        return False
-    if _negated(words[start : end if whole else at]):
+    read = words[start : end if whole else at]
+    if any(w.casefold() in _HEDGES for w in read) or _negated(read):
         return False
     return end == len(words) or words[end] != "?"
+
+
+def plain_statement(text: str, at: int = 0) -> bool:
+    """Whether the sentence of `text` holding character `at` states what it says: no hedge,
+    condition or negation in any of its clauses, and no question ("If the test passes, we
+    ship it Friday", "Can we have it by Friday?", "I won't have it by Friday")."""
+    words = _tokens(text)
+    if not words:
+        return False
+    return _plain(words, min(len(_tokens(text[:at])), len(words) - 1), whole=True)
 
 
 def _name(words: Sequence[str]) -> str:
@@ -124,30 +143,42 @@ def _name(words: Sequence[str]) -> str:
     return " ".join(run)
 
 
+def _joined(words: Sequence[str], at: int, step: int) -> bool:
+    """Whether word `at` joins a subject to another person, the word `step` from it: "Dana
+    and Sam", "me or Lee". "We reviewed it and Dana decided" joins two clauses, not two
+    people."""
+    other = at + step
+    if not (0 <= at < len(words) and 0 <= other < len(words)):
+        return False
+    if words[at].casefold() not in _JOINERS:
+        return False
+    return _capitalised(words[other]) or words[other].casefold() in _PERSON_WORDS
+
+
 def _subject_before(words: Sequence[str], verb: int, speaker: str) -> tuple[str, bool]:
     """The person the words just before word `verb` name, auxiliaries aside, and whether
     in the first person: the speaker for `I`, else up to NAME_WORDS capitalised words; ''
-    for none."""
+    for none, or for people joined as a group."""
     i = verb - 1
     while i >= 0 and words[i].casefold() in _AUXILIARY:
         i -= 1
     if i >= 0 and words[i].casefold() in _FIRST_PERSON:
-        return speaker, True
+        return ("", False) if _joined(words, i - 1, -1) else (speaker, True)
     end = i + 1
     while i >= 0 and end - i <= NAME_WORDS and _capitalised(words[i]):
         i -= 1
-    return _name(words[i + 1 : end]), False
+    return ("", False) if _joined(words, i, -1) else (_name(words[i + 1 : end]), False)
 
 
 def _subject_after(words: Sequence[str], at: int, speaker: str) -> str:
     """The person the words from word `at` on name: the speaker for `me`, else up to
-    NAME_WORDS capitalised words; '' for none."""
+    NAME_WORDS capitalised words; '' for none, or for people joined as a group."""
     if at < len(words) and words[at].casefold() == "me":
-        return speaker
+        return "" if _joined(words, at + 1, 1) else speaker
     end = at
     while end < len(words) and end - at < NAME_WORDS and _capitalised(words[end]):
         end += 1
-    return _name(words[at:end])
+    return "" if _joined(words, end, 1) else _name(words[at:end])
 
 
 def _runs(words: Sequence[str], run: Sequence[str]) -> list[int]:
@@ -187,9 +218,9 @@ def _call_of(words: Sequence[str]) -> str:
 def explicit_maker(quote: str, speaker: str) -> str | None:
     """Who `quote` says made the decision: the subject of an attribution verb, the
     speaker for one in the first person, or the person whose call was agreed with; None
-    when it names no one person, or says so only in a hedged, conditional or questioned
-    sentence or one negated before its verb. A negation after the verb leaves the
-    attribution ("Dana decided not to ship")."""
+    when it names no one person, or says so only in a questioned sentence or one hedged,
+    conditional or negated before its verb. A hedge or a negation after the verb is what
+    was decided, and leaves the attribution ("Dana decided we should not ship")."""
     words = _tokens(quote)
     for verb in _MAKER_VERBS:
         for at in _runs(words, verb):
@@ -256,23 +287,25 @@ _RELATIVE: Final[dict[str, Callable[[date], date]]] = {
     "end of this month": _end_of_month,
     **{name: _weekday(i) for i, name in enumerate(_WEEKDAYS)},
 }
+# A due date's whole wording: a date or a phrase, after a "by" or an "on" and a "the" or a
+# "this". A phrase inside a longer one ("the end of next week", "Friday after next") is
+# other wording, never the shorter phrase's date.
 _DUE: Final = re.compile(
-    r"\b(?:(?P<iso>\d{4}-\d{2}-\d{2})|(?P<rel>"
-    + "|".join(
-        sorted((re.escape(p).replace(r"\ ", r"\s+") for p in _RELATIVE), key=len, reverse=True)
-    )
-    + r"))\b",
+    r"(?:(?:by|on)\s+)?(?:(?:the|this)\s+)?(?:(?P<iso>\d{4}-\d{2}-\d{2})|(?P<rel>"
+    + "|".join(re.escape(p).replace(r"\ ", r"\s+") for p in _RELATIVE)
+    + r"))",
     re.IGNORECASE,
 )
 
 
 def resolve_due(text: str, said_at: datetime | None, tz: tzinfo) -> date | None:
-    """The date `text` names, read from its first date phrase: an ISO date as written; a
-    day name as the next such day after the day `said_at` falls on in `tz`; `today`,
-    `tomorrow`, `end of week` (its Friday), `next week` (its Monday) and `end of month`
-    from that day; a said time with no zone is UTC's. None for any other wording, and for
-    a relative one with no said time."""
-    m = _DUE.search(text)
+    """The date `text` names as a whole, less a leading "by" or "on", a "the" or "this"
+    and closing marks: an ISO date as written; a day name as the next such day after the
+    day `said_at` falls on in `tz`; `today`, `tomorrow`, `end of week` (its Friday), `next
+    week` (its Monday) and `end of month` from that day; a said time with no zone is
+    UTC's. None for any other wording ("by the end of next week", "Friday after next"),
+    and for a relative one with no said time."""
+    m = _DUE.fullmatch(text.strip().rstrip(".,;:!").rstrip())
     if m is None:
         return None
     if m.group("iso"):
@@ -291,7 +324,8 @@ def issue_assignee(text: str) -> str | None:
     """The one person an issue thread's document names as its assignee: the head lines
     (those before the first blank line) hold exactly one `Assignee: <name>` line. None
     when they name none, or two or more."""
-    head = text.split("\n\n", 1)[0].splitlines()
+    end = text.find("\n\n")
+    head = (text if end < 0 else text[:end]).splitlines()
     named = {
         line.removeprefix(ASSIGNEE_LINE).strip() for line in head if line.startswith(ASSIGNEE_LINE)
     }

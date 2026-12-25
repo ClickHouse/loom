@@ -6047,6 +6047,42 @@ async def test_a_mined_decision_never_names_the_extractor_as_its_maker(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_a_restated_decision_gains_the_people_a_later_run_states(monkeypatch) -> None:
+    """Fails when a decision whose row is otherwise unchanged is left without the people
+    the run's quotes state (mined before every server kept people, or before the thread
+    named them), is rewritten while people are not yet kept, or is rewritten again, or
+    loses them, when a later reply leaves them out."""
+    from server.memory.app import decision_gates
+    from server.memory.domain.decision_people import People, PersonRef, to_record
+
+    ready = False
+
+    async def people_ready() -> bool:
+        return ready
+
+    monkeypatch.setattr(decision_gates, "people_ready", people_ready)
+    pledge = "I will ship the merge of the runs by Friday"
+    cand = _pledged(owner={"name": "Quinn Ito", "evidence": pledge})
+    world = _World(monkeypatch, [cand])
+    _pledge_chat(monkeypatch, world)
+    world.record(_key(cand), _same_fields(cand))
+    report = await _run()
+    assert report.records[0].action == "unchanged" and world.recorded == []
+
+    ready = True
+    report = await _run()
+    owned = People(owner=PersonRef("Quinn Ito"), owner_basis="stated")
+    assert report.records[0].action == "revised" and world.people == [owned]
+
+    # Stored with its owner: neither the same reply nor one that leaves the owner out
+    # writes it again.
+    world.record(_key(cand), {**_same_fields(cand), **to_record(owned)})
+    world.reply = [_pledged()]
+    report = await _run()
+    assert report.records[0].action == "unchanged" and world.people == [owned]
+
+
+@pytest.mark.asyncio
 async def test_a_document_stamped_as_a_pr_description_reads_as_a_design_document(
     monkeypatch,
 ) -> None:

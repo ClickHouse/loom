@@ -4923,23 +4923,30 @@ loom call collection.settings_set org=acme namespace=col-plans decision_categori
 
 A decision mined from a conversation names a person only where a quote says so. The
 model proposes a decision maker, an owner and a due date, each with the quote that states
-it; Loom stores one only when that quote is found in the conversation's text, the turn
-it is in names a speaker, and the quote's own words say it, `I` reading as the speaker:
+it; Loom stores one only when that quote is found in the conversation's text within one
+turn, that turn names a speaker, and the quote's own words say it, `I` reading as the
+speaker. People joined as a group ("Dana and Sam decided", "Dana and I will") name no one
+person:
 
 - **Decision maker**: "P decided", "P made the call", "P signed off", "P approved", "we
   agreed with P's call", or "I decided" said by P. Whoever announced, summarised or
-  proposed the decision is not its maker. A hedged, conditional or questioned sentence
-  names no one, nor does a sentence negated before its verb ("we did not agree with P's
-  call", "I don't think P approved it").
+  proposed the decision is not its maker. A questioned sentence names no one, nor does
+  one hedged, conditional or negated before its verb ("Maybe P decided", "we did not
+  agree with P's call", "I don't think P approved it"). What was decided may itself be
+  hedged or negated: "P decided we should not ship" names P.
 - **Owner**: "I will" or "I'll" said by P, "P will", "P owns" or "assigned to P". A
   hedged, negated, conditional or questioned sentence ("maybe", "should", "I'd",
   "someone", "I will not", "is not assigned to P", "P will no longer own it", "Will Dana
   take it?") commits no one, nor does a group ("we", "the team"). The whole sentence
   counts, each of its clauses: "If the load test passes, I'll ship it" commits no one.
-- **Due date**: the date words of such a quote: an ISO date, a day name (the next such
-  day after the day the quote was said), `today`, `tomorrow`, `end of week` (its
-  Friday), `next week` (its Monday) or `end of month`, read on the day the quote was said,
-  in UTC. Other wording sets no due date; the quoted words are kept in `due_text`.
+- **Due date**: the date the owner committed to, so only beside an owner a quote states.
+  Its quote's sentence must state it as plainly as a commitment ("Can we have it by
+  Friday?" and "I won't have it by Friday" set none), and its words, less a leading "by"
+  or "on" and "the" or "this", must be one of: an ISO date, a day name (the next such day
+  after the day the quote was said), `today`, `tomorrow`, `end of week` (its Friday),
+  `next week` (its Monday) or `end of month`, read on the day the quote was said in
+  `LOOM_DEPLOYMENT_TIME_ZONE` (default UTC). Other wording ("by the end of next week",
+  "Friday after next") sets no due date; the quoted words are kept in `due_text`.
 
 Each is stored with basis `stated`, the person by the name the quote gives, less any
 capitalised words before the name the model proposed ("Ultimately Dana decided" stores
@@ -4949,6 +4956,14 @@ that person as its decisions' owner with basis `field`: a lead, unconfirmed unti
 person confirms or corrects it. A mined decision with no attribution stores no decision
 maker: the mining agent is only its writer. Until every live server keeps the people
 fields, a mined decision stores none of them.
+
+Each run of a conversation sets the people of the decisions it restates as well as the
+new ones: a decision mined before every server kept people, or restated in a thread that
+has since named its owner, gains them, while the rest of its row stays as it is. A stated
+decision maker, or a stated owner and the due date it committed to, that a later run's
+reply leaves out is kept; an assignee lead is read from the issue's head as it is on each
+run. A decision whose outcome is recorded keeps the people it has, since recording it
+again would lose the outcome.
 
 A decision mined only from documents that have all left every read (deleted, moved to
 another namespace, retired by a sync or a source's removal, expired) is retired by the

@@ -771,7 +771,7 @@ async def require_admin_of_existing(
     `owner_may_complete=False` refuses the auto-registered owner who holds no admin. A
     restore passes it, since it writes grants (completing the registration grants
     nothing); so does a change of the attribution opt-out list, which only an admin
-    reads."""
+    reads, of a label setting or of the decision categories."""
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -1223,8 +1223,8 @@ async def _admit_registration_update(
 ) -> None:
     """Check access and ownership before planning a change to an existing namespace."""
     # Only an admin reads the attribution opt-out list (`namespace.get`), so only
-    # an admin changes it, label settings or the rule for writer proposals.
-    # An owner completing registration may have no grant.
+    # an admin changes it, label settings, the rule for writer proposals or the decision
+    # categories. An owner completing registration may have no grant.
     await require_admin_of_existing(
         existing,
         input.org,
@@ -1233,7 +1233,8 @@ async def _admit_registration_update(
         visibility=input.visibility,
         owner_may_complete=not attribution_settings.changes(input)
         and not label_settings.sent(input)
-        and input.writer_proposals is None,
+        and input.writer_proposals is None
+        and not decision_categories.patch_of(input),
     )
     # The check admitted the caller on this namespace: its history rules judge the
     # update before a row is written, and the call's ledger row is filed there. A

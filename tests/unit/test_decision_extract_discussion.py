@@ -5,7 +5,7 @@ only where a located quote states it."""
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -13,7 +13,7 @@ import pytest
 from pydantic import BaseModel
 
 from server.identity.app import decision_categories as categories_app
-from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.discussion import ITEM_TYPES, Turn, TurnMap
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.memory.app import decision_extract as de
 from server.memory.domain import decision_extract as dx
@@ -24,7 +24,7 @@ from server.memory.domain.decision_categories import (
     category_in,
     is_category,
 )
-from server.memory.domain.decision_people import People, PersonRef
+from server.memory.domain.decision_people import People, PersonRef, to_record
 
 
 @pytest.mark.parametrize(
@@ -43,6 +43,13 @@ from server.memory.domain.decision_people import People, PersonRef
 )
 def test_the_profile_of_each_item_type(item_type: str, profile: str) -> None:
     assert dx.profile_for(item_type) == profile
+
+
+def test_every_discussion_item_type_is_decided_on() -> None:
+    """Fails when a discussion item type is added without deciding whether its documents
+    are mined as conversations: list it in `DISCUSSION_ITEM_TYPES`, or here as one that
+    is not."""
+    assert dx.DISCUSSION_ITEM_TYPES == set(ITEM_TYPES) - {"other_document"}
 
 
 @pytest.mark.parametrize(
@@ -74,6 +81,15 @@ def test_the_prompt_lists_the_namespace_categories() -> None:
     )
 
 
+def test_the_read_prompt_names_a_conversation_s_recorded_decisions() -> None:
+    known = [("billing", "how refunds are approved")]
+    prompt = dx.system_prompt(3, known, profile="discussion", categories=("billing",))
+    assert "Decisions already recorded from this conversation" in prompt
+    assert "this document" not in prompt
+    document = dx.system_prompt(3, known)
+    assert "Decisions already recorded from this document" in document
+
+
 def _item(**over: Any) -> dict[str, Any]:
     item = {
         "category": "Billing",
@@ -97,11 +113,19 @@ def _reply(**over: Any) -> str:
     return json.dumps({"decisions": [_item(**over)]})
 
 
+def _parsed(reply: str, categories: tuple[str, ...], **kw: Any) -> list[dx.Candidate]:
+    """A conversation's reply as parsed with `categories`."""
+    return dx.parse_candidates(reply, profile="discussion", categories=categories, **kw) or []
+
+
 def test_a_listed_category_is_kept_and_an_unlisted_one_reads_other() -> None:
-    (kept,) = dx.parse_candidates(_reply(), ("billing", "hiring")) or []
+    (kept,) = _parsed(_reply(), ("billing", "hiring"))
     assert kept.category == "billing"
-    (unlisted,) = dx.parse_candidates(_reply(category="design:spilling"), ("billing",)) or []
+    (unlisted,) = _parsed(_reply(category="design:spilling"), ("billing",))
     assert unlisted.category == OTHER
+    # Plain data: a conversation's reply with no listed category reads every one `other`.
+    (none_listed,) = _parsed(_reply(), ())
+    assert none_listed.category == OTHER
 
 
 def test_only_a_restated_decision_keeps_its_recorded_category() -> None:
@@ -116,20 +140,20 @@ def test_only_a_restated_decision_keeps_its_recorded_category() -> None:
             ]
         }
     )
-    restated, new = dx.parse_candidates(reply, ("billing",), recorded) or []
+    restated, new = _parsed(reply, ("billing",), recorded=recorded)
     # As it was recorded, so the key is the recorded decision's.
     assert restated.category == "infra:caching"
     assert new.category == OTHER
 
 
 def test_a_conversation_reply_carries_its_people_and_a_document_reply_none() -> None:
-    (cand,) = dx.parse_candidates(_reply(), ("billing",)) or []
+    (cand,) = _parsed(_reply(), ("billing",))
     assert (cand.decision_maker, cand.maker_evidence) == (
         "Dana",
         "Dana decided on a second approver",
     )
     assert (cand.owner, cand.due_text) == ("Quinn", "by Friday")
-    (plain,) = dx.parse_candidates(_reply()) or []
+    (plain,) = dx.parse_candidates(_reply(), categories=("billing",)) or []
     assert (plain.category, plain.decision_maker, plain.owner, plain.due_text) == (
         "Billing",
         "",
@@ -137,7 +161,7 @@ def test_a_conversation_reply_carries_its_people_and_a_document_reply_none() -> 
         "",
     )
     # A person with no quote is no person.
-    (bare,) = dx.parse_candidates(_reply(owner={"name": "Quinn"}), ("billing",)) or []
+    (bare,) = _parsed(_reply(owner={"name": "Quinn"}), ("billing",))
     assert bare.owner == ""
 
 
@@ -178,6 +202,65 @@ async def test_a_write_of_the_list_waits_for_the_fleet(monkeypatch: pytest.Monke
     assert asked == []
     await categories_app.admit({"decision_categories": []}, None)
     assert asked == [categories_app.DECISION_CATEGORIES_MIGRATION]
+
+
+class _Reached(Exception):
+    """The call passed the caller check and reached the list's fleet gate."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admin", [False, True])
+async def test_only_an_admin_sets_the_list_on_namespace_register(
+    monkeypatch: pytest.MonkeyPatch, admin: bool
+) -> None:
+    """Fails when the owner completing a namespace's registration, who holds no admin, may
+    set its decision categories: the settings dialog locks the row for anyone but an
+    admin."""
+    from server.auth import machines
+    from server.core.errors import AuthInsufficientError
+    from server.identity.api.models import NamespaceRegisterInput
+    from server.identity.app import namespace as register
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+
+    owner = "owner@example.com"
+    stored = {
+        "owner_email": owner,
+        "tags": [AUTO_REGISTER_TAG],
+        "description": "plans",
+        "visibility": "private",
+        "active": True,
+        "conversation_logging_enabled": False,
+        "attribution_opt_out": "[]",
+        "created_at": datetime(2026, 1, 1),
+        "updated_at": datetime(2026, 1, 2),
+    }
+
+    class _CH:
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            return dict(stored) if "FROM loom.namespaces" in sql else None
+
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            return []
+
+    async def is_admin(*_a: Any, **_k: Any) -> bool:
+        return admin
+
+    async def require_fleet(ch: Any, migration: int) -> None:
+        raise _Reached
+
+    monkeypatch.setattr(register, "get_client", lambda: _CH())
+    monkeypatch.setattr(register, "resolve_subject", lambda *_a, **_k: owner)
+    monkeypatch.setattr(register, "_is_admin", is_admin)
+    monkeypatch.setattr(machines, "require_fleet", require_fleet)
+    sent = NamespaceRegisterInput(
+        org="acme",
+        namespace="plans",
+        owner_email=owner,
+        tags=[AUTO_REGISTER_TAG],
+        decision_categories=["billing"],
+    )
+    with pytest.raises(_Reached if admin else AuthInsufficientError):
+        await register.handle_namespace_register(sent)
 
 
 @pytest.mark.asyncio
@@ -233,15 +316,32 @@ _LINES = (
         "Maybe Priya will look at the old refunds.",
         datetime(2026, 11, 4, 9, 3, tzinfo=UTC),
     ),
+    _Line(
+        "Quinn Ito",
+        "If the load test passes, I'll ship the refund form Friday.",
+        datetime(2026, 11, 4, 9, 4, tzinfo=UTC),
+    ),
+    _Line(
+        "Ben Okafor",
+        "Can we have the refund form by Friday?",
+        datetime(2026, 11, 4, 9, 5, tzinfo=UTC),
+    ),
+    _Line(
+        "Priya Rao",
+        "I will not ship the refund form by Friday.",
+        datetime(2026, 11, 4, 9, 6, tzinfo=UTC),
+    ),
 )
+_CONDITIONAL = "If the load test passes, I'll ship the refund form Friday"
 
 
-def _located(head: str = "", lines: tuple[_Line, ...] = _LINES) -> de.Located:
-    """A chat whose paragraphs are `lines`, each a turn of its speaker, after `head`."""
+def _located(head: str = "", lines: tuple[_Line, ...] = _LINES, *, label: str = ": ") -> de.Located:
+    """A chat whose paragraphs are `lines`, each a turn of its speaker whose name opens it
+    before `label`, after `head`."""
     text, turns = head, []
     for n, line in enumerate(lines, start=1):
         start = len(text)
-        text += f"{line.speaker}: {line.text}\n\n"
+        text += f"{line.speaker}{label}{line.text}\n\n"
         turns.append(
             Turn(
                 turn_id=n,
@@ -309,10 +409,82 @@ def test_quoted_people_are_stated() -> None:
         {"owner": "Priya", "owner_evidence": "Maybe Priya will look at the old refunds"},
         # A due date in no located quote.
         {"due_text": "by Friday", "due_evidence": "we ship it by Friday"},
+        # A conditional commitment commits no one, and so sets no due date.
+        {
+            "owner": "Quinn Ito",
+            "owner_evidence": _CONDITIONAL,
+            "due_text": "Friday",
+            "due_evidence": _CONDITIONAL,
+        },
+        # A due date is the date an owner committed to: none with no stated owner.
+        {"due_text": "by Friday", "due_evidence": "I will update the refund form by Friday"},
     ],
 )
 def test_an_unlocated_or_unstated_person_is_dropped(people: dict[str, str]) -> None:
     assert de._stated_people(_cand(**people), _located()) == People()
+
+
+@pytest.mark.parametrize(
+    "due_evidence",
+    [
+        _CONDITIONAL,
+        "Can we have the refund form by Friday?",
+        "I will not ship the refund form by Friday",
+    ],
+)
+def test_a_due_date_said_in_no_plain_statement_is_dropped(due_evidence: str) -> None:
+    """Fails when a conditional, questioned or negated quote sets a stated due date beside
+    the owner another quote commits."""
+    cand = _cand(
+        owner="Quinn Ito",
+        owner_evidence="I will update the refund form by Friday",
+        due_text="Friday",
+        due_evidence=due_evidence,
+    )
+    owned = People(owner=PersonRef("Quinn Ito"), owner_basis="stated")
+    assert de._stated_people(cand, _located()) == owned
+
+
+def test_a_due_date_is_read_in_the_deployment_s_time_zone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    quote = "I will update the refund form tomorrow"
+    # 23:30 on a Wednesday in UTC: already Thursday in Tokyo.
+    said = _Line("Quinn Ito", f"{quote}.", datetime(2026, 11, 4, 23, 30, tzinfo=UTC))
+    loc = _located(lines=(said,))
+    cand = _cand(owner="Quinn", owner_evidence=quote, due_text="tomorrow", due_evidence=quote)
+    assert de._stated_people(cand, loc).due == date(2026, 11, 5)
+    monkeypatch.setattr(settings, "deployment_time_zone", "Asia/Tokyo")
+    assert de._stated_people(cand, loc).due == date(2026, 11, 6)
+
+
+def test_a_deployment_time_zone_that_names_none_fails_at_load() -> None:
+    from pydantic import ValidationError
+
+    from server.settings import Settings
+
+    assert Settings(_env_file=None, deployment_time_zone="Asia/Tokyo")  # type: ignore[call-arg]
+    with pytest.raises(ValidationError, match="deployment_time_zone"):
+        Settings(_env_file=None, deployment_time_zone="Mars/Olympus")  # type: ignore[call-arg]
+
+
+def test_a_quote_that_runs_into_the_next_turn_states_no_one() -> None:
+    """Fails when a quote read across a speaker's label into the next turn is taken as the
+    first speaker's, so its `I'll` names the one who asked."""
+    lines = (
+        _Line("Ben Okafor", "we still need an owner for the old refunds", _LINES[0].said_at),
+        _Line("Priya Rao", "I'll take the old refunds.", _LINES[1].said_at),
+    )
+    # Each turn opens with its speaker's name on a line of its own.
+    loc = _located(lines=lines, label="\n")
+    across = "an owner for the old refunds I'll take the old refunds"
+    assert dx.quote_range(across, loc.doc_text) is not None
+    assert de._stated_people(_cand(owner="Ben Okafor", owner_evidence=across), loc) == People()
+    within = "I'll take the old refunds"
+    owner = de._stated_people(_cand(owner="Priya Rao", owner_evidence=within), loc).owner
+    assert owner == PersonRef("Priya Rao")
 
 
 def test_a_capitalised_opener_is_no_part_of_the_name() -> None:
@@ -338,34 +510,85 @@ def test_no_turn_map_states_no_one() -> None:
     assert de._stated_people(cand, de.Located(loc.doc_text, None, "", None)) == People()
 
 
-def _source(item_type: str, loc: de.Located) -> Any:
-    return type("S", (), {"metadata": {ITEM_TYPE_KEY: item_type}, "located": loc})()
+def _source(assignee: str = "") -> Any:
+    return type("S", (), {"assignee": assignee})()
 
 
 @pytest.mark.parametrize(
-    ("item_type", "head", "owner"),
+    ("item_type", "head", "assignee"),
     [
-        ("issue_thread", "Issue: Refunds\nAssignee: Priya Rao\n\n", PersonRef("Priya Rao")),
-        ("issue_thread", "Issue: Refunds\nAssignee: Priya\nAssignee: Ben\n\n", None),
-        ("issue_thread", "Issue: Refunds\n\n", None),
-        ("slack_thread", "Issue: Refunds\nAssignee: Priya Rao\n\n", None),
+        ("issue_thread", "Issue: Refunds\nAssignee: Priya Rao\n\n", "Priya Rao"),
+        ("issue_thread", "Issue: Refunds\nAssignee: Priya\nAssignee: Ben\n\n", ""),
+        ("issue_thread", "Issue: Refunds\n\n", ""),
+        ("slack_thread", "Issue: Refunds\nAssignee: Priya Rao\n\n", ""),
     ],
 )
-def test_an_issue_assignee_is_an_owner_lead(
-    item_type: str, head: str, owner: PersonRef | None
-) -> None:
-    state = de._Kept(max_per_section=3)
-    people = de._people_of(_source(item_type, _located(head)), state, "k")
-    assert people.owner == owner
-    assert people.owner_basis == ("field" if owner else None)
+def test_an_issue_assignee_is_an_owner_lead(item_type: str, head: str, assignee: str) -> None:
+    assert de._assignee(item_type, _located(head).doc_text) == assignee
+    people = de._people_of(_source(assignee), de._Kept(max_per_section=3), "k", {})
+    assert people.owner == (PersonRef(assignee) if assignee else None)
+    assert people.owner_basis == ("field" if assignee else None)
 
 
 def test_a_stated_owner_wins_over_the_assignee() -> None:
+    stated = People(owner=PersonRef("Quinn Ito"), owner_basis="stated")
     state = de._Kept(max_per_section=3)
+    state.people["k"] = stated
+    assert de._people_of(_source("Priya Rao"), state, "k", {}) == stated
+    # So does one a quote stated in an earlier run.
+    earlier = to_record(stated)
+    assert de._people_of(_source("Priya Rao"), de._Kept(max_per_section=3), "k", earlier) == stated
+
+
+_STORED = People(
+    decision_maker=PersonRef("Dana"),
+    decision_maker_basis="stated",
+    owner=PersonRef("Quinn Ito"),
+    owner_basis="stated",
+    due=date(2026, 11, 6),
+    due_basis="stated",
+    due_text="by Friday",
+)
+
+
+def test_stated_people_a_reply_leaves_out_are_kept() -> None:
+    """Fails when a run whose reply names no one drops the people a quote stated for the
+    row before, or gives a new owner the due date another owner committed to."""
+    stored = to_record(_STORED)
+    state = de._Kept(max_per_section=3)
+    assert de._people_of(_source(), state, "k", stored) == _STORED
+    state.people["k"] = People(owner=PersonRef("Priya Rao"), owner_basis="stated")
+    new_owner = replace(_STORED, owner=PersonRef("Priya Rao"), due=None, due_basis=None)
+    assert de._people_of(_source(), state, "k", stored) == replace(new_owner, due_text="")
+    # The same owner again keeps the date it committed to.
     state.people["k"] = People(owner=PersonRef("Quinn Ito"), owner_basis="stated")
-    loc = _located("Issue: Refunds\nAssignee: Priya Rao\n\n")
-    people = de._people_of(_source("issue_thread", loc), state, "k")
-    assert (people.owner, people.owner_basis) == (PersonRef("Quinn Ito"), "stated")
+    assert de._people_of(_source(), state, "k", stored) == _STORED
+    # A lead is read from the issue as it is now: none is kept.
+    lead = to_record(People(owner=PersonRef("Priya Rao"), owner_basis="field"))
+    assert de._people_of(_source(), de._Kept(max_per_section=3), "k", lead) == People()
+
+
+@pytest.mark.asyncio
+async def test_changed_people_rewrite_a_row_only_once_every_server_keeps_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row whose people a run would change is left as it is once every live
+    server keeps people, or is rewritten before then (each run would write it again and
+    store none) or when its outcome is recorded (a re-record would lose it)."""
+    from server.memory.app import decision_gates
+
+    ready = False
+
+    async def people_ready() -> bool:
+        return ready
+
+    monkeypatch.setattr(decision_gates, "people_ready", people_ready)
+    owned = People(owner=PersonRef("Quinn Ito"), owner_basis="stated")
+    assert not await de._people_changed(owned, {})
+    ready = True
+    assert await de._people_changed(owned, {})
+    assert not await de._people_changed(owned, to_record(owned))
+    assert not await de._people_changed(owned, {"realized_outcome": "shipped"})
 
 
 def test_the_conversation_prompts_name_the_conversation() -> None:
@@ -392,7 +615,7 @@ async def test_the_fake_model_reads_a_conversation(monkeypatch: pytest.MonkeyPat
     read = await FakeLLMClient().complete(
         dx.system_prompt(3, profile="discussion", categories=("billing", "hiring")), user
     )
-    (cand,) = dx.parse_candidates(read.text, ("billing", "hiring")) or []
+    (cand,) = _parsed(read.text, ("billing", "hiring"))
     assert (cand.category, cand.scenario) == ("billing", "Refunds")
     claims = '[{"id": "1.o", "claim": "The conversation says: refunds need two approvers"}]'
     support = await FakeLLMClient().complete(dx.support_system(False, profile="discussion"), claims)
