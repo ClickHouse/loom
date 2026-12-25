@@ -1070,6 +1070,37 @@ audit row records the call: the source, the number of copies stored, the writer 
 and by the hash of its address the label of each of the first 200 copies whose label is
 not computed from the writer's reads alone.
 
+**How the worker batches.** The sync engine of the source worker, run as the
+`loom-source-sync` service and beside an account host (`host.run_once`), queues a turn's
+uploads while the claim answer lists `put_batch` and sends them before each commit, so a
+checkpoint never passes an upload that was not answered: up to `batch_entries` uploads
+(500) and 16 MiB a call, half the default request cap, or the host channel's cap, and a
+document id that is already queued sends the queue first. The queue is also sent with
+the turn's first upload to an id with no copy and with its first past the claim's
+`remaining_documents`, so `over_budget` at the claim and `over_cap` stop the fetches of
+such documents as early as when each went by `put`; an embedding refusal that starts
+partway through a turn can still cost up to a batch of fetches more. When the queued
+uploads reach the turn's upload bound, the queue is sent and the bound read again, so a
+mirrored refresh spends none of it, as by `put`. A turn that sends batches stops
+listing and fetching sooner than a turn of puts, by the 180 s a batch may take or by
+half its reading time when that is less, so the batch its deadline cuts lands before the
+last commit's 30 s when it is answered at its first try; the absence check after a
+completed listing reads until those 30 s. A reader failure that ends the turn sends the
+queue too, except `reconnect_required` and `access_revoked`, whose last commit retires
+every copy of the source. A call's key is the first 32 hex digits of the claim's SHA-256
+and the call's number in the turn, so a key names no claim. The service waits
+180 s for a batch's answer, the op's own bound. A call whose connection failed goes
+again once under its key, and one answered `IDEMPOTENT_IN_PROGRESS` while its first copy
+still runs asks again at doubling waits for 180 s in all. A call refused whole with 413
+or 422, or an entry answered `BATCH_SPLIT`, is sent again in halves until the entry at
+fault goes alone and is counted as its `put` would be. An entry answered `failed` with a
+code that names its own document is counted `failed` and the rest go in the next call;
+one with `retry_after_s` is waited for once, and a second such wait, or one that would
+end after the turn stops reading, ends the turn as a rate limit does. A 404 for the op
+sends the queue, and the rest of the turn, by `put`, none past the turn's deadline. A
+batch of up to 500 uploads spends one token of the `source.worker.write` bucket, as one
+`put` does.
+
 **Throughput.** The default `source.worker.write` bucket admits a namespace 0.5 calls a
 second after a burst of 40, 1,800 calls an hour. 100,000 documents in `put_batch` calls
 of 500 entries take 200 calls and a commit a turn, which fit in that hour, where 100,000
@@ -1095,11 +1126,14 @@ addresses of a call reach every granule of it. The answer keeps the page bounds,
 `next` continues it among the same ids.
 
 The worker asks for the ids of each listing page before it decides what to upload and
-what to report removed, so a turn's `stored` calls follow what it lists: over a first
-import of N documents, 40 a turn, about N / 40 calls. It pages every copy once, in the
-turn that ends a full listing of a `listed` source, to find the copies the listing no
-longer names. That read stops 30 seconds before the claim ends: the turn then ends
-`partial` and reports no copy absent, so its last commit lands inside the claim. An
+what to report removed, so a turn's `stored` calls follow what it lists: one for every
+500 ids of a page it reads. A turn uploads up to `documents_per_turn` documents, 500 for
+the service and 40 beside an account host, and the page its bound cuts is listed again
+by the next turn, so a first import of N documents, in pages of up to 500 ids, makes
+about N / min(page size, `documents_per_turn`) `stored` calls. It pages every copy once,
+in the turn that ends a full listing of a `listed` source, to find the copies the
+listing no longer names. That read stops 30 seconds before the claim ends: the turn then
+ends `partial` and reports no copy absent, so its last commit lands inside the claim. An
 answer that holds a copy the call did not name came from a build that does not read
 `document_ids`: the worker then pages every copy once and keeps the list for the rest of
 the turn.
@@ -1217,9 +1251,9 @@ counts.
   listing that completes without a held put of the document, because the document left
   the upstream or its upstream text is the stored copy's again; and, for every entry,
   a turn that ends `revoked`. `too_large`, `over_cap` and `over_budget` change nothing.
-- **The mark and the sweep.** A full listing spans turns of 40 uploads, so no turn id
-  says which entries a listing saw. A held put of a turn that lists everything marks
-  its entry (`listed`), and a held put never clears a mark. The commit that records a
+- **The mark and the sweep.** A full listing spans turns of `documents_per_turn`
+  uploads, so no turn id says which entries a listing saw. A held put of a turn that
+  lists everything marks its entry (`listed`), and a held put never clears a mark. The commit that records a
   completed full listing keeps the marked entries and clears their marks. A turn that
   ends `partial` or with an error sweeps nothing, so an entry marked by a listing that
   did not complete survives one completed listing more. A full listing that sends no

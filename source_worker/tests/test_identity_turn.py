@@ -127,6 +127,9 @@ class IdentityLoom:
     async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
         raise AssertionError("an identity turn uploads no document")
 
+    async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+        raise AssertionError("an identity turn uploads no document")
+
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         raise AssertionError("an identity turn ends with its last page")
 
