@@ -767,7 +767,10 @@ namespace admin who is not the owner does not: the server answers that preview `
 the list stops offering it once a review finds that the server knows no preview.
 
 Anyone else gets no menu, except on an assigned source that holds a retirement, where
-every reader gets that one item. A place that takes no new source offers Retire alone.
+every reader gets that one item, and on a `live` registration shared with the team, whose
+row adds, before Retire, the items that link and unlink a member's own account
+([document sources](dashboard.md#document-sources)). A place that takes no new source
+offers the unlinks of such a registration and Retire, and nothing else.
 Pause, Resume and a registration's Sync now show only when the list entry carries
 `paused`, and a registration's only when the entry carries its `worker` block: a worker
 row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
@@ -1162,8 +1165,10 @@ collection that has no source yet too. The dialog lists each approved profile by
 worker and profile ids, with its approved modes, whether team reads are approved, and
 whether the member's account is connected. **Connect my account**, on a profile a
 person authorizes, opens the authorization server's page; "Connecting is not available
-here" means the server refused the start. A profile an operator provisions shows the `worker-enroll` command
-for the connection the operator gives. The browser returns to the
+here" means the server refused the start. A profile an operator provisions takes the
+connection's ID and generation the operator gives, unless its worker enrolls no account,
+where the row says to ask the operator, and **Enroll connection** enrolls it, as
+`loom knowledge source worker-enroll` does. From a profile a person authorizes, the browser returns to the
 collection on the Documents page, whose Sources section says once how the attempt ended: "Your account is
 connected.", "You declined; nothing was connected." or "The account could not be
 connected." A collection that has no source yet shows the section for that sentence,
@@ -1425,7 +1430,8 @@ Members who linked this source must link it again.
 ```
 
 The second line is printed for a source shared with the team: a member's link is made
-for one selection, so each member links again (`loom knowledge source worker-link`). The
+for one selection, so each member links again (`loom knowledge source worker-link`, or
+**Read with my account…** in the source's row menu on the dashboard). The
 registration prints what becomes of the stored copies: "1 stored copies will be
 removed; the rest are kept.", "Stored copies are kept." or "Nothing is stored for this
 source." The source's next sync turn removes the copies of the resources taken out and
@@ -2663,13 +2669,14 @@ name, then registrations, then repository sets), the waiting channels (the longe
 waiting first), the described items, the other items (each the most documents first),
 the summary lines, and the pushed sets (per namespace, the most documents first). A page
 holds at most 5,000 entries and, under a reply budget (`reply_chars`, or an MCP
-connection's), the entries that fit; over HTTP with no `reply_chars` it is the whole
-answer up to 5,000 entries. A cut page is `truncated`: `cut` names why (`reply_budget`,
-`transport_ceiling`, or `cap` at 5,000 entries) and how many entries remain, and `next`,
-the same call as `cut.next`, reads on with the request's own fields and a `cursor`. A
-page takes the entries after the cursor in order and stops at the first that does not
-fit, so following `next` to the end serves each entry once while no page says
-`set_changed` (below). An entry too long for a
+connection's), the entries that fit, each measured as dumped with a live operation's
+`example` as the connection calls it (through `loom_op` it is longer than its dump);
+over HTTP with no `reply_chars` it is the whole answer up to 5,000 entries. A cut page
+is `truncated`: `cut` names why (`reply_budget`, `transport_ceiling`, or `cap` at 5,000
+entries) and how many entries remain, and `next`, the same call as `cut.next`, reads on
+with the request's own fields and a `cursor`. A page takes the entries after the cursor
+in order and stops at the first that does not fit, so following `next` to the end serves
+each entry once while no page says `set_changed` (below). An entry too long for a
 cursor to name, such as a pushed set whose tag runs to thousands of characters, is left
 out of every answer. An item or waiting channel whose card the page does not serve
 brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
@@ -5169,17 +5176,24 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   recording source keeping the store's own meeting
   transcripts (`transcripts: all`, with the credential's scope for them) answers
   `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is
-  written from that transcript and not transcribed, so its hours are at most the figure.
+  written from that transcript and not transcribed, so its hours are at most the figure
+  ("at most").
   A count stopped at 2,000 files or meetings, by the time bound or a rate limit, by a
   search or listing the store did not finish, or at a recursive folder's subfolders, which
-  it does not walk, answers `cut: true`, its hours a floor. A recording scope's hours
-  scaled from the people read answer `cut: true` too, and like `estimated` lengths they
-  are an estimate, not a floor. A Drive source whose copies are not derived again (strict
-  mode, or a source that is not rolling) transcribes each file once, as it is new or
-  changed: its `audio_hours_per_window` and `window_days` are null, `fits` is true, and
-  only the first sync is projected. A read that fails otherwise answers no `transcription`
-  and `transcription_unread: true`; the dry run or check answers as it would without it. A
-  connected source answers none.
+  it does not walk, answers `cut: true`, its hours a floor ("at least"); so does a file or
+  meeting the store gives neither a length nor a size for, which counts as none, and a
+  recording scope none of whose people were read. A recording scope's hours scaled from
+  the people read answer `estimated: true` and never `cut`, whatever stopped the listings:
+  the people not read may hold more or less than those read. Like lengths estimated from
+  file size, they are an estimate ("about"), not a floor, and a recording source keeping
+  the store's meeting transcripts whose hours are estimated says "about" too. A recording
+  source's window and backfill are projected from the newest window read, and "at least",
+  "about" and "at most" qualify that projection. A Drive source whose copies are not
+  derived again (strict mode, or a source that is not rolling) transcribes each file once,
+  as it is new or changed: its `audio_hours_per_window` and `window_days` are null, `fits`
+  is true, and only the first sync is projected. A read that fails otherwise answers no
+  `transcription` and `transcription_unread: true`; the dry run or check answers as it
+  would without it. A connected source answers none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after the
   answer, `loom knowledge source check` after its text, and the dashboard under the
   check's result, a quota the window passes as a warning.

@@ -60,7 +60,7 @@ jobs:
       - name: Report Go SDK changed-line coverage
         if: steps.go-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: Go SDK
           working-directory: sdk/go
@@ -169,7 +169,7 @@ jobs:
       - name: Report Java SDK changed-line coverage
         if: steps.java-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: Java SDK
           source-root: sdk/java/src/main/java
@@ -263,7 +263,7 @@ jobs:
       - name: Report .NET SDK changed-line coverage
         if: steps.dotnet-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: .NET SDK
           working-directory: sdk/dotnet
@@ -331,7 +331,7 @@ jobs:
       - name: Report Ruby SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: Ruby SDK
           working-directory: sdk/ruby

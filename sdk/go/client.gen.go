@@ -2084,6 +2084,12 @@ type ExperimentRecordInput = wire.ExperimentRecordInput
 // ExperimentRecordOutput is the response from experiment.record.
 type ExperimentRecordOutput = wire.ExperimentRecordOutput
 
+// ExportMatchedID is a model used by Loom operations.
+type ExportMatchedID = wire.ExportMatchedID
+
+// ExportPersonScope is a model used by Loom operations.
+type ExportPersonScope = wire.ExportPersonScope
+
 // ExposureSummaryInput is a model used by Loom operations.
 type ExposureSummaryInput = wire.ExposureSummaryInput
 
@@ -2539,6 +2545,9 @@ type InstanceTransferListInput = wire.InstanceTransferListInput
 
 // InstanceTransferListOutput is the response from instance.transfer.list.
 type InstanceTransferListOutput = wire.InstanceTransferListOutput
+
+// InstructionCopied is a model used by Loom operations.
+type InstructionCopied = wire.InstructionCopied
 
 // InstructionEdit is a model used by Loom operations.
 type InstructionEdit = wire.InstructionEdit
@@ -15848,7 +15857,7 @@ var operationPolicies = map[string]operationPolicy{
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: false},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
 	"entity.suggestions":                     {idempotent: true, readOnly: false, replays: false},
-	"erasure.export":                         {idempotent: true, readOnly: false, replays: true},
+	"erasure.export":                         {idempotent: true, readOnly: false, replays: false},
 	"erasure.list":                           {idempotent: true, readOnly: true, replays: true},
 	"erasure.request":                        {idempotent: true, readOnly: false, replays: true},
 	"erasure.speaker_preview":                {idempotent: true, readOnly: false, replays: false},
@@ -16366,9 +16375,12 @@ var sessionContentOperations = map[string]bool{
 // built with RequireWriteLabels sends one only once the server reports labels
 // enforced.
 var storesContentOperations = map[string]bool{
-	"knowledge.upsert": true,
-	"memory.pin":       true,
-	"memory.set":       true,
+	"knowledge.upsert":       true,
+	"memory.pin":             true,
+	"memory.set":             true,
+	"working_memory.append":  true,
+	"working_memory.replace": true,
+	"working_memory.set":     true,
 }
 
 // Operations whose answer carries the coverage block: the request fields that ask
@@ -16468,6 +16480,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"task.counts":                            {{"question_namespaces", ""}, {"reply_offset", ""}},
 	"task.history":                           {{"since_seq", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"task.list":                              {{"for_me", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
+	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
+	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"agents.connected":                       {{"reply_offset", ""}},
 	"assistant.ask":                          {{"audience", "audience"}},
 	"blacklist.list":                         {{"reply_offset", ""}, {"audience", "audience"}},

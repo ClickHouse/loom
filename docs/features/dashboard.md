@@ -314,9 +314,11 @@ A name of exactly two definitions that needs review offers an admin two decision
 disagree as they read now and settles nothing. A confirmed name reads **Disagreement
 confirmed**, is listed after the names that need review and before the alternatives and
 the allowed ones, and still offers **Allow both…**. Its line says who confirmed it, when
-and why, and **Withdraw** asks first and then removes the record. Once either definition
-is edited the line reads **Changed since it was confirmed** and the name needs review
-again, with both decisions. Below admin the three controls stay in view, unavailable
+and why; an allowed name's line says who allowed it, when and why. **Withdraw** on either
+line asks first and then removes the record, and the name needs review again. Once
+either definition is edited the line reads **Changed since it was confirmed** or
+**Changed since it was allowed** and the name needs review again, with both decisions,
+and the line keeps **Withdraw**. Below admin the three controls stay in view, unavailable
 with the role they need.
 
 The Definitions tab has **As recorded at**: with a time and **Show**, the tab lists the
@@ -588,7 +590,11 @@ state, and a source whose copies are in a mirror shows no held file. See
 Where the server answers a member's own source worker accounts, the open section shows
 **Worker accounts**: the worker profiles the collection approves, with **Connect my
 account** and **Disconnect** for the member's account on each
-([document sources](knowledge.md#document-sources)). A connected account there, and the
+([document sources](knowledge.md#document-sources)). A profile an operator provisions
+takes the connection's ID and generation as the operator gave them, unless its worker
+enrolls no account, where the row says to ask the operator, and **Enroll connection**
+enrolls it; a refused enrollment is said in the dialog, which keeps what was typed. A
+connected account there, and the
 row menu of a source worker's registration for its owner, open **What this server
 supports**: eight lines that each read Yes, No or Not known
 ([what a worker account's server supports](knowledge.md#seeing-what-a-worker-accounts-server-supports)).
@@ -641,6 +647,21 @@ listed and cannot be chosen, with the reason "Paused" (for an assigned source, "
 by" the subject that assigned it). A registration's row shows its owner and a namespace
 admin how its last turn ended and when. See
 [a worker source's row menu](knowledge.md#document-sources).
+
+A team source is a source worker's registration that reads live and whose entry states
+that its owner and linked members read it. Its row menu holds, before **Retire**,
+**Read with my account…** and **Stop reading with my account…** for every member who
+does not own it, and **End a reader's link…** for a collection administrator. The first
+lists the member's connected worker accounts, with an only account chosen, and links
+the chosen one. The second ends the member's own link and says that nothing changes
+without one: no answer says whether a member holds a link, so both are listed. The
+third takes a reader's sign-in subject or email and ends that reader's links, leaving
+the approval, the source and every other reader as they are. A dialog closes only on
+the server's `ok`, and a refusal does not say which check refused. A place that takes
+no new source leaves out **Read with my account…** and keeps the two unlinks. A paused
+source, and a source where team reads are off, state another reader rule, so their rows
+list none of the three, and `loom knowledge source worker-unlink` ends a link there
+([team sources](../architecture/mcp-source-worker-boundary.md#team-sources)).
 
 **Add a source** offers a third account, **A worker subject's connection**, listed
 wherever an account is chosen. A caller who does not administer the place sees it
@@ -3685,9 +3706,9 @@ The To decide tabs, in order:
   differ to that name, with **Clear the name filter** above that list. For an admin,
   **Allow both** on a name whose two definitions disagree records with a reason that
   both apply; this holds until either is edited, after which the name reads **Changed
-  since it was allowed**. An admin also sees the shared definitions: whether each is
-  governed, why a lapsed one lapsed and what brings it back, and the names another
-  definition serves.
+  since it was allowed**, or until **Withdraw** on its line removes the record. An admin
+  also sees the shared definitions: whether each is governed, why a lapsed one lapsed
+  and what brings it back, and the names another definition serves.
 - **Reports** groups problem reports with **Corrections**. The count includes both
   reports and corrections waiting for a decision. If only corrections need review,
   selecting the tab opens that list. Direct links keep the view they name.
@@ -4644,6 +4665,13 @@ routes serve the dashboard; they are not an integration surface.
 - `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a
   worker source's selection, reads it when it is opened, searched or paged, for the
   person's own worker account, and keeps no answer.
+- `knowledge.source.worker_enroll`: **Enroll connection**, on a profile an operator
+  provisions in the **Worker accounts** dialog, sends it once for each press, with the
+  row's worker and profile and the typed connection ID and generation.
+- `knowledge.source.worker_link` and `knowledge.source.worker_unlink`: a team source's
+  row menu sends one for each press of **Read with this account**, **Stop reading** or
+  **End link**: the source's name with the chosen account, with no reader, or with the
+  typed reader.
 - `knowledge.source.worker_profiles` and `knowledge.source.worker_approve`: the **Worker
   profiles** dialog reads a page of profiles when it opens, is paged, has sent a change
   or **Retry** is pressed after a failed read, with the admin role on the collection, and

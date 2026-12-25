@@ -1039,6 +1039,11 @@ fn memory_instructions_plan() {
         "memory.instructions_plan:refused"
     );
     assert_eq!(
+        encoded["copied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:copied"
+    );
+    assert_eq!(
         encoded["reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.instructions_plan:reason"
@@ -1438,6 +1443,11 @@ fn memory_ask() {
         encoded["answer"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.ask:answer"
+    );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.ask:source_class"
     );
     assert_eq!(
         encoded["coverage"],
@@ -4630,6 +4640,11 @@ fn memory_brief() {
         encoded["answer"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.brief:answer"
+    );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.brief:source_class"
     );
     assert_eq!(
         encoded["abstained"],
@@ -11242,13 +11257,93 @@ fn erasure_export() {
     let value: clickhouse_loom::ErasureExportInput = serde_json::from_str("{\"org\":\"sample\",\"scope_type\":\"user_id\",\"scope_value\":\"sample\",\"requester\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::ErasureExportOutput = serde_json::from_str("{\"exported_at\":\"sample\",\"org\":\"sample\",\"scope_type\":\"user_id\",\"scope_value\":\"sample\",\"requester\":\"sample\",\"counts\":{},\"memory\":{\"rows\":[],\"count\":1},\"knowledge\":{\"rows\":[],\"count\":1},\"conversations\":{\"rows\":[],\"count\":1},\"conversation_threads\":{\"rows\":[],\"count\":1},\"agent_events\":{\"rows\":[],\"count\":1},\"audit_log\":{\"rows\":[],\"count\":1}}").unwrap();
+    let value: clickhouse_loom::ErasureExportOutput = serde_json::from_str("{\"exported_at\":\"sample\",\"as_of\":\"sample\",\"org\":\"sample\",\"scope_type\":\"user_id\",\"scope_value\":\"sample\",\"requester\":\"sample\",\"counts\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.export:audience"
+    );
+    assert_eq!(
+        encoded["memory"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:memory"
+    );
+    assert_eq!(
+        encoded["knowledge"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:knowledge"
+    );
+    assert_eq!(
+        encoded["conversations"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:conversations"
+    );
+    assert_eq!(
+        encoded["conversation_threads"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:conversation_threads"
+    );
+    assert_eq!(
+        encoded["agent_events"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:agent_events"
+    );
+    assert_eq!(
+        encoded["audit_log"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:audit_log"
+    );
+    assert_eq!(
+        encoded["read_receipts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:read_receipts"
+    );
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:items"
+    );
+    assert_eq!(
+        encoded["derived_rows"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:derived_rows"
+    );
+    assert_eq!(
+        encoded["decisions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:decisions"
+    );
+    assert_eq!(
+        encoded["added_rows"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:added_rows"
+    );
+    assert_eq!(
+        encoded["matched_ids"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:matched_ids"
+    );
+    assert_eq!(
+        encoded["unchecked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:unchecked"
+    );
+    assert_eq!(
+        encoded["scope"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:scope"
+    );
+    assert_eq!(
+        encoded["scope_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:scope_sentence"
+    );
+    assert_eq!(
+        encoded["user_erasure_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:user_erasure_sentence"
     );
 }
 #[test]
@@ -15783,6 +15878,21 @@ fn working_memory_set() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.set:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "working_memory.set:label_unchecked_reason"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "working_memory.set:input_namespaces"
+    );
+    assert_eq!(
         encoded["fill_ratio"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "working_memory.set:fill_ratio"
@@ -15799,6 +15909,21 @@ fn working_memory_append() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.append:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "working_memory.append:label_unchecked_reason"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "working_memory.append:input_namespaces"
+    );
     assert_eq!(
         encoded["fill_ratio"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
@@ -15819,6 +15944,21 @@ fn working_memory_replace() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.replace:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "working_memory.replace:label_unchecked_reason"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "working_memory.replace:input_namespaces"
+    );
     assert_eq!(
         encoded["fill_ratio"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),

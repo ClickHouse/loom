@@ -8,6 +8,7 @@ from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.scoring import _score_explanation
+from server.memory.domain import probation
 from server.memory.domain.memory_stage import may_be_undecided
 from server.memory.domain.transcript_rows import is_hint_key
 
@@ -92,7 +93,11 @@ def _derived_evidence_hit(
     if agg.get("category_broadened"):
         excerpt += " [category filter broadened]"
     rank, ceiling = _pinned_rank(pool)
-    return _MemorySearchHit(
+    # Computed from derived facts: the copied class of the memories they were read from,
+    # `derived` for '' (each written in Loom), and `imported` when the aggregate has no
+    # `source_class` key at all.
+    source_class = str(agg.get("source_class", "imported")) or "derived"
+    hit = _MemorySearchHit(
         memory_key="derived_aggregate",
         memory_type="semantic",
         content_excerpt=excerpt[:1200],
@@ -100,6 +105,7 @@ def _derived_evidence_hit(
         similarity=1.0,
         rank_score=rank,
         source="derived",
+        source_class=source_class,
         namespace=namespace,
         score_components={
             "derived_aggregate": 1.0,
@@ -112,6 +118,10 @@ def _derived_evidence_hit(
             "records; mirrors the structured derived_aggregate output field"
         ),
     )
+    # A read for memory.ask's pool counts no external memory nobody attested
+    # (`probation.held_out`), so the pool keeps the figure; `verified` stays the wire's own.
+    hit._probation_read = probation.held_out()
+    return hit
 
 
 def _temporal_diff_evidence_hit(

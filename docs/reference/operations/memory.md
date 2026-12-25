@@ -278,6 +278,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `answer` | `str` | The synthesized answer; empty when the ask abstained or ran retrieval_only. |
+| `source_class` | `str` | `imported` or `external` when a record the answer, its consistency and premise notes or the entities it followed were built from was copied from outside Loom (a row that names no class counts as copied), so a reader treats that text as… |
 | `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `source` | `Literal['synthesized', 'retrieval_only', 'abstained', 'record', 'precedent']` | "record": answered from an exact record (the GitHub-items index or the tracker) instead of LLM synthesis. "precedent": the earlier synthesized answer to this question+shape, served because its evidence is byte-identical. |
 | `abstain` | `bool` | True when retrieval abstained and no record answered: `answer` is empty. |
@@ -456,6 +457,7 @@ A task or question to orient on.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `query` | `str` | Echo of the request's query. |
 | `answer` | `str` | The answer `memory.ask` synthesised from the memories; '' when none. |
+| `source_class` | `str` | `memory.ask`'s `source_class` of the answer: `imported` or `external` when a record it was built from was copied from outside Loom, so a reader treats it as data; '' when every one was written in Loom, or there is no answer. |
 | `abstained` | `bool` | True when `memory.ask` abstained: the memories did not answer it. |
 | `grounding` | `str` | "memory" = every sentence from the memories; "mixed" = an inferred / bridged sentence was marked; "" = no synthesis. |
 | `evidence` | `list[BriefEvidence]` | The rows the answer cited (every retrieved row when it cited none), at most `top_k`. |
@@ -1109,7 +1111,7 @@ Test-time learning from memory: the nearest memories tagged as examples (default
 | `abstain` | `bool` | True when no labelled example was found, `margin` is below `min_margin` (the prediction is still returned), or a `page` is no longer available. |
 | `abstain_reason` | `str` | `no_examples`, `no_labelled_examples` or `low_margin`; on a page, `page_expired` when the page is unknown, not yet stored or expired: call again without `page`. "" when not abstaining. |
 | `few_shot_block` | `str` | The examples as `Input:` / `Label:` pairs for a prompt, nearest first, within `max_block_chars`; absent from a reply a reply budget cut, since it would show the examples the cut left out. |
-| `source_class` | `str` | `imported` or `external` when an example the vote counted, or a page serves, was copied from outside Loom; '' for any other. |
+| `source_class` | `str` | The strictest copied class of the examples the vote counted, or a page serves: `imported` over `external`; '' when none was copied from outside Loom. |
 | `examined` | `int` | How many nearest memories were examined and how many carried a label. |
 | `labelled` | `int` | How many of them carried a label (the demonstrations used, at most `k`). |
 
@@ -1743,7 +1745,7 @@ Write exported evidence chunks and digests into a namespace, re-embedded here an
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `chunks` | `list[EvidenceChunk]` | *(computed)* | Chunks to re-embed and insert (≤256); empty-content or session-less ones are skipped, one that reads as high is inserted without a vector, and a key cut between two calls' chunks is not found. |
 | `digests` | `list[EvidenceDigest]` | *(computed)* | Session digests to re-embed and insert (≤256); only exact extractive summaries with complete, currently eligible source proof are written. |
-| `source_trace` | `str` | `'okf-import'` | Stamped into memory_chunks.source_url when the chunk carries none. |
+| `source_trace` | `str` | `'okf:import'` | Stamped into memory_chunks.source_url when the chunk carries none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1832,6 +1834,7 @@ Plan the rules from Loom for one instruction file of a repository.
 | `already_stated` | `list[InstructionLine]` | Rules a loaded file already states: marked in place when the line is in the target. |
 | `close` | `list[InstructionLine]` | Rules left out as close to a file line: the same rule reworded, or a conflict. |
 | `refused` | `list[InstructionRefusal]` | Named memories that cannot become rules. |
+| `copied` | `list[InstructionCopied]` | Memories, named or found, left out because their text was copied from outside Loom, and those whose line keeps the file's text for that reason, each once. |
 | `reason` | `Literal['', 'no_namespace', 'not_readable', 'no_repo_tagged_memories', 'none_eligible', 'no_room', 'only_close', 'all_stated']` | Why nothing was added: no_namespace, not_readable, no_repo_tagged_memories, none_eligible, no_room (the 32 KiB Codex reads), only_close, all_stated. |
 | `refused_namespace` | `str` | With not_readable: the first named namespace the token cannot read. |
 | `scanned` | `InstructionsScanned` |  |
@@ -2272,7 +2275,7 @@ WHAT: Save a standing fact and protect it.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone; refused 422 declares_derivation_required from any other writer. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
@@ -2308,7 +2311,7 @@ WHAT: Save a standing fact and protect it.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
 | `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `version` | `int` | nanosecond version assigned by the server |
@@ -3079,7 +3082,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone; refused 422 declares_derivation_required from any other writer. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
@@ -3115,7 +3118,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
 | `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `version` | `int` | nanosecond version assigned by the server |

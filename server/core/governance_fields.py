@@ -1172,11 +1172,12 @@ REDO: Final[Mapping[str, Redo]] = {
         "a namespace admin removes the rule again (`knowledge.source.set_rules`)",
     ),
     "knowledge_sources": Redo(
-        "source opened, resumed or kept",
+        "source opened, resumed, kept or designated the org's identity source",
         "Document sources",
         "a namespace admin sets the source's access again, or resumes it "
         "(`knowledge.source.update`); a source whose removal the restore made again is added "
-        "again (`knowledge.source.add`)",
+        "again (`knowledge.source.add`); an org admin designates the org's identity source "
+        "again (`org.set_identity_source`)",
     ),
     "knowledge_group_members": Redo(
         "source group member added",

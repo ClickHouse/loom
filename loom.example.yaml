@@ -303,7 +303,8 @@ settings:
   # migrate_view_drain_timeout_s: 900
 
   # Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit
-  # reads, the labelled tables' full reads) waits; past it the line fails. [restart]
+  # reads, the labelled tables' full reads, the working-memory blocks stored in a
+  # shadow) waits; past it the line fails. [restart]
   # doctor_rollback_scan_timeout_s: 600.0
 
   # --- vector search ---
@@ -1101,9 +1102,10 @@ settings:
   # jwt_revocation_full_read_seconds: 3600.0
 
   # Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep
-  # failing) every bearer is refused with a retryable 503. A subject's cached grants,
-  # and an org's namespace classifications, are trusted as long when a re-read fails.
-  # [restart]
+  # failing) every bearer is refused with a retryable 503 and, with auth required,
+  # /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly
+  # reminder pass holds. A subject's cached grants, and an org's namespace
+  # classifications, are trusted as long when a re-read fails. [restart]
   # jwt_revocation_max_stale_seconds: 600.0
 
   # Seconds a subject's grant rows are cached for the namespace gate, which caps a
@@ -3438,9 +3440,9 @@ settings:
   # timeout leaves the saga retryable. Must be positive and finite. [restart]
   # erasure_event_drain_timeout_s: 5.0
 
-  # Bytes of conversation text after which `erasure.export` stops its `conversations`
-  # section, marked `truncated`; a page holds up to this plus the turn that crosses it.
-  # [live]
+  # Bytes of text after which an `erasure.export` page ends its `conversations`,
+  # `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the
+  # row that crosses it. [live]
   # erasure_export_conversation_max_bytes: 67108864
 
   # Days `loom.erasure_ledger` keeps each completed erasure under the Postgres
@@ -6336,8 +6338,9 @@ settings:
   # Passages the knowledge.search leg appends to the synthesis window. [live]
   # memory_ask_knowledge_top_k: 5
 
-  # memory.ask keeps declared-external, unattested rows out of the synthesis pool (they
-  # still surface as hits). Off = they are synthesized like any other row. [live]
+  # memory.ask keeps declared-external, unattested rows out of the synthesis pool and
+  # the derived aggregate its searches compute (they still surface as hits). Off = they
+  # are synthesized and counted like any other row. [live]
   # memory_ask_exclude_unverified_external: true
 
   # Serve the earlier synthesized answer to the same question and shape, with no LLM

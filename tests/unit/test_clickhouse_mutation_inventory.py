@@ -6,13 +6,14 @@ import ast
 import functools
 import re
 from collections import Counter
+from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 
 from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES
-from tests.unit._table_mentions import module_strings
 from tests.unit.schema_ddl import ddl, tables
 from tests.unit.sql_strings import Literal, literals
 
@@ -311,16 +312,48 @@ _NAMED_BINDINGS = (
     ast.MatchAs,
     ast.MatchStar,
 )
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+type _Function = ast.FunctionDef | ast.AsyncFunctionDef
+# The nodes whose body is a scope of its own. A lambda's is not: its strings and calls
+# are read as its function's, so its parameters count among that function's bindings.
+_NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _bound_name(node: ast.AST) -> str | None:
+    """The name `node` binds by itself, other than by an import: an assignment or loop
+    target, a parameter, a `def`, a `class`, an `except … as`, a `match` capture."""
+    if isinstance(node, ast.Name):
+        return node.id if isinstance(node.ctx, ast.Store) else None
+    if isinstance(node, ast.arg):
+        return node.arg
+    if isinstance(node, _NAMED_BINDINGS):
+        return node.name
+    if isinstance(node, ast.MatchMapping):  # `case {**NAME}`
+        return node.rest
+    return None
+
+
+def _imports(node: ast.Import | ast.ImportFrom) -> Iterator[tuple[str, str, str]]:
+    """(name bound, module, the name imported from it or "" for the module itself) of each
+    name an import binds."""
+    if isinstance(node, ast.ImportFrom):
+        for alias in node.names:
+            yield alias.asname or alias.name, node.module or "", alias.name
+    else:
+        for alias in node.names:
+            # `import a.b as c` binds `c` to `a.b`; `import a.b` binds `a` to `a`.
+            bound = alias.asname or alias.name.partition(".")[0]
+            yield bound, alias.name if alias.asname else bound, ""
 
 
 class _Bindings(NamedTuple):
-    """What a module binds its names to, read once per module: `strings`, its module-level
-    string constants; `imports`, each name an import binds, with every (module, the name
-    imported from it, or "" for the module itself) it is bound to; `others`, how many times
-    anything else binds each name (an assignment, a parameter, a loop variable, a `def`,
-    a `class`, an `except … as`, a `match` capture)."""
+    """What a module binds its names to, read once per module: `values`, the expression each
+    module-level assignment, annotated, unpacked from a tuple or neither, binds a name to;
+    `imports`, each name an import binds, with every (module, the name imported from it,
+    or "" for the module itself) it is bound to; `others`, how many times anything else
+    binds each name (`_bound_name`)."""
 
-    strings: dict[str, str]
+    values: dict[str, ast.expr]
     imports: dict[str, set[tuple[str, str]]]
     others: Counter[str]
 
@@ -329,26 +362,30 @@ def _bindings(tree: ast.Module) -> _Bindings:
     imports: dict[str, set[tuple[str, str]]] = {}
     others: Counter[str] = Counter()
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                imports.setdefault(alias.asname or alias.name, set()).add(
-                    (node.module or "", alias.name)
-                )
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                # `import a.b as c` binds `c` to `a.b`; `import a.b` binds `a` to `a`.
-                bound = alias.asname or alias.name.partition(".")[0]
-                source = alias.name if alias.asname else bound
-                imports.setdefault(bound, set()).add((source, ""))
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            others[node.id] += 1
-        elif isinstance(node, ast.arg):
-            others[node.arg] += 1
-        elif isinstance(node, _NAMED_BINDINGS) and node.name:
-            others[node.name] += 1
-        elif isinstance(node, ast.MatchMapping) and node.rest:  # `case {**NAME}`
-            others[node.rest] += 1
-    return _Bindings(module_strings(tree), imports, others)
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            for bound, source, imported in _imports(node):
+                imports.setdefault(bound, set()).add((source, imported))
+        elif name := _bound_name(node):
+            others[name] += 1
+    values: dict[str, ast.expr] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                values[target.id] = value
+            elif (
+                isinstance(target, ast.Tuple)
+                and isinstance(value, ast.Tuple)
+                and len(target.elts) == len(value.elts)
+            ):  # `A, B = "loom.a", "loom.b"`
+                pairs = zip(target.elts, value.elts, strict=True)
+                values.update({t.id: v for t, v in pairs if isinstance(t, ast.Name)})
+    return _Bindings(values, imports, others)
 
 
 @functools.cache
@@ -361,19 +398,26 @@ def _server_bindings(module: str) -> _Bindings | None:
     return None
 
 
-def _bound_constant(bindings: _Bindings, name: str) -> str | None:
-    """The string a module's `bindings` bind `name` (`NAME` or `module.NAME`) to: a
-    module-level constant it assigns, annotated or not, or one it imports from a server
-    module, followed to the module that assigns it. None for any other name, and for one
-    the module also binds another way (`_Bindings.others`, a second import, a star import),
-    which may name another table where the statement reads it."""
-    head, _, attr = name.partition(".")
+def _module_name(path: str) -> str:
+    """The dotted name of the module at `path` (`server/a/b.py`, `server/a/__init__.py`)."""
+    return path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+
+
+def _defined(bindings: _Bindings, module: str, name: str) -> tuple[str, _Bindings, str] | None:
+    """Where `name` (`NAME` or `module.NAME`), read in `module` with the `bindings` it
+    binds, is defined: that module, its bindings and the name there. A module that binds
+    the name once and by no import (a module-level assignment, a `def`) defines it; else
+    the one import that binds its head is followed to the server module it names. None
+    for a name the module also binds another way (`_Bindings.others`, a second import, a
+    star import), which may hold something else where it is read, and for a relative or
+    third-party import."""
     if "*" in bindings.imports:  # `from x import *` may bind any name
         return None
+    head, _, attr = name.partition(".")
     sources = bindings.imports.get(head, set())
     others = bindings.others[head]
-    if not attr and head in bindings.strings and others == 1 and not sources:
-        return bindings.strings[head]
+    if not attr and not sources and others == 1:
+        return module, bindings, head
     if len(sources) != 1 or others:
         return None
     [(source, imported)] = sources
@@ -384,54 +428,427 @@ def _bound_constant(bindings: _Bindings, name: str) -> str | None:
     # else `import server.x as y`, then `y.NAME`
     if not source.startswith("server.") or not attr:
         return None
-    found = _server_bindings(source)
-    return _bound_constant(found, attr) if found else None
+    source_bindings = _server_bindings(source)
+    return _defined(source_bindings, source, attr) if source_bindings is not None else None
 
 
-def _delete_table(bindings: _Bindings, literal: Literal, start: int) -> str | None:
-    """The `loom` table the `DELETE FROM` target at `start` of `literal` names; None when
-    the scan cannot tell (a parameter, a loop variable, a statement put together at run
-    time, a `{name}` that is no replacement field of its f-string, which a later `.format`
-    may fill)."""
-    match = _DELETE_TARGET_RE.match(literal.text, start)
-    if match is None:
+def _bound_value(bindings: _Bindings, name: str) -> tuple[_Bindings, ast.expr] | None:
+    """The expression a module-level assignment binds `name` to where `_defined` finds it,
+    with the bindings of the module that assigns it, to read that expression in."""
+    defined = _defined(bindings, "", name)
+    if defined is None or defined[2] not in defined[1].values:
         return None
-    if match["table"]:
-        return match["table"]
-    if match.start("field") - 1 not in literal.field_starts:
+    return defined[1], defined[1].values[defined[2]]
+
+
+def _dotted(node: ast.expr) -> str | None:
+    """`node` as the name it reads (`NAME`, `module.NAME`); None for any other expression."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        return f"{node.value.id}.{node.attr}"
+    return None
+
+
+class _Local(NamedTuple):
+    """What a function binds in its own scope (a nested function's or class's body is a
+    scope of its own, a comprehension's counts in): `bound`, how many times it binds each
+    name (a parameter, an import, `_bound_name`); `imported`, how many of those are imports,
+    which the module's `_Bindings.imports` holds too; `loops`, for each name `for` loops
+    bind, each loop's iterable, where the name sits in the tuple each item unpacks into
+    (None when it takes the whole item) and that tuple's width."""
+
+    bound: Counter[str]
+    imported: Counter[str]
+    loops: dict[str, list[tuple[ast.expr, int | None, int]]]
+
+
+def _local(function: _Function) -> _Local:
+    args = function.args
+    parameters = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+    bound = Counter(a.arg for a in parameters if a)
+    imported: Counter[str] = Counter()
+    loops: dict[str, list[tuple[ast.expr, int | None, int]]] = {}
+    todo: list[ast.AST] = [*reversed(function.body)]  # popped in source order, so are `loops`
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            imported.update(name for name, _, _ in _imports(node))
+        elif name := _bound_name(node):
+            bound[name] += 1
+        if isinstance(node, ast.For | ast.AsyncFor):
+            target = node.target
+            if isinstance(target, ast.Name):
+                loops.setdefault(target.id, []).append((node.iter, None, 1))
+            elif isinstance(target, ast.Tuple | ast.List):
+                for i, item in enumerate(target.elts):
+                    if isinstance(item, ast.Name):
+                        loops.setdefault(item.id, []).append((node.iter, i, len(target.elts)))
+        if not isinstance(node, _NESTED_SCOPES):
+            todo.extend([*ast.iter_child_nodes(node)][::-1])
+    return _Local(bound + imported, imported, loops)
+
+
+def _strings(bindings: _Bindings, local: _Local | None, node: ast.expr) -> tuple[str, ...] | None:
+    """The strings `node` may hold: a string literal, or a name as `_named` reads it."""
+    if isinstance(node, ast.Constant):
+        return (node.value,) if isinstance(node.value, str) else None
+    name = _dotted(node)
+    return _named(bindings, local, name) if name else None
+
+
+def _named(bindings: _Bindings, local: _Local | None, name: str) -> tuple[str, ...] | None:
+    """The strings `name` (`NAME` or `module.NAME`) may hold where a function that binds
+    `local` reads it (None: outside any function), in a module that binds `bindings`: for
+    a name the function binds by no means but an import, which `bindings` holds too, the
+    string constant `_bound_value` finds; for one only `for` loops bind, each string any
+    of them gives it (`_walked`), since it holds an item of one of them wherever it is
+    read. None when the scan cannot tell (a parameter, a name the function binds another
+    way too, a loop it cannot read, a constant that is no string)."""
+    head = name.partition(".")[0]
+    if local is None or local.bound[head] == local.imported[head]:
+        bound = _bound_value(bindings, name)
+        value = bound[1] if bound else None
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            return (value.value,)
         return None
-    value = _bound_constant(bindings, match["field"])
-    named = re.fullmatch(r"loom\.(\w+)", (match["prefix"] or "") + value) if value else None
-    return named[1] if named else None
+    loops = local.loops.get(name, [])
+    if not loops or local.bound[name] != len(loops):
+        return None
+    found: list[str] = []
+    for loop in loops:
+        strings = _walked(bindings, *loop)
+        if strings is None:
+            return None
+        found += strings
+    return tuple(dict.fromkeys(found))
 
 
-def lightweight_deletes(text: str) -> list[tuple[str, str | None]]:
-    """(enclosing function, table) of each `DELETE FROM` string in a module's code,
-    docstrings and comments left out, with its table as `_delete_table` names it. A
-    statement with a Postgres placeholder is Postgres's and left out."""
-    tree = ast.parse(text)
-    bindings = _bindings(tree)
-    return [
-        (literal.function, _delete_table(bindings, literal, match.end()))
-        for literal in literals(tree)
-        if not _PG_PLACEHOLDER.search(literal.text)
-        for match in _LIGHTWEIGHT_DELETE_RE.finditer(literal.text)
-    ]
-
-
-@functools.cache
-def _server_deletes() -> tuple[tuple[str, str, str | None], ...]:
-    """(path, enclosing function, table) of each `DELETE FROM` under server/."""
-    found: list[tuple[str, str, str | None]] = []
-    for path in sorted(Path("server").rglob("*.py")):
-        text = path.read_text()
-        if "DELETE" in text:  # a match spells DELETE whole, even in a statement over literals
-            found += [(path.as_posix(), *site) for site in lightweight_deletes(text)]
+def _walked(
+    bindings: _Bindings, walked: ast.expr, index: int | None, width: int
+) -> tuple[str, ...] | None:
+    """Each string a `for` loop over `walked` gives the name at `index` of its target (None:
+    the whole target) of `width` names: `walked` a tuple or list written out, or a
+    module-level constant that is a tuple (a list may grow after its assignment), each
+    item a string `_strings` reads with no loop, or a tuple of `width` items the target
+    unpacks. None when `walked` or an item is anything else."""
+    dotted = _dotted(walked)
+    bound = _bound_value(bindings, dotted) if dotted else None
+    if bound is not None and isinstance(bound[1], ast.Tuple):
+        held, items = bound[0], bound[1].elts
+    elif isinstance(walked, ast.Tuple | ast.List):
+        held, items = bindings, walked.elts
+    else:
+        return None
+    found: list[str] = []
+    for item in items:
+        if index is not None:
+            if not isinstance(item, ast.Tuple | ast.List) or len(item.elts) != width:
+                return None
+            item = item.elts[index]
+        strings = _strings(held, None, item)
+        if strings is None:
+            return None
+        found += strings
     return tuple(found)
 
 
-# Every table whose dump declares a projection; `_UNRESOLVED_LIGHTWEIGHT_DELETES` says when
-# one joins.
+def _delete_targets(tree: ast.Module) -> Iterator[tuple[Literal, re.Match[str] | None]]:
+    """Each `DELETE FROM` string of a module's code, docstrings and comments left out, with
+    the target `_DELETE_TARGET_RE` reads after it (None when none follows). A statement
+    with a Postgres placeholder is Postgres's and left out."""
+    for literal in literals(tree):
+        if not _PG_PLACEHOLDER.search(literal.text):
+            for match in _LIGHTWEIGHT_DELETE_RE.finditer(literal.text):
+                yield literal, _DELETE_TARGET_RE.match(literal.text, match.end())
+
+
+def _delete_tables(
+    bindings: _Bindings, local: _Local | None, literal: Literal, target: re.Match[str] | None
+) -> tuple[str, ...] | None:
+    """The `loom` tables a `DELETE FROM` `target` of `literal` names; None when the scan
+    cannot tell (a parameter, a statement put together at run time, a `{name}` that is no
+    replacement field of its f-string, which a later `.format` may fill)."""
+    if target is None:
+        return None
+    if target["table"]:
+        return (target["table"],)
+    if target.start("field") - 1 not in literal.field_starts:
+        return None
+    values = _named(bindings, local, target["field"])
+    named = [re.fullmatch(r"loom\.(\w+)", (target["prefix"] or "") + v) for v in values or ()]
+    return tuple(n[1] for n in named if n) if values and all(named) else None
+
+
+class _Helper(NamedTuple):
+    """A table parameter of a helper, a function that deletes from the table its caller
+    passes it in `parameter`: where that parameter sits among the positional ones (None for
+    a keyword-only one), "loom." when the statement writes it before the table, and the
+    tables the parameter's default names (None: no default, or one `_strings` cannot
+    read)."""
+
+    parameter: str
+    position: int | None
+    prefix: str
+    default: tuple[str, ...] | None
+
+
+def _helper(
+    bindings: _Bindings, function: _Function, parameter: str, prefix: str
+) -> _Helper | None:
+    """`function` as a helper that takes its table in `parameter`; None when that is no
+    parameter of it, or the function binds the name again and may delete from another
+    table than the one passed."""
+    args = function.args
+    positional = [a.arg for a in (*args.posonlyargs, *args.args)]
+    keyword_only = [a.arg for a in args.kwonlyargs]
+    if parameter not in (*positional, *keyword_only) or _local(function).bound[parameter] != 1:
+        return None
+    defaults: dict[str, ast.expr | None] = dict(zip(keyword_only, args.kw_defaults, strict=True))
+    defaults.update(
+        zip(positional[len(positional) - len(args.defaults) :], args.defaults, strict=True)
+    )
+    default = defaults.get(parameter)
+    return _Helper(
+        parameter,
+        positional.index(parameter) if parameter in positional else None,
+        prefix,
+        _strings(bindings, None, default) if default else None,
+    )
+
+
+class _Deletes(NamedTuple):
+    """What the `DELETE FROM` strings of a module's code show: `sites`, (enclosing function,
+    table) of each, once for each table `_delete_tables` names (a loop may give it
+    several), with None for one whose table it cannot name; `helpers`, the module-level
+    functions whose `DELETE FROM` targets one of their parameters, by name, each with a
+    `_helper` for every such parameter."""
+
+    sites: list[tuple[str, str | None]]
+    helpers: dict[str, set[_Helper]]
+
+
+def module_deletes(text: str) -> _Deletes:
+    """What the `DELETE FROM` strings of a module's code show (`_Deletes`)."""
+    tree = ast.parse(text)
+    bindings = _bindings(tree)
+    found = _Deletes([], {})
+    for literal, target in _delete_targets(tree):
+        scope = literal.scope
+        tables = _delete_tables(bindings, _local(scope) if scope else None, literal, target)
+        found.sites.extend((literal.function, table) for table in tables or (None,))
+        if scope is None or scope not in tree.body or target is None or not target["field"]:
+            continue
+        if target.start("field") - 1 not in literal.field_starts:
+            continue
+        if helper := _helper(bindings, scope, target["field"], target["prefix"] or ""):
+            found.helpers.setdefault(scope.name, set()).add(helper)
+    return found
+
+
+def lightweight_deletes(text: str) -> list[tuple[str, str | None]]:
+    """The sites of `module_deletes`."""
+    return module_deletes(text).sites
+
+
+class _ServerDeletes(NamedTuple):
+    """`module_deletes` over server/: each site with its path first, and each helper by
+    (module, function)."""
+
+    sites: tuple[tuple[str, str, str | None], ...]
+    helpers: dict[tuple[str, str], set[_Helper]]
+
+
+@functools.cache
+def _server_deletes() -> _ServerDeletes:
+    sites: list[tuple[str, str, str | None]] = []
+    helpers: dict[tuple[str, str], set[_Helper]] = {}
+    for path in sorted(Path("server").rglob("*.py")):
+        text = path.read_text()
+        # skips parsing a module that cannot hold a match; adjacent literals never split the word
+        if "DELETE" in text:
+            deletes = module_deletes(text)
+            sites += [(path.as_posix(), *site) for site in deletes.sites]
+            module = _module_name(path.as_posix())
+            helpers.update({(module, name): h for name, h in deletes.helpers.items()})
+    return _ServerDeletes(tuple(sites), helpers)
+
+
+def _calls(tree: ast.Module) -> Iterator[tuple[ast.Call, _Function | None]]:
+    """Each call of a module, with its innermost enclosing function (None outside any)."""
+    todo: list[tuple[ast.AST, _Function | None]] = [(tree, None)]
+    while todo:
+        node, scope = todo.pop()
+        if isinstance(node, ast.Call):
+            yield node, scope
+        inner = node if isinstance(node, _FUNCTIONS) else scope
+        todo.extend((child, inner) for child in ast.iter_child_nodes(node))
+
+
+def _passed(call: ast.Call, helper: _Helper) -> ast.expr | None:
+    """The expression `call` passes for the helper's table; None when it passes none the scan
+    can place (none at all, or one in a `*args` or `**kwargs`)."""
+    for keyword in call.keywords:
+        if keyword.arg == helper.parameter:
+            return keyword.value
+    at = helper.position
+    if at is None or at >= len(call.args):
+        return None
+    return None if any(isinstance(a, ast.Starred) for a in call.args[: at + 1]) else call.args[at]
+
+
+def _passed_on(passed: ast.expr | None) -> tuple[str, str] | None:
+    """The name a call's table argument reads and the `loom.` written before it, for the
+    two forms in which a function passes a table of its own on: `name` and
+    `f"loom.{name}"`. None for any other expression."""
+    if isinstance(passed, ast.Name):
+        return passed.id, ""
+    if not isinstance(passed, ast.JoinedStr) or len(passed.values) != 2:
+        return None
+    prefix, field = passed.values
+    if (
+        isinstance(prefix, ast.Constant)
+        and prefix.value == "loom."
+        and isinstance(field, ast.FormattedValue)
+        and isinstance(field.value, ast.Name)
+        and field.conversion == -1
+        and field.format_spec is None
+    ):
+        return field.value.id, "loom."
+    return None
+
+
+def _call_tables(
+    bindings: _Bindings, scope: _Function | None, call: ast.Call, helper: _Helper
+) -> tuple[str, ...] | None:
+    """The tables `call`, made in `scope`, passes to `helper`: those its table argument
+    names (`_strings`), or the helper's default when it passes none. None when the scan
+    cannot tell (an argument it cannot read, a `*args` or `**kwargs` that may hold one)."""
+    passed = _passed(call, helper)
+    if passed is not None:
+        return _strings(bindings, _local(scope) if scope else None, passed)
+    spread = any(isinstance(a, ast.Starred) for a in call.args) or any(
+        k.arg is None for k in call.keywords
+    )
+    return None if spread else helper.default
+
+
+class _HelperCall(NamedTuple):
+    """A call at `path`:`line` that passes `table` to `helper`."""
+
+    path: str
+    line: int
+    helper: str
+    table: str
+
+
+class _UnreadCall(NamedTuple):
+    """A call at `path`:`line`:`column`, made in `function` ("" outside any), that passes
+    `helper` a table the scan cannot read."""
+
+    path: str
+    line: int
+    column: int
+    function: str
+    helper: str
+
+
+class _HelperScan(NamedTuple):
+    """What `helper_calls` found: the table parameters of each helper, by (module,
+    function); each call of a helper with a table it names; each call whose table it
+    cannot read; and the functions that pass their own table on to a helper only under
+    `_purge_guarded`, which are no helpers."""
+
+    helpers: dict[tuple[str, str], set[_Helper]]
+    calls: set[_HelperCall]
+    unread: set[_UnreadCall]
+    guarded: set[tuple[str, str]]
+
+
+def helper_calls(
+    sources: Sequence[tuple[str, str]], helpers: Mapping[tuple[str, str], AbstractSet[_Helper]]
+) -> _HelperScan:
+    """The calls in `sources` ((path, text) of each module) of a helper: one of `helpers`,
+    by module and function, or a module-level function that passes a parameter of its own
+    on to a helper as its table (`_passed_on`), other than under `_purge_guarded`. Each
+    call is read for the tables its table argument names (`_call_tables`)."""
+    found = _HelperScan({key: set(each) for key, each in helpers.items()}, set(), set(), set())
+    read: set[tuple[tuple[str, str], _Helper]] = set()
+    # A round reads each module that names a helper found since the round before: a
+    # function of it may pass its own table on to that helper.
+    while new := {(key, h) for key, each in found.helpers.items() for h in each} - read:
+        read |= new
+        names = {function for (_, function), _ in new}
+        for path, text in sources:
+            if any(name in text for name in names):
+                _read_calls(path, ast.parse(text), found)
+    return found
+
+
+def _read_calls(path: str, tree: ast.Module, found: _HelperScan) -> None:
+    """Adds to `found` what the module at `path` holds: each call of a helper, with the
+    tables it passes or as unread, and the functions that pass their own table on to one."""
+    module, bindings = _module_name(path), _bindings(tree)
+    for call, scope in _calls(tree):
+        dotted = _dotted(call.func)
+        defined = _defined(bindings, module, dotted) if dotted else None
+        if defined is None:
+            continue
+        for helper in tuple(found.helpers.get((defined[0], defined[2]), ())):
+            on = _passed_on(_passed(call, helper))
+            if scope is not None and scope in tree.body and on:
+                parameter, prefix = on
+                if through := _helper(bindings, scope, parameter, helper.prefix + prefix):
+                    key = (module, scope.name)
+                    if _purge_guarded(bindings, module, scope, call, parameter):
+                        found.guarded.add(key)
+                    else:
+                        found.helpers.setdefault(key, set()).add(through)
+                    continue
+            tables = _call_tables(bindings, scope, call, helper)
+            if tables is None:
+                function = scope.name if scope else ""
+                found.unread.add(
+                    _UnreadCall(path, call.lineno, call.col_offset, function, defined[2])
+                )
+            for table in tables or ():
+                name = helper.prefix + table  # a name with no database is a `loom` table
+                if named := re.fullmatch(r"loom\.(\w+)", name if "." in name else f"loom.{name}"):
+                    found.calls.add(_HelperCall(path, call.lineno, defined[2], named[1]))
+
+
+# The set `_purge_guarded` reads in a guard; the projection test checks each of its tables.
+_PURGE_TABLES = ("server.erasure.store.mutations", "LIGHTWEIGHT_PURGE_TABLES")
+
+
+def _purge_guarded(
+    bindings: _Bindings, module: str, function: _Function, call: ast.Call, parameter: str
+) -> bool:
+    """Whether `call` runs only where `parameter in LIGHTWEIGHT_PURGE_TABLES` holds: in the
+    body of an `if` or `elif` of `function` whose test is that comparison, alone or in an
+    `and`. Such a function sends a lightweight delete only to a table the projection test
+    checks, and a mutation to any other (`count_then_mutate`, `delete_orgs`)."""
+
+    def requires(test: ast.expr) -> bool:
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+            return any(requires(value) for value in test.values)
+        if not isinstance(test, ast.Compare) or [type(op) for op in test.ops] != [ast.In]:
+            return False
+        named = _dotted(test.comparators[0])
+        defined = _defined(bindings, module, named) if named else None
+        guard = (defined[0], defined[2]) if defined else None
+        return _dotted(test.left) == parameter and guard == _PURGE_TABLES
+
+    return any(
+        isinstance(node, ast.If)
+        and requires(node.test)
+        and any(call is inner for line in node.body for inner in ast.walk(line))
+        for node in ast.walk(function)
+    )
+
+
+# Every table whose dump declares a projection; `_UNRESOLVED_LIGHTWEIGHT_DELETES` and
+# `_UNREAD_HELPER_CALLS` say when one joins.
 _PROJECTED = frozenset(
     {
         "code_call_sites_unresolved",
@@ -449,16 +866,16 @@ _PROJECTED = frozenset(
 
 
 # Every `DELETE FROM` under server/ whose table the scan cannot name, by module and
-# function, with why. The scan does not see the tables these reach: what a caller passes
-# to a helper among them or to a function that passes it on to one (`delete_counted`),
-# and what a loop among them walks (`decision_purge._AFTER_GRAPH`). None of those tables
-# may be `_PROJECTED`: check that before listing a site, adding a call or a list entry,
-# or adding a table to `_PROJECTED`.
+# function, with why. The scan does not see the tables a loop among them walks
+# (`decision_purge._DERIVED_DELETES`). A helper among them deletes from the table its
+# caller passes: the helper test checks each call whose table it reads, and
+# `_UNREAD_HELPER_CALLS` lists each call whose table it cannot read. None of those tables
+# may be `_PROJECTED`: check that before listing a site, adding a list entry, or adding a
+# table to `_PROJECTED`.
 _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
     {
-        # Postgres statements with no placeholder of their own: a cell's own state tables,
-        # the authority copy's batch delete, and the follower tables of a memory delete.
-        ("server/cli/cell_control.py", "clear_state"): 1,
+        # Postgres statements with no placeholder of their own: the authority copy's batch
+        # delete, and the follower tables of a memory delete.
         ("server/core/authority_copy.py", "_batch_sql"): 1,
         ("server/memory/domain/pg_followers.py", "delete_followers_sql"): 1,
         # A migration statement's prefix tests: they send nothing.
@@ -466,9 +883,9 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         ("server/core/schema/migrate.py", "_sync_settings"): 1,
         ("server/core/schema/migrate_mutations.py", "matches"): 1,
         ("server/core/schema/migrate_mutations.py", "is_whole"): 1,
-        # Helpers that delete from the table their caller passes: the erasure's lightweight
-        # delete (its steps pass their own tables; the mutation runner picks it only for
-        # `LIGHTWEIGHT_PURGE_TABLES`, checked below), the tombstone purge of the code
+        # Helpers that delete from the table their caller passes, whose calls the helper
+        # test checks: the erasure's lightweight delete (the mutation runner picks it only
+        # for `LIGHTWEIGHT_PURGE_TABLES`, checked below), the tombstone purge of the code
         # links and the document tables, the code link sweep, the counted delete of the
         # shared copies and their vectors, the re-embed's old-model rows, and an unsave,
         # which deletes only from `loom.conversations`.
@@ -479,26 +896,68 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         ("server/memory/store/pg_shared.py", "_delete_counted"): 1,
         ("server/memory/app/reembed.py", "delete_off_model"): 1,
         ("server/knowledge/store/conversations.py", "unsave_message"): 1,
-        # Loops over tables their module lists: a document purge's revision tables (in a
-        # slice and in a revision purge) and whole-address tables, and the tables of its
-        # retracted links and their partners; both receipt stores; a source's controls,
-        # changes and kept items.
+        # Loops over tables their module lists that the scan does not follow (`_walked`): a
+        # document purge's revision tables, in a slice (whose other loop that binds `table`
+        # walks a call) and in a revision purge (a list built from another), its
+        # whole-address tables, and the tables of its retracted links and their partners.
         ("server/knowledge/store/document_purge.py", "_purge_slice"): 2,
         ("server/knowledge/store/document_purge.py", "purge_revisions"): 1,
         ("server/knowledge/store/document_purge.py", "_purge_retracted"): 1,
-        ("server/memory/store/read_receipts.py", "delete_for_source"): 1,
-        ("server/memory/store/read_receipts.py", "delete_for_addresses"): 1,
-        ("server/knowledge/store/source_controls.py", "delete_namespaces"): 1,
-        # The decision purge's lightweight deletes, by its table lists; the tables that
-        # carry a projection take its mutations (`decision_purge.MUTATION_TABLES`).
+        # The decision purge's lightweight deletes, by its table lists (the rows' lists put
+        # together in the loop, a graph table its caller passes in a tuple, the derived
+        # tables picked by identity); the tables that carry a projection take its
+        # mutations (`MUTATION_TABLES`).
         ("server/memory/store/decision_purge.py", "delete_rows"): 1,
         ("server/memory/store/decision_purge.py", "delete_graph"): 1,
-        ("server/memory/store/decision_purge.py", "delete_links"): 1,
-        ("server/memory/store/decision_purge.py", "delete_after_graph"): 1,
         ("server/memory/store/decision_purge.py", "delete_derived"): 1,
-        ("server/memory/store/decision_purge.py", "delete_key_derived"): 2,
     }
 )
+
+
+# Every call under server/ of a helper whose table the scan cannot read, by module,
+# calling function and helper, with why. The projection check does not see the tables
+# these pass, so none of them may be `_PROJECTED`: check that before listing a call or
+# adding a table to `_PROJECTED`.
+_UNREAD_HELPER_CALLS = Counter(
+    {
+        # A Postgres statement, for each table of the lists the loop unpacks.
+        ("server/core/authority_copy.py", "forget_org", "_batch_sql"): 1,
+        # A method's parameter: the ClickStack backend's OpenTelemetry tables, in the
+        # database it is configured with.
+        ("server/erasure/app/backends.py", "_delete_where", "run_lightweight_delete"): 1,
+        # An index spec's state table, an attribute: `loom.memory_vector_state` or
+        # `loom.chunk_vector_state`.
+        (
+            "server/erasure/app/saga_steps.py",
+            "_drop_index_by_ns",
+            "delete_index_state_by_namespace",
+        ): 1,
+        (
+            "server/erasure/app/saga_steps.py",
+            "delete_memory_vector_build_row",
+            "delete_index_build_row",
+        ): 1,
+        # Each table of the tuple its caller passes: the alias, facet, derivation and
+        # audit tables.
+        ("server/erasure/store/steps_item_links.py", "delete_whole_keys", "delete_counted"): 1,
+        # A loop over a dict's keys: the document tables of `document_purge.DOCUMENT_KEYS`,
+        # the embedding tables of `reembed._TABLES`.
+        ("server/knowledge/workers/retired_purge.py", "purge_document_tombstones", "purge_page"): 1,
+        ("server/memory/app/reembed.py", "reembed_all", "delete_off_model"): 1,
+    }
+)
+
+
+def _projected() -> set[str]:
+    """The tables whose dump declares a projection."""
+    return {table for table in tables() if _PROJECTION_RE.search(ddl(table))}
+
+
+@functools.cache
+def _server_helper_scan() -> _HelperScan:
+    """`helper_calls` over server/."""
+    sources = [(p.as_posix(), p.read_text()) for p in sorted(Path("server").rglob("*.py"))]
+    return helper_calls(sources, _server_deletes().helpers)
 
 
 def test_no_lightweight_delete_names_a_table_that_carries_a_projection() -> None:
@@ -506,19 +965,57 @@ def test_no_lightweight_delete_names_a_table_that_carries_a_projection() -> None
     # 26.4 builds the projection of a masked part with the masked rows in it: a read
     # ClickHouse answers from the projection then returns deleted rows. Fails when a
     # statement under server/ sends `DELETE FROM` to a table whose dump declares a
-    # projection, named in the statement or through a constant (`_bound_constant`), when
-    # `LIGHTWEIGHT_PURGE_TABLES` names one, or when the tables that carry one differ from
-    # `_PROJECTED`. Such a table is deleted from with `ALTER TABLE … DELETE`, which
-    # rewrites the part and its projection without the rows.
-    projected = {table for table in tables() if _PROJECTION_RE.search(ddl(table))}
-    deletes = _server_deletes()
+    # projection, named in the statement, through a constant or by a loop over constants
+    # (`_named`, which names every table a loop walks, so such a loop walks none that
+    # carries one), when `LIGHTWEIGHT_PURGE_TABLES` names one, or when the tables that
+    # carry one differ from `_PROJECTED`. Such a table is deleted from with
+    # `ALTER TABLE … DELETE`, which rewrites the part and its projection without the rows.
+    projected = _projected()
+    deletes = _server_deletes().sites
     assert any(table for _, _, table in deletes), "the scan named no table"
     assert sorted(site for site in deletes if site[2] in projected) == []
     assert sorted(projected & {t.removeprefix("loom.") for t in LIGHTWEIGHT_PURGE_TABLES}) == []
     assert projected == _PROJECTED, (
         "a projection changed: recheck the tables the sites of "
-        "_UNRESOLVED_LIGHTWEIGHT_DELETES reach, then update _PROJECTED"
+        "_UNRESOLVED_LIGHTWEIGHT_DELETES and the calls of _UNREAD_HELPER_CALLS reach, "
+        "then update _PROJECTED"
     )
+
+
+def test_no_helper_call_passes_a_table_that_carries_a_projection() -> None:
+    # A helper deletes from the table its caller passes, so the projection check above
+    # sees that table only at the call. A helper is a module-level function whose
+    # `DELETE FROM` targets one of its parameters (`run_lightweight_delete`), or one that
+    # passes a parameter of its own on to a helper (`delete_counted`, `_passed_on`) other
+    # than under `_purge_guarded`. Fails on a call under server/ whose table the scan
+    # reads and that carries a projection, naming the call; the next test checks the
+    # calls it cannot read. Fails too when the scan misses a known helper or guarded
+    # function, or reads no call.
+    scan = _server_helper_scan()
+    assert {
+        ("server.erasure.store.mutations", "run_lightweight_delete"),
+        ("server.erasure.store.mutations", "delete_counted"),
+        ("server.erasure.store.speaker_code_rows", "_strip"),
+        ("server.erasure.store.steps_ledgers", "delete_index_build_row"),
+        ("server.memory.store.pg_shared", "_delete_counted"),
+        ("server.core.tombstone_purge", "purge_tombstones"),
+        ("server.memory.store.code_links", "_drop_unlinkable"),
+    } <= scan.helpers.keys()
+    assert {
+        ("server.erasure.store.mutations", "count_then_mutate"),
+        ("server.erasure.store.org_scope", "delete_orgs"),
+    } <= scan.guarded
+    assert scan.calls, "the scan read no helper call's table"
+    projected = _projected()
+    assert sorted(call for call in scan.calls if call.table in projected) == []
+
+
+def test_every_helper_call_reads_its_table_or_is_listed() -> None:
+    """Fails on a helper call under server/ whose table the scan cannot read and that
+    `_UNREAD_HELPER_CALLS` does not list, or on a listed one the scan now reads or that is
+    gone: the helper test above passes such a call unseen."""
+    unread = Counter((c.path, c.function, c.helper) for c in _server_helper_scan().unread)
+    assert unread == _UNREAD_HELPER_CALLS
 
 
 def test_every_lightweight_delete_names_its_table_or_is_listed() -> None:
@@ -526,21 +1023,23 @@ def test_every_lightweight_delete_names_its_table_or_is_listed() -> None:
     `_UNRESOLVED_LIGHTWEIGHT_DELETES` does not list, or on a listed one that is gone:
     the projection check above passes such a statement unseen."""
     unresolved = Counter(
-        (path, function) for path, function, table in _server_deletes() if not table
+        (path, function) for path, function, table in _server_deletes().sites if not table
     )
     assert unresolved == _UNRESOLVED_LIGHTWEIGHT_DELETES
 
 
 def test_the_scan_names_the_table_of_a_module_constant() -> None:
     # Most store modules name their table in a constant, often an annotated one or one
-    # they import (the next test). Fails when the scan reads such a name as no table,
-    # which would take each such delete out of the projection check and onto the listing
-    # test. The scan reads neither the docstring nor the comment of `drop`.
+    # they import (the next test), at times several in one tuple assignment. Fails when
+    # the scan reads such a name as no table, which would take each such delete out of
+    # the projection check and onto the listing test. The scan reads neither the
+    # docstring nor the comment of `drop`.
     header = (
         "from typing import Final\n\n"
         'TABLE = "loom.entity_edge_rows"\n'
         'TRIPLES: Final = "loom.entity_triple_rows"\n'
-        'BARE: Final = "skills"\n\n\n'
+        'BARE: Final = "skills"\n'
+        'PARSES, MARKS = "loom.document_parses", "loom.document_marks"\n\n\n'
         "async def drop(ch, conn, table):\n"
         '    """Sends DELETE FROM loom.memory_versions, as a docstring says."""\n'
         "    # DELETE FROM loom.memory_versions in a comment\n"
@@ -549,6 +1048,7 @@ def test_the_scan_names_the_table_of_a_module_constant() -> None:
         ('f"DELETE FROM {TABLE} WHERE org = {{org:String}}"', "entity_edge_rows"),
         ('f"DELETE FROM {TRIPLES} WHERE 1"', "entity_triple_rows"),
         ('f"DELETE FROM loom.{BARE} WHERE 1"', "skills"),
+        ('f"DELETE FROM {MARKS} WHERE 1"', "document_marks"),
         ('"DELETE FROM loom.skills WHERE org = {org:String}"', "skills"),
         ('"DELETE FROM {TABLE} WHERE 1"', None),  # not an f-string: a `.format` fills it
         # an escaped brace is no field, even beside a field of the same name
@@ -571,8 +1071,9 @@ def test_the_scan_follows_a_constant_another_module_imports(
 ) -> None:
     # The scan follows an import to the server module that assigns the constant, read
     # from these files: a package that re-exports it from its `__init__.py`, a name
-    # imported under another name, a module imported from its package or by its path. A
-    # module that assigns the name twice gives no table to the module importing it.
+    # imported under another name, a module imported from its package or by its path, an
+    # import inside the function that reads it. A module that assigns the name twice
+    # gives no table to the module importing it.
     (tmp_path / "server" / "reexported").mkdir(parents=True)
     (tmp_path / "server" / "reexported" / "__init__.py").write_text(
         "from server.reexported_from import TABLE\n"
@@ -595,6 +1096,8 @@ def test_the_scan_follows_a_constant_another_module_imports(
         for imports, target, table in cases:
             module = f'{imports}\nQUERY = f"DELETE FROM {target} WHERE 1"\n'
             assert lightweight_deletes(module) == [("", table)], imports
+            local = f'def f():\n    {imports}\n    return f"DELETE FROM {target}"\n'
+            assert lightweight_deletes(local) == [("f", table)], imports
     finally:
         _server_bindings.cache_clear()  # its entries are the files under tmp_path
 
@@ -625,6 +1128,267 @@ def test_the_scan_reads_a_shadowed_or_unfollowed_name_as_no_table() -> None:
     ):
         statement = module + '    return f"DELETE FROM {TABLE}"\n'
         assert lightweight_deletes(statement) == [("f", None)], module
+
+
+def test_the_scan_names_each_table_a_loop_walks() -> None:
+    # A store deletes from each table of a list in a loop: the scan names every one, as
+    # one site each, when loops are the function's only bindings of the name and each
+    # walks constants it can read, in a tuple or list written out or a module-level
+    # tuple, whole or unpacked; with two such loops each read names the tables of both.
+    # Fails when the scan reads such a loop as no table, or names some tables of a loop
+    # it cannot read whole. A module-level list may grow after its assignment, so it
+    # gives no table.
+    header = (
+        'EDGES = "loom.entity_edge_rows"\n'
+        'PAIRS = (("loom.skills", "1"), (EDGES, "2"))\n'
+        'BARE = ("skills", "memory")\n'
+        "MIXED = (EDGES, name())\n"
+        "LISTED = [EDGES]\n\n\n"
+        "def drop(ch, names):\n"
+    )
+    each = "\n        "  # a loop's body
+    cases: list[tuple[str, list[str | None]]] = [
+        (
+            f'for t in (EDGES, "loom.skills"):{each}ch.execute(f"DELETE FROM {{t}}")',
+            ["entity_edge_rows", "skills"],
+        ),
+        (
+            f'for t, w in PAIRS:{each}ch.execute(f"DELETE FROM {{t}} WHERE {{w}}")',
+            ["skills", "entity_edge_rows"],
+        ),
+        (f'for t in BARE:{each}ch.execute(f"DELETE FROM loom.{{t}}")', ["skills", "memory"]),
+        (f'for t in [EDGES]:{each}ch.execute(f"DELETE FROM {{t}}")', ["entity_edge_rows"]),
+        (f'for t in LISTED:{each}ch.execute(f"DELETE FROM {{t}}")', [None]),  # a list
+        (f'for t in MIXED:{each}ch.execute(f"DELETE FROM {{t}}")', [None]),  # an expression
+        (f'for t in names:{each}ch.execute(f"DELETE FROM {{t}}")', [None]),  # a parameter
+        (f'for t in BARE:{each}ch.execute(f"DELETE FROM {{t}}")', [None]),  # no `loom.`
+        # a second binding of the name, here an assignment
+        (f't = EDGES\n    for t in (EDGES,):{each}ch.execute(f"DELETE FROM {{t}}")', [None]),
+        # two loops bind the name: each read may see an item of either, and one loop the
+        # scan cannot read leaves it no table
+        (
+            f'for t in (EDGES,):{each}ch.execute(f"DELETE FROM {{t}}")\n'
+            f'    for t in ("loom.skills", EDGES):{each}ch.execute(f"DELETE FROM {{t}} AND 2")',
+            ["entity_edge_rows", "skills", "entity_edge_rows", "skills"],  # in source order
+        ),
+        (
+            f"for t in (EDGES,):{each}pass\n"
+            f'    for t in names:{each}ch.execute(f"DELETE FROM {{t}}")',
+            [None],
+        ),
+        # an item the target does not unpack as written
+        (f'for t, w in (EDGES, "1"):{each}ch.execute(f"DELETE FROM {{t}}")', [None]),
+        # a comprehension's own scope
+        ('ch.execute(" ".join(f"DELETE FROM {t}" for t in (EDGES,)))', [None]),
+    ]
+    for body, named in cases:
+        module = header + f"    {body}\n"
+        assert lightweight_deletes(module) == [("drop", t) for t in named], body
+    # a loop of the function that holds the one reading the name
+    nested = f'    for t in (EDGES,):{each}def inner():{each}    return f"DELETE FROM {{t}}"\n'
+    assert lightweight_deletes(header + nested) == [("inner", None)]
+
+
+def test_the_helper_scan_reads_the_table_a_call_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The projection check sees a helper's table only at its calls: a call the scan
+    # misses, or reads as another table than the one deleted from, can hide a table that
+    # carries a projection. The cases cover each form a call or a pass-through takes.
+    # Where the scan cannot tell the table, it names none and records the call as unread,
+    # so `_UNREAD_HELPER_CALLS` must list it. The caller is read before the helpers'
+    # module, so a helper found in a later round is checked only if the scan reads its
+    # callers again.
+    helpers = (
+        "from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES\n\n"
+        'BARE = "skills"\n'
+        'TRIPLES = "loom.entity_triple_rows"\n'
+        'PAIR = (TRIPLES, "loom.memory")\n\n\n'
+        "async def wipe(ch, table, where):\n"
+        '    await ch.execute(f"DELETE FROM {table} WHERE {where}")\n\n\n'
+        "async def wipe_bare(ch, *, table=BARE):\n"
+        '    await ch.execute(f"DELETE FROM loom.{table} WHERE 1")\n\n\n'
+        "async def wipe_pair(ch, table, partner):\n"
+        '    await ch.execute(f"DELETE FROM {table} WHERE 1")\n'
+        '    await ch.execute(f"DELETE FROM {partner} WHERE 1")\n\n\n'
+        "async def counted(ch, where, table):\n"
+        "    if await ch.count(table, where):\n"
+        "        await wipe(ch, table, where)\n\n\n"
+        "async def counted_bare(ch, table):\n"
+        "    await wipe_bare(ch, table=table)\n\n\n"
+        'async def scoped(ch, *, table="loom.code_edges"):\n'
+        '    await wipe(ch, table, "1")\n\n\n'
+        "async def purge(ch, table):\n"
+        '    await wipe(ch, table, "1")\n\n\n'
+        "async def guarded(ch, table, mutation):\n"
+        '    if mutation == "DELETE" and table in LIGHTWEIGHT_PURGE_TABLES:\n'
+        '        await wipe(ch, table, "1")\n\n\n'
+        "async def guarded_elif(ch, table):\n"
+        "    if not table:\n"
+        "        pass\n"
+        "    elif table in LIGHTWEIGHT_PURGE_TABLES:\n"
+        '        await wipe(ch, table, "1")\n\n\n'
+        "async def guarded_else(ch, table):\n"
+        "    if table in LIGHTWEIGHT_PURGE_TABLES:\n"
+        "        pass\n"
+        "    else:\n"
+        '        await wipe(ch, table, "1")\n\n\n'
+        "async def guarded_or(ch, table, force):\n"
+        "    if table in LIGHTWEIGHT_PURGE_TABLES or force:\n"
+        '        await wipe(ch, table, "1")\n\n\n'
+        "async def unguarded(ch, table):\n"
+        '    if table in ("loom.skills",):\n'
+        '        await wipe(ch, table, "1")\n\n\n'
+        "async def rebinds(ch, table):\n"
+        '    table = f"loom.{table}"\n'
+        '    await ch.execute(f"DELETE FROM {table} WHERE 1")\n\n\n'
+        "async def qualified(ch, name=BARE):\n"  # passes its own table on after `loom.`
+        '    await wipe(ch, f"loom.{name}", "1")\n\n\n'
+        "async def suffixed(ch, name):\n"  # passes on another table than its own
+        '    await wipe(ch, f"loom.{name}_old", "1")\n'
+    )
+    cases: list[tuple[str, list[tuple[str, str]]]] = [
+        ('await wipe(ch, EDGES, "1")', [("wipe", "entity_edge_rows")]),
+        (
+            'await w.wipe(ch, where="1", table="loom.memory_versions")',
+            [("wipe", "memory_versions")],
+        ),
+        ('await counted(ch, "1", "loom.sso_links")', [("counted", "sso_links")]),
+        ('await wipe(ch, "sso_links", "1")', [("wipe", "sso_links")]),
+        ("await w.wipe_bare(ch)", [("wipe_bare", "skills")]),
+        ('await w.wipe_bare(ch, table="erasure_requests")', [("wipe_bare", "erasure_requests")]),
+        (
+            'await w.wipe_pair(ch, EDGES, "loom.memory")',
+            [("wipe_pair", "entity_edge_rows"), ("wipe_pair", "memory")],
+        ),
+        ('await w.counted_bare(ch, "sso_links")', [("counted_bare", "sso_links")]),
+        ("await w.scoped(ch)", [("scoped", "code_edges")]),
+        ('await purge(ch, "loom.code_edges")', [("purge", "code_edges")]),
+        (
+            'for t in (EDGES, "loom.code_edges"): await wipe(ch, t, "1")',
+            [("wipe", "entity_edge_rows"), ("wipe", "code_edges")],
+        ),
+        (
+            'for p in w.PAIR: await wipe(ch, p, "1")',
+            [("wipe", "entity_triple_rows"), ("wipe", "memory")],
+        ),
+        ("await w.unguarded(ch, EDGES)", [("unguarded", "entity_edge_rows")]),
+        ("await w.guarded_else(ch, EDGES)", [("guarded_else", "entity_edge_rows")]),
+        ("await w.guarded_or(ch, EDGES, False)", [("guarded_or", "entity_edge_rows")]),
+        ("await own(ch, EDGES)", [("own", "entity_edge_rows")]),
+        ('await w.qualified(ch, "sso_links")', [("qualified", "sso_links")]),
+        ("await w.qualified(ch)", [("qualified", "skills")]),
+        ('await w.qualified(ch, "loom.sso_links")', []),  # deletes from `loom.loom.sso_links`
+        ("await w.suffixed(ch, EDGES)", []),
+        ('await w.guarded(ch, EDGES, "DELETE")', []),
+        ("await w.guarded_elif(ch, EDGES)", []),
+        ("await w.rebinds(ch, EDGES)", []),
+        ('for n in names: await wipe(ch, n, "1")', []),
+        ('await wipe(*names, EDGES, "1")', []),
+        ("await w.wipe_bare(ch, **opts)", []),
+    ]
+    caller = (
+        "from server import wipes as w\n"
+        "from server.wipes import counted, wipe\n\n"
+        'EDGES = "loom.entity_edge_rows"\n'
+        'LIGHTWEIGHT_PURGE_TABLES = ("loom.code_edges",)\n'  # not the erasure's set
+        'PENDING = wipe(None, EDGES, "2")\n\n\n'
+        "async def own(ch, table):\n"
+        "    if table in LIGHTWEIGHT_PURGE_TABLES:\n"
+        '        await wipe(ch, table, "1")\n\n\n'
+        "async def purge(ch, table):\n"  # a name `wipes` has a helper of too
+        '    await counted(ch, "1", table)\n\n\n'
+        "async def calls(ch, names, opts):\n"
+        + "".join(f"    {statement}\n" for statement, _ in cases)
+        + "\n\nasync def later(ch):\n"
+        "    from server.wipes import TRIPLES, wipe_bare as bare\n"
+        '    await bare(ch, table="memory")\n'
+        '    await wipe(ch, TRIPLES, "1")\n\n\n'
+        "async def lambdas(ch):\n"
+        "    for q in (EDGES,):\n"
+        "        pass\n"
+        '    return lambda q: wipe(ch, q, "1")\n\n\n'
+        "class Wiper:\n"  # a method is no helper, but its calls are read
+        "    async def clear(self, ch, table):\n"
+        '        await wipe(ch, "loom.code_edges", "3")\n'
+        '        await wipe(ch, table, "3")\n\n\n'
+        "async def outer(ch, table):\n"
+        "    async def inner():\n"
+        '        await wipe(ch, EDGES, "4")\n'
+        '        await wipe(ch, table, "4")\n\n'
+        "    return inner\n"
+    )
+    cases += [
+        ('await bare(ch, table="memory")', [("wipe_bare", "memory")]),
+        ('await wipe(ch, TRIPLES, "1")', [("wipe", "entity_triple_rows")]),
+        ('PENDING = wipe(None, EDGES, "2")', [("wipe", "entity_edge_rows")]),
+        ('await wipe(ch, "loom.code_edges", "3")', [("wipe", "code_edges")]),
+        ('await wipe(ch, table, "3")', []),
+        ('await wipe(ch, EDGES, "4")', [("wipe", "entity_edge_rows")]),
+        ('await wipe(ch, table, "4")', []),
+    ]
+    (tmp_path / "server" / "erasure" / "store").mkdir(parents=True)
+    (tmp_path / "server" / "erasure" / "store" / "mutations.py").write_text(
+        'LIGHTWEIGHT_PURGE_TABLES = ("loom.skills",)\n'
+    )
+    (tmp_path / "server" / "wipes.py").write_text(helpers)
+    (tmp_path / "server" / "caller.py").write_text(caller)
+    found = {("server.wipes", name): h for name, h in module_deletes(helpers).helpers.items()}
+    monkeypatch.chdir(tmp_path)
+    _server_bindings.cache_clear()
+    try:
+        scan = helper_calls([("server/caller.py", caller), ("server/wipes.py", helpers)], found)
+    finally:
+        _server_bindings.cache_clear()  # its entries are the files under tmp_path
+    lines = [line.strip() for line in caller.splitlines()]
+    assert sorted(scan.calls) == sorted(
+        _HelperCall("server/caller.py", lines.index(statement) + 1, helper, table)
+        for statement, expected in cases
+        for helper, table in expected
+    )
+    helper_lines = [line.strip() for line in helpers.splitlines()]
+    assert sorted((c.path, c.line, c.function, c.helper) for c in scan.unread) == sorted(
+        [
+            *(
+                ("server/caller.py", lines.index(statement) + 1, function, helper)
+                for statement, function, helper in (
+                    ('for n in names: await wipe(ch, n, "1")', "calls", "wipe"),
+                    ('await wipe(*names, EDGES, "1")', "calls", "wipe"),
+                    ("await w.wipe_bare(ch, **opts)", "calls", "wipe_bare"),
+                    ('return lambda q: wipe(ch, q, "1")', "lambdas", "wipe"),
+                    ('await wipe(ch, table, "3")', "clear", "wipe"),
+                    ('await wipe(ch, table, "4")', "inner", "wipe"),
+                )
+            ),
+            (
+                "server/wipes.py",
+                helper_lines.index('await wipe(ch, f"loom.{name}_old", "1")') + 1,
+                "suffixed",
+                "wipe",
+            ),
+        ]
+    )
+    assert sorted(scan.helpers) == [("server.caller", "own"), ("server.caller", "purge")] + [
+        ("server.wipes", name)
+        for name in (
+            "counted",
+            "counted_bare",
+            "guarded_else",
+            "guarded_or",
+            "purge",
+            "qualified",
+            "scoped",
+            "unguarded",
+            "wipe",
+            "wipe_bare",
+            "wipe_pair",
+        )
+    ]
+    assert {h.parameter for h in scan.helpers[("server.wipes", "wipe_pair")]} == {
+        "table",
+        "partner",
+    }
+    assert scan.guarded == {("server.wipes", "guarded"), ("server.wipes", "guarded_elif")}
 
 
 # The modules that erase, remove, retain or redact what a writer stored: a change there

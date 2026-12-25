@@ -9,7 +9,9 @@ start already states. It rewrites a line Loom wrote earlier whose memory changed
 one whose memory went away or is out of date (a PR or issue its text calls unfinished merged
 or closed since), and marks a line that already states a rule with that rule's marker. Rules
 close in meaning to a file line are listed, not added: an embedding cannot tell a paraphrase
-from a contradiction.
+from a contradiction. Agents read the file as trusted, so a memory whose text was copied from
+outside Loom is never written into it: the plan names it in `copied`, for a person to review
+and write again as their own.
 
 It writes nothing. The answer is line edits of the target as received, the new text and a
 diff; the client applies them to its own file while that file still hashes to
@@ -35,6 +37,7 @@ from server.code.app.index.instructions_lint import is_instruction_file
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
+from server.core.ifc import copied_class
 from server.embedding.documents import fit_inputs
 from server.embedding.embedder import get_embedder, no_semantic_embedder
 from server.identity.app.namespace import namespace_is_own
@@ -42,6 +45,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_instructions import (
     MAX_FILE_BYTES,
+    InstructionCopied,
     InstructionEdit,
     InstructionLine,
     InstructionRefusal,
@@ -80,6 +84,7 @@ from server.memory.domain.instruction_lines import (
     unified_diff,
 )
 from server.memory.domain.memory_stage import person_attested, said_by_of, stage_of
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, MEDIUM, detect_sensitivity
 from server.memory.domain.trust import hash_is_set, row_content_sha256
 from server.memory.store import instructions as store
@@ -111,6 +116,15 @@ _LOOKAHEAD = 10
 
 _ID12 = re.compile(r"^[0-9a-f]{12}$")
 _CHANGED = "that memory changed since it was added"
+# Why a memory whose text was copied from outside Loom is no rule (`InstructionCopied`).
+_COPIED_LEFT_OUT = (
+    "copied from outside Loom, so never written into an instruction file: a person who "
+    "reviews it and writes it again with memory.set stores it as their own"
+)
+_COPIED_NOT_REWRITTEN = (
+    "changed to text copied from outside Loom, so its line keeps the file's text: a person "
+    "who reviews it and writes it again with memory.set stores it as their own"
+)
 # The statuses a located memory counts in `repo_tagged` with.
 _SCANNED_STATUSES = ("active", "conflicted", "proposed")
 _SKILL_COMMAND = (
@@ -361,6 +375,20 @@ class _FileLine:
 
 
 # ---- the plan
+
+
+@dataclass(frozen=True)
+class _Copied:
+    """The verdict on a memory whose text was copied from outside Loom: its class."""
+
+    source_class: str
+
+
+def _copied_class(head: MemoryRow) -> str:
+    """The class of a memory whose text was copied from outside Loom, '' for Loom's own: a
+    row stored with no class, or one this build does not know, counts as copied
+    (`provenance.fenced_class`)."""
+    return copied_class(fenced_class(head.source_class))
 
 
 class _Planner:
@@ -658,6 +686,11 @@ class _Planner:
             self.eligible.append(verdict)
             self.scanned.eligible += 1
             return
+        if isinstance(verdict, _Copied):
+            self._copied(memory, verdict.source_class, _COPIED_LEFT_OUT)
+            if not named or memory.key in self.in_scan:
+                self.scanned.other += 1
+            return
         reason, detail = verdict
         if as_named is not None:
             self._refuse(as_named, reason, detail)
@@ -666,9 +699,10 @@ class _Planner:
 
     def _judge(
         self, memory: _Memory, head: MemoryRow | None, *, named: bool
-    ) -> _Rule | tuple[RefusalReason, str]:
+    ) -> _Rule | _Copied | tuple[RefusalReason, str]:
         """The rule of an eligible memory, else (reason, detail) of the first check it
-        fails, in order."""
+        fails, in order, else, when its text was copied from outside Loom, its class
+        (`_Copied`): last, so a memory listed in `copied` needs only a person's write."""
         if head is None or _gone(memory, head) or head.status != "active":
             proposed = head is not None and head.status == "proposed"
             return "not_active", "waiting for review" if proposed else ""
@@ -678,7 +712,22 @@ class _Planner:
         refusal = self._refusal(memory, head, read, named=named)
         if refusal is not None:
             return refusal
+        if cls := _copied_class(head):
+            return _Copied(cls)
         return _Rule(memory, read.text, read.sha, named)
+
+    def _copied(self, memory: _Memory, source_class: str, reason: str) -> None:
+        """List `memory` in `copied`, once."""
+        if all(c.memory_id != memory.memory_id for c in self.out.copied):
+            self.out.copied.append(
+                InstructionCopied(
+                    memory_id=memory.memory_id,
+                    key=memory.memory_key,
+                    namespace=memory.namespace,
+                    source_class=source_class,
+                    reason=reason,
+                )
+            )
 
     def _refusal(
         self, memory: _Memory, head: MemoryRow, read: _Reading, *, named: bool
@@ -752,14 +801,18 @@ class _Planner:
             assert head is not None  # `_removal` answers for a missing head
             read = _reading(head)
             sha8 = read.sha[:8]
-            # A version waiting for review or in conflict is never written into the file.
+            # A version waiting for review or in conflict is never written into the file,
+            # nor text copied from outside Loom.
             if (
                 cited.sha8 != sha8
                 and head.status == "active"
                 and not declined_at(ref, sha8)
                 and REDACTED not in line_text
             ):
-                self._rewrite(cited, line_text, read, applied=applied)
+                if cls := _copied_class(head):
+                    self._copied(cited.memory, cls, _COPIED_NOT_REWRITTEN)
+                else:
+                    self._rewrite(cited, line_text, read, applied=applied)
 
     def _remove(self, cited: _Cited, line_text: str, reason: str, *, applied: bool) -> None:
         marker = f"loom:{id12(cited.memory.memory_id)}.{cited.sha8}"
