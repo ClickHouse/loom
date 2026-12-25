@@ -1,6 +1,6 @@
 """The launcher's per-attempt cap reaches the frozen plan and every live solver session,
-and a session it stops is graded, kept as an agent error, recorded as budget-stopped and
-leaves its tokens unknown."""
+and a session it stops is graded, kept as an agent error, recorded as budget-stopped,
+leaves its tokens unknown and counts only the tools that ran."""
 
 import io
 import json
@@ -109,6 +109,7 @@ class AttemptBudget(TestCase):
                 version="2.1.326",
                 max_budget_usd="0.6",
             )
+            self.assertIn("--max-budget-usd 0.6", agent.build_cli_flags())
             error = agent._classify_exec_error(
                 "claude --verbose --output-format=stream-json --print",
                 ExecResult(stdout=BUDGET_STOP.read_text(), stderr="", return_code=1),
@@ -162,3 +163,35 @@ class AttemptBudget(TestCase):
         self.assertIsNone(row["solver_token_source"])
         for key in ("model_input_tokens", "model_output_tokens", "model_total_tokens"):
             self.assertIsNone(row[key])
+
+    def test_budget_stop_counts_only_the_tools_that_ran(self):
+        # The pinned CLI stops before it runs the tools its last response asked for.
+        def call(identifier):
+            return {
+                "tool_call_id": identifier,
+                "function_name": "mcp__loom__loom_code_search",
+                "arguments": {},
+            }
+
+        trajectory = {
+            "agent": {"name": "claude-code", "version": "2.1.326"},
+            "steps": [
+                {
+                    "step_id": 1,
+                    "source": "agent",
+                    "tool_calls": [call("ran")],
+                    "observation": {"results": [{"source_call_id": "ran", "content": "{}"}]},
+                },
+                {"step_id": 2, "source": "agent", "tool_calls": [call("asked")]},
+            ],
+        }
+        finished = json.dumps({"type": "result", "subtype": "success", "usage": {}})
+        for stream, expected in ((BUDGET_STOP.read_text(), 1), (finished, 2)):
+            with tempfile.TemporaryDirectory() as directory:
+                trial = Path(directory)
+                (trial / "agent").mkdir()
+                (trial / "agent/trajectory.json").write_text(json.dumps(trajectory))
+                (trial / "agent/claude-code.txt").write_text(stream)
+                row = measurements({}, trial)
+            self.assertEqual(row["tool_total_requests"], expected)
+            self.assertEqual(row["loom_tool_calls"], expected)

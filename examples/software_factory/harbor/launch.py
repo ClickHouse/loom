@@ -38,6 +38,11 @@ OUTPUT_LABEL = "loom.factory.output"
 SOURCE_LABEL = "loom.factory.source"
 ARMS = tuple(PRIMARY)
 IGNORED = {".git", ".venv", ".task-artifacts", "__pycache__", "node_modules", ".pytest_cache"}
+CAPPED_CACHE_CHECK = (
+    "--attempt-budget-usd does not apply with --disable-prompt-caching or "
+    f"{MANIFEST_ENV}: their prompt-cache check needs the reported session token "
+    "counts, which a stopped session lacks"
+)
 HOST_ENV = {
     "PATH",
     "HOME",
@@ -138,6 +143,8 @@ def plan(
 ):
     if loom_schema_profile not in MCP_SCHEMA_PROFILES:
         raise LaunchError("Choose the standard or compact Loom MCP schema profile")
+    if attempt_budget_usd is not None and disable_prompt_caching:
+        raise LaunchError(CAPPED_CACHE_CHECK)
     descriptor = load_evaluation(root, evaluation)
     solver = read(root / HERE / "agent.json")
     locked, histories, memories = (
@@ -606,11 +613,7 @@ def execute(
         if disable_prompt_caching and manifest_path:
             raise LaunchError("A cache-disabled run uses only ANTHROPIC_API_KEY")
         if attempt_budget_usd is not None and (disable_prompt_caching or manifest_path):
-            raise LaunchError(
-                "--attempt-budget-usd does not apply with --disable-prompt-caching or "
-                f"{MANIFEST_ENV}: their prompt-cache check needs the token counts a stopped "
-                "session leaves unknown"
-            )
+            raise LaunchError(CAPPED_CACHE_CHECK)
         if loom_schema_profile is None:
             loom_schema_profile = "standard"
         if loom_schema_profile not in MCP_SCHEMA_PROFILES:

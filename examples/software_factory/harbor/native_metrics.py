@@ -217,17 +217,24 @@ def measurements(raw: dict, trial: Path) -> dict:
     if trajectory is not None and trajectory.get("agent", {}).get("name") != "claude-code":
         raise ValueError("Expected the native Harbor Claude Code trajectory")
     metrics = (trajectory or {}).get("final_metrics") or {}
+    provider, first_provider, budget_stopped = reported_usage(trial)
     calls = None
     if trajectory is not None:
-        calls = {}
+        calls, answered = {}, set()
         for step in trajectory.get("steps", []):
             if step.get("is_copied_context"):
                 continue
+            for result in (step.get("observation") or {}).get("results") or []:
+                answered.add(result.get("source_call_id"))
             for call in step.get("tool_calls") or []:
                 key = call["tool_call_id"]
                 if key in calls and calls[key] != call:
                     raise ValueError("Native trajectory has conflicting tool call identifiers")
                 calls[key] = call
+        if budget_stopped:
+            # A budget stop ends the session before the tools its last response asked
+            # for run, so a call without a recorded result never reached its tool.
+            calls = {key: call for key, call in calls.items() if key in answered}
     counts = (
         Counter(call["function_name"] for call in calls.values()) if calls is not None else None
     )
@@ -242,7 +249,6 @@ def measurements(raw: dict, trial: Path) -> dict:
         if isinstance(cmd, str)
     )
     extra = metrics.get("extra") or {}
-    provider, first_provider, budget_stopped = reported_usage(trial)
     cache = cache_usage(provider)
     incoming = reported_input(provider, cache)
     outgoing = number(provider.get("output_tokens"))

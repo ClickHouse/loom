@@ -23,15 +23,16 @@ stay outside public result bundles.
 reported spend passes that amount, so a session can spend more than it;
 `plan --attempt-budget-usd <usd>` shows the value among the solver options. The
 stopped attempt is still graded and kept as an agent error with `budget_stopped`
-set, and its token counts stay unknown because Claude Code's result for it has zero
-top-level usage. Its whole cost still counts in the paired cost targets, so the cap,
-like the model, defines its own cohort. Without the flag, coding sessions have no
-dollar cap, and the cap never covers the blind judge, Loom's own model calls or
-setup. The corrections study refuses the flag and stops between attempts with
-`--max-spend-usd`. A run with `--disable-prompt-caching` or
+set. Its token counts stay unknown because Claude Code's result for it has zero
+top-level usage, and the tools its last response asked for never run, so the
+trajectory's tool counts leave them out. Its whole cost still counts in the paired
+cost targets, so the cap, like the model, defines its own cohort. Without the flag,
+coding sessions have no dollar cap, and the cap never covers the blind judge, Loom's
+own model calls or setup. The corrections study refuses the flag and stops between
+attempts with `--max-spend-usd`. A run with `--disable-prompt-caching` or
 `FACTORY_ANTHROPIC_WORKSPACE_MANIFEST` refuses it too, because its prompt-cache
-check needs the token counts a stopped session leaves unknown. `--budget-usd`, a
-gateway allowance, is refused.
+check needs the reported session token counts, which a stopped session lacks.
+`--budget-usd`, a gateway allowance, is refused.
 
 ## Treatments
 

@@ -314,17 +314,22 @@ class PublicLauncher(unittest.TestCase):
         self.assertEqual(launch.read(self.output / "launch.json")["attempt_budget_usd"], "0.6")
 
     def test_attempt_budget_refuses_cache_disabled_and_workspace_runs(self):
+        refusal = (
+            "--attempt-budget-usd does not apply with --disable-prompt-caching or "
+            "FACTORY_ANTHROPIC_WORKSPACE_MANIFEST"
+        )
+        with self.assertRaisesRegex(launch.LaunchError, refusal):
+            launch.main(["plan", "--disable-prompt-caching", "--attempt-budget-usd", "0.6"])
         run = ["run", "--output", str(self.output), "--attempt-budget-usd", "0.6"]
-        manifest = {"FACTORY_ANTHROPIC_WORKSPACE_MANIFEST": str(self.root / "workspaces.json")}
-        for extra, environment in ((["--disable-prompt-caching"], {}), ([], manifest)):
+        manifest = str(self.root / "workspaces.json")
+        for extra, workspaces in ((["--disable-prompt-caching"], None), ([], manifest)):
             stderr = io.StringIO()
-            with patch.dict(os.environ, environment), contextlib.redirect_stderr(stderr):
+            with patch.dict(os.environ), contextlib.redirect_stderr(stderr):
+                os.environ.pop(launch.MANIFEST_ENV, None)
+                if workspaces:
+                    os.environ[launch.MANIFEST_ENV] = workspaces
                 self.assertEqual(launch.main([*run, *extra]), 2)
-            self.assertIn(
-                "--attempt-budget-usd does not apply with --disable-prompt-caching or "
-                "FACTORY_ANTHROPIC_WORKSPACE_MANIFEST",
-                stderr.getvalue(),
-            )
+            self.assertIn(refusal, stderr.getvalue())
         self.assertFalse(self.output.exists())
 
     def test_interrupt_gracefully_cleans_without_replaying_a_paid_run(self):
