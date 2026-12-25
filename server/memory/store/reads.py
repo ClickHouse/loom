@@ -2347,7 +2347,9 @@ async def hidden_keys(
     namespace or of its derived shadow holds the key, and the request's label scope and
     read scope (`scope`) admit none of them, so memory.list and memory.keys leave the key
     out. A key no live row holds is not hidden: a typed link or a chunk can name a digest
-    or a deleted row. Reads as `_label_sets`."""
+    or a deleted row. Reads as `_label_sets`. Its one caller, memory.export_evidence, is
+    refused to a token bound below the namespace (`read_scope.honours_read_scope`), so it
+    passes the whole namespace; a narrower `scope` keeps the answer inside it."""
     if not keys:
         return set()
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
@@ -2370,7 +2372,8 @@ async def withheld_writer_keys(
     that the request's label scope or read scope (`scope`) leaves out; '' and '-' are both
     no user, answered as '-'. A writer's rows of a key in several sessions answer together:
     a chunk names its writer and key, and not always the session of the row it was cut
-    from. A writer key no live row holds is not withheld. Reads as `_label_sets`."""
+    from. A writer key no live row holds is not withheld. Reads as `_label_sets`; like
+    `hidden_keys`, its one caller passes the whole namespace."""
     if not writer_keys:
         return set()
     bound = {

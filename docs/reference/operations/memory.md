@@ -1233,7 +1233,7 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `chunks` | `list[EvidenceChunk]` | `kind: chunks`: live chunks ordered by session then chunk index, each with its links to the rows you read; a chunk of a row you do not read is left out. |
 | `digests` | `list[EvidenceDigest]` | `kind: digests`: the latest live digest per session, ordered by session id; a digest of a row you do not read is left out. |
-| `edges` | `list[EvidenceEdge]` | `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`, less those that name a row you do not read. |
+| `edges` | `list[EvidenceEdge]` | `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`, less those that name a row you do not read, or a session (`summary:<session>`) whose latest digest is not proved from rows you read. |
 | `has_more` | `bool` | True when more rows exist past this page. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and always for digests. |
 | `held_high` | `int` | Chunks or digests of this page left out as 'high' (see `include_high`). |
@@ -2229,7 +2229,7 @@ A namespace's table of contents, read from structure alone: row counts by type, 
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows_by_type` | `dict[str, int]` | Count of live, active rows per `memory_type`; document chunks are not counted. |
 | `sessions` | `list[_OutlineSession]` | Sessions with a digest, newest first: date, the digest's first sentence, its key-fact count and how many memory keys it compressed. |
-| `sessions_total` | `int` | Number of live session digests in the namespace; 0 when `sessions_limit` is 0. |
+| `sessions_total` | `int` | Number of live session digests in the namespace, or for a caller whose label scope leaves out rows of it, of the digests it reads, counted to one past `sessions_limit`; 0 when `sessions_limit` is 0. |
 | `hubs` | `list[_OutlineHub]` | The entities with the most graph edges, with their degree. |
 | `communities` | `list[_OutlineCommunity]` | Top-level entity communities from the most recent community pass; empty when no pass has run. |
 | `profile_chars` | `int` | Length of `user_id`'s newest profile row; 0 when there is none or `user_id` is `-`. |

@@ -264,6 +264,7 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
     if int(input.sessions_limit) > 0:
         from server.memory.store.summary_pages import verified_summary_page
 
+        label = await label_scope.scope(input.org, [input.namespace])
         digests = await verified_summary_page(
             ch,
             org=input.org,
@@ -272,14 +273,19 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
             params=base,
             limit=input.sessions_limit,
             order="newest",
-            label=await label_scope.scope(input.org, [input.namespace]),
+            label=label,
         )
-        total = await ch.query_all(
-            "SELECT count() AS c FROM loom.session_summaries FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL",
-            base,
-        )
-        sessions_total = int((total or [{}])[0].get("c") or 0)
+        if label.leaves_out(input.namespace):
+            # A count of every live digest would tell this caller of those that repeat a row
+            # it does not read: it counts the digests it reads, to one past the page.
+            sessions_total = len(digests)
+        else:
+            total = await ch.query_all(
+                "SELECT count() AS c FROM loom.session_summaries FINAL "
+                "WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL",
+                base,
+            )
+            sessions_total = int((total or [{}])[0].get("c") or 0)
         page = digests[: int(input.sessions_limit)]
         # Checking every digest's text is CPU work; it runs off the event loop.
         headlines = await asyncio.to_thread(

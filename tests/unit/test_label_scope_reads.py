@@ -732,7 +732,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:titler_candidates",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
-            "server.memory.app.session_outcomes:distil_contrasts",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.entities:find_unentitied_keys",
             "server.memory.store.entities:read_unentitied_rows",

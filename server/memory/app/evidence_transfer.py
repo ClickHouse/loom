@@ -5,7 +5,7 @@ link layout: per chunk, or compact per session), `loom.session_summaries` or
 `loom.operator_edges` for one namespace without embeddings, inside the request's read
 scope. A chunk, a digest or a typed link follows the rows it names: one of a row the caller
 does not read is left out, and so is a chunk's link to such a row (`hidden_keys`,
-`withheld_writer_keys`).
+`withheld_writer_keys`) and a typed link to a session digest the export leaves out.
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
@@ -44,6 +44,7 @@ from server.memory.api.models_evidence_transfer import (
     MemoryImportEvidenceInput,
     MemoryImportEvidenceOutput,
 )
+from server.memory.app.digest_chain import DIGEST_KEY_PREFIX, digest_key
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitive_passages import embed_plain
 from server.memory.domain.okf_evidence import (
@@ -133,9 +134,13 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     )
     has_more = len(rows) > input.limit
     rows = rows[: input.limit]
-    # A link follows the rows at its ends: one that names a row the caller does not read is
-    # left out, with nothing that says so.
-    hidden = await _hidden_keys(input, [k for r in rows for k in (r["from_key"], r["to_key"])])
+    # A link follows the items at its ends: one that names a row the caller does not read, or
+    # a session digest the export leaves out, is left out, with nothing that says so.
+    ends = {str(k) for r in rows for k in (r["from_key"], r["to_key"])}
+    rows_hidden, digests_hidden = await gather_or_cancel(
+        _hidden_keys(input, ends), _withheld_digests(input, ends)
+    )
+    hidden = rows_hidden | digests_hidden
     edges = [
         EvidenceEdge(
             from_key=str(r["from_key"]),
@@ -152,8 +157,8 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     ]
     next_cursor = ""
     if has_more:
-        # After the last link read, kept or not, so a page whose links all name hidden
-        # rows still moves on.
+        # After the last link read, kept or not, so a page whose links are all left out
+        # still moves on.
         last = rows[-1]
         next_cursor = _encode_edge_cursor(
             str(last["from_key"]), str(last["to_key"]), str(last["relation"])
@@ -170,28 +175,13 @@ async def handle_memory_export_evidence(
         return await _export_edges(input)
     ch = get_client()
     params: dict[str, Any] = {"org": input.org, "lim": int(input.limit) + 1}
-    # The chunks an export serves take the request's label condition (after FINAL); the
-    # digests, which hold no label column, the namespace's names alone and the condition
-    # of the rows they repeat. Both stay inside the request's read scope.
-    names, key = await label_scope.terms(params, org=input.org, targets=[input.namespace])
-    where = ["org = {org:String}", "tombstoned_at IS NULL", *scope_where(request_scope(), params)]
+    names, key, where = await _terms(input, params)
     if named(input.session_id):
         where.append("session_id = {sid:String}")
         params["sid"] = input.session_id
 
     if input.kind == "digests":
-        from server.memory.store.summary_pages import verified_summary_page
-
-        rows = await verified_summary_page(
-            ch,
-            org=input.org,
-            namespace=input.namespace,
-            where=" AND ".join([key, *where]),
-            params=params,
-            limit=input.limit,
-            order="session",
-            label=await label_scope.scope(input.org, [input.namespace]),
-        )
+        rows = await _digest_page(input, [key, *where], params, input.limit)
         digests = [
             EvidenceDigest(
                 session_id=str(r["session_id"]),
@@ -286,6 +276,54 @@ async def handle_memory_export_evidence(
     return MemoryExportEvidenceOutput(
         chunks=kept, has_more=has_more, next_cursor=next_cursor, held_high=len(chunks) - len(kept)
     )
+
+
+async def _terms(
+    input: MemoryExportEvidenceInput, params: dict[str, Any]
+) -> tuple[str, str, list[str]]:
+    """The terms of the export's chunk and digest statements, their params added to
+    `params`: the request's label condition the chunks take (after FINAL), the namespace's
+    names alone the digests take (they hold no label column, and follow the rows they
+    repeat: `_digest_page`), and the terms both take: the org, live rows and the request's
+    read scope."""
+    names, key = await label_scope.terms(params, org=input.org, targets=[input.namespace])
+    params["org"] = input.org
+    where = ["org = {org:String}", "tombstoned_at IS NULL", *scope_where(request_scope(), params)]
+    return names, key, where
+
+
+async def _digest_page(
+    input: MemoryExportEvidenceInput, where: list[str], params: dict[str, Any], limit: int
+) -> list[dict[str, Any]]:
+    """Up to `limit` + 1 of the digests `where` names, the latest of each session in session
+    order, each one whose text its source rows prove and every one of whose source rows the
+    request's label scope admits (`verified_summary_page`)."""
+    from server.memory.store.summary_pages import verified_summary_page
+
+    return await verified_summary_page(
+        get_client(),
+        org=input.org,
+        namespace=input.namespace,
+        where=" AND ".join(where),
+        params=params,
+        limit=limit,
+        order="session",
+        label=await label_scope.scope(input.org, [input.namespace]),
+    )
+
+
+async def _withheld_digests(input: MemoryExportEvidenceInput, keys: Iterable[str]) -> set[str]:
+    """Of `keys`, the session digest keys (`digest_chain.digest_key`) of the sessions whose
+    digest `kind: digests` does not serve the caller (`_digest_page`): a link names a
+    session's digest only beside it."""
+    sessions = {k.removeprefix(DIGEST_KEY_PREFIX) for k in keys if k.startswith(DIGEST_KEY_PREFIX)}
+    if not sessions:
+        return set()
+    params: dict[str, Any] = {"sessions": sorted(sessions)}
+    _, key, where = await _terms(input, params)
+    where = [key, *where, "session_id IN {sessions:Array(String)}"]
+    served = await _digest_page(input, where, params, len(sessions))
+    return {digest_key(s) for s in sessions - {str(r["session_id"]) for r in served}}
 
 
 async def _hidden_keys(input: MemoryExportEvidenceInput, keys: Iterable[str]) -> set[str]:

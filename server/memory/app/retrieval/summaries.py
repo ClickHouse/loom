@@ -34,7 +34,7 @@ _SESSION_SUMMARY_OVERFETCH = 4
 # A pack leaves out a digest for any one memory it would not serve, and a label scope one
 # for any one memory it leaves out, so their shortlist is this many times as long; the
 # sources of the further digests are read only when it is left short.
-_PACK_SUMMARY_BATCHES = 2  # not a setting: bounds the source reads of one leg's digests
+_FILTERED_SUMMARY_BATCHES = 2  # not a setting: bounds the source reads of one leg's digests
 
 
 def dedup_summary_rows(rows: list[dict[str, Any]], *, n: int) -> list[dict[str, Any]]:
@@ -130,12 +130,12 @@ async def fetch_session_summaries(
         where.append("session_id IN {session_ids:Array(String)}")
         params["session_ids"] = [str(x) for x in session_ids]
     where_sql = " AND ".join(where)
-    # The sources are read at `namespace`, so only a scope that narrows it leaves any out.
     label = await label_scope.scope(org, [namespace])
     # Leave room for source-state exclusions and, across agents, duplicate sessions.
     # The shortlist stays bounded; source checks precede deduplication and top-n.
     batch = int(n) * _SESSION_SUMMARY_OVERFETCH
-    lim = batch if rule is None and not label.narrows else batch * _PACK_SUMMARY_BATCHES
+    filtered = rule is not None or label.leaves_out(namespace)
+    lim = batch * _FILTERED_SUMMARY_BATCHES if filtered else batch
     params["lim"] = lim
     codes = vector_search_settings(
         limit=lim, table="loom.session_summaries", column="summary_embedding"

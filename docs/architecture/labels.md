@@ -416,15 +416,23 @@ row of is left out, and a chunk's links name only the keys the caller reads a ro
 the caller reads no row of that key, or does not read one of its writer's rows of it
 (`reads.withheld_writer_keys`). Both reads take every live row of those keys in the
 namespace and its shadow under the plain filter, each tested with `admits` and the read
-scope, so a key no live row holds (a digest's, a deleted row's) hides nothing. The `high`
-guard judges a chunk by every row it is linked to before those links are dropped.
+scope, so a key no live row holds (a deleted row's) hides nothing. A link with an end at
+a session's digest key (`summary:<session>`) follows that digest instead: it is left out
+unless the export serves the session's latest digest to the caller, since the link names
+the session and its place in the chain of digests. The `high` guard judges a chunk by
+every row it is linked to before those links are dropped.
 
 A session digest repeats its source rows word for word, and every read that serves one
 checks its text against those rows by exact identity
 (`summary_sources.current_summary_sources`). The reads a request makes (the export,
 `memory.digests`, `memory.outline`, the search's session leg and a context pack's `runs`
 section) pass the request's scope there, so a digest is left out when `admits` leaves
-out any of its source rows.
+out any of its source rows. A count of every live digest would tell of those left out,
+so for a caller whose label scope leaves out rows of the namespace `memory.outline`
+counts the digests that caller reads, to one past its page, in `sessions_total`. The
+background jobs that check digests pass no scope, since they serve no reader; the label
+check (`tests/unit/label_reads.py`) counts every caller of the digest check as applying
+the condition, theirs included.
 
 The other labelled tables follow the same placement:
 

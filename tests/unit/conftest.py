@@ -100,6 +100,19 @@ def no_blacklisted_values(monkeypatch):
     monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", no_refusal)
 
 
+@pytest.fixture
+def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An evidence export's caller reads every row its chunks and links name: the reads of
+    the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none."""
+    import server.memory.store as memory_repo
+
+    async def none(*_a: Any, **_k: Any) -> set[Any]:
+        return set()
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", none)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", none)
+
+
 @pytest.fixture(autouse=True)
 def auth_account_lifecycle(monkeypatch):
     """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""

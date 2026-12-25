@@ -342,7 +342,8 @@ async def test_an_outline_lists_no_session_whose_digest_repeats_a_memory_the_cal
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A digest repeats its memories word for word: the outline leaves out the session of
-    one that repeats a memory carrying a removal the caller does not hold."""
+    one that repeats a memory carrying a removal the caller does not hold, and its total
+    counts the digests that caller reads, not every live one."""
     from server.core import label_scope
     from server.memory.store.rows import identity_key
     from tests.unit.test_memory_verify import _row
@@ -383,11 +384,23 @@ async def test_an_outline_lists_no_session_whose_digest_repeats_a_memory_the_cal
 
     monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
     monkeypatch.setattr(label_scope, "scope", scope_of)
-    monkeypatch.setattr(
-        "server.core.ch.get_client", lambda: _RoutedCH({"coalesce(valid_at, created_at)": rows})
+    ch = _RoutedCH(
+        {
+            "coalesce(valid_at, created_at)": rows,
+            "count() AS c FROM loom.session_summaries": [{"c": len(rows)}],
+        }
     )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     out = await cur.handle_memory_outline(MemoryOutlineInput(org="o", namespace="n", agent="a"))
     assert [s.session_id for s in out.sessions] == ["s0"]
+    assert out.sessions_total == 1
+    assert not any("count() AS c FROM loom.session_summaries" in sql for sql, _ in ch.calls)
+    # With both read, past `sessions_limit` the total counts one more than the page.
+    heads[1] = heads[1].model_copy(update={"reach_removed": []})
+    out = await cur.handle_memory_outline(
+        MemoryOutlineInput(org="o", namespace="n", agent="a", sessions_limit=1)
+    )
+    assert [s.session_id for s in out.sessions] == ["s0"] and out.sessions_total == 2
 
 
 @pytest.mark.asyncio

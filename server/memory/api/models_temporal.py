@@ -103,7 +103,9 @@ class MemoryOutlineOutput(AudienceEcho):
     # Sessions with a digest, newest first: date, the digest's first sentence,
     # its key-fact count and how many memory keys it compressed.
     sessions: list[_OutlineSession] = Field(default_factory=list)
-    # Number of live session digests in the namespace; 0 when `sessions_limit` is 0.
+    # Number of live session digests in the namespace, or for a caller whose label scope
+    # leaves out rows of it, of the digests it reads, counted to one past `sessions_limit`;
+    # 0 when `sessions_limit` is 0.
     sessions_total: int = 0
     # The entities with the most graph edges, with their degree.
     hubs: list[_OutlineHub] = Field(default_factory=list)
