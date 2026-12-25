@@ -668,10 +668,11 @@ merged at or after the commit, not one open at the time: a commit pushed before 
 opened belongs to it, and a PR on a reused branch name that merged before the commit is
 left out. The pass checks its lease before it writes, and two overlapping passes write the
 same keys. A failure is the pass's error and leaves the commits pending. Before an entry's
-history is deleted as another repository's (`pr_history_source.settle`), `unlink` keeps the
-repository's trailer markers and resolved commits whose pull request the history of another
-entry of the same remote holds, deletes the other markers and writes the other commits
-pending again; a link the run made itself stays, without merge facts nothing confirms.
+history is deleted as another repository's (`pr_history_source.settle`), `take_back` deletes
+the trailer markers read from that repository, which each marker names (`repo_name`), and
+writes every commit the resolver linked in the entry's repository pending again. For 30 days
+from then the resolver reads that repository's pending commits of any age (`SET_BACK_KEY`).
+A link the run made itself stays, without its copy of the merge facts.
 
 `run.get` reads the run's links (`for_run`), each commit and pull request named with its
 repository, and for a repository whose code namespace the caller reads, the merge facts

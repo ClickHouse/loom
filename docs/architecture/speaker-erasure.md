@@ -274,7 +274,8 @@ each table's (org, namespace) key range, and an org with none reads nothing. The
 read (`authors_by_namespace`, over the named repository namespaces otherwise) answers how
 each searched namespace's rows spell the logins. A namespace also counts as holding a row
 when the edge of a decision read back from a history deleted since names one of the logins
-(`speaker_decisions.authors_named`).
+(`speaker_decisions.authors_named`). A decision whose edge names no author and whose pull
+request has no stored row is found for nobody, its author included.
 
 An entry whose history is read from elsewhere (another forge's API, `forgejo`, or the
 mirror's git log, `git`; `person_rows.histories_elsewhere`) names its authors by that
@@ -1407,11 +1408,11 @@ the speaker request's emails, chat member ids and names alone.
   entry, and an upload fails `suppressed`. A version that writes none is stored. An
   address no entry erased is never read.
 - **Change history** (`server/code/app/pr_keep_out.py`). A GitHub entry's change history
-  names each author by login. The change-history pass reads the code namespace's entries
-  at most once per entry, inside the entry lease, and the merged-change walk at most once
-  per step; the `backfill-prs`, `backfill-reviews` and `backfill-items` commands read them
-  at most once per run. Each reads them on its first rows to write, so a pass or a step
-  with nothing to write reads none. The pass writes its audit rows as
+  names each author by login. The change-history pass, the merged-change walk and the
+  `backfill-prs`, `backfill-reviews` and `backfill-items` commands read the code namespace's
+  entries for each page of rows they store, under the lease of the entry's history that
+  `speaker.code_rows` takes to strip the stored rows: an erasure stores its entry before it
+  strips, so a row is blanked or stripped. A pass with nothing to write reads none. The pass writes its audit rows as
   `worker:code-pr-history`, a command as the operator who ran it (`cli:<user>`). A change,
   review comment or issue whose author's `uid:github:<login>` an entry holds is written
   with its text columns empty (title, description excerpt and lexemes; a comment's body;

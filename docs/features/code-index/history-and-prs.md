@@ -90,13 +90,15 @@ named. An entry that holds another repository's history, because an older versio
 repository it is named after or because the operator moved its remote, has that history
 deleted once, before the next read, and collected again from the window's start. The
 decisions read back from that history stay, each with the login of the pull request's
-author, so that a person's erasure still finds them. A run's links to those pull requests
-go with the history, and a commit linked through them waits for its pull request again; a
-link the run made itself stays. A position remembered in `code.catch_up` counts for the
+author, so that a person's erasure still finds them; one whose pull request has no stored
+row gets no author, and no erasure by login finds it. A run's links to those pull requests
+go with the history, and each commit linked for the repository waits for its pull request
+again; a link the run made itself stays. A position remembered in `code.catch_up` counts for the
 repository whose pull requests it was remembered in. During a rolling upgrade this waits
 until every server runs the new version, and neither the entry's history nor a decision
 from its pull requests is read meanwhile. A review brief is then built for its caller and
-not stored, no backport verdict is written, and `code.catch_up`, `code.blame_range` and the
+not stored, no backport verdict is written, `code.pr_check` answers that the history is
+unavailable, pull requests are listed without their runs, and `code.catch_up`, `code.blame_range` and the
 bisect candidates link a pull request at the repository its row was read from
 ([rolling upgrades](../../architecture/rolling-upgrades.md), rule 856). A pass or a command
 that was reading pull requests when the history was replaced stores none of them and moves

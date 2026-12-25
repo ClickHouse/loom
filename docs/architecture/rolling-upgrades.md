@@ -20731,14 +20731,14 @@ in ClickHouse as before.
      entry (one whose name and remote name two repositories, compared without case) for
      the first time, `pr_history_source.settle` deletes its rows of `code_pr_history`,
      `code_gh_items`, `code_pr_reviews`, `code_pr_decision_reads`, `code_review_briefs`
-     and `code_backport_gaps` (as trunk or as release branch) and its three cursors, then writes the repository it reads
-     from now on as the `pr_history_source` row of `loom.code_index_state`, under the
+     and `code_backport_gaps` (as trunk or as release branch) and its three cursors, then
+     writes the repository it reads from now on as the `pr_history_source` row of `loom.code_index_state`, under the
      entry's lease `code_pr_history_source:`, which every writer of these rows, cursors and
      what is made of them holds from its last check of the source to its last write
      (`pr_history_source.held`), and under the read-back worker's lease of the trunk; a step
-     cut short has no row and is done again. Before it deletes, it takes back the run links
-     of the remote's repository that no history of another entry of that remote confirms
-     (`run_links.unlink`; a link the run made itself stays), and writes the author's
+     cut short has no row and is done again. Before it deletes, it takes back what N-1 told
+     the runs of the remote's repository (`run_links.take_back`; a link the run made itself
+     stays), and writes the author's
      login of each pull request a stored decision was read back from
      as the person key of the decision's edge (`speaker_keys` of `loom.decision_sources`),
      which N-1 keeps in every rewrite and erases with the edge. While `machines.fleet_at`
@@ -20749,23 +20749,23 @@ in ClickHouse as before.
      `loom decisions extract-pr --apply` waits as the backfills do. Every other entry is
      read as before and gets no row, which N-1 ignores.
 
-     Rolled back to N-1, such an entry reads by its name again, from the cursors N left,
-     into the rows N read. Do not remove the entry for it: that erases the memories of its
-     namespace. Before N serves again, run for each such entry, whose
-     `pr_history_source` row still says its history is the remote's:
+     Before a rollback to N-1, stop every process of N and run `loom code
+     pr-history-hand-back` with N's build, then start N-1. It deletes the history, the
+     read-back queue and the cursors each such entry read from its remote, prints what it
+     deleted, and refuses while a process of N is live. N-1 takes every stored row for one of
+     the entry's name: over the remote's rows, its erasure of one person would purge a decision
+     another person wrote in the pull request of the same number. N-1 then reads `org/app`
+     from the window's start, and N takes the step again once no older server is live. Where
+     N-1 was started without the command, stop it and run the command before either build
+     serves again. The code, the memories and the decisions stay; do not remove the entry,
+     which erases the memories of its namespace. N-1 finds no decision N mined from the
+     remote's pull requests, so run an erasure made meanwhile again on N.
 
-     ```sql
-     DELETE FROM loom.code_index_state
-     WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'pr_history_source'
-     SETTINGS lightweight_deletes_sync = 2
-     ```
-
-     Without the row N takes the step again once no older server is live: it deletes the
-     rows both builds read and the cursors, and collects the remote's history over the
-     configured window. The code, the memories and the decisions stay, each decision with
-     its author: N names the author on the edge as it mines one for such an entry, and the
-     step names those of the older build's from the rows, a row matched by the pull
-     request's number and merge time. A decision neither names has no author.
+     A decision keeps its author: N names the author on the edge as it mines one for such an
+     entry, and the step names those of N-1's from the rows, which are all of the one
+     repository the edge must cite. An edge whose pull request has no stored row then has no
+     author, and no person's erasure finds its decision, its own author's included: remove it
+     by its key with `memory.delete`.
      `tests/unit/test_pr_history_source.py` and
      `tests/integration/test_pr_history_source.py` check N's side; the mixed-version gate
      does not check this rule.
