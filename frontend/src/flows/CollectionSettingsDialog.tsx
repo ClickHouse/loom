@@ -15,10 +15,10 @@ import { NOTHING_TO_SET, SETTINGS_TAB_TITLE, tabsShown, type SettingsTab } from 
 
 /**
  * A shared collection's settings, for its admin, on the General, Answers, Governance and
- * Vector search tabs. General and Governance hold the `SETTING_FIELDS` rows, read through
- * `namespace.get` on the collection's namespace and saved through
- * `collection.settings_set`; Answers and Vector search say there is nothing to set yet. Its
- * budget, rules and regression suites keep their own entries in the collection's menu.
+ * Vector search tabs. General, Answers and Governance hold the `SETTING_FIELDS` rows, read
+ * through `namespace.get` on the collection's namespace and saved through
+ * `collection.settings_set`; Vector search says there is nothing to set yet. Its budget,
+ * rules and regression suites keep their own entries in the collection's menu.
  */
 export function CollectionSettingsDialog({
   org,
@@ -58,8 +58,7 @@ export function CollectionSettingsDialog({
   };
 
   const body = (t: SettingsTab) => {
-    if (t === "answers" || t === "vector_search")
-      return <p className="m-0 text-sm text-text-muted">{NOTHING_TO_SET}</p>;
+    if (t === "vector_search") return <p className="m-0 text-sm text-text-muted">{NOTHING_TO_SET}</p>;
     if (info === null) return <Loading label="Loading collection settings" />;
     if (info instanceof Error)
       return <p className="m-0 text-sm text-danger">{`Couldn't load the collection's settings: ${info.message}`}</p>;

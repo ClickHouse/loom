@@ -1,0 +1,407 @@
+// Ask AI's "Reads:" chip and its popover: the namespaces an answer reads besides its home
+// one, listed from what the asker reads, started from the home's default set within that,
+// bounded by the server's limit, remembered per person and home, and what an ask sends.
+import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MyNamespaceEntry } from "../../api";
+import { useDock } from "../../lib/assistantDock";
+import { useStore } from "../../lib/state";
+import { axeViolations } from "../../test/axe";
+import { AssistantChat } from "./Chat";
+import { resetChat, useChat } from "./chatStore";
+import { readChosen, saveChosen } from "./conversations";
+
+const alice = { subject: "alice", org: "acme", scope: "-", user: "-" };
+const row = (namespace: string, extra: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
+  namespace,
+  role: "viewer",
+  status: "active",
+  visibility: "private",
+  kind: "memory",
+  description: "",
+  joined_at: null,
+  is_new: false,
+  ...extra,
+});
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+const held = () => new Promise<Response>(() => {});
+
+// What namespace.get answers on the home namespace (`settings`: its fields; a function for
+// a held or failed read), what list_mine answers when read again, and the answer's last
+// event's echo of what it read.
+let settings: Record<string, unknown> | (() => Promise<Response>);
+let mineAgain: () => Promise<Response>;
+let echo: Record<string, unknown>;
+let refusal: Response | null;
+let asked: Record<string, unknown>[];
+let settingsReads: number;
+
+function answer(): Response {
+  const events = [
+    { id: "m", choices: [{ delta: { content: "Here is what changed." } }] },
+    { object: "loom.citations", id: "m", choices: [], citations: [], support: "none", ...echo },
+  ];
+  const body = `${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")}data: [DONE]\n\n`;
+  return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+}
+
+function signIn(mine: MyNamespaceEntry[] | null, home = "docs") {
+  useStore.setState({
+    identity: { org: "acme", namespace: home, agent: "loom-ui" },
+    myNamespaces: mine,
+    membershipSettled: true,
+    view: "memories",
+  });
+}
+
+beforeEach(() => {
+  asked = [];
+  settingsReads = 0;
+  refusal = null;
+  echo = { namespaces_read: ["docs"], namespaces_unread_count: 0 };
+  settings = { assistant_default_namespaces: ["docs-public", "docs-restricted"], assistant_max_namespaces: 16 };
+  mineAgain = async () => json({ rows: [] });
+  localStorage.clear();
+  resetChat(alice);
+  useChat.setState({ homeOnly: false });
+  // No page chip: the chip row holds the Reads chip alone.
+  useDock.setState({ draft: "", working: false, unread: false, open: true, item: null, pageOff: true });
+  signIn([row("docs"), row("docs-public"), row("col-ab12", { kind: "collection", title: "Release notes" })]);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit) => {
+      if (url === "/v1/namespace.get") {
+        settingsReads++;
+        return typeof settings === "function" ? settings() : json({ found: true, namespace: "docs", ...settings });
+      }
+      if (url === "/v1/namespace.list_mine") return mineAgain();
+      if (url === "/v1/assistant/chat/completions") {
+        asked.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return refusal ?? answer();
+      }
+      throw new Error(`unexpected ${url}`);
+    }),
+  );
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+const show = (home = "docs") => render(<AssistantChat namespace={home} blocked={null} />);
+const chip = () => screen.getByRole("button", { name: /^Reads:/ });
+const popover = () => screen.getByRole("dialog", { name: "Namespaces this answer reads" });
+const box = (name: string) => within(popover()).getByRole("checkbox", { name });
+
+async function open(user = userEvent.setup()) {
+  await user.click(chip());
+  await screen.findByRole("dialog", { name: "Namespaces this answer reads" });
+  return user;
+}
+
+/** Ask with the popover closed, and wait for the answer to end. */
+async function ask(user = userEvent.setup()) {
+  await user.type(screen.getByLabelText("Question"), "What changed?");
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(useChat.getState().answering).toBe(false));
+  return asked[asked.length - 1];
+}
+
+describe("the Reads chip", () => {
+  it("starts from the stored default within what the asker reads, and sends it", async () => {
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    const user = await open();
+    expect(box("docs-public")).toBeChecked();
+    expect(box("Release notes")).not.toBeChecked();
+    expect(box("docs (this namespace)")).toBeChecked();
+    expect(box("docs (this namespace)")).toBeDisabled();
+    expect(document.body).not.toHaveTextContent("docs-restricted");
+    expect(within(popover()).getByRole("group", { name: "Collections" })).toBeInTheDocument();
+    expect(within(popover()).getByRole("group", { name: "Personal and working namespaces" })).toBeInTheDocument();
+    expect(await axeViolations(popover())).toEqual([]);
+    await user.keyboard("{Escape}");
+    expect((await ask(user)).loom).toEqual({ namespaces: ["docs-public"] });
+  });
+
+  it("sends no set while the home's settings load, and says the default set applies", async () => {
+    settings = held;
+    show();
+    expect(chip()).toHaveTextContent("Reads: default set");
+    const user = await open();
+    expect(popover()).toHaveTextContent("Loading namespaces…");
+    await user.keyboard("{Escape}");
+    expect(await ask(user)).not.toHaveProperty("loom");
+  });
+
+  it("sends no set after the home's settings failed, and Try again reads them again", async () => {
+    settings = async () => json({ detail: { code: "INTERNAL_ERROR", message: "down" } }, 500);
+    show();
+    const user = await open();
+    await within(popover()).findByText("Couldn't load namespaces; answering from the default set.");
+    expect(chip()).toHaveTextContent("Reads: default set");
+    await user.keyboard("{Escape}");
+    expect(await ask(user)).not.toHaveProperty("loom");
+
+    settings = { assistant_default_namespaces: ["docs-public"], assistant_max_namespaces: 16 };
+    await open(user);
+    await user.click(within(popover()).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(box("docs-public")).toBeChecked());
+    expect(chip()).toHaveTextContent("Reads: docs +1");
+  });
+
+  it("sends no set when namespace.get does not find the home", async () => {
+    settings = async () => json({ found: false });
+    show();
+    const user = await open();
+    await within(popover()).findByText("Couldn't load namespaces; answering from the default set.");
+    expect(chip()).toHaveTextContent("Reads: default set");
+    await user.keyboard("{Escape}");
+    expect(await ask(user)).not.toHaveProperty("loom");
+  });
+
+  it("sends no set after the list failed, and Try again reads the list again", async () => {
+    signIn(null);
+    show();
+    const user = await open();
+    await within(popover()).findByText("Couldn't load namespaces; answering from the default set.");
+    expect(settingsReads).toBe(0);
+    await user.keyboard("{Escape}");
+    expect(await ask(user)).not.toHaveProperty("loom");
+
+    mineAgain = async () => json({ rows: [row("docs"), row("docs-public")] });
+    await open(user);
+    await user.click(within(popover()).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(box("docs-public")).toBeChecked());
+  });
+
+  it("disables every unchecked box at the limit, the home counted", async () => {
+    settings = { assistant_default_namespaces: [], assistant_max_namespaces: 3 };
+    signIn(["docs", "a", "b", "c", "d"].map((n) => row(n)));
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs"));
+    const user = await open();
+    await user.click(box("a"));
+    await user.click(box("b"));
+    expect(box("c")).toBeDisabled();
+    expect(box("d")).toBeDisabled();
+    expect(box("a")).toBeEnabled();
+    expect(popover()).toHaveTextContent("Up to 3 namespaces, this one included.");
+    await user.click(box("b"));
+    expect(box("c")).toBeEnabled();
+    expect(popover()).not.toHaveTextContent("Up to 3 namespaces");
+  });
+
+  it("starts from a remembered choice, and Use default goes back to the default set", async () => {
+    settings = { assistant_default_namespaces: ["docs-public"], assistant_max_namespaces: 16 };
+    signIn([row("docs"), row("a"), row("docs-public")]);
+    saveChosen(alice, "docs", ["a"]);
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    const user = await open();
+    expect(box("a")).toBeChecked();
+    expect(box("docs-public")).not.toBeChecked();
+    const useDefault = within(popover()).getByRole("button", { name: "Use default" });
+    await user.click(useDefault);
+    expect(box("docs-public")).toBeChecked();
+    expect(box("a")).not.toBeChecked();
+    expect(readChosen(alice, "docs")).toBeNull();
+    expect(useDefault).toBeDisabled();
+    await user.click(box("a"));
+    expect(readChosen(alice, "docs")).toEqual(["docs-public", "a"]);
+    expect(useDefault).toBeEnabled();
+  });
+
+  it("names a collection by its title, in the chip, the home row and its box", async () => {
+    settings = { assistant_default_namespaces: [], assistant_max_namespaces: 16 };
+    signIn(
+      [
+        row("col-h1", { kind: "collection", title: "Team docs" }),
+        row("col-ab12", { kind: "collection", title: "Release notes" }),
+      ],
+      "col-h1",
+    );
+    show("col-h1");
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: Team docs"));
+    const user = await open();
+    expect(box("Team docs (this namespace)")).toBeChecked();
+    expect(within(popover()).queryByText("col-ab12")).not.toBeInTheDocument();
+    await user.click(box("Release notes"));
+    expect(chip()).toHaveTextContent("Reads: Team docs +1");
+    await user.keyboard("{Escape}");
+    expect((await ask(user)).loom).toEqual({ namespaces: ["col-ab12"] });
+  });
+
+  it("filters a long list by name or title", async () => {
+    signIn([row("docs"), row("docs-public"), ...Array.from({ length: 11 }, (_, i) => row(`team-${i}`))]);
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    const user = await open();
+    await user.type(within(popover()).getByLabelText("Filter namespaces"), "pub");
+    // The home row and the one match.
+    expect(within(popover()).getAllByRole("checkbox")).toHaveLength(2);
+    expect(box("docs-public")).toBeInTheDocument();
+    expect(within(popover()).queryByRole("checkbox", { name: "team-1" })).not.toBeInTheDocument();
+  });
+
+  it("opens from the keyboard and gives the focus back to the chip", async () => {
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    expect(chip()).toHaveAttribute("aria-haspopup", "dialog");
+    expect(chip()).toHaveAttribute("aria-expanded", "false");
+    const user = userEvent.setup();
+    chip().focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("dialog", { name: "Namespaces this answer reads" });
+    expect(chip()).toHaveAttribute("aria-expanded", "true");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(chip()).toHaveAttribute("aria-expanded", "false"));
+    expect(chip()).toHaveFocus();
+
+    await open(user);
+    await user.click(screen.getByTestId("assistant-transcript"));
+    await waitFor(() => expect(chip()).toHaveAttribute("aria-expanded", "false"));
+  });
+
+  it("keeps a change across a remount for the same person, and not for another", async () => {
+    const first = show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    const user = await open();
+    await user.click(box("Release notes"));
+    expect(chip()).toHaveTextContent("Reads: docs +2");
+    first.unmount();
+
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +2"));
+    cleanup();
+
+    resetChat({ ...alice, subject: "bob" });
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+  });
+
+  it("offers the home alone against a server a release behind, and sends no set", async () => {
+    settings = {};
+    show();
+    await waitFor(() => expect(settingsReads).toBe(1));
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs"));
+    const user = await open();
+    expect(popover()).toHaveTextContent("This server reads the home namespace only.");
+    expect(within(popover()).getAllByRole("checkbox")).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    expect(await ask(user)).not.toHaveProperty("loom");
+  });
+
+  it("falls back to the home once an answer to a sent set came back without one", async () => {
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    echo = {};
+    await ask();
+    expect(screen.getByText("This answer read the home namespace only.")).toBeInTheDocument();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs"));
+    expect(await ask()).not.toHaveProperty("loom");
+  });
+});
+
+describe("an answer's namespace set", () => {
+  const UNREAD = "Some namespaces in this answer's set were not read: you cannot read them, or they do not exist.";
+
+  it("notes namespaces left unread, after a picked set and after the default set", async () => {
+    echo = { namespaces_read: ["docs", "docs-public"], namespaces_unread_count: 1 };
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    expect((await ask()).loom).toEqual({ namespaces: ["docs-public"] });
+    expect(screen.getByText(UNREAD)).toBeInTheDocument();
+    cleanup();
+
+    resetChat(alice);
+    settings = held;
+    show();
+    expect(await ask()).not.toHaveProperty("loom");
+    expect(screen.getByText(UNREAD)).toBeInTheDocument();
+    cleanup();
+
+    resetChat(alice);
+    settings = async () => json({ detail: { code: "INTERNAL_ERROR", message: "down" } }, 500);
+    show();
+    expect(await ask()).not.toHaveProperty("loom");
+    expect(screen.getByText(UNREAD)).toBeInTheDocument();
+  });
+
+  it("notes nothing when every namespace of the set was read", async () => {
+    echo = { namespaces_read: ["docs", "docs-public"], namespaces_unread_count: 0 };
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    await ask();
+    expect(screen.queryByText(UNREAD)).not.toBeInTheDocument();
+  });
+
+  it("ends a refusal with Loom's next step and the request id", async () => {
+    refusal = json(
+      {
+        detail: {
+          code: "RATE_LIMITED",
+          reason: "daily_cap",
+          message: "the namespace's daily answers are spent",
+          next_step: "Today's answers are used up; try again tomorrow.",
+        },
+      },
+      429,
+      { "X-Request-Id": "r-4" },
+    );
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    await ask();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Today's answers are used up; try again tomorrow. Request id r-4.",
+    );
+  });
+
+  it("says the limit when the set sent is over it, and only the next step for a stored default over it", async () => {
+    refusal = json(
+      {
+        detail: {
+          code: "VALIDATION_FAILED",
+          reason: "namespaces_over_limit",
+          limit: 16,
+          message: "the request names 17 namespaces",
+          next_step: "The request names too many namespaces.",
+        },
+      },
+      422,
+      { "X-Request-Id": "r-9" },
+    );
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    await ask();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The request names too many namespaces. Up to 16 namespaces, this one included. Request id r-9.",
+    );
+    cleanup();
+
+    resetChat(alice);
+    useDock.setState({ draft: "" });
+    const step = "This namespace's default answer set is longer than the limit of 16; an admin must shorten it.";
+    refusal = json(
+      {
+        detail: {
+          code: "VALIDATION_FAILED",
+          reason: "default_namespaces_over_limit",
+          limit: 16,
+          message: "the default set holds 17",
+          next_step: step,
+        },
+      },
+      422,
+      { "X-Request-Id": "r-9" },
+    );
+    settings = held;
+    show();
+    await ask();
+    expect(screen.getByRole("alert")).toHaveTextContent(`${step} Request id r-9.`);
+    expect(screen.getByRole("alert")).not.toHaveTextContent("Up to 16");
+  });
+});

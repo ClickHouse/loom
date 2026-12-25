@@ -1,0 +1,96 @@
+// The namespaces an Ask AI answer reads besides its home one, as Ask AI's picker and a
+// namespace's Answers tab offer them: only what the caller reads (`namespace.list_mine`),
+// collections apart from the other kinds, each named as the Library names it. Pure.
+import type { MyNamespaceEntry } from "../api";
+import { collectionTitleOf } from "./collectionPlaces";
+import { looksRepeated } from "./collections";
+import { ApiError } from "./errors";
+
+export interface PickerGroup {
+  label: "Collections" | "Personal and working namespaces";
+  names: string[];
+}
+
+/** The namespaces `mine` reads, active rows only, in two groups: collections, and every
+ *  other kind (or none). Each is sorted by its title then its name; `home` is left out,
+ *  since an answer always reads it, and an empty group is dropped. */
+export function pickerGroups(mine: readonly MyNamespaceEntry[], home: string): PickerGroup[] {
+  const titles = new Map<string, string>();
+  const collections: string[] = [];
+  const others: string[] = [];
+  for (const m of mine) {
+    if (m.status === "pending" || m.namespace === home || titles.has(m.namespace)) continue;
+    titles.set(m.namespace, m.title?.trim() || m.namespace);
+    (m.kind === "collection" ? collections : others).push(m.namespace);
+  }
+  const byTitle = (a: string, b: string) =>
+    (titles.get(a) ?? a).localeCompare(titles.get(b) ?? b) || a.localeCompare(b);
+  const groups: PickerGroup[] = [
+    { label: "Collections", names: collections.sort(byTitle) },
+    { label: "Personal and working namespaces", names: others.sort(byTitle) },
+  ];
+  return groups.filter((g) => g.names.length > 0);
+}
+
+/** The stored default set within reach: the stored names the caller reads, in stored
+ *  order. A server a release behind returns no set (`null`): none. */
+export function preselected(stored: readonly string[] | null, listed: ReadonlySet<string>): string[] {
+  return (stored ?? []).filter((n) => listed.has(n));
+}
+
+/** What the picker starts with: the remembered choice's names the caller still reads when
+ *  one is remembered, else `pre`; cut to `limit - 1` names, the home counted, when the
+ *  limit is known. */
+export function chosenFor(
+  remembered: readonly string[] | null,
+  pre: readonly string[],
+  listed: ReadonlySet<string>,
+  limit: number,
+): string[] {
+  const start = remembered ? remembered.filter((n) => listed.has(n)) : [...pre];
+  return limit > 0 ? start.slice(0, limit - 1) : start;
+}
+
+/** How a namespace reads: the title the Library shows for a collection, else its name,
+ *  with the name after a title another listed name shows too (`repeated`, from
+ *  `repeatedLooks` over the listed titles). */
+export function nameLabel(name: string, mine: readonly MyNamespaceEntry[] | null, repeated: Set<string>): string {
+  const title = collectionTitleOf(name, null, mine);
+  return title !== name && looksRepeated(title, repeated) ? `${title} (${name})` : title;
+}
+
+/** The chip: the home namespace and how many more an answer reads, or the server's
+ *  default set while the reads load or after one failed (`chosen` null). */
+export function chipLabel(
+  home: string,
+  chosen: readonly string[] | null,
+  mine: readonly MyNamespaceEntry[] | null,
+): string {
+  if (chosen === null) return "Reads: default set";
+  const title = collectionTitleOf(home, null, mine);
+  return chosen.length ? `Reads: ${title} +${chosen.length}` : `Reads: ${title}`;
+}
+
+/** Whether one more name would pass `limit`, the home counted. A limit of 0, from a
+ *  server that does not report one, never stops a check: the server's refusal bounds it. */
+export const atLimit = (chosen: readonly string[], limit: number): boolean => limit > 0 && chosen.length + 1 >= limit;
+
+/** The groups with only the names whose name or title holds `q`, case folded; a group
+ *  left empty is dropped. */
+export function filtered(
+  groups: readonly PickerGroup[],
+  q: string,
+  titles: ReadonlyMap<string, string>,
+): PickerGroup[] {
+  const needle = q.trim().toLowerCase();
+  if (!needle) return [...groups];
+  const holds = (n: string) => n.toLowerCase().includes(needle) || (titles.get(n) ?? "").toLowerCase().includes(needle);
+  return groups.map((g) => ({ ...g, names: g.names.filter(holds) })).filter((g) => g.names.length > 0);
+}
+
+/** The limit a refusal of too many namespaces names (422 `namespaces_over_limit`: an ask's
+ *  set, or a default set written); null for any other error. */
+export function overLimit(e: unknown): number | null {
+  if (!(e instanceof ApiError) || e.detail.reason !== "namespaces_over_limit") return null;
+  return typeof e.detail.limit === "number" ? e.detail.limit : null;
+}

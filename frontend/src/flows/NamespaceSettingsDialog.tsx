@@ -355,7 +355,18 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const tabs = tabsShown(subject, canManage);
   const stacked = readOnlySections(subject, canManage);
   const body = (t: SettingsTab, info: NamespaceInfo) => {
-    if (t === "answers") return <AnswersTab />;
+    if (t === "answers")
+      return (
+        <AnswersTab
+          key={`answers:${openKey}`}
+          subject={subject}
+          info={info}
+          admin={admin}
+          locked={locked}
+          reread={reread}
+          hold={hold}
+        />
+      );
     if (t === "governance")
       return (
         <GovernanceTab

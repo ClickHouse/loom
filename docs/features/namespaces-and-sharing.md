@@ -356,7 +356,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `archived_on`                                           | General    | admin     | no      | `archived_on=2026-01-31`                   |
 | `preferred_namespaces`                                  | General    | admin     | no      | `preferred_namespaces=eng`                 |
 | `archived_down_rank_factor`                             | (none)     | admin     | no      | `archived_down_rank_factor=0.5`            |
-| `assistant_default_namespaces`                          | (none)     | admin     | no      | `assistant_default_namespaces=docs-public` |
+| `assistant_default_namespaces`                          | Answers    | admin     | no      | `assistant_default_namespaces=docs-public` |
 | `facet_person_grouping`                                 | General    | admin     | no      | `facet_person_grouping=deny`               |
 | `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin     | yes     | `attribution_opt_out_add=ana@example.com`  |
 | `default_label`                                         | Governance | org admin | yes     | `default_label=hr`                         |

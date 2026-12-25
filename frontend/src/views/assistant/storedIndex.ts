@@ -9,7 +9,7 @@ import {
   type StoredIndex,
 } from "../../lib/assistantStorage";
 
-function isOwner(v: unknown): v is Owner {
+export function isOwner(v: unknown): v is Owner {
   if (!v || typeof v !== "object") return false;
   const o = v as Record<string, unknown>;
   return (

@@ -10,6 +10,7 @@ import {
   readSteps,
   refusalReason,
   resetChat,
+  setChosen,
   turnFailure,
   useChat,
   type Turn,
@@ -246,5 +247,114 @@ describe("turnFailure", () => {
     expect(turnFailure(older, true)).toBe(humanizeError(older, { read: true }));
     const ended = new ApiError({ status: 0, code: "STREAM_ENDED", message: "cut", requestId: "r-5" });
     expect(turnFailure(ended, false)).toBe("The answer stopped before it finished. Your question is kept.");
+  });
+});
+
+describe("a refusal of too many namespaces", () => {
+  it("says the limit after the next step and before the request id", () => {
+    const e = failed(
+      422,
+      {
+        code: "VALIDATION_FAILED",
+        reason: "namespaces_over_limit",
+        limit: 16,
+        next_step: "The request names too many namespaces.",
+      },
+      "r-9",
+    );
+    expect(turnFailure(e, true)).toBe(
+      "The request names too many namespaces. Up to 16 namespaces, this one included. Request id r-9.",
+    );
+    expect(nextStepWords(e, "Up to 16 namespaces, this one included.")).toBe(
+      "The request names too many namespaces. Up to 16 namespaces, this one included. Request id r-9.",
+    );
+    expect(nextStepWords(failed(422, e.detail), "Up to 16 namespaces, this one included.")).toBe(
+      "The request names too many namespaces. Up to 16 namespaces, this one included.",
+    );
+  });
+
+  it("adds nothing to a stored default over the limit, whose next step names it", () => {
+    const step = "This namespace's default answer set is longer than the limit of 16; an admin must shorten it.";
+    const e = failed(
+      422,
+      { code: "VALIDATION_FAILED", reason: "default_namespaces_over_limit", limit: 16, next_step: step },
+      "r-9",
+    );
+    expect(turnFailure(e, true)).toBe(`${step} Request id r-9.`);
+  });
+});
+
+describe("the namespaces an ask sends", () => {
+  let bodies: Record<string, unknown>[];
+  // What the answer's last event says it read; null sends no set, as a server a release behind.
+  let echo: Record<string, unknown> | null;
+
+  const answered = () => {
+    const events = [
+      { id: "m", choices: [{ delta: { content: "Done." } }] },
+      { object: "loom.citations", id: "m", choices: [], citations: [], support: "none", ...echo },
+    ];
+    const body = `${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")}data: [DONE]\n\n`;
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  const asked = async (namespace = "team") => {
+    ask("What is new?", namespace);
+    await vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
+    return bodies[bodies.length - 1];
+  };
+  const lastTurn = () => useChat.getState().turns.at(-1);
+
+  beforeEach(() => {
+    bodies = [];
+    echo = { namespaces_read: ["team"], namespaces_unread_count: 0 };
+    resetChat(null);
+    useChat.setState({ homeOnly: false });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return answered();
+      }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends no set while nothing is chosen, so the server reads the default set", async () => {
+    expect(await asked()).not.toHaveProperty("loom");
+  });
+
+  it("sends the choice for its home, and [] for the home alone", async () => {
+    setChosen("team", ["docs-public"]);
+    expect((await asked()).loom).toEqual({ namespaces: ["docs-public"] });
+    setChosen("team", []);
+    expect((await asked()).loom).toEqual({ namespaces: [] });
+  });
+
+  it("sends no set chosen for another home", async () => {
+    setChosen("other", ["docs-public"]);
+    expect(await asked()).not.toHaveProperty("loom");
+  });
+
+  it("keeps what the answer read and how many it left out", async () => {
+    setChosen("team", ["docs-public", "docs-restricted"]);
+    echo = { namespaces_read: ["team", "docs-public"], namespaces_unread_count: 1 };
+    await asked();
+    expect(lastTurn()).toMatchObject({ namespacesRead: ["team", "docs-public"], unreadCount: 1 });
+    expect(lastTurn()?.homeOnly).toBeUndefined();
+  });
+
+  it("falls back to the home for the tab when a set was sent and none came back", async () => {
+    setChosen("team", ["docs-public"]);
+    echo = null;
+    await asked();
+    expect(lastTurn()?.homeOnly).toBe(true);
+    expect(useChat.getState().homeOnly).toBe(true);
+  });
+
+  it("reads no fallback into an answer to an ask that sent no set", async () => {
+    echo = null;
+    await asked();
+    expect(lastTurn()?.homeOnly).toBeUndefined();
+    expect(useChat.getState().homeOnly).toBe(false);
   });
 });

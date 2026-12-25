@@ -10,6 +10,8 @@ import {
   type OptOutEntry,
   type SharedSettingsFields,
 } from "../../api";
+import { overLimit } from "../../lib/answerSet";
+import { ANSWER_SET_LIMIT } from "../../lib/answerSetWords";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { commaEntries } from "../../lib/format";
@@ -18,10 +20,11 @@ import { requireApplied } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
 import type { SettingsSubject, SettingsTab } from "./tabs";
 
-/** How a row is set: a date, a list of names, an allow-or-deny or an on-or-off choice edited
- *  in place and sent by the tab's Save, a list of people changed through its own dry run
- *  and confirm, or the label settings, whose own panel saves them. */
-export type ControlKind = "date" | "namespaces" | "emails" | "allow_deny" | "on_off" | "labels";
+/** How a row is set: a date, a list of names typed or a checklist of the namespaces the
+ *  caller reads, an allow-or-deny or an on-or-off choice, each edited in place and sent by
+ *  the tab's Save, a list of people changed through its own dry run and confirm, or the
+ *  label settings, whose own panel saves them. */
+export type ControlKind = "date" | "namespaces" | "checklist" | "emails" | "allow_deny" | "on_off" | "labels";
 
 export interface SettingField {
   /** The field the subject's read-back (`namespace.get`) carries. */
@@ -36,7 +39,7 @@ export interface SettingField {
   adminOnly?: true;
 }
 
-/** The rows of the General and Governance tabs, in the order they show. */
+/** The rows of the General, Answers and Governance tabs, in the order they show. */
 export const SETTING_FIELDS: readonly SettingField[] = [
   {
     name: "archived_on",
@@ -58,6 +61,13 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     governance: true,
     label: "Person grouping",
     control: "allow_deny",
+  },
+  {
+    name: "assistant_default_namespaces",
+    tab: "answers",
+    governance: false,
+    label: "Default answer set",
+    control: "checklist",
   },
   {
     name: "attribution_opt_out",
@@ -211,9 +221,12 @@ export const rereadFailedLine = (e: unknown): string =>
 
 export const COLLECTION_SETTINGS_ABSENT = "This server does not serve collection settings yet.";
 
-/** A refused save in words: an older server without `collection.settings_set` says so. */
+/** A refused save in words: an older server without `collection.settings_set` says so, and
+ *  a default answer set over the server's limit names it. */
 export function refusalWords(e: unknown, subject: SettingsSubject): string {
-  return subject.kind === "collection" && isOpAbsent(e) ? COLLECTION_SETTINGS_ABSENT : errorLine(e);
+  if (subject.kind === "collection" && isOpAbsent(e)) return COLLECTION_SETTINGS_ABSENT;
+  const limit = overLimit(e);
+  return limit === null ? errorLine(e) : ANSWER_SET_LIMIT(limit);
 }
 
 /** Why a row whose setting the server answered as unread cannot be set. */
@@ -225,9 +238,10 @@ export function valueUnread(field: SettingField, info: NamespaceInfo | null): bo
   return field.control === "on_off" && !!info && field.name in info && info[field.name] === null;
 }
 
-/** A draft row's stored value as its control holds it: a date, names separated by commas,
- *  or the choice, which reads as allow unless the server stored deny, and as on or off as
- *  stored, off from a server that does not serve it and neither when it was unread. */
+/** A draft row's stored value as its control holds it: a date, names separated by commas
+ *  (a checklist's draft too), or the choice, which reads as allow unless the server stored
+ *  deny, and as on or off as stored, off from a server that does not serve it and neither
+ *  when it was unread. */
 export function storedText(field: SettingField, info: NamespaceInfo | null): string {
   const value: unknown = info?.[field.name];
   if (field.control === "allow_deny") return value === "deny" ? "deny" : "allow";
@@ -244,9 +258,9 @@ export function sentValue(field: SettingField, text: string): SettingValues {
   return { [field.name]: field.control === "date" ? text || null : commaEntries(text) } as SettingValues;
 }
 
-/** Whether a row's control holds a draft a tab's Save sends: a date, a list of names or a
- *  choice. The other rows save through their own control: the opt-out list after its dry
- *  run, the label settings from their panel. */
+/** Whether a row's control holds a draft a tab's Save sends: a date, a list of names typed
+ *  or checked, or a choice. The other rows save through their own control: the opt-out
+ *  list after its dry run, the label settings from their panel. */
 export const isDraftRow = (field: SettingField): boolean => field.control !== "emails" && field.control !== "labels";
 
 /** Whether `list` still holds every entry of `before`, a repeated one as often: a removal

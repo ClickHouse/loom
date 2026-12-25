@@ -13,6 +13,8 @@ import { claimReason } from "../../lib/assistantClaims";
 import { SHORT_REASON, setDockReason, type AssistantReason } from "../../lib/assistantLayout";
 import { announceAssistant } from "../../lib/assistantDockRuntime";
 import { isCollectionName } from "../../lib/namespace";
+import { overLimit } from "../../lib/answerSet";
+import { ANSWER_SET_LIMIT } from "../../lib/answerSetWords";
 import type { useStore } from "../../lib/state";
 import { NOT_CHECKED, supportLabel } from "./Sources";
 import { MAX_MESSAGE_CHARS, withContext, type AskContext, type Asked } from "./pageContext";
@@ -72,18 +74,25 @@ export const NO_READ_WORDS = "You can't read this namespace; ask one of its admi
 const isNoRead = (e: ApiError) => e.code === "AUTH_INSUFFICIENT" && e.detail.reason === "no_read";
 
 /** Loom's next step for an assistant failure (`detail.next_step`, one fixed sentence per
- *  reason, server/assistant/domain/outcomes.py), with the request id when the response
- *  carried one; null when it carries none (a server of the previous release, a lost
- *  connection, an error of another route), and for a refused credential (a 401): that
- *  is this tab's session, which `humanizeError` words, not a setup to blame. Loom keeps
- *  the one copy of those sentences: the dashboard shows them as sent and maps no code to
- *  words of its own. */
-export function nextStepWords(e: unknown): string | null {
+ *  reason, server/assistant/domain/outcomes.py), then `extra` when given, then the request
+ *  id when the response carried one; null when it carries none (a server of the previous
+ *  release, a lost connection, an error of another route), and for a refused credential (a
+ *  401): that is this tab's session, which `humanizeError` words, not a setup to blame.
+ *  Loom keeps the one copy of those sentences: the dashboard shows them as sent and maps no
+ *  code to words of its own. */
+export function nextStepWords(e: unknown, extra?: string): string | null {
   if (!(e instanceof ApiError) || e.status === 401) return null;
   const sent = typeof e.detail.next_step === "string" ? e.detail.next_step.trim() : "";
   const step = sent && isNoRead(e) ? NO_READ_WORDS : sent;
   if (!step) return null;
-  return e.requestId ? `${step} Request id ${e.requestId}.` : step;
+  const line = extra ? `${step} ${extra}` : step;
+  return e.requestId ? `${line} Request id ${e.requestId}.` : line;
+}
+
+/** The bound a refusal of too many namespaces names, said after its next step. */
+function limitLine(e: unknown): string | undefined {
+  const limit = overLimit(e);
+  return limit === null ? undefined : ANSWER_SET_LIMIT(limit);
 }
 
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === "AbortError";
@@ -153,6 +162,13 @@ interface ChatState {
   /** The turn whose text is complete while this tab checks its sources (`loom.text_done`
    *  came, `loom.citations` not yet): never stored. */
   checkingSources: string | null;
+  /** The namespaces an ask on `home` reads besides it, as Ask AI's picker chose them once
+   *  its reads answered; null (or another home's) sends none, so the server reads the
+   *  home's default set. */
+  chosen: { home: string; names: string[] } | null;
+  /** An answer read the home namespace alone though namespaces were sent (a server a
+   *  release behind answered it): the picker offers the home alone for the tab's life. */
+  homeOnly: boolean;
 }
 
 /** Said about one Ask refused because another tab held the conversation's lock: it goes with
@@ -179,6 +195,8 @@ export const useChat = create<ChatState>(() => ({
   hint: null,
   readiness: null,
   checkingSources: null,
+  chosen: null,
+  homeOnly: false,
 }));
 
 /** The answer running in this tab; a callback of any other answer changes nothing shared. */
@@ -369,6 +387,12 @@ export function startIn(header: string): string | null {
   return newConversationLine(header, old);
 }
 
+/** The namespaces an ask on `home` reads besides it: Ask AI's picker sets them once its
+ *  reads answered, and null while they load or after one failed. */
+export function setChosen(home: string, names: string[] | null): void {
+  useChat.setState({ chosen: names && { home, names } });
+}
+
 /** Start a new conversation (the one shown stays in History). */
 export function newConversation(): void {
   if (useChat.getState().answering) return;
@@ -381,8 +405,8 @@ export function resetChat(owner: Owner | null): void {
   controller?.abort();
   controller = null;
   keptBack = null;
-  // A refusal's reason was about the owner's token: it goes with them.
-  useChat.setState({ owner, ...blank, answering: false, checkingSources: null, hint: null });
+  // A refusal's reason was about the owner's token, and the chosen set was theirs: both go.
+  useChat.setState({ owner, ...blank, answering: false, checkingSources: null, hint: null, chosen: null });
   useDock.setState({ working: false });
 }
 
@@ -505,6 +529,9 @@ async function answer(
   }
   // What another tab finished in this conversation goes with the question.
   useChat.setState({ id, namespace, refused: null });
+  // The namespaces the picker chose for this home; none sent reads the home's default set.
+  const chosen = useChat.getState().chosen;
+  const namespaces = chosen?.home === namespace ? chosen.names : undefined;
   mergeStored(held ? "stopped" : "omit");
   const before = useChat.getState().turns;
   // The turn answered again, when it is still the last one; otherwise the question is a
@@ -586,10 +613,14 @@ async function answer(
           if (controller === mine) keptBack = null;
           update((t) => ({ answer: t.answer + text }));
         },
-        onCitations: (citations, landed, unknownNames, read, scope, coverage) => {
+        onCitations: (citations, landed, unknownNames, read, scope, coverage, set) => {
           support = landed;
           allFound = landed === "supported" && citations.every((c) => c.verified);
           labelled = supportLabel(landed, citations, unknownNames)?.text ?? "";
+          // Namespaces were sent and no set came back: a server a release behind read the
+          // home alone, and the picker offers that alone from here on.
+          const homeOnly = !!namespaces && !set?.read;
+          if (homeOnly && controller === mine) useChat.setState({ homeOnly: true });
           // The server's one read of the run replaces the live list (an empty one when the
           // run made no call); when that read failed or ran past its bound the event lists
           // none, and the steps already shown stay.
@@ -600,6 +631,8 @@ async function answer(
             scope,
             ...(coverage ? { coverage } : {}),
             ...(read.listed ? { steps: read.steps, stepsCut: read.cut } : {}),
+            ...(set?.read ? { namespacesRead: set.read, unreadCount: set.unread } : {}),
+            ...(homeOnly ? { homeOnly: true as const } : {}),
           }));
         },
         // Display only: the steps are not said (the live region keeps card lines and the end).
@@ -619,6 +652,7 @@ async function answer(
         onDone: (completion) => update(() => ({ completion })),
       },
       mine.signal,
+      { namespaces },
     );
   } catch (e: unknown) {
     failure = e;
@@ -679,7 +713,7 @@ export function turnFailure(e: unknown, refusedBefore: boolean): string {
         ? "The connection to Loom was lost before the answer finished."
         : null;
   if (ended) return `${ended} Your question is kept.`;
-  const step = nextStepWords(e);
+  const step = nextStepWords(e, limitLine(e));
   if (step) return step;
   const lead =
     inStream && code === "ASSISTANT_UPSTREAM_FAILED"
@@ -733,7 +767,7 @@ function putBack(
       ? "No new answer came: the answer before it stays."
       : reason
         ? `Ask AI can't answer: ${SHORT_REASON[reason.kind]}. The answer before it stays.`
-        : `Not asked again: ${nextStepWords(e) ?? humanizeError(e, { read: true, bare: true })}`;
+        : `Not asked again: ${nextStepWords(e, limitLine(e)) ?? humanizeError(e, { read: true, bare: true })}`;
   // Try again asks it again: a refusal the panel shows, and an edit, whose words are
   // nowhere else once the field holds other text.
   const again = reason || question !== previous.question;
@@ -858,7 +892,7 @@ function cardAlone(
   // failure) in Loom's next step, else the route's own words, so a wait and try again is said.
   const why = reason
     ? SHORT_REASON[reason.kind]
-    : (nextStepWords(e) ?? humanizeError(e, { read: true, bare: true })).replace(/\.$/, "");
+    : (nextStepWords(e, limitLine(e)) ?? humanizeError(e, { read: true, bare: true })).replace(/\.$/, "");
   useChat.setState((st) => ({
     turns: st.turns.map((t) =>
       t.id === turnId && t.card

@@ -1,12 +1,18 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Label } from "@clickhouse/click-ui/Label";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { NamespaceInfo } from "../../api";
+import { AnswerSetChecklist } from "../../components/AnswerSetChecklist";
 import { Alert } from "../../components/ui";
 import { ListTime } from "../../components/ui/ListTime";
+import { pickerGroups } from "../../lib/answerSet";
+import { ANSWER_SET_LOADING, ANSWERS_TAB_HELP, ANSWERS_TAB_UNLISTED } from "../../lib/answerSetWords";
+import { isCollectionName } from "../../lib/namespace";
+import { preferredEntries } from "../../lib/sourceArchive";
+import { useStore } from "../../lib/state";
 import { DryRunConfirm, RefusalLine } from "./DryRunConfirm";
 import {
   type Hold,
@@ -62,6 +68,8 @@ export function FieldControl(props: FieldControlProps) {
     case "date":
     case "namespaces":
       return <TextControl {...props} />;
+    case "checklist":
+      return <ChecklistControl {...props} />;
     case "emails":
       return <OptOutControl {...props} />;
     case "allow_deny":
@@ -150,6 +158,61 @@ function TextControl({ field, text, edit, disabled }: FieldControlProps) {
         </p>
       )}
     </div>
+  );
+}
+
+/**
+ * The default answer set: a checklist of the namespaces the caller reads besides the
+ * subject, its draft the checked names as text. A stored member the caller cannot read is
+ * listed too, in its kind's group and marked, so an admin, who reads the stored set whole,
+ * can take it off. The server's limit, the subject counted, bounds it as Ask AI's picker.
+ */
+function ChecklistControl({ field, subject, info, text, edit, disabled }: FieldControlProps) {
+  const mine = useStore((s) => s.myNamespaces);
+  const settled = useStore((s) => s.membershipSettled);
+  const home = subject.kind === "namespace" ? subject.namespace : subject.address;
+  const stored: unknown = info[field.name];
+  const { held, groups, unreadable } = useMemo(() => {
+    const held = Array.isArray(stored) ? stored.filter((n): n is string => typeof n === "string") : [];
+    const readable = pickerGroups(mine ?? [], home);
+    const listed = new Set(readable.flatMap((g) => g.names));
+    const unreadable = new Set(held.filter((n) => n !== home && !listed.has(n)));
+    // Each unreadable member goes last in its kind's group, by its name.
+    const groups = (["Collections", "Personal and working namespaces"] as const)
+      .map((label) => ({
+        label,
+        names: [
+          ...(readable.find((g) => g.label === label)?.names ?? []),
+          ...[...unreadable].filter((n) => isCollectionName(n) === (label === "Collections")),
+        ],
+      }))
+      .filter((g) => g.names.length > 0);
+    return { held, groups, unreadable };
+  }, [stored, mine, home]);
+  const chosen = preferredEntries(text);
+  const change = (name: string, on: boolean) => {
+    const next = on ? [...chosen, name] : chosen.filter((n) => n !== name);
+    // Stored names keep their stored order, so checking one back leaves nothing to save.
+    edit([...held.filter((n) => next.includes(n)), ...next.filter((n) => !held.includes(n))].join(", "));
+  };
+  return (
+    <fieldset className="m-0 min-w-0 space-y-2 border-0 p-0">
+      <legend className="mb-1 p-0 text-sm font-medium">{field.label}</legend>
+      <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_HELP}</p>
+      {mine === null ? (
+        <p className="m-0 text-xs text-text-muted">{settled ? ANSWERS_TAB_UNLISTED : ANSWER_SET_LOADING}</p>
+      ) : (
+        <AnswerSetChecklist
+          groups={groups}
+          mine={mine}
+          chosen={chosen}
+          limit={info.assistant_max_namespaces ?? 0}
+          onChange={change}
+          disabled={disabled}
+          unreadable={unreadable}
+        />
+      )}
+    </fieldset>
   );
 }
 

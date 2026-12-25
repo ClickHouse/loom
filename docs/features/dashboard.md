@@ -798,19 +798,32 @@ When they cannot be read, the dialog says the change may open imported documents
 offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
-which holds the fields below; **Answers**, which has nothing to set yet; **Governance**,
-which holds the attribution opt-out, the labelling of people's writes and the labels; and
-**Vector search**, which holds the **Document vector search** block (a repository's
-namespace has the same tabs, with nothing to set under Governance or Vector search).
-Anyone else reads one pane with no tab bar: General with every field locked and the
-reason, then the vector search method and its state. A field the server does not return,
-as from a server a release behind, is read-only with "This server does not serve this
-setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to its
-admins and to platform admins (anyone else sees it unavailable with the role it needs), on
-the same four tabs: General and Governance hold the same archive, person grouping, opt-out
-and label fields as a namespace's, saved through `collection.settings_set`, and Answers
-and Vector search have nothing to set yet. A server without `collection.settings_set` is
-said: "This server does not serve collection settings yet."
+which holds the fields below; **Answers**, which holds the default answer set;
+**Governance**, which holds the attribution opt-out, the labelling of people's writes and
+the labels; and **Vector search**, which holds the **Document vector search** block (a
+repository's namespace has the same tabs, with nothing to set under Governance or Vector
+search). Anyone else reads one pane with no tab bar: General with every field locked and
+the reason, then the vector search method and its state. A field the server does not
+return, as from a server a release behind, is read-only with "This server does not serve
+this setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to
+its admins and to platform admins (anyone else sees it unavailable with the role it
+needs), on the same four tabs: General and Governance hold the same archive, person
+grouping, opt-out and label fields as a namespace's, saved through
+`collection.settings_set`, Answers holds the same default answer set, and Vector search
+has nothing to set yet. A server without `collection.settings_set` is said: "This server
+does not serve collection settings yet."
+
+On both, Answers' **Default answer set** lists, as tick boxes, the namespaces its admin
+reads besides the namespace or collection itself, grouped as Collections and Personal and
+working namespaces and named as the Library names them, with a filter above a long list:
+the namespaces an answer there reads when its question names none, each reader seeing only
+the ones they can read. A stored member the admin cannot read stays ticked, marked "you
+cannot read this namespace". Once the set reaches the server's limit, the namespace itself
+counted, every unticked box is unavailable under "Up to <limit> namespaces, this one
+included.", and a save over the limit says the same. **Save changes** sends the set through
+`namespace.register` or `collection.settings_set`; until every replica runs the release
+that stores it, a save is refused with the upgrade's words, and a server a release behind
+that ignores the field is said, the change kept.
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -3185,6 +3198,24 @@ and says to choose New chat once it ends. On a phone the button is left out, and
 bar's Ask AI opens the panel, which shows the starters on an empty conversation (New chat
 starts one). An old link to `/memories?section=insights` opens the panel on the audit's
 card, nothing asked.
+
+**Each answer reads a set of namespaces**, and the chip first in the row above the field
+says which: "Reads: <namespace> +2" names the namespace the conversation is about and
+counts the others. It opens a popover, **Namespaces this answer reads**, with that
+namespace ticked and fixed, then a tick box for each namespace the person reads, grouped and
+named as on the Answers tab, with the same filter and limit. It starts from the namespace's
+default answer set within what the person reads. A change goes with every later question
+on that namespace, and is remembered in this browser for that person and namespace until
+**Use default** forgets it; signing out forgets it too. Until the namespace's settings and
+the person's namespaces are read, the chip says "Reads: default set" and a question sends
+no set, so the server reads the default one; when either read fails the popover says so and
+offers **Try again**. Against a server a release behind, which reads the namespace alone,
+the popover offers only that namespace; so does it once an answer comes back without the
+set it read, which the answer then says. An answer that left some of its set unread, as
+namespaces the person cannot read or that do not exist, says so under it. A set longer than
+the server's limit is refused with the limit, and a stored default longer than it with
+Loom's words that an admin must shorten it. The chip is absent while the panel cannot ask
+on the conversation's namespace.
 
 **Each question says which page it is asked from**, and shows it: a chip above the field,
 "Includes: Memories", sends one leading line with the question (`Context: Memories page`),

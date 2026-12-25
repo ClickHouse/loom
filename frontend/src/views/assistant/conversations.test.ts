@@ -2,7 +2,7 @@
 // kept, and that no late write brings back what a sign-out, another person, Delete or
 // Delete all removed.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EPOCH_KEY, INDEX_KEY, forgetAssistantConversations } from "../../lib/assistantStorage";
+import { EPOCH_KEY, INDEX_KEY, SETS_KEY, forgetAssistantConversations } from "../../lib/assistantStorage";
 import { forgetOtherPeople, readIndex } from "./storedIndex";
 import { setPageOwner } from "../../api";
 import {
@@ -13,10 +13,13 @@ import {
   adoptEpoch,
   deleteAllConversations,
   deleteConversation,
+  forgetChosen,
   listConversations,
   mergeTurns,
   randomId,
+  readChosen,
   readConversation,
+  saveChosen,
   saveConversation,
   type Conversation,
   type Turn,
@@ -327,5 +330,52 @@ describe("stored conversations", () => {
     const mine = [turn(0), { ...turn(1), answer: "mine", at: 5 }];
     const theirs = [turn(0), { ...turn(1), answer: "theirs", at: 9 }, turn(2)];
     expect(mergeTurns(mine, theirs).map((t) => t.answer)).toEqual(["a0", "theirs", "a2"]);
+  });
+});
+
+describe("the namespaces chosen for an answer", () => {
+  it("reads back the names saved for the same owner and home", () => {
+    saveChosen(alice, "docs", ["docs-public", "col-ab12"]);
+    expect(readChosen(alice, "docs")).toEqual(["docs-public", "col-ab12"]);
+    expect(readChosen(alice, "team")).toBeNull();
+  });
+
+  it("reads nothing for another owner: another subject, or the same one under another read user", () => {
+    saveChosen(alice, "docs", ["docs-public"]);
+    expect(readChosen({ ...alice, subject: "bob" }, "docs")).toBeNull();
+    expect(readChosen({ ...alice, user: "u-2" }, "docs")).toBeNull();
+  });
+
+  it("forgets only that owner's choice on that home", () => {
+    const bob = { ...alice, subject: "bob" };
+    saveChosen(alice, "docs", ["a"]);
+    saveChosen(alice, "team", ["b"]);
+    saveChosen(bob, "docs", ["c"]);
+    forgetChosen(alice, "docs");
+    expect(readChosen(alice, "docs")).toBeNull();
+    expect(readChosen(alice, "team")).toEqual(["b"]);
+    expect(readChosen(bob, "docs")).toEqual(["c"]);
+  });
+
+  it("keeps the newest 50", () => {
+    for (let i = 0; i < 51; i++) saveChosen(alice, `ns-${i}`, [`n-${i}`]);
+    expect(readChosen(alice, "ns-0")).toBeNull();
+    expect(readChosen(alice, "ns-1")).toEqual(["n-1"]);
+    expect(readChosen(alice, "ns-50")).toEqual(["n-50"]);
+    expect(JSON.parse(localStorage.getItem(SETS_KEY) ?? "[]")).toHaveLength(50);
+  });
+
+  it("goes with the conversations at a sign-out", () => {
+    saveChosen(alice, "docs", ["docs-public"]);
+    forgetAssistantConversations();
+    expect(localStorage.getItem(SETS_KEY)).toBeNull();
+    expect(readChosen(alice, "docs")).toBeNull();
+  });
+
+  it("reads an unreadable store as nothing remembered", () => {
+    localStorage.setItem(SETS_KEY, "{not json");
+    expect(readChosen(alice, "docs")).toBeNull();
+    localStorage.setItem(SETS_KEY, JSON.stringify([{ owner: alice, home: "docs", names: [1], updated: 1 }]));
+    expect(readChosen(alice, "docs")).toBeNull();
   });
 });

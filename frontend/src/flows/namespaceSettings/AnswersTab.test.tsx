@@ -1,0 +1,205 @@
+/** The Answers tab of a namespace's and a collection's settings: the default answer set as a
+ *  checklist of the namespaces its admin reads, a stored member the admin cannot read marked,
+ *  bounded by the server's limit, saved through `namespace.register` or
+ *  `collection.settings_set`, and shown only to whoever manages the subject. */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import type { MyNamespaceEntry, NamespaceInfo } from "../../api";
+import { ROLLOUT_LINE } from "../../lib/errorWords";
+import { useStore } from "../../lib/state";
+import { axeViolations } from "../../test/axe";
+import { ROLE_NAMESPACE, renderAsRoles, roleState } from "../../test/renderAsRoles";
+import { act, fireEvent, render, screen, within } from "../../test/rtl";
+import { NamespaceSettingsDialog } from "../NamespaceSettingsDialog";
+import { AnswersTab } from "./AnswersTab";
+import type { SettingsSubject } from "./tabs";
+
+const NAMESPACE: SettingsSubject = { kind: "namespace", org: "dev", namespace: ROLE_NAMESPACE };
+const COLLECTION: SettingsSubject = { kind: "collection", org: "dev", collection: "col-plans", address: "col-plans" };
+
+const INFO: NamespaceInfo = {
+  namespace: ROLE_NAMESPACE,
+  owner_email: "owner@example.com",
+  description: "",
+  tags: [],
+  active: true,
+  consolidation_enabled: false,
+  conflict_threshold: null,
+  visibility: "private",
+  assistant_default_namespaces: ["docs-public", "docs-restricted"],
+  assistant_max_namespaces: 16,
+  created_at: "",
+  updated_at: "",
+};
+
+const row = (namespace: string, extra: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
+  namespace,
+  role: "viewer",
+  status: "active",
+  visibility: "private",
+  kind: "memory",
+  description: "",
+  joined_at: null,
+  is_new: false,
+  ...extra,
+});
+
+// What namespace.get answers, and what a settings call answers next: a body, or a failure
+// as [status, detail].
+let stored: Partial<NamespaceInfo>;
+let answers: (Record<string, unknown> | [number, Record<string, unknown>])[];
+const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
+  const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify(body), { status, headers });
+  if (path === "/v1/namespace.get") return json({ found: true, ...stored });
+  if (path !== "/v1/namespace.register" && path !== "/v1/collection.settings_set")
+    return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+  const next = answers.shift() ?? { registered: true, namespace: ROLE_NAMESPACE };
+  return Array.isArray(next)
+    ? json({ detail: next[1] }, next[0], { "X-Request-Id": "req-7" })
+    : json({ namespace: ROLE_NAMESPACE, ...next });
+});
+const posted = () =>
+  fetchMock.mock.calls
+    .filter(([path]) => path !== "/v1/namespace.get")
+    .map(([path, init]) => [path, JSON.parse(init.body) as Record<string, unknown>] as const);
+const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
+
+async function tab(subject: SettingsSubject = NAMESPACE, info: Partial<NamespaceInfo> = INFO) {
+  stored = info;
+  const reread = vi.fn(async (): Promise<NamespaceInfo | null> => stored as NamespaceInfo);
+  const view = render(
+    <AnswersTab
+      subject={subject}
+      info={info as NamespaceInfo}
+      admin
+      locked={false}
+      reread={reread}
+      hold={(r) => r()}
+    />,
+  );
+  await settle();
+  return { reread, view };
+}
+
+const field = () => screen.getByRole("group", { name: "Default answer set" });
+const box = (name: string) => within(field()).getByRole("checkbox", { name });
+const save = () => screen.getByRole("button", { name: "Save changes" });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  answers = [];
+  const admin = roleState("admin");
+  useStore.setState({
+    ...admin,
+    myNamespaces: [
+      ...admin.myNamespaces,
+      row("docs-public"),
+      row("col-ab12", { kind: "collection", title: "Release notes" }),
+      row("scratch"),
+    ],
+    membershipSettled: true,
+  });
+  vi.stubGlobal("fetch", fetchMock);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("the Answers tab", () => {
+  it("lists what the admin reads, checks the stored set and marks a member the admin cannot read", async () => {
+    const { view } = await tab();
+    expect(field()).toHaveTextContent(
+      "Namespaces an answer here reads when the question names none. Each reader sees only the ones they can read.",
+    );
+    expect(box("docs-public")).toBeChecked();
+    expect(box("docs-restricted (you cannot read this namespace)")).toBeChecked();
+    expect(box("Release notes")).not.toBeChecked();
+    expect(box("scratch")).not.toBeChecked();
+    // The subject itself is never an option: an answer here always reads it.
+    expect(within(field()).queryByRole("checkbox", { name: ROLE_NAMESPACE })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+    expect(await axeViolations(view.container)).toEqual([]);
+  });
+
+  it("disables every unchecked option at the limit, the subject counted", async () => {
+    await tab(NAMESPACE, { ...INFO, assistant_default_namespaces: [], assistant_max_namespaces: 3 });
+    await userEvent.click(box("docs-public"));
+    await userEvent.click(box("scratch"));
+    expect(box("Release notes")).toBeDisabled();
+    expect(field()).toHaveTextContent("Up to 3 namespaces, this one included.");
+    await userEvent.click(box("scratch"));
+    expect(box("Release notes")).toBeEnabled();
+  });
+
+  it.each([
+    [NAMESPACE, "/v1/namespace.register"],
+    [COLLECTION, "/v1/collection.settings_set"],
+  ] as const)("saves the set for %j through %s", async (subject, path) => {
+    await tab(subject);
+    await userEvent.click(box("docs-public"));
+    await userEvent.click(box("Release notes"));
+    await userEvent.click(save());
+    await settle();
+    const [sentTo, body] = posted()[0]!;
+    expect(sentTo).toBe(path);
+    expect(body.assistant_default_namespaces).toEqual(["docs-restricted", "col-ab12"]);
+  });
+
+  it("leaves nothing to save once a box is checked back", async () => {
+    await tab();
+    await userEvent.click(box("docs-public"));
+    expect(save()).toBeInTheDocument();
+    await userEvent.click(box("docs-public"));
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  });
+
+  it("warns that a server a release behind did not apply the set, and keeps the change", async () => {
+    await tab();
+    await userEvent.click(box("scratch"));
+    answers = [{ registered: true, ignored_args: ["assistant_default_namespaces"] }];
+    await userEvent.click(save());
+    await settle();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Not applied by this server: Default answer set. Try again after the upgrade.",
+    );
+    expect(box("scratch")).toBeChecked();
+    expect(save()).toBeInTheDocument();
+  });
+
+  it("words a rollout refusal as the upgrade, and a set over the limit with the limit", async () => {
+    await tab();
+    await userEvent.click(box("scratch"));
+    answers = [
+      [503, { code: "OVERLOADED", message: "rollout", reason: "rollout_incomplete", retry_after_s: 30 }],
+      [422, { code: "VALIDATION_FAILED", message: "too many", reason: "namespaces_over_limit", count: 4, limit: 3 }],
+    ];
+    await userEvent.click(save());
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent(ROLLOUT_LINE);
+    await userEvent.click(save());
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent("Up to 3 namespaces, this one included.");
+  });
+
+  it("keeps the row read-only on a server that does not serve it", async () => {
+    const { assistant_default_namespaces: _absent, assistant_max_namespaces: _limit, ...older } = INFO;
+    await tab(NAMESPACE, older);
+    expect(box("docs-public")).toBeDisabled();
+    expect(screen.getByText("This server does not serve this setting yet.")).toBeInTheDocument();
+  });
+
+  it("shows the tab to whoever manages the namespace, and no tab below that", async () => {
+    stored = INFO;
+    const open = () => <NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />;
+    await renderAsRoles(open, ["admin"], async (_role, view) => {
+      await settle();
+      fireEvent.mouseDown(view.getByRole("tab", { name: "Answers" }));
+      const panel = view.getByRole("tabpanel", { name: "Answers" });
+      expect(within(panel).getByRole("group", { name: "Default answer set" })).toBeInTheDocument();
+    });
+    await renderAsRoles(open, ["viewer"], async (_role, view) => {
+      await settle();
+      expect(view.queryByRole("tab", { name: "Answers" })).toBeNull();
+      expect(view.queryByRole("group", { name: "Default answer set" })).toBeNull();
+    });
+  });
+});
