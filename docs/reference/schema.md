@@ -267,7 +267,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `document_parses` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri)` |  |  |  |
 | `document_removals` | `ReplacingMergeTree(version)` | `(org, namespace, address_sha256, removal_id)` |  |  | 2 skip index (minmax, set) |
 | `document_rules` | `ReplacingMergeTree(version)` | `(org, namespace)` |  |  |  |
-| `documents` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri)` | `toYYYYMM(ingested_at)` |  | 2 skip index (bloom_filter) |
+| `documents` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri)` | `toYYYYMM(ingested_at)` |  | 3 skip index (bloom_filter) |
 | `embedder_calibration` | `ReplacingMergeTree(version)` | `embedder_model` |  |  |  |
 | `embedding_cache` | `ReplacingMergeTree(created_at)` | `(model, key)` |  | `created_at + toIntervalDay(30)` |  |
 | `entity_canonical_map` | `ReplacingMergeTree(version)` | `(org, namespace, mention_text)` | `org` |  | 1 skip index (bloom_filter); 1 projection |

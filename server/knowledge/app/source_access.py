@@ -83,6 +83,32 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
+def listing_counts(listing: Mapping[str, Any], generation: str | None) -> bool:
+    """Whether a source's listing counts for its copies: a crawl's (`generation`, its
+    current one) only of that generation, any other source's always."""
+    return generation is None or listing.get("crawl_generation") == generation
+
+
+def copy_bound(src: KnowledgeSource) -> int:
+    """The seconds a copy of `src`, a source assigned to a worker subject, stays current
+    after its own list's `checked_at`. AssignedSourceRefused for a registration that does
+    not decode."""
+    config, _items = decode_assigned_source(src)
+    return assigned_bound_s(config)
+
+
+def copy_current(
+    access: AccessList, *, listing_started: datetime | None, bound_s: int | None, at: datetime
+) -> bool:
+    """Whether a copy's evidence is within its source's bound at `at`: a copy of a source
+    assigned to a worker subject (`bound_s`) while its own list was read within that
+    bound, any other while its source's counted listing started within the permission
+    bound."""
+    if bound_s is not None:
+        return access_list.fresh(access, bound_s=bound_s, now=at)
+    return fresh(listing_started, at, settings.knowledge_source_acl_stale_seconds)
+
+
 # One access list of a mirrored source's copies: (mirror, source id, the stored list).
 AccessSet = tuple[str, str, str]
 
@@ -304,10 +330,13 @@ class ReadPlan:
         of `at` (now by default). A copy a worker uploaded is current while its own list
         was read within its source's bound."""
         at = at or now()
-        if not self.listing_current(item.namespace, item.source_id, at=at):
-            return False
-        bound = self.document_bounds.get((item.namespace, item.source_id))
-        if bound is not None and not access_list.fresh(item.access, bound_s=bound, now=at):
+        key = (item.namespace, item.source_id)
+        if not copy_current(
+            item.access,
+            listing_started=self.listing_starts.get(key),
+            bound_s=self.document_bounds.get(key),
+            at=at,
+        ):
             return False
         return self._admits(item, at=at)
 
@@ -1312,12 +1341,12 @@ async def _assigned_mirror_eligible(
             or source.access != MIRRORED_ACCESS
         ):
             return False
-        config, _items = decode_assigned_source(source)
+        bound = copy_bound(source)
         pinned = plan._assigned_pins.get(key)
         if pinned is not None and pinned.version != source.version:
             return False
         await check_authorized(auth, Role.VIEWER, plan.org, row["namespace"])
-        bounds[key] = assigned_bound_s(config)
+        bounds[key] = bound
         if not plan._scope_frozen:
             plan._assigned_pins[key] = copy.deepcopy(source)
         return True
@@ -1439,12 +1468,11 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         plan.reader = await resolve_reader(plan.org, subject) if subject else None
 
     def admits_listing(r: dict[str, Any]) -> bool:
-        # A listing of a paired source; a crawl's must be of its current generation.
+        # A listing of a paired source, one that counts for it (`listing_counts`).
         key = (r["namespace"], r["source_id"])
-        if key not in pairs:
-            return False
-        generation = crawl_generations.get((pairs[key], r["source_id"]))
-        return generation is None or r.get("crawl_generation") == generation
+        return key in pairs and listing_counts(
+            r, crawl_generations.get((pairs[key], r["source_id"]))
+        )
 
     listed = {(r["namespace"], r["source_id"]): r["started_at"] for r in rows if admits_listing(r)}
     at = now()

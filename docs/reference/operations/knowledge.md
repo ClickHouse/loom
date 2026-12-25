@@ -2210,6 +2210,23 @@ Read one selected resource through the caller's current worker connection.
 | `status` | `Literal['ok', 'denied', 'reconnect', 'overloaded', 'timeout', 'unavailable', 'unsupported']` | `ok` carries the document; any other value is why none was returned: `overloaded` and `timeout` may be retried. |
 | `document` | `KnowledgeSourceLiveDocument \| None` | The document when `status` is `ok`. |
 
+## `knowledge.source.locate`
+
+Where Loom stands on links or stored addresses: every document each names, with its source, state and address, read from stored state alone, with no upstream call.
+
+`POST /v1/knowledge.source.locate` · MCP `loom_knowledge_source_locate` · role `admin` · idempotent, no replay · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace whose sources to look in. |
+| `entries` | `list[str]` | required | Links or stored addresses, 1 to 20; answered in this order. |
+| `source` | `str` | `''` | Look only at this source of the namespace; '' for all. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `entries` | `list[KnowledgeSourceLocateEntry]` | One answer per entry, in the order given. |
+
 ## `knowledge.source.parse_links`
 
 Read pasted links as a source's items, with no request to any store and nothing written: each link answers its kind and item, or why it is unreadable.

@@ -10302,6 +10302,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # page: the org's leg audit reads, then one scope check and one read of its inactive
     # namespaces, run concurrently. Not measured.
     "knowledge.source.list_org": 800,
+    # The sources and their states, a stored-link read per namespace, the heads, keep-out
+    # entries, removal records and unread rows of the shown addresses, and on a mirror the
+    # caller's access checks. Not measured.
+    "knowledge.source.locate": 600,
     "knowledge.source.live": 8000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a

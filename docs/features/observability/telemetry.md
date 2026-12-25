@@ -333,6 +333,16 @@ cut); both are `null` on a row of another operation and on a pack row that holds
 The dashboard's Flow page shows the median `out_pack_tokens` of an agent's packs in a
 namespace over seven days.
 
+A successful `knowledge.source.locate` row carries what its answer found in `args`:
+
+| Ledger key    | Meaning                                                                                                                                                               |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `out_entries` | How many entries the call answered                                                                                                                                    |
+| `out_states`  | The matches by state as `state=count` pairs, largest first: `listing` for a match answered by its listing state alone, `unrecognised` for an entry that names nothing |
+
+The keys hold counts and state codes, never a link, an address or a keep-out entry's id.
+A row marked private holds neither key.
+
 A successful `search.query`, `knowledge.search`, `memory.search` or `context.pack` row
 carries its answer's coverage in `args`:
 

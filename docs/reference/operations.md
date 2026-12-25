@@ -644,6 +644,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.source.list`](operations/knowledge.md#knowledgesourcelist) | A namespace's document sources, each with its sync state and who reads its copies. | viewer | read | no |  |
 | [`knowledge.source.list_org`](operations/knowledge.md#knowledgesourcelist_org) | Every source of the org, a page at a time, for an org admin. | org_admin | idempotent, no replay | hidden |  |
 | [`knowledge.source.live`](operations/knowledge.md#knowledgesourcelive) | Read one selected resource through the caller's current worker connection. | viewer | read | no |  |
+| [`knowledge.source.locate`](operations/knowledge.md#knowledgesourcelocate) | Where Loom stands on links or stored addresses: every document each names, with its source, state and address, read from stored state alone, with no upstream call. | admin | idempotent, no replay | no |  |
 | [`knowledge.source.parse_links`](operations/knowledge.md#knowledgesourceparse_links) | Read pasted links as a source's items, with no request to any store and nothing written: each link answers its kind and item, or why it is unreadable. | viewer | read | no |  |
 | [`knowledge.source.push_configure`](operations/knowledge.md#knowledgesourcepush_configure) | Enable provider sync hints for an existing source, or disable its setup. | admin | write, no replay | no | yes |
 | [`knowledge.source.push_confirm`](operations/knowledge.md#knowledgesourcepush_confirm) | Activate the exact pending setup. | admin | write, no replay | hidden | yes |

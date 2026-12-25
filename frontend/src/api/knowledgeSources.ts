@@ -41,6 +41,7 @@ import type { ImportArchiveBody, ImportArchiveResult } from "../lib/archiveImpor
 import type { RuleInput } from "../lib/sourceRules";
 import type { TierCheck } from "../lib/environmentTiers";
 import type { RungView, SourceCardSummary } from "./catalog";
+import type { LocateAnswer } from "../lib/sourceLocate";
 import { sourceAddBody } from "../lib/knowledgeSources";
 import { requireApplied } from "../lib/notApplied";
 import type { ProfileAnswer, ProfilePreview, SourceProfile } from "../lib/sourceProfile";
@@ -412,6 +413,17 @@ export async function explainAccess(
   return post<AccessExplanation>(
     "/v1/knowledge.access.explain",
     { org: id.org, namespace: id.namespace, item, principal },
+    opts.signal,
+  );
+}
+
+/** Where Loom stands on `entries`, links or stored addresses, across the place's sources:
+ *  read from stored state, with no upstream call. Closing the dialog aborts the call
+ *  through `opts.signal`. */
+export async function locateLinks(id: Ns, entries: string[], opts: RequestOpts = {}): Promise<LocateAnswer> {
+  return post<LocateAnswer>(
+    "/v1/knowledge.source.locate",
+    { org: id.org, namespace: id.namespace, entries },
     opts.signal,
   );
 }

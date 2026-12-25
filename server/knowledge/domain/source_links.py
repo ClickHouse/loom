@@ -15,7 +15,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit
 
 from server.core.errors import BadConfigError
 from server.knowledge.domain import slack
@@ -70,6 +70,28 @@ def kind_of_host(host: str) -> str:
         if any(host.endswith(h) if h.startswith(".") else host == h for h in hosts):
             return kind
     return ""
+
+
+def _web_url(link: str) -> SplitResult | None:
+    """`link` split, when it is an http(s) link; None for anything else."""
+    try:
+        url = urlsplit(link.strip())
+    except ValueError:
+        return None
+    return url if url.scheme.lower() in ("https", "http") else None
+
+
+def is_web_link(link: str) -> bool:
+    """Whether `link` is an http(s) link."""
+    return _web_url(link) is not None
+
+
+def link_kind(link: str) -> str:
+    """The native kind whose host the web link `link` is on (`KIND_HOSTS`), the same table
+    a link read as an item takes; '' for another host and for anything but an http(s)
+    link."""
+    url = _web_url(link)
+    return kind_of_host((url.hostname or "").lower()) if url is not None else ""
 
 
 def _parse(link: str) -> ParsedLink:
@@ -250,6 +272,8 @@ __all__ = [
     "ParsedLink",
     "document_addresses",
     "is_slack_message_link",
+    "is_web_link",
+    "link_kind",
     "notion_id",
     "parse_links",
     "slack_link_addresses",

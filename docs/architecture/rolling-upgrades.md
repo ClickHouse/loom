@@ -21403,6 +21403,16 @@ in ClickHouse as before.
      refuses an audience the Python SDK sends before the answer starts
      (`answer_sets_across`).
 
+877. **A link is checked from stored state, with an index both builds keep**
+     (`knowledge.source.locate`, migration `438_documents_source_link_index.sql`): the
+     migration adds a bloom filter skip index on `loom.documents.source_link`, a metadata
+     change N-1 neither reads nor writes around. Inserts and merges on either build write
+     it into every new part, and a part written before it is read whole by the link
+     lookup until a merge rewrites it. The op is new and writes nothing: N-1 answers it
+     404, which the dashboard shows as a server that does not check links yet, and the
+     command line prints as a refusal. Nothing waits for the fleet; the mixed-version
+     gate checks that N answers it and that N-1 answers it 404.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
