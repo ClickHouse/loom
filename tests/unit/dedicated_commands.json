@@ -210,10 +210,49 @@
     "cli": "server",
     "words": ["knowledge", "source", "list"],
     "ops": ["knowledge.source.list"],
-    "json": "always",
+    "json": true,
     "refusal_exit": 1,
-    "example": ["knowledge", "source", "list", "--org", "acme", "--namespace", "docs"],
-    "answers": { "knowledge.source.list": { "sources": [] } }
+    "example": [
+      "knowledge",
+      "source",
+      "list",
+      "--org",
+      "acme",
+      "--namespace",
+      "docs",
+      "--unresolved",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.list": {
+        "sources": [
+          {
+            "name": "tracker",
+            "kind": "linear",
+            "unresolved": {
+              "links": 6,
+              "unresolved": 1,
+              "unresolvable": 0,
+              "groups": [
+                {
+                  "relation": "references",
+                  "scheme": "issue",
+                  "container": "issue://example/app",
+                  "links": 6,
+                  "unresolved": 1,
+                  "unresolvable": 0,
+                  "samples": ["issue://example/app/9"]
+                }
+              ],
+              "truncated": false,
+              "checked_at": "2026-12-17T10:04:00Z",
+              "complete": true
+            }
+          }
+        ],
+        "applied": []
+      }
+    }
   },
   {
     "cli": "server",

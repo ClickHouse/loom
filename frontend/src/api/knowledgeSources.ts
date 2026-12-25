@@ -151,8 +151,18 @@ export function pauseSource(id: Ns, name: string, paused: boolean): Promise<Know
   return post("/v1/knowledge.source.update", { org: id.org, namespace: id.namespace, name, paused });
 }
 
-export async function listKnowledgeSources(id: Ns, opts: RequestOpts = {}): Promise<KnowledgeSourceList> {
-  return post<KnowledgeSourceList>("/v1/knowledge.source.list", { org: id.org, namespace: id.namespace }, opts.signal);
+/** `knowledge.source.list`. `unresolved` asks for each source's unresolved-reference
+ *  report, which a namespace admin is answered; it is sent only when true, so the body is
+ *  otherwise unchanged. */
+export async function listKnowledgeSources(
+  id: Ns,
+  opts: RequestOpts & { unresolved?: boolean } = {},
+): Promise<KnowledgeSourceList> {
+  return post<KnowledgeSourceList>(
+    "/v1/knowledge.source.list",
+    { org: id.org, namespace: id.namespace, ...(opts.unresolved ? { unresolved: true } : {}) },
+    opts.signal,
+  );
 }
 
 export async function inspectKnowledgeSource(

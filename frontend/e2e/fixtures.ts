@@ -478,6 +478,9 @@ export interface RecordedCalls {
   browse: Record<string, unknown>[];
   /** Every `knowledge.access.explain` body — a source's Explain access sends one per press. */
   explain: Record<string, unknown>[];
+  /** Every `knowledge.source.list` body that asked for `unresolved` — a source's Unresolved
+   *  references reads one when it opens. */
+  unresolved: Record<string, unknown>[];
   other: string[];
 }
 
@@ -1023,6 +1026,38 @@ export function sourceRateFixture(over: Record<string, unknown> = {}): Record<st
     ...over,
   };
 }
+
+/** A source's unresolved-reference report, as a list read with `unresolved` answers a
+ *  namespace admin once the links were walked: five links to one missing issue, and thirty
+ *  to a scheme the source declares unresolvable. */
+export const UNRESOLVED_REPORT = {
+  links: 35,
+  unresolved: 5,
+  unresolvable: 30,
+  groups: [
+    {
+      relation: "fixed_by",
+      scheme: "issue",
+      container: "issue://example/app",
+      links: 5,
+      unresolved: 5,
+      unresolvable: 0,
+      samples: ["issue://example/app/99"],
+    },
+    {
+      relation: "mentions",
+      scheme: "legacy",
+      container: "legacy://archive",
+      links: 30,
+      unresolved: 0,
+      unresolvable: 30,
+      samples: [],
+    },
+  ],
+  truncated: false,
+  checked_at: "2026-12-17T10:04:00Z",
+  complete: true,
+};
 
 /** One document source on the trunk's namespace, as `knowledge.source.list` writes it to a
  *  namespace admin: its last turn synced and left one file unconverted, and its upstream
@@ -1586,6 +1621,9 @@ export interface InstallOptions {
   /** Answer `knowledge.access.explain` with this (default: the answer for an item the
    *  namespace does not hold). */
   accessExplain?: { reads: boolean; codes: string[] };
+  /** A list read with `unresolved` answers each source named here with this report, as a
+   *  namespace admin is answered, and every other source without one (default: none). */
+  unresolved?: Record<string, Record<string, unknown>>;
 }
 
 /** A token that names only a code index and a tracker namespace — a QA team's or a
@@ -1634,6 +1672,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     audit: [],
     browse: [],
     explain: [],
+    unresolved: [],
     other: [],
   };
   // The tracker sources and the caller's standing on each namespace; a join, a withdrawal
@@ -1996,6 +2035,16 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             contentType: "application/json",
             body: JSON.stringify({ detail: "Not Found" }),
           });
+        }
+        if (body.unresolved === true) calls.unresolved.push(body);
+        // A server a release behind (`ignoring`) answers the plain list.
+        if (body.unresolved === true && !ignored.includes("unresolved")) {
+          const reports = options.unresolved ?? {};
+          const sources = (options.knowledgeSources ?? []).map((s) => {
+            const report = reports[String(s.name)];
+            return report ? { ...s, unresolved: report } : s;
+          });
+          return json({ sources, enabled: true, applied: [] });
         }
         return json({ sources: options.knowledgeSources ?? [], enabled: options.knowledgeSources !== undefined });
       case "/v1/knowledge.access.explain":
