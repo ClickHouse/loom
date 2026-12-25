@@ -1253,8 +1253,10 @@ removal again is safe. The removal takes the same claim on the name a register t
 answers 503 `OVERLOADED` when it does not get it within 5 seconds. Registering the name
 again brings the category back under the id `namespace.register_category` gave it.
 `memory.assign_category` and `memory.import` take no claim on the name, so a link either
-writes in the moment between a removal's last check and its row stays stored: no read
-serves the removed category through it, and it counts again once the name is registered
+writes in the moment between a removal's last check and its row stays stored. The list,
+the category search and a search filtered by the name serve nothing through it;
+`memory.inspect` counts the filing under the category's id, and `namespace.tune` counts
+the memory as filed under a category. The link counts again once the name is registered
 again.
 
 Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,

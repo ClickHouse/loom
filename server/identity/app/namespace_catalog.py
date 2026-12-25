@@ -346,7 +346,8 @@ async def write_category[Answer: BaseModel](
     answer raises and nothing is written."""
     key = {"org": row["org"], "namespace": row["namespace"], "name": row["name"]}
     lease = "namespace-category:" + json.dumps(list(key.values()))
-    # A write is at most two reads and one insert; the TTL is margin for a slow insert.
+    # A write is at most three reads (a removal also counts the namespace's live links) and
+    # one insert; the TTL is margin for a slow read or insert.
     async with leases.holding(lease, ttl_s=30, wait_s=5.0) as held:
         if not held:
             raise OverloadedError(
