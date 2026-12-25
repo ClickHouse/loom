@@ -214,6 +214,24 @@ def test_a_refusal_to_a_caller_acting_for_a_person_by_attribution_names_no_hold(
     assert e.message == PRESERVED and "hold_ids" not in e.extra
 
 
+def test_a_refusal_under_an_audience_makes_no_read_for_the_title_alone(
+    world: HoldsWorld,
+) -> None:
+    """Fails when the refusal of a request narrowed to an audience, for one document a
+    hold names by its address, names the hold or reads the document's head, which only
+    the title of an admin's wording needs: no hold of the namespace names a source."""
+    world.doc("docs://contract.pdf", title="Acme MSA")
+    world.seed(9, ("document", "docs://contract.pdf"), reason="Matter 2026-15")
+    with reach.bound(GROUP):
+        e = refuse(["docs://contract.pdf"], admin=True)
+    assert e.message == PRESERVED and "hold_ids" not in e.extra
+    assert "source_tags_of" not in world.statements
+    # The control: the same refusal for the caller alone reads the title it names.
+    alone = refuse(["docs://contract.pdf"], admin=True)
+    assert alone.message.startswith("'Acme MSA' is on legal hold H-9 (Matter 2026-15)")
+    assert world.statements.count("source_tags_of") == 1
+
+
 def test_a_hold_is_the_callers_to_leave_and_an_unread_one_is_retried() -> None:
     assert error_class(LegalHoldError.code, LegalHoldError.status_code) == ("input", False)
     assert error_class(HoldsUnreadableError.code, HoldsUnreadableError.status_code) == (

@@ -17304,6 +17304,7 @@ def test_a_write_refused_under_an_audience_names_no_legal_hold(
     assert refused.status_code == 423, refused.text[:300]
     assert refused.json()["detail"]["hold_ids"] == ["H-1"], refused.text[:300]
     assert "Matter 1" in refused.text, refused.text[:300]
+    assert "ana@acme.com" in refused.text, refused.text[:300]
 
     bound = person_token(mint_test_token, org, "ci", aud_principal="everyone")
     of_the_hold = ("hold_ids", "H-1", "Matter 1", "ana@acme.com")

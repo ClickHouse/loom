@@ -263,7 +263,8 @@ async def test_an_admins_read_through_a_bot_shows_only_what_the_bot_reads_too(
     world: _World,
 ) -> None:
     """Fails when an admin's read run through a bot reads a class the bot's grants do not
-    list, or when a narrowed audience of the same read is not met with the bot."""
+    list, or when the same read narrowed to an audience reads a class that only the bot's
+    grants, or only the audience's, list."""
     world.admin = True
     world.grant("sa:helper", "contact")
     auth = principal("viewer", subject="jdoe", impersonated_by="sa:helper")
@@ -271,10 +272,27 @@ async def test_an_admins_read_through_a_bot_shows_only_what_the_bot_reads_too(
     world.bound = through_bot
     with acting_as(auth):
         assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+        # Each party lists a class the other lacks, so the answer names what both read.
+        world.grant("sa:helper", "contact", "security_posture")
+        world.collection["group:g"] = frozenset({"contact", "customer_id"})
         world.bound = dataclasses.replace(
             through_bot, audience=reach.Audience("group", "g", "group:g")
         )
-        assert await field_access.held(ORG, NS) == Held(False, frozenset())
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+async def test_a_bots_own_token_the_gate_admits_as_admin_reads_every_class(
+    world: _World,
+) -> None:
+    """Fails when a bot's own token, which the gate admits as admin, is met with the bot's
+    grants as a read run through that bot is: the token is the bot's, so it is the one
+    party of the read. The bot holds no grant of its own here."""
+    world.admin = True
+    auth = principal("viewer", subject="sa:helper")
+    world.bound = reach.for_token(auth, ORG)
+    assert world.bound.bot == "helper"  # the reach names the bot the token is
+    with acting_as(auth):
+        assert await field_access.held(ORG, NS) == EVERY
 
 
 async def test_an_admin_reading_for_itself_or_as_the_reading_person_reads_every_class(
