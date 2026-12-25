@@ -66,9 +66,9 @@ def test_a_brand_name_ending_in_s_is_not_a_possessive(name: str) -> None:
     # names a thing, and two opinions of it are two facts.
     old, new = f"User thinks {name} is expensive.", f"User thinks {name} is crowded."
     assert not _is_update(old, new)
-    assert intra_batch_supersessions([old, new]) == []
+    assert intra_batch_supersessions([old, new], ["k1", "k2"]) == []
 
 
 def test_a_possessive_update_in_one_batch_retires_the_earlier_row() -> None:
     values = ["Italy’s capital is Rome.", "Italy’s capital is Milan."]
-    assert intra_batch_supersessions(values) == [(0, 1)]
+    assert intra_batch_supersessions(values, ["k1", "k2"]) == [(0, 1)]

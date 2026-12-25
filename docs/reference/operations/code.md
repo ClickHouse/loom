@@ -1000,13 +1000,13 @@ Before editing, read source, tests and notes.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `name` | `str` | `''` | Name, path:symbol, path:line, or file with clues. |
-| `clues` | `list[str]` | *(computed)* | Text fragments or exact declarations. |
-| `names` | `list[str]` | *(computed)* | Exact names or locations. |
-| `include_related_source` | `bool` | `True` | Set false after reading extra bodies. |
+| `name` | `str` | `''` | Name, path:symbol, path:line or clue file. |
+| `clues` | `list[str]` | *(computed)* | Literal text fragments or exact declarations. |
+| `names` | `list[str]` | *(computed)* | Batch of exact names or locations. |
+| `include_related_source` | `bool` | `True` | Set false to omit related bodies. |
 | `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at, such as a merged PR's merge commit: each is answered at the indexed head, its file through renames and its line through the changes since (`at_commit` on the… |
 | `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: the call takes the runs of changed lines in the first `code_edit_context_diff_reads` files, answers the first `code_edit_context_diff_reads` definitions they reach, and lists in… |
-| `token_budget` | `int` | `0` | Estimated-token cap on the definitions and candidates of a `diff` or `names`, but the first read is answered whatever its size; 0 (default) is no cap. |
+| `token_budget` | `int` | `0` | Tokens for one reply or batch definitions, 0 uncapped. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -1038,6 +1038,7 @@ Before editing, read source, tests and notes.
 | `neighbour_tokens` | `int` | Estimated tokens the `neighbours` block cost (counted in `tokens_returned`). |
 | `presence` | `list[dict[str, Any]]` | presence=true: one row per requested namespace, in request order — {namespace, verdict: present \| absent \| unknown, path, start_line, end_line, tier, indexed_commit, index_status, ms, reason, definitions}. |
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
+| `edit_budget` | `dict[str, Any]` | File revision, anchor and omitted lines or blocks for a budgeted single edit. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
 | `names_not_read` | `list[str]` | code.edit_context with a `diff`, or `names` and a `token_budget`: up to 256 names it did not answer, in the diff's or the batch's order, to send as `names`, eight per call, with the same `at_commit` and `token_budget`: one per definition… |
@@ -1780,7 +1781,7 @@ A PR draft asks whether a PR like it already exists.
 
 ## `code.read`
 
-Read indexed lines.
+Read path:start-end or path + [[start,end]].
 
 `POST /v1/code.read` · MCP `loom_code_read` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -1797,11 +1798,12 @@ Read indexed lines.
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `ranges` | `list[str] \| list[CodeReadRangeInput \| str] \| list[list[int]]` | *(computed)* | Inclusive one-based ranges as path:start-end strings, objects with path and line bounds, or [start, end] pairs sharing the top-level path. |
 | `path` | `str \| None` | `None` | Repository-relative file for a single range or a batch of line pairs. |
+| `expected_commit` | `str` | `''` | Every requested range must have this indexed file revision. |
 | `start_line` | `int \| None` | `None` | First line of a single range, one-based. |
 | `end_line` | `int \| None` | `None` | Inclusive last line, defaulting to start_line. |
-| `prefix` | `str \| None` | `None` | Path prefix to read as one bundle ('' = whole repository); not with path or ranges. |
-| `token_budget` | `int \| None` | `None` | Bundle cap in estimated tokens: default 16000; over MCP at most 20000 and the reply budget, filled to 85%. |
-| `count_only` | `bool` | `False` | With prefix: token counts per child directory and whether the bundle fits, no source. |
+| `prefix` | `str \| None` | `None` | Read one bundle ('' = repository). |
+| `token_budget` | `int \| None` | `None` | Bundle default 16000; over MCP at most 20000 and the reply budget, filled to 85%. |
+| `count_only` | `bool` | `False` | Bundle fit and tokens per child directory. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -2687,6 +2689,7 @@ Find an exact definition by name or path:line.
 | `neighbour_tokens` | `int` | Estimated tokens the `neighbours` block cost (counted in `tokens_returned`). |
 | `presence` | `list[dict[str, Any]]` | presence=true: one row per requested namespace, in request order — {namespace, verdict: present \| absent \| unknown, path, start_line, end_line, tier, indexed_commit, index_status, ms, reason, definitions}. |
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
+| `edit_budget` | `dict[str, Any]` | File revision, anchor and omitted lines or blocks for a budgeted single edit. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
 | `names_not_read` | `list[str]` | code.edit_context with a `diff`, or `names` and a `token_budget`: up to 256 names it did not answer, in the diff's or the batch's order, to send as `names`, eight per call, with the same `at_commit` and `token_budget`: one per definition… |

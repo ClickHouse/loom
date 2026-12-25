@@ -65,7 +65,7 @@ from server.memory.domain.conflicts import (
     query_max_distance,
     same_content_words,
     substitution_result,
-    templated_substitution,
+    updates_value,
 )
 from server.memory.domain.memory_types import (
     JUDGED_ALONE_TYPES,
@@ -563,23 +563,21 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
 async def _substitution_verdict(
     peers: list[ConflictPeer],
     *,
+    near: list[ConflictPeer],
     new_value: str,
+    new_key: str,
     new_valid_at: datetime | None,
     resolved_policy: str | None,
     org: str,
     namespace: str,
 ) -> ConflictResult | None:
-    """The verdict for peers that are templated substitutions of the new value
-    under `newest_wins`, or None when there are none or the policy is another."""
-    # The shape alone pairs two attributes of one subject ("X is 28 years old" /
-    # "X is a software engineer"); the update shape must also hold: the same
-    # subject and predicate, a different object.
-    from server.memory.domain.triples_follow_rows import object_substitution
-
+    """The verdict for peers whose value the new one updates (`updates_value`)
+    under `newest_wins`, or None when there are none or the policy is another. `near`: the
+    peers the write would be a `conflict` with. A `conflict` names them all; beside a
+    `refines`, one it does not replace stays live, unflagged. Either way the conflict
+    resolver is owed the pair of one whose value the write does not update."""
     subst = [
-        p
-        for p in peers
-        if templated_substitution(new_value, p.value) and object_substitution(p.value, new_value)
+        p for p in peers if updates_value(p.value, new_value, old_key=p.memory_key, new_key=new_key)
     ]
     if not subst:
         return None
@@ -594,11 +592,14 @@ async def _substitution_verdict(
     if policy != "newest_wins":
         return None
     result = substitution_result(subst, peers, new_valid_at=new_valid_at)
+    disputed = [p for p in near if p not in subst]
+    result = dataclasses.replace(result, disputed=disputed, review=bool(disputed))
     if result.verdict != "conflict":
         return result
-    # A conflict names no undecided peer; with none left, steps 3a and 3b decide.
-    disputed = [p for p in result.peers if not p.undecided]
-    return dataclasses.replace(result, peers=disputed) if disputed else None
+    # `near` holds no undecided peer; with no updated one in it, steps 3a and 3b decide.
+    if not any(p in subst for p in near):
+        return None
+    return dataclasses.replace(result, peers=near)
 
 
 async def _read_peers(
@@ -882,7 +883,9 @@ async def _verdict_on(
     # Deterministic.
     substituted = await _substitution_verdict(
         peers,
+        near=[p for p in disputed if p.similarity >= threshold and not same_fact(p)],
         new_value=new_value,
+        new_key=memory_key,
         new_valid_at=new_valid_at,
         resolved_policy=resolved_policy,
         org=org,
@@ -1036,6 +1039,7 @@ async def apply_refines(
     reason: str = "",
     follows: list[Follow] | None = None,
     refused: list[str] | None = None,
+    replaced: list[ConflictPeer] | None = None,
     flagged: set[str] | None = None,
     by_decision: bool = False,
 ) -> int:
@@ -1052,7 +1056,8 @@ async def apply_refines(
     (`auto_resolution`): into `record_into` (reason -> entries) when the caller
     writes one record for many verdicts (a bulk write), else beside the response,
     under `reason` (default `newest_wins_contradiction`), the retired pairs added to
-    `follows` for the caller to follow once its relations are in.
+    `follows` for the caller to follow once its relations are in. Those peers are added to
+    `replaced`: a locked one, or one only a person may retire, stays live and is in no list.
 
     A peer whose standing is above the new row's (`server.memory.domain.standing`) is
     not retired: the pair is flagged for review, unless stored in a derived shadow, and
@@ -1154,6 +1159,9 @@ async def apply_refines(
             flagged |= landed
         if refused is not None:
             refused.extend(str(r.memory_id) for r in tracker.outranked)
+        if replaced is not None:
+            gone = {v["memory_id"] for v in retired}
+            replaced.extend(p for p in refined_peers if p.memory_id in gone)
         if record_into is not None:
             record_into.setdefault(reason, []).extend(retired)
         else:

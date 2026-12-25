@@ -750,7 +750,13 @@ def test_set_from_messages_skips_its_record_projection_when_narrowed(monkeypatch
     monkeypatch.setattr(records, "handle_memory_schema_register", schema_register)
     monkeypatch.setattr(records, "schema_row", no_schema)
     inp = SimpleNamespace(
-        org="o", namespace="n", agent="a", user_id="U", session_id="-", memory_key="k"
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="U",
+        session_id="-",
+        memory_key="k",
+        source_class=None,
     )
 
     def project() -> Any:

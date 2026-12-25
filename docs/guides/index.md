@@ -64,6 +64,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Find who calls this across our repositories](find-callers-across-repositories.md).
   Group the repositories that call each other, then list the call sites of a route
   handler or a protobuf message in the others.
+- [Feed the compiler tier from your build host](feed-the-compiler-tier.md).
+  Build the SCIP index where the repository builds, and send it whole or as a delta.
 - [Draw a diagram of a change and paste it into a PR](diagram-a-change.md).
   Draw what a pull request or a diff touches, with its callers and callees, as Mermaid.
 - [Rename a symbol with a plan from the code index](rename-a-symbol.md).

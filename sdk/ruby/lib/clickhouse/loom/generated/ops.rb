@@ -65,7 +65,7 @@ module ClickHouse
         "code.paths_ingest" => OpSpec.new("code.paths_ingest", "code", "paths_ingest", true, false, "writer", "experimental", %w[org namespace agent user_id consumer batch_id seq header payload].freeze, %w[batch_id seq payload].freeze),
         "code.paths_status" => OpSpec.new("code.paths_status", "code", "paths_status", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer batch_id].freeze, [].freeze),
         "code.pr_check" => OpSpec.new("code.pr_check", "code", "pr_check", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer title body paths symbols issues pr_number top_k include_per_item].freeze, [].freeze),
-        "code.read" => OpSpec.new("code.read", "code", "read", true, true, "viewer", "experimental", %w[audience reply_chars include_lessons lesson_namespaces org namespace agent user_id consumer ranges path start_line end_line prefix token_budget count_only include_per_item].freeze, [].freeze),
+        "code.read" => OpSpec.new("code.read", "code", "read", true, true, "viewer", "experimental", %w[audience reply_chars include_lessons lesson_namespaces org namespace agent user_id consumer ranges path expected_commit start_line end_line prefix token_budget count_only include_per_item].freeze, [].freeze),
         "code.recent_commits" => OpSpec.new("code.recent_commits", "code", "recent_commits", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer limit include_per_item].freeze, [].freeze),
         "code.refresh" => OpSpec.new("code.refresh", "code", "refresh", false, false, "writer", "stable", %w[org namespace agent user_id consumer expected_head wait wait_timeout_seconds].freeze, [].freeze),
         "code.reindex" => OpSpec.new("code.reindex", "code", "reindex", false, false, "admin", "experimental", %w[org namespace agent user_id consumer git_head].freeze, %w[git_head].freeze),
@@ -288,6 +288,7 @@ module ClickHouse
         "knowledge.source.worker.claim" => OpSpec.new("knowledge.source.worker.claim", "knowledge", "source_worker_claim", false, false, "writer", "experimental", %w[org readers profile_digests budget_want_rps features kinds].freeze, %w[org readers profile_digests].freeze, false),
         "knowledge.source.worker.commit" => OpSpec.new("knowledge.source.worker.commit", "knowledge", "source_worker_commit", false, false, "writer", "experimental", %w[org namespace name claim seq checkpoint counts done listing error disabled_action observations absence_cut absence_checked fields_digest reader_options reader_stats qualification contract canary_put link_pattern link_pattern_check revision_contract budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim seq].freeze),
         "knowledge.source.worker.put" => OpSpec.new("knowledge.source.worker.put", "knowledge", "source_worker_put", false, false, "writer", "experimental", %w[org namespace name claim document_id revision text_sha256 title source_link mime_type modified_at created_at source_author tags payload payload_encoding access labels derived_from_run budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim document_id revision text_sha256 title mime_type payload].freeze, false),
+        "knowledge.source.worker.put_batch" => OpSpec.new("knowledge.source.worker.put_batch", "knowledge", "source_worker_put_batch", true, false, "writer", "experimental", %w[org namespace name claim entries].freeze, %w[org namespace name claim entries].freeze),
         "knowledge.source.worker.put_identities" => OpSpec.new("knowledge.source.worker.put_identities", "knowledge", "source_worker_put_identities", false, false, "writer", "experimental", %w[org namespace name claim seq users groups done complete error budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim seq].freeze, false),
         "knowledge.source.worker.renew" => OpSpec.new("knowledge.source.worker.renew", "knowledge", "source_worker_renew", false, false, "writer", "experimental", %w[org namespace name claim budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim budget_want_rps].freeze, false),
         "knowledge.source.worker.stored" => OpSpec.new("knowledge.source.worker.stored", "knowledge", "source_worker_stored", true, false, "writer", "experimental", %w[org namespace name claim after limit document_ids budget_want_rps].freeze, %w[org namespace name claim].freeze),
@@ -401,7 +402,7 @@ module ClickHouse
         "memory.record.conflicts" => OpSpec.new("memory.record.conflicts", "memory", "record_conflicts", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace schema_name memory_key open_only limit include_per_item].freeze, %w[org namespace].freeze),
         "memory.record.history" => OpSpec.new("memory.record.history", "memory", "record_history", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace record_id limit include_per_item].freeze, %w[org namespace record_id].freeze),
         "memory.record.query" => OpSpec.new("memory.record.query", "memory", "record_query", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace schema_name filters predicates as_of known_as_of limit include_per_item].freeze, %w[org namespace schema_name].freeze),
-        "memory.record.write" => OpSpec.new("memory.record.write", "memory", "record_write", false, false, "writer", "stable", %w[audience org namespace schema_name memory_key memory_id agent user_id session_id fields valid_at valid_to if_record_version include_per_item].freeze, %w[org namespace schema_name fields].freeze),
+        "memory.record.write" => OpSpec.new("memory.record.write", "memory", "record_write", false, false, "writer", "stable", %w[audience org namespace schema_name memory_key memory_id agent user_id session_id fields valid_at valid_to if_record_version source_class include_per_item].freeze, %w[org namespace schema_name fields].freeze),
         "memory.redact" => OpSpec.new("memory.redact", "memory", "redact", true, false, "admin", "experimental", %w[org memory_id version reason redacted_by].freeze, %w[org memory_id version].freeze),
         "memory.reindex" => OpSpec.new("memory.reindex", "memory", "reindex", true, false, "admin", "experimental", %w[org namespace limit force cursor].freeze, %w[org namespace].freeze),
         "memory.reject" => OpSpec.new("memory.reject", "memory", "reject", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id memory_key rejection_reason].freeze, %w[org namespace agent memory_key].freeze),
@@ -2998,6 +2999,13 @@ module ClickHouse
         # Required: org, namespace, name, claim, document_id, revision, text_sha256, title, mime_type, payload.
         def source_worker_put(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker.put", body, fields, request_options)
+        end
+
+        # `knowledge.source.worker.put_batch` (writer, Idempotency-Key, experimental).
+        # Upload 1-500 documents of a claimed source in one call, each decided as a put
+        # Required: org, namespace, name, claim, entries.
+        def source_worker_put_batch(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.worker.put_batch", body, fields, request_options)
         end
 
         # `knowledge.source.worker.put_identities` (writer, no replay, experimental).

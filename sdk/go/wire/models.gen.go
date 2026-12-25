@@ -3872,6 +3872,7 @@ type CodeReadInput struct {
 	Consumer         *string          `json:"consumer,omitempty"`
 	Ranges           json.RawMessage  `json:"ranges,omitempty"`
 	Path             Optional[string] `json:"path,omitempty"`
+	ExpectedCommit   *string          `json:"expected_commit,omitempty"`
 	StartLine        Optional[int64]  `json:"start_line,omitempty"`
 	EndLine          Optional[int64]  `json:"end_line,omitempty"`
 	Prefix           Optional[string] `json:"prefix,omitempty"`
@@ -4931,6 +4932,7 @@ type CodeSymbolOutput struct {
 	NeighbourTokens     *int64                                   `json:"neighbour_tokens,omitempty"`
 	Presence            *[]map[string]json.RawMessage            `json:"presence,omitempty"`
 	Summary             *map[string][]string                     `json:"summary,omitempty"`
+	EditBudget          *map[string]json.RawMessage              `json:"edit_budget,omitempty"`
 	EditTargets         *[]CodeEditContextTarget                 `json:"edit_targets,omitempty"`
 	AtCommit            *map[string]json.RawMessage              `json:"at_commit,omitempty"`
 	NamesNotRead        *[]string                                `json:"names_not_read,omitempty"`
@@ -14803,6 +14805,34 @@ type KnowledgeSourceWorkerAttention struct {
 	Reason    *string `json:"reason,omitempty"`
 }
 
+// KnowledgeSourceWorkerBatchEntry is a model used by Loom operations.
+type KnowledgeSourceWorkerBatchEntry struct {
+	DocumentID      string                 `json:"document_id"`
+	Revision        string                 `json:"revision"`
+	TextSHA256      string                 `json:"text_sha256"`
+	Title           string                 `json:"title"`
+	SourceLink      *string                `json:"source_link,omitempty"`
+	MimeType        string                 `json:"mime_type"`
+	ModifiedAt      *string                `json:"modified_at,omitempty"`
+	CreatedAt       *string                `json:"created_at,omitempty"`
+	SourceAuthor    *string                `json:"source_author,omitempty"`
+	Tags            *[]string              `json:"tags,omitempty"`
+	Payload         string                 `json:"payload"`
+	PayloadEncoding *string                `json:"payload_encoding,omitempty"`
+	Access          Optional[AccessListIn] `json:"access,omitempty"`
+	Labels          Optional[[]string]     `json:"labels,omitempty"`
+	DerivedFromRun  *string                `json:"derived_from_run,omitempty"`
+}
+
+// KnowledgeSourceWorkerBatchResult is a model used by Loom operations.
+type KnowledgeSourceWorkerBatchResult struct {
+	Status      string  `json:"status"`
+	SourceURI   *string `json:"source_uri,omitempty"`
+	Reason      *string `json:"reason,omitempty"`
+	ErrorCode   *string `json:"error_code,omitempty"`
+	RetryAfterS *int64  `json:"retry_after_s,omitempty"`
+}
+
 // KnowledgeSourceWorkerBudget is a model used by Loom operations.
 type KnowledgeSourceWorkerBudget struct {
 	Rps        float64  `json:"rps"`
@@ -14989,6 +15019,24 @@ type KnowledgeSourceWorkerProfilesInput = WorkerProfilesInput
 
 // KnowledgeSourceWorkerProfilesOutput is the response from knowledge.source.worker_profiles.
 type KnowledgeSourceWorkerProfilesOutput = WorkerProfilesOutput
+
+// KnowledgeSourceWorkerPutBatchInput is the request to knowledge.source.worker.put_batch.
+type KnowledgeSourceWorkerPutBatchInput struct {
+	Org       string                            `json:"org"`
+	Namespace string                            `json:"namespace"`
+	Name      string                            `json:"name"`
+	Claim     string                            `json:"claim"`
+	Entries   []KnowledgeSourceWorkerBatchEntry `json:"entries"`
+}
+
+// KnowledgeSourceWorkerPutBatchOutput is the response from knowledge.source.worker.put_batch.
+type KnowledgeSourceWorkerPutBatchOutput struct {
+	IgnoredArgs *[]string                           `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string                  `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                               `json:"mirrored,omitempty"`
+	Degraded    *[]string                           `json:"degraded,omitempty"`
+	Results     *[]KnowledgeSourceWorkerBatchResult `json:"results,omitempty"`
+}
 
 // KnowledgeSourceWorkerPutIdentitiesInput is the request to knowledge.source.worker.put_identities.
 type KnowledgeSourceWorkerPutIdentitiesInput struct {
@@ -19267,6 +19315,7 @@ type MemoryRecordConflictRow struct {
 	IncomingMemoryID *string          `json:"incoming_memory_id,omitempty"`
 	DetectedAt       Optional[string] `json:"detected_at,omitempty"`
 	ResolvedAt       Optional[string] `json:"resolved_at,omitempty"`
+	SourceClass      *string          `json:"source_class,omitempty"`
 }
 
 // MemoryRecordConflictsInput is the request to memory.record.conflicts.
@@ -19365,6 +19414,7 @@ type MemoryRecordRow struct {
 	ValidBasis   Optional[string]            `json:"valid_basis,omitempty"`
 	Since        Optional[string]            `json:"since,omitempty"`
 	SupersededAt Optional[string]            `json:"superseded_at,omitempty"`
+	SourceClass  *string                     `json:"source_class,omitempty"`
 }
 
 // MemoryRecordWriteInput is the request to memory.record.write.
@@ -19382,6 +19432,7 @@ type MemoryRecordWriteInput struct {
 	ValidAt         Optional[string]            `json:"valid_at,omitempty"`
 	ValidTo         Optional[string]            `json:"valid_to,omitempty"`
 	IfRecordVersion Optional[string]            `json:"if_record_version,omitempty"`
+	SourceClass     Optional[string]            `json:"source_class,omitempty"`
 	IncludePerItem  json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
@@ -19400,6 +19451,7 @@ type MemoryRecordWriteOutput struct {
 	SupersededRecordID *string                     `json:"superseded_record_id,omitempty"`
 	Conflicts          *int64                      `json:"conflicts,omitempty"`
 	Finding            Optional[FindingLink]       `json:"finding,omitempty"`
+	SourceClass        *string                     `json:"source_class,omitempty"`
 }
 
 // MemoryRedactInput is the request to memory.redact.
@@ -25071,6 +25123,7 @@ type RecallTurn struct {
 	Content       *string `json:"content,omitempty"`
 	Truncated     *bool   `json:"truncated,omitempty"`
 	MatchedTokens *int64  `json:"matched_tokens,omitempty"`
+	SourceClass   *string `json:"source_class,omitempty"`
 }
 
 // ReceiptCoverage is a model used by Loom operations.

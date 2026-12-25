@@ -141,7 +141,11 @@ def test_only_a_worker_upload_takes_a_permission_list_and_no_operation_answers_o
     list anywhere but a worker's upload and the bulk write that refuses it."""
     from server.operations.registry import ALL_OPERATIONS
 
-    takes = {"knowledge.source.worker.put", "knowledge.bulk_add"}
+    takes = {
+        "knowledge.source.worker.put",
+        "knowledge.source.worker.put_batch",
+        "knowledge.bulk_add",
+    }
     for op in ALL_OPERATIONS:
         for model in (op.input_model, op.output_model):
             schema = json.dumps(model.model_json_schema())

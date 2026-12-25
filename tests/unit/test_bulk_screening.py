@@ -100,12 +100,12 @@ async def test_a_worker_turn_reads_its_sources_controls_once_for_all_its_puts(
     source_worker_turns._turn_policies.clear()
     src = SimpleNamespace(org="acme", namespace="eng", name="decks", source_id="s1")
     turn = SimpleNamespace(src=src, holder="h1")
-    first = await source_worker_turns._screen_policy(turn)  # type: ignore[arg-type]
-    again = await source_worker_turns._screen_policy(turn)  # type: ignore[arg-type]
+    first = await source_worker_turns.screen_policy(turn)  # type: ignore[arg-type]
+    again = await source_worker_turns.screen_policy(turn)  # type: ignore[arg-type]
     assert first is again and read == ["decks"]
     assert (first.policy, first.source_name) == ("hold", "decks")
     # another turn of the source reads them again
-    await source_worker_turns._screen_policy(SimpleNamespace(src=src, holder="h2"))  # type: ignore[arg-type]
+    await source_worker_turns.screen_policy(SimpleNamespace(src=src, holder="h2"))  # type: ignore[arg-type]
     assert read == ["decks", "decks"]
     source_worker_turns._turn_policies.clear()
 

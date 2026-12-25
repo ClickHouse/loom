@@ -14,15 +14,16 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
 from server.clients import slack
-from server.core import label_scope, pg
+from server.core import ch_params, label_scope, pg
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
+from server.core.listed_names import quoted_name
 from server.core.pg_lease import PublicationPending
 from server.erasure.domain.person_hash import key_prefix
 from server.erasure.domain.speaker_match import (
@@ -716,6 +717,35 @@ class SpeakerTurnsRunning(Exception):
     past the wait's bound: the step runs again."""
 
 
+class SpeakerHeadsUnpublished(Exception):
+    """Documents of a namespace that a step records as gone or removes have a head
+    ClickHouse does not hold at its version: the step waits for the reconcile after a
+    ClickHouse restore to publish them or, for a document whose privacy removal is
+    purged, for the reconcile after a Postgres restore to delete its head."""
+
+    def __init__(self, namespace: str, count: int) -> None:
+        super().__init__(
+            f"{count:,} documents of {quoted_name(namespace)} have a head ClickHouse does not "
+            "hold; `loom reconcile --restored clickhouse --point <time> --apply` publishes them "
+            "or, for a document whose privacy removal is purged, "
+            "`loom reconcile --restored postgres --point <time> --apply` deletes its head"
+        )
+
+
+async def _funnel[T](org: str, ns: str, uris: Sequence[str], call: Awaitable[T]) -> T:
+    """`call`, a write of the removal funnel for an erasure. The funnel's refusal over a
+    head ClickHouse does not hold at its version (`HeadMoved`, worded for the caller of
+    a delete) is raised as `SpeakerHeadsUnpublished`, with the documents of `uris` that
+    have such a head counted (`unpublished_heads`), at least the refused one."""
+    try:
+        return await call
+    except HeadMoved as e:
+        waiting = 0
+        for part in ch_params.chunks(sorted(uris)):
+            waiting += len(await unpublished_heads(org, ns, part))
+        raise SpeakerHeadsUnpublished(ns, max(waiting, 1)) from e
+
+
 @dataclass(frozen=True, slots=True)
 class Rewritten:
     written: bool  # a new revision stored (or committed, its publication pending)
@@ -1133,20 +1163,27 @@ async def remove_deleted(
     (address -> the doc_id read at its head), so `knowledge.restore` answers it purged and
     the whole purge may run. An address whose head is another document by now is left
     alone and answered in `moved`: the removal record names the head it finds, and the
-    erasure's one record of the address would name what was written there since."""
+    erasure's one record of the address would name what was written there since.
+    `SpeakerHeadsUnpublished` when the funnel refuses the call over a head ClickHouse
+    does not hold at its version."""
     if not docs:
         return document_removals.RemoveResult()
-    return await document_removals.privacy_remove(
+    return await _funnel(
         org,
         ns,
         sorted(docs),
-        cause="erasure",
-        source=None,
-        pass_id=erasure_id,
-        actor=SPEAKER_ERASURE_ACTOR,
-        held=held,
-        decided=document_removals.decided_for(None, "erasure"),
-        expected=docs,
+        document_removals.privacy_remove(
+            org,
+            ns,
+            sorted(docs),
+            cause="erasure",
+            source=None,
+            pass_id=erasure_id,
+            actor=SPEAKER_ERASURE_ACTOR,
+            held=held,
+            decided=document_removals.decided_for(None, "erasure"),
+            expected=docs,
+        ),
     )
 
 
@@ -1167,7 +1204,9 @@ async def purge_deleted(
     """The whole purge of each deleted document (address -> the doc_id its removal record
     names): every version and copy of that document, what was written at the address
     since kept. Records go `purged` and each address done gets a purged audit row; an
-    address restored before its record joins `left` after a tombstone again."""
+    address restored before its record joins `left` after a tombstone again, and
+    `SpeakerHeadsUnpublished` is raised when the funnel refuses that tombstone over a
+    head ClickHouse does not hold at its version."""
     if not docs:
         return PurgeResult(done=[], left=[], statements=0)
     records = await document_removals.removed_records_of(org, ns, sorted(docs))
@@ -1188,8 +1227,13 @@ async def purge_deleted(
     )
     if res.unremoved:
         again = [by_uri[u] for u in res.unremoved if u in by_uri]
-        await document_removals.tombstone_again(
-            org, ns, again, actor=SPEAKER_ERASURE_ACTOR, pass_id=erasure_id
+        await _funnel(
+            org,
+            ns,
+            res.unremoved,
+            document_removals.tombstone_again(
+                org, ns, again, actor=SPEAKER_ERASURE_ACTOR, pass_id=erasure_id
+            ),
         )
     done = [u for u in res.done if u not in set(res.unremoved)]
     open_records = [by_uri[u] for u in done if by_uri[u].state == "removed"]
@@ -1315,7 +1359,8 @@ async def erase_derived(
     written back as new. A document a hold covers gets a `deferred` record and stays, in
     `left`; the caller records a wait for it rather than naming it here. Also answers the
     addresses whose head a write has moved past the judged revision, left untouched: the
-    erasure never judged that text."""
+    erasure never judged that text. `SpeakerHeadsUnpublished` when the funnel refuses a
+    removal over a head ClickHouse does not hold at its version."""
     if not revisions:
         return PurgeResult(done=[], left=[], statements=0), []
     facts = await document_state.head_facts(org, ns, sorted(revisions))
@@ -1332,16 +1377,21 @@ async def erase_derived(
     statements = 0
     for name, group in sorted(by_source.items()):
         src = await sources_store.get_source(org, ns, name) if name else None
-        removed = await document_removals.privacy_remove(
+        removed = await _funnel(
             org,
             ns,
             group,
-            cause="erasure",
-            source=src,
-            pass_id=erasure_id,
-            actor=SPEAKER_ERASURE_ACTOR,
-            held=held,
-            decided=document_removals.decided_for(src, "erasure"),
+            document_removals.privacy_remove(
+                org,
+                ns,
+                group,
+                cause="erasure",
+                source=src,
+                pass_id=erasure_id,
+                actor=SPEAKER_ERASURE_ACTOR,
+                held=held,
+                decided=document_removals.decided_for(src, "erasure"),
+            ),
         )
         docs = {u: facts[u].doc_id for u in removed.removed if u in facts}
         res = await purge_deleted(org, ns, docs, erasure_id=erasure_id, actor=SPEAKER_ERASURE_ACTOR)
