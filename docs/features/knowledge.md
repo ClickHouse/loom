@@ -5170,14 +5170,15 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   transcripts (`transcripts: all`, with the credential's scope for them) answers
   `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is
   written from that transcript and not transcribed, so its hours are at most the figure.
-  A count stopped at 2,000 files or meetings, by the time bound
-  or a rate limit, by a search the store did not finish, or at a recursive folder's
-  subfolders, which it does not walk, answers `cut: true`: like an estimated one, its
-  hours are a floor. A Drive source whose copies are not derived again (strict mode, or a
-  source that is not rolling) transcribes each file once, as it is new or changed: its
-  `audio_hours_per_window` and `window_days` are null, `fits` is true, and only the first
-  sync is projected. A read that fails otherwise answers no `transcription` and
-  `transcription_unread: true`; the dry run or check answers as it would without it. A
+  A count stopped at 2,000 files or meetings, by the time bound or a rate limit, by a
+  search or listing the store did not finish, or at a recursive folder's subfolders, which
+  it does not walk, answers `cut: true`, its hours a floor. A recording scope's hours
+  scaled from the people read answer `cut: true` too, and like `estimated` lengths they
+  are an estimate, not a floor. A Drive source whose copies are not derived again (strict
+  mode, or a source that is not rolling) transcribes each file once, as it is new or
+  changed: its `audio_hours_per_window` and `window_days` are null, `fits` is true, and
+  only the first sync is projected. A read that fails otherwise answers no `transcription`
+  and `transcription_unread: true`; the dry run or check answers as it would without it. A
   connected source answers none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after the
   answer, `loom knowledge source check` after its text, and the dashboard under the
@@ -7944,8 +7945,9 @@ that still did not fit, names no continuation or `cut.remaining`, leaves out the
 `hidden_passages` and `bidi_controls` it no longer holds and says `complete: false`. When
 the transport cuts one of the answer's lists instead, `cut.dropped` counts the entries
 left out and the page's text, `range`, `cut.next` and `complete` stay as they were. An HTTP call that sends no `reply_chars` gets the whole span in one
-answer, and a budget too small for any text is refused with
-`reason: "reply_budget_too_small"` and the least budget that serves a page.
+answer. A budget that leaves a page less than 256 characters of room, as the reply
+escapes the text, is refused with `reason: "reply_budget_too_small"` and the least budget
+that serves a page, unless the rest of the span fits in that room.
 
 ```bash
 loom docs cat docs/runbook.md --chars 100:200
