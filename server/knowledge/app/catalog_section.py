@@ -578,8 +578,10 @@ def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
     parameters, for the audience the search named. None when the card does not list it,
     as for an operation the reader's role or subject is not admitted to, and under an
     audience that narrows the request for one its spec keeps to a role or a subject
-    (`LiveReach.audience_admits`) and for every one of a source that reads a person's
-    account (`cards._admitted`)."""
+    (`LiveReach.audience_admits`), for every one of a source that reads a person's
+    account, and for every one in a namespace `LiveReach.admits` does not admit, such as
+    a bot's working namespace in its delegated or strict run that the audience does not
+    read (`cards._admitted`)."""
     ops = card.live.operations if card.live is not None else []
     op = next((o for o in ops if o.id == r.item_key), None)
     if op is None:

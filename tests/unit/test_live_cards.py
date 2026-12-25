@@ -33,6 +33,7 @@ from server.live.domain.model import CredentialMode, Limits, Operation, Param, S
 from server.live.domain.schema_text import ColumnSchema, ObjectSchema
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
+from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.audience import ALONE, GROUP, real_reach
 from tests.fixtures.live.clickhouse import clickhouse_registration, source_row
@@ -645,6 +646,36 @@ async def test_a_card_read_for_an_audience_lists_no_operation_where_the_audience
     assert (hit is not None) == bool(listed)
     # The broker's verdict on a call of them, which the card agrees with.
     assert calls is bool(listed)
+
+
+@pytest.mark.parametrize(
+    ("read_for", "listed"),
+    [(GROUP, []), (ALONE, ["errors_by_service", "recent", "search_events"])],
+)
+async def test_a_card_read_for_an_audience_lists_no_operation_where_the_reach_is_unverified(
+    monkeypatch: pytest.MonkeyPatch, read_for: auth_reach.Reach, listed: list[str]
+) -> None:
+    """Fails when a card read for an audience that narrows the read lists an operation in
+    a namespace the audience reads but whose grant read cannot be verified
+    (`LiveReach.admits` answers None), where every call of it answers `unavailable:
+    reach_unverified`: the card fails closed. For the caller alone the card lists the
+    operations whose audience is empty, and not the one kept to admins, whose role read
+    is unverified too."""
+    _world(monkeypatch, 1, namespaces=["team"])
+    real_reach(monkeypatch)
+
+    async def unverified(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        return None
+
+    monkeypatch.setattr("server.auth.authz.row_reach", unverified)
+    caller = principal("admin", subject="sa:reader")
+    with acting_as(caller), auth_reach.bound(read_for):
+        [card] = await live_cards.LiveCards().cards("acme", ["team"])
+        hit = catalog_section._hit(_RECENT, card)
+        verdict = await broker.request_reach(caller).admits("team")
+    assert verdict is None
+    assert card.live is not None and [o.id for o in card.live.operations] == listed
+    assert (hit is not None) == bool(listed)
 
 
 def _fleet(monkeypatch: pytest.MonkeyPatch, state: bool | None) -> list[int]:

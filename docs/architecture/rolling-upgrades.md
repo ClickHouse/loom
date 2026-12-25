@@ -20397,9 +20397,9 @@ in ClickHouse as before.
      bind a catalogue cursor to the audience (`principal_of` in its digest): N-1's `next`
      of a page read for an audience sent by header, followed with no header, is refused
      `CURSOR_FILTERS_CHANGED` on either build, and N's, which names the audience, is
-     served by either. N reads `credential_mode` beside the other columns of a ready
-     registration for close matches, a column N-1 writes too. Nothing is stored in another
-     form, so a rollback needs no step. `tests/unit/test_live_cards.py`,
+     served by either. N's read of the ready registrations for close matches leaves those
+     two modes out by `credential_mode`, a column N-1 writes too, so they take no place
+     under its bound. Nothing is stored in another form, so a rollback needs no step. `tests/unit/test_live_cards.py`,
      `tests/unit/test_catalog_section.py`, `tests/unit/test_catalog_cards.py` and
      `tests/unit/test_live_query_handler.py` check N's side; the mixed-version gate does
      not check this rule.

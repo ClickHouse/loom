@@ -1883,19 +1883,18 @@ _Source = tuple[str, list[_Candidate]]
 async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Source], int]:
     """The live sources the caller reads with the operations it may call, the first by
     namespace and name, and how many it reads past those. Under an audience that narrows
-    the read, a source that reads a person's account (`connected` or `obo`) offers none:
-    its every call answers `skipped: audience` there (`broker._classify`)."""
+    the read, a source that reads a person's account (`connected` or `obo`) is not read,
+    nor counted among those past: its every call answers `skipped: audience` there
+    (`broker._classify`)."""
     if reach.unreadable or reach.org != org:
         return [], 0
     namespaces = await sources.ready_namespaces(org, limit=_NAMESPACES_MAX)
     verdicts = await bounded_gather(_REACH_READS, (reach.admits(ns) for ns in namespaces))
     admitted = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok is True]
-    heads, total = await sources.ready_heads(org, admitted, limit=_HEADS_MAX)
-    keys = [
-        (str(h["namespace"]), str(h["source_name"]), str(h["active_spec"]))
-        for h in heads
-        if not (reach.narrowed and h["credential_mode"] in PERSON_MODES)
-    ]
+    heads, total = await sources.ready_heads(
+        org, admitted, limit=_HEADS_MAX, skip_modes=sorted(PERSON_MODES) if reach.narrowed else ()
+    )
+    keys = [(str(h["namespace"]), str(h["source_name"]), str(h["active_spec"])) for h in heads]
     active = await spec_store.active_operations(org, keys)
     # One verdict per namespace and audience: most operations share an empty one.
     audiences: dict[tuple[str, tuple[str, ...]], bool] = {}
