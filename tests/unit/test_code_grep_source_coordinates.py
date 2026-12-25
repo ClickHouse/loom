@@ -233,6 +233,7 @@ async def test_requested_grep_context_crosses_declaration_boundaries(
         "sql",
         "sql missing",
         "sql marker",
+        "sql shifted",
         "literal note",
         "literal suffix",
     ],
@@ -281,6 +282,25 @@ async def test_grep_confirms_a_split_line_before_reporting_it(
         source = "-- header\nINSERT INTO flags VALUES ('target" + "a" * 7200 + "'),\n('b');\n"
         text, start, end = _split_lines(source.split("\n", 1)[1], 2, 6000)[0]
         chunk = dict(chunk, path=path, start_line=start, end_line=end, content=text)
+        if mode == "sql shifted":
+            from server.code.domain.extract.lang_sql import parse_sql, sql_units
+
+            # SQL can count a separator inside a string as a line break.
+            source = (
+                "SELECT 'foo\u2028"
+                + "x" * 5600
+                + "',\n  'target"
+                + "a" * 1500
+                + "',\n  '"
+                + "b" * 5100
+                + "',\n  'last';\n"
+            )
+            units = sql_units(parse_sql(path, source.encode()), max_chars=6000)
+            [piece] = [c for c in units.chunks if "target" in c.content]
+            assert piece.start_line == 3 and "target" in source.split("\n")[1]
+            chunk.update(
+                start_line=piece.start_line, end_line=piece.end_line, content=piece.content
+            )
         other = dict(chunk)
     calls = []
 
@@ -346,7 +366,7 @@ async def test_grep_confirms_a_split_line_before_reporting_it(
         assert commits == {(path, line): revision}
     else:
         assert not matches
-    if recoverable and not mode.endswith("missing"):
+    if recoverable and not mode.endswith("missing") and mode != "sql shifted":
         assert len(pool) == 1 and pool[0]["content"] == "".join(
             source.splitlines(keepends=True)[1:-1]
         )

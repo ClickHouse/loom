@@ -20,6 +20,7 @@ from server.code.domain.definition_header import (
     shown_header_lines,
 )
 from server.code.domain.symbol_body import (
+    CONTINUED_LINE_PREFIX,
     CONTINUED_LINE_SUFFIX,
     complete_source_span,
     has_continuation_note,
@@ -548,6 +549,7 @@ async def recover_split_lines(
 ) -> list[dict[str, Any]]:
     """Read each marked span once at its indexed revision, within the scan allowance."""
     missing: dict[tuple[str, int, int], CodeReadRange] = {}
+    prefixes: dict[tuple[str, int, int], list[str]] = {}
     revisions: dict[str, str] = {}
     for row in chunks:
         max_chars -= len(str(row["content"]))
@@ -562,10 +564,21 @@ async def recover_split_lines(
             missing[path, start, end] = CodeReadRange(
                 path=path, start_line=start, end_line=end, status="not_indexed"
             )
+            text = str(row["content"])
+            if has_continuation_note(row, text):
+                prefixes.setdefault((path, start, end), []).append(
+                    text.rpartition(CONTINUED_LINE_PREFIX)[0]
+                )
     readable = [r for r in missing.values() if revisions[r.path]]
     if not readable:
         return chunks
     await _read_verified(repo, org, ns, readable, revisions, max_chars, budget)
+    # SQL can count a separator inside a string as a newline. A window from the
+    # right commit but the wrong physical line must keep its coverage warning.
+    for key, expected in prefixes.items():
+        windows = missing[key].windows
+        if windows and any(not windows[0].text.startswith(prefix) for prefix in expected):
+            del missing[key]
     result = []
     replaced: set[tuple[str, int, int]] = set()
     for row in chunks:
