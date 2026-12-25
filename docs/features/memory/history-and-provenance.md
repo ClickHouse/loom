@@ -475,10 +475,10 @@ LOOM_PAST_TIME_KEYS=100000 pytest tests/integration/test_memory_changes.py -k ma
 
 ## Who wrote it: actor and source class
 
-The server sets `actor` (`human:<subject>` or `process:<subject>`) and `source_class`
-on every row from the token and the operation. The `source_class` values are in
-[memory concepts](../../concepts/memory.md). A request may only downgrade its class to
-`external`, `imported` or `derived`.
+The server sets `actor` (`human:<subject>`, `process:<subject>`, or `worker:<name>` on a
+row one of Loom's workers wrote) and `source_class` on every row from the token and the
+operation. The `source_class` values are in [memory concepts](../../concepts/memory.md).
+A request may only downgrade its class to `external`, `imported` or `derived`.
 
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
@@ -534,11 +534,13 @@ The first rule that matches the trace names the kind. The `source` of a listed
 
 In the dashboard, the memory drawer's **Provenance** section shows **Written by** with
 the writer and the source class, such as "Reporter bot · observed". It names a person by
-their subject and a service account by its bot name, and reads **Someone** for a writer a
-user erasure removed. A `manual` row shows no **Source**: the kind says only that the
-write carried no trace, whoever made it. A row that records no writer shows no
-**Written by**, whatever its class, and with nothing else to show the section reads
-"Nothing recorded about where this memory came from."
+their subject, a service account by its bot name and one of Loom's workers
+(`worker:<name>`) by its name, such as "Loom (code-pr-decisions)", and reads **Someone**
+for a writer a user erasure removed. A `manual` row shows no **Source**: the kind says
+only that the write carried no trace, whoever made it. A row records no writer when a
+call that carried no token wrote it directly on a server that runs without sign-in. Such
+a row shows no **Written by**, whatever its class, and with nothing else to show the
+section reads "Nothing recorded about where this memory came from."
 
 Search hits carry `source_class` and `verified`, which the optional trust term
 (`LOOM_MEMORY_SEARCH_TRUST_WEIGHT`) reads.

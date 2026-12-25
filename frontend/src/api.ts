@@ -1430,7 +1430,8 @@ export interface MemoryProvenance {
   source_kind: string; // conversation | learning | run | contrast | document | memory | extracted | observed | consolidated | app | manual | other
   source_label: string;
   /** Who wrote the live version: `human:<subject>` or `process:<subject>`, the subject
-   *  `<erased>` once a user erasure reached them; "" for a row that records no writer. */
+   *  `<erased>` once a user erasure reached them; `worker:<name>` for one of Loom's workers;
+   *  "" for a row that records no writer. */
   actor: string;
   /** How Loom came to hold the content: asserted | extracted | observed | derived | imported | external. */
   source_class: string;

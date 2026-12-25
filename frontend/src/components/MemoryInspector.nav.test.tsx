@@ -449,6 +449,8 @@ describe("the drawer's provenance and source conversation", () => {
     ["a person and the class", "human:ana", "asserted", "ana · asserted"],
     ["a service account as its bot name", "process:sa:reporter-a1b2c3", "observed", "Reporter bot · observed"],
     ["an erased account as Someone", "human:<erased>", "asserted", "Someone · asserted"],
+    ["an erased service account as Someone", "process:<erased>", "observed", "Someone · observed"],
+    ["a Loom worker by its name", "worker:code-pr-decisions", "extracted", "Loom (code-pr-decisions) · extracted"],
     ["the name alone for a row with no class", "human:ana", "", "ana"],
   ])("a memory with no source trace shows who wrote it: %s", async (_case, actor, source_class, shown) => {
     await openProvenance({ ...untraced, actor, source_class });
@@ -478,6 +480,24 @@ describe("the drawer's provenance and source conversation", () => {
   it("a memory the provenance read does not find says nothing is recorded", async () => {
     await openProvenance({ ...untraced, found: false });
     expect(await screen.findByText("Nothing recorded about where this memory came from.")).toBeInTheDocument();
+  });
+
+  // Fails when a provenance read that fails leaves the section loading or blank.
+  it("a provenance read that fails says nothing is recorded", async () => {
+    vi.mocked(getProvenance).mockRejectedValueOnce(new Error("provenance is unavailable"));
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: /Provenance/ }));
+    expect(await screen.findByText("Nothing recorded about where this memory came from.")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading provenance" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Written by", { selector: "dt" })).not.toBeInTheDocument();
+  });
+
+  // A badge is taller than a line of text: without the shared baseline the label sits above
+  // the name it labels.
+  it("the writer's label and name share a baseline", async () => {
+    await openProvenance({ ...untraced, actor: "human:ana" });
+    const label = await screen.findByText("Written by", { selector: "dt" });
+    expect(label.closest("dl")).toHaveClass("items-baseline");
   });
 });
 

@@ -640,7 +640,7 @@ const SERVICE_ACCOUNTS = [
   },
   {
     name: "support-bot",
-    sa_subject: "sa:support-bot-91c3",
+    sa_subject: "sa:support-91c3e7",
     namespaces: [NS, NS_SUPPORT],
     roles: ["writer"],
     ttl_days: 365,
@@ -768,7 +768,7 @@ const PASSAGES = [
 
 const AGENT_SUBJECT = "sa:claude-code-laptop-4f2a";
 const AGENT_WRITER = `process:${AGENT_SUBJECT}`;
-const BOT_WRITER = "process:sa:support-bot-91c3";
+const BOT_WRITER = "process:sa:support-91c3e7";
 /** A sample of the org's audit events (a platform admin's Audit log reads the whole org),
  *  with the subject fields the Audit log's labels read. A memory write names its writer as
  *  `kind:subject`; any other audited op names the token's subject. Each memory write is as
@@ -785,7 +785,7 @@ const AUDIT_ROWS = [
     h: 9.0,
     event_type: "grants.create",
     actor: SUBJECT,
-    subject: { role: "writer", namespace: NS, subject: "sa:support-bot-91c3" },
+    subject: { role: "writer", namespace: NS, subject: "sa:support-91c3e7" },
   },
   { h: 12.0, event_type: "knowledge.delete", actor: SUBJECT, subject: { source_uri: "runbooks/old-pager-rota.md" } },
   {
@@ -1313,11 +1313,12 @@ test.describe("docs screenshots", () => {
     const drawer = page.getByRole("dialog");
     await expect(drawer.getByText("Conflicts with 1 other memory")).toBeVisible();
     await drawer.getByRole("button", { name: /History/ }).click();
-    await drawer.getByRole("button", { name: /Provenance/ }).click();
+    const provenance = drawer.getByRole("button", { name: /Provenance/ });
+    await provenance.click();
     const older = drawer.locator("[data-history-row]").last();
     await older.click();
     // Provenance at the top, the version comparison under it: the page's two subjects.
-    await drawer.getByRole("button", { name: /Provenance/ }).evaluate((el) => {
+    await provenance.evaluate((el) => {
       (el as HTMLElement).style.scrollMarginTop = "14px";
       el.scrollIntoView({ block: "start" });
     });
