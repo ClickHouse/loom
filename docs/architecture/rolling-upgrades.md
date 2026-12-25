@@ -6810,7 +6810,7 @@ in ClickHouse as before.
      document catalog's and upload records' copies (rule 417),
      `texts_copied:knowledge_published`, which keeps the text of each document head
      committed within the restore horizon as its published copy and stores every head
-     without its text (rule 813), `queue_carried:memory_projection_failures`, which copies
+     without its text (rule 816), `queue_carried:memory_projection_failures`, which copies
      the active and abandoned projection failures (rule 423),
      `queue_carried:memory_webhook_outbox`, which copies the webhook events of the last 3
      days not yet delivered (rule 432),
@@ -19646,7 +19646,7 @@ in ClickHouse as before.
      checks that an N-1 that refuses a switch asks no retry and that N reads the field
      (`tracker_store_switch_across`).
 
-813. **A document head holds no text, and a published document's text is kept for the
+816. **A document head holds no text, and a published document's text is kept for the
      restore horizon** (Postgres migration `162_knowledge_published.sql`; the one-time step
      `texts_copied:knowledge_published`; no wire change; Postgres authority only): N's
      commit stores a head without its text, N's reads take a document's text from its

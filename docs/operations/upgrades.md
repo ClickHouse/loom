@@ -2633,7 +2633,7 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    on the same stores.
 
    Under the Postgres authority the step `texts_copied:knowledge_published` ([rolling
-   upgrades](../architecture/rolling-upgrades.md#the-rules), rule 813) reads every document
+   upgrades](../architecture/rolling-upgrades.md#the-rules), rule 816) reads every document
    head in key order, keeps the text of each committed within the restore horizon as a
    published copy and stores every head without its text. It rewrites every head and writes
    a copy for each one within the horizon, so its time and write volume grow with all the
