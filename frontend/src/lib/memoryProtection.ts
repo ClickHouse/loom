@@ -32,8 +32,7 @@ export const PROTECTION_COVERS =
 export const TURNING_ON =
   "Turning on. Agents can still change these memories until every server runs this release. Keep this page open.";
 export const COUNTING = "Counting the memories this protects…";
-export const CREATED_UNPROTECTED =
-  "Created. Turn on protection in Namespace settings once every server runs this release.";
+export const PROTECT_LATER = "Turn on protection in Namespace settings once every server runs this release.";
 const ONLY_A_PERSON = "Only a person can change this. Sign in as a person.";
 const SIGN_IN_OFF = "Sign-in is off on this server, so memories cannot be protected.";
 const NOT_IN_FORCE = "Not in force while this server does not require sign-in.";
@@ -78,13 +77,15 @@ async function ruleStored(register: Promise<{ ignored_args?: string[] }>): Promi
   }
 }
 
-/** What a create did. `ruleKept` is false when the namespace was made without the rule it
- *  asked for, since not every server keeps it yet. `existed` is true when the server says the
- *  name was registered before the call, which then wrote its settings. */
-export type Created = { ruleKept: boolean; existed: boolean };
-
-/** Creates a namespace, with the rule on when `protect`. */
-export async function createNamespace(id: Place, fields: NamespaceRegisterFields, protect: boolean): Promise<Created> {
+/** Registers the name, with the rule on when `protect`. `ruleKept` is false when the
+ *  namespace was written without the rule it asked for, since not every server keeps it yet.
+ *  `existed` is true when the server says the name was registered before the call, which
+ *  then wrote its settings instead of creating it. */
+export async function createNamespace(
+  id: Place,
+  fields: NamespaceRegisterFields,
+  protect: boolean,
+): Promise<{ ruleKept: boolean; existed: boolean }> {
   try {
     const answer = await registerNamespace(id, protect ? { ...fields, memory_protection: "people" } : fields);
     return { ruleKept: notApplied(answer, [FIELD]).length === 0, existed: answer.created === false };

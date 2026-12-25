@@ -29,7 +29,9 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 const PROTECT = "Only people can change pinned and verified memories";
-const CREATED_UNPROTECTED = "Created. Turn on protection in Namespace settings once every server runs this release.";
+const PROTECT_LATER = "Turn on protection in Namespace settings once every server runs this release.";
+const CREATED_UNPROTECTED = `Created fresh-ns. ${PROTECT_LATER}`;
+const EXISTED = "fresh-ns already exists: its settings were changed";
 // Creates `fresh-ns` and answers the fields each register call carried.
 async function create() {
   await userEvent.type(screen.getByRole("textbox", { name: /^Name/ }), "fresh-ns");
@@ -68,7 +70,7 @@ describe("CreateNamespaceDialog", () => {
     expect(toast).toHaveBeenCalledWith("Created fresh-ns", "ok");
   });
 
-  it("says a name registered before the call had its settings changed, and a created one was created", async () => {
+  it("says a name that already existed had its settings changed, and a created one was created", async () => {
     vi.mocked(registerNamespace).mockResolvedValueOnce({
       registered: true,
       created: false,
@@ -77,7 +79,7 @@ describe("CreateNamespaceDialog", () => {
     });
     render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
     expect(await create()).toHaveLength(1);
-    expect(toast).toHaveBeenCalledWith("Changed the settings of fresh-ns, which was already registered", "ok");
+    expect(toast).toHaveBeenCalledWith(EXISTED, "info", { stays: true });
     cleanup();
 
     vi.mocked(toast).mockClear();
@@ -122,5 +124,16 @@ describe("CreateNamespaceDialog", () => {
     expect(first).toMatchObject({ memory_protection: "people" });
     expect(second).not.toHaveProperty("memory_protection");
     expect(toast).toHaveBeenCalledWith(CREATED_UNPROTECTED, "info", { stays: true });
+  });
+
+  it("says both when a name that already existed is written without the rule", async () => {
+    vi.mocked(registerNamespace)
+      .mockRejectedValueOnce(
+        new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } }),
+      )
+      .mockResolvedValueOnce({ registered: true, created: false, namespace: "fresh-ns", updated_at: "" });
+    render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
+    expect(await create()).toHaveLength(2);
+    expect(toast).toHaveBeenCalledWith(`${EXISTED}. ${PROTECT_LATER}`, "info", { stays: true });
   });
 });
