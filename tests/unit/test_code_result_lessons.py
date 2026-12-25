@@ -703,7 +703,7 @@ async def test_a_search_pages_token_budget_caps_its_lessons(
 ) -> None:
     """A code.search's lessons take at most what its page left of `token_budget`, each
     whole, the rest counted as left out; the read takes no cap of its own from it, and a
-    page that left nothing reads none."""
+    page that left nothing carries none and counts every one."""
     reads: list[dict[str, Any]] = []
     rows = [{"path": "a.py", "memory_key": f"m{i}", "excerpt": "t" * 200} for i in range(3)]
     cost = code_plane_reads.lesson_tokens(rows[0])
@@ -729,9 +729,8 @@ async def test_a_search_pages_token_budget_caps_its_lessons(
         every = await wrapped(_input(token_budget=unlimited))
         assert len(every.lessons) == 3 and every.lessons_left_out == 1
 
-    reads.clear()
     spent = await wrapped(_input(token_budget=500))
-    assert (spent.lessons, spent.lessons_left_out, reads) == ([], 0, [])
+    assert (spent.lessons, spent.lessons_left_out) == ([], 4)
 
 
 @pytest.mark.asyncio

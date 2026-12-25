@@ -27,14 +27,13 @@ from server.memory.api.models_context_offload import ContextFetchOutput
 from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.context_offload import fetch_resume
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import DEFAULT_SHAPE, ReplyShape
 from server.settings import settings
 from server.transport import reply_budget as reply_budgets
 from server.transport.mcp_outcome import _kept_hits
 from server.transport.reply_budget import (
     CLIP_MARKER,
     CUT_NEXT_DROPPED,
-    DEFAULT_SHAPE,
     HTTP_MEASURE,
     LIVE_HANDLE_UNSTORED,
     MIN_MARGIN_CHARS,
@@ -627,9 +626,16 @@ BESIDE = {
 }
 
 
-async def _answered(name: str, payload: dict[str, Any], chars: int, result: Any = None) -> Any:
+async def _answered(
+    name: str,
+    payload: dict[str, Any],
+    chars: int,
+    result: Any = None,
+    more: dict[str, Any] | None = None,
+) -> Any:
     op = OPERATIONS_BY_NAME[name]
-    more = {"agent": "a"} if name == "memory.list" else {"query": "plan"}
+    if more is None:
+        more = {"agent": "a"} if name == "memory.list" else {"query": "plan"}
     asked = op.input_model.model_validate({"org": "acme", "namespace": "team", **more})
     with bind_budget(ReplyBudget(chars, "call")):
         return await fit_answer(
@@ -683,11 +689,7 @@ WITH_LESSONS = {
 
 
 async def _with_lessons(name: str, payload: dict[str, Any], chars: int) -> Any:
-    op = OPERATIONS_BY_NAME[name]
-    _, more = WITH_LESSONS[name]
-    asked = op.input_model.model_validate({"org": "acme", "namespace": "code-x", **more})
-    with bind_budget(ReplyBudget(chars, "call")):
-        return await fit_answer(op, None, payload, input_obj=asked, auth=None, measure=HTTP_MEASURE)
+    return await _answered(name, payload, chars, more=WITH_LESSONS[name][1])
 
 
 @pytest.mark.parametrize("name", list(WITH_LESSONS))
@@ -708,29 +710,31 @@ async def test_lessons_never_cost_a_reply_a_row_or_fail_it(name, monkeypatch):
         assert fitted.kept == {**alone.kept, "lessons": (0, 0, 3)}
         assert HTTP_MEASURE.whole(fitted.payload) <= chars
 
+    # Room for the count of every lesson and for no lesson.
+    counted = {**own, "lessons_left_out": 5}
+    none = await _with_lessons(name, both, HTTP_MEASURE.whole(counted))
+    assert none.payload == counted and none.kept == {"lessons": (0, 0, 3)}
+
     # Room for one lesson and the count of the others.
     some = await _with_lessons(name, both, size + 700)
     assert some.payload == {**own, "lessons": LESSONS[:1], "lessons_left_out": 4}
     assert some.kept == {"lessons": (0, 1, 3)} and some.cut is None
 
+    # An answer that counts no lesson yet counts those the reply leaves out.
+    uncounted = await _with_lessons(name, {**own, "lessons": LESSONS}, size + 700)
+    assert uncounted.payload == {**own, "lessons": LESSONS[:1], "lessons_left_out": 2}
+
     every = await _with_lessons(name, both, HTTP_MEASURE.whole(both))
     assert every.payload == both and every.kept == {}
 
 
-def test_an_answer_with_lessons_is_cut_as_its_op_would_be_without():
-    """The ops that declare a shape only to carry their lessons are cut as a read op that
-    declares none (`DEFAULT_SHAPE`)."""
+def test_every_op_that_carries_lessons_fits_them_beside_its_rows():
+    """Each op whose answer carries lessons fits its rows without them and then the lessons
+    its reply has room for, counted in `lessons_left_out`."""
     for name in WITH_LESSONS:
         shape = OPERATIONS_BY_NAME[name].reply_shape
         assert shape is not None and shape.spare == ("lessons", "lessons_left_out"), name
         assert shape.spare_left_out == "lessons_left_out", name
-    defaults = {
-        name
-        for name in WITH_LESSONS
-        if dataclasses.replace(OPERATIONS_BY_NAME[name].reply_shape, spare=(), spare_left_out="")
-        == DEFAULT_SHAPE
-    }
-    assert defaults == set(WITH_LESSONS) - {"code.search", "code.read"}
 
 
 async def test_the_ledgers_cut_counts_no_private_note(monkeypatch):

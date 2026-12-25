@@ -319,3 +319,34 @@ def test_a_paging_call_keeps_every_place_of_the_page_its_cursor_continues_after(
     assert [place["path"] for place in paged["results"]] == [row["path"] for row in rows]
     assert not any("lines" in place for place in paged["results"]), "lines still leave"
     assert "has_more" not in paged and paged["next_cursor"] == "c" * 274
+
+
+def test_a_budget_the_call_names_bounds_the_lessons_after_the_places(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The op answers a places call with no budget of its own, so the reply shaping gives
+    the lessons what the places leave of a budget the call names, the best-ranked first, and
+    counts the rest in `lessons_left_out`; the places' default budget bounds the places
+    alone."""
+    lessons = [{"path": "base.py", "memory_key": f"m{i}", "excerpt": "z" * 400} for i in range(4)]
+    answer = {**_reply(_two()), "lessons": lessons, "lessons_left_out": 1}
+    query = {"query": "clear the cached relationship"}
+    noted: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        code_lean.request_work, "note_reply_carried", lambda op, kept: noted.append((op, kept))
+    )
+    call = _validated_input(1, OPERATIONS_BY_NAME["code.search"], {**query, "token_budget": 9}, "r")
+    assert call.token_budget == 0
+
+    whole = lr.mcp_op_result("code.search", answer, query, None)
+    assert whole["lessons"] == lessons and whole["lessons_left_out"] == 1 and noted == []
+
+    places = estimate_json_tokens(whole["results"])
+    two = places + sum(estimate_json_tokens(lesson) for lesson in lessons[:2])
+    some = lr.mcp_op_result("code.search", answer, {**query, "token_budget": two}, None)
+    assert some["results"] == whole["results"]
+    assert some["lessons"] == lessons[:2] and some["lessons_left_out"] == 3
+    assert noted == [("code.search", {"lessons": (0, 2, 4)})]
+
+    spent = lr.mcp_op_result("code.search", answer, {**query, "token_budget": places}, None)
+    assert "lessons" not in spent and spent["lessons_left_out"] == 5

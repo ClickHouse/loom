@@ -228,7 +228,7 @@ from server.code.app.symbol import (
 )
 from server.code.app.symbol_history import handle_code_symbol_history
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import OFFSET, ReplyShape
+from server.operations.reply_shape import DEFAULT_SHAPE, OFFSET, ReplyShape
 
 # A checkout's edited files are what the session wrote: the fields of an op whose other
 # calls carry no session content.
@@ -245,9 +245,9 @@ def _beside_lessons(shape: ReplyShape) -> ReplyShape:
     )
 
 
-# The shape the transport gives a read op that declares none (`reply_budget.DEFAULT_SHAPE`),
-# with the answer's lessons beside it.
-_DEFAULT_BESIDE_LESSONS = _beside_lessons(ReplyShape(kind="items", resume=OFFSET))
+# The shape the transport gives a read op that declares none, with the answer's lessons
+# beside it.
+_DEFAULT_BESIDE_LESSONS = _beside_lessons(DEFAULT_SHAPE)
 
 OPERATIONS: list[Operation] = [
     Operation(

@@ -125,12 +125,10 @@ async def lessons_for(
     """The completed lessons for the answer's top `paths`; none when off, narrowed, past the
     call's deadline, or unable to read the scope. `started` is the call's monotonic start.
     `tokens_left`, what the answer left of the call's token budget (None for no such
-    budget), keeps the first rows that fit it, each whole, and counts the rest as left out;
-    the read picks its rows as it would without it. With nothing left, none is read."""
+    budget), keeps the first rows that fit it, each whole, and counts the rest as left out,
+    every row when nothing is left; the read picks its rows as it would without it."""
     offered_paths = _result_paths(paths)
     if not (offered_paths and lessons_read(input)):
-        return path_lessons.Lessons([])
-    if tokens_left is not None and tokens_left <= 0:
         return path_lessons.Lessons([])
 
     async def scope() -> tuple[str, list[str], str, bool]:
@@ -189,7 +187,7 @@ async def lessons_for(
             return path_lessons.Lessons([])
         if tokens_left is None:
             return found
-        rows = code_plane_reads.fit_lessons(found.rows, tokens_left)
+        rows = code_plane_reads.fit_lessons(found.rows, tokens_left) if tokens_left > 0 else []
         return path_lessons.Lessons(rows, found.left_out + len(found.rows) - len(rows))
 
 

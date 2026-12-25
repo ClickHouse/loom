@@ -127,6 +127,7 @@ from server.memory.domain import prompt_fence
 from server.observability import degradations, metrics
 from server.operations.base import Operation
 from server.operations.reply_shape import (
+    DEFAULT_SHAPE,
     NARROW_HINTS,
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
@@ -309,11 +310,6 @@ def shape_of(op: Operation) -> ReplyShape | None:
     return DEFAULT_SHAPE if op.read_only else None
 
 
-# The shape of a read op that declares none: an `items` shape with no paths, which a fit
-# resolves on the reply (`_measured_shape`) to the reply's largest top-level list, or its
-# longest top-level text when that is larger, continued by replaying the call. A declared
-# `items` shape names its paths.
-DEFAULT_SHAPE: Final = ReplyShape(kind="items", resume=OFFSET)
 # The top-level fields a default cut never shortens: the envelope's, the notes the
 # transport adds and an answer's own continuation.
 _NOT_CUT: Final = frozenset({*Envelope.model_fields, "degraded", "did_you_mean", "next"})

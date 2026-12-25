@@ -727,10 +727,33 @@ def _places_budget(arguments: dict[str, Any]) -> int:
         return settings.code_search_places_token_budget
 
 
+def _lessons_within(out: dict[str, Any], room: int) -> dict[str, tuple[int, int, int]]:
+    """The lessons of `out` that fit `room` tokens, the best-ranked first, the others added
+    to `lessons_left_out`; what the reply then carries of them, if any is left out."""
+    lessons = out.get("lessons")
+    if not isinstance(lessons, list) or not lessons:
+        return {}
+    kept, spent = 0, 0
+    for lesson in lessons:
+        spent += estimate_json_tokens(lesson)
+        if spent > room:
+            break
+        kept += 1
+    if kept == len(lessons):
+        return {}
+    if kept:
+        out["lessons"] = lessons[:kept]
+    else:
+        out.pop("lessons")
+    out["lessons_left_out"] = int(out.get("lessons_left_out") or 0) + len(lessons) - kept
+    return {"lessons": (0, kept, len(lessons))}
+
+
 def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) -> None:
     """The reply as places within the budget. Matching lines leave the last places
     first, then the last places do and `has_more` says so. A call that pages keeps
-    its cursor and every place, because the cursor continues after the op's page.
+    its cursor and every place, because the cursor continues after the op's page. The
+    lessons take what the places leave of a budget the call names (`_lessons_within`).
     A fresh index is named by its commit alone."""
     rows = [row for row in served or [] if isinstance(row, dict)]
     paging = bool(arguments.get("cursor"))
@@ -755,10 +778,13 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
             places.pop()
             out["has_more"] = True
         out["results"] = places
-        if len(places) < len(rows):
-            # The ledger row counts the places the reply carries, and the read receipts
-            # follow them; the fit narrows them (`request_work.note_reply_carried`).
-            request_work.note_reply_carried("code.search", {"results": (0, len(places), len(rows))})
+        carried = {"results": (0, len(places), len(rows))} if len(places) < len(rows) else {}
+        if "token_budget" in arguments and budget:
+            carried |= _lessons_within(out, budget - estimate_json_tokens(places))
+        if carried:
+            # The ledger row counts the places and lessons the reply carries and the read
+            # receipts follow them, once the fit narrows them (`note_reply_carried`).
+            request_work.note_reply_carried("code.search", carried)
     if not paging:
         out.pop("next_cursor", None)
     as_of = out.get("as_of")

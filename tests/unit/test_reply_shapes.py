@@ -28,13 +28,14 @@ from server.memory.app.search.handler import handle_memory_search
 from server.operations.base import MCP_HIDDEN
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.reply_shape import (
+    DEFAULT_SHAPE,
     NARROW_HINTS,
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
     ReplyResume,
 )
 from server.settings import Settings
-from server.transport.reply_budget import DEFAULT_SHAPE, PARKERS, PINNERS, shape_of
+from server.transport.reply_budget import PARKERS, PINNERS, shape_of
 from tests.unit._call_graph import Function, callees, calls_method, paths_to
 from tests.unit._credential_fields import credential_fields
 from tests.unit.tracked_files import tracked

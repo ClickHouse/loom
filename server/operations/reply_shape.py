@@ -130,6 +130,12 @@ class ReplyShape:
         return next((f for f in self.lead if isinstance(v := payload.get(f), str) and v), None)
 
 
+# The shape of a read op that declares none: an `items` shape with no paths, which a fit
+# resolves on the reply (`reply_budget._measured_shape`) to the reply's largest top-level
+# list, or its longest top-level text when that is larger, continued by replaying the call.
+# A declared `items` shape names its paths.
+DEFAULT_SHAPE: Final = ReplyShape(kind="items", resume=OFFSET)
+
 # How a refusal names an input field whose name does not say how to narrow by it.
 NARROW_HINTS: Final[Mapping[str, str]] = {"sql": "sql (select fewer columns, or aggregate)"}
 
