@@ -186,6 +186,8 @@ async def test_a_page_goes_on_from_the_tries_its_earlier_parts_spent(caplog: Any
     assert await _step(upstream, time, tries=2) == ("page of 4", 4, 3)
     assert upstream.sizes == [8, 4] and time.waits == [4]
     upstream = _Upstream("timeout")
+    # The part above logged its retry where a run keeps INFO records.
+    caplog.clear()
     with caplog.at_level(logging.WARNING, logger="loom_source_worker.page_step"):
         with pytest.raises(ReaderError, match="^timeout$"):
             await _step(upstream, time, tries=3)
