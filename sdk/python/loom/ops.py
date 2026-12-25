@@ -34832,6 +34832,7 @@ class EvidenceChunk(TypedDict, total=False):
     line_end: NotRequired[int]
     created_at: NotRequired[str]
     source_url: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class EvidenceDigest(TypedDict, total=False):
@@ -34843,6 +34844,7 @@ class EvidenceDigest(TypedDict, total=False):
     derived_from: NotRequired[list[str]]
     valid_at: NotRequired[str]
     created_at: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class EvidenceEdge(TypedDict, total=False):
@@ -34854,6 +34856,7 @@ class EvidenceEdge(TypedDict, total=False):
     confidence: NotRequired[float]
     explanation: NotRequired[str]
     created_at: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryExposureSummaryInput(TypedDict, total=False):
@@ -35156,6 +35159,7 @@ class CheckoutLinesOut(TypedDict, total=False):
 class HookMarkRow(TypedDict, total=False):
     "An open mark of the repository document read."
 
+    source_class: NotRequired[str]
     location: Required[str]
     section: Required[str]
     section_path: NotRequired[list[str]]
@@ -35998,6 +36002,7 @@ class MemoryInstructionsPlanOutput(TypedDict, total=False):
     already_stated: NotRequired[list["InstructionLine"]]
     close: NotRequired[list["InstructionLine"]]
     refused: NotRequired[list["InstructionRefusal"]]
+    copied: NotRequired[list["InstructionCopied"]]
     reason: NotRequired[
         Literal[
             "",
@@ -36069,6 +36074,16 @@ class InstructionRefusal(TypedDict, total=False):
         ]
     ]
     detail: NotRequired[str]
+
+
+class InstructionCopied(TypedDict, total=False):
+    "A memory whose text was copied from outside Loom, which the plan writes into no"
+
+    memory_id: Required[str]
+    key: Required[str]
+    namespace: Required[str]
+    source_class: Required[str]
+    reason: NotRequired[str]
 
 
 class InstructionsScanned(TypedDict, total=False):
