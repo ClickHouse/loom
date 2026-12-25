@@ -24,6 +24,9 @@ SEED = {
     "SELECT 'o', number + 1, number < 3 FROM numbers(10)",
     "address_aliases": "INSERT INTO loom.address_aliases (org, alias_key, removed) "
     "SELECT 'o', number + 1, number < 3 FROM numbers(10)",
+    "address_alias_owners": "INSERT INTO loom.address_alias_owners "
+    "(org, namespace, owner_uri, removed) "
+    "SELECT 'o', 'n', toString(number), number < 3 FROM numbers(10)",
     "document_facets": "INSERT INTO loom.document_facets "
     "(org, namespace, field, value, source_uri, removed) "
     "SELECT 'o', 'n', 'f', 'v', toString(number), number < 3 FROM numbers(10)",
