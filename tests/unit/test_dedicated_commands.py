@@ -4,15 +4,15 @@ an answer, and its row's `refusal_exit` on a refusal or a server out of reach.
 
 `tests/unit/dedicated_commands.json` holds one row per command: `cli` (`sdk`, the SDK's
 `loom`; `server`, the server package's), its `words`, the `ops` it calls (an op name, or a
-`/v1/...` route), `json`, `refusal_exit` (1, or 2 for the `docs` family, whose commands
-exit 2 when they could not run), an `example` run and the `answers` the fake server gives
-it: one per op or route the example calls, each op's validated against the op's output
-model, or the path of a JSON file holding them. In an example, `{tmp}` is the test's
-temporary directory and a path under `tests/` resolves from the repository root. A
-command that reads the stores in place of calling its op (`loom doctor`) names the
-function that reads them as `checks`: the fake server answers it as the op, its checks
-pass on an answer and fail on a refusal or a server out of reach, and the functions it
-names as `other_checks` find nothing.
+`/v1/...` route), `json` (true: the command takes `--json`), `refusal_exit` (1, or 2 for
+the `docs` family, whose commands exit 2 when they could not run), an `example` run and
+the `answers` the fake server gives it: one per op or route the example calls, each op's
+validated against the op's output model, or the path of a JSON file holding them. In an
+example, `{tmp}` is the test's temporary directory and a path under `tests/` resolves
+from the repository root. A command that reads the stores in place of calling its op
+(`loom doctor`) names the function that reads them as `checks`: the fake server answers
+it as the op, its checks pass on an answer and fail on a refusal or a server out of
+reach, and the functions it names as `other_checks` find nothing.
 
 `CENSUS_COMMANDS` names each command with the flag that brings it into the census; a
 command needs a row once that flag (or, with none, the command) is in its parser.

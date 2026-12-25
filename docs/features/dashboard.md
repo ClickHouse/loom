@@ -2084,13 +2084,13 @@ In **Coverage**, **Unresolved references** shows the place's administrator and a
 administrator the links the source's items assert whose target they cannot read: how many
 of the links checked are unresolved, those to schemes the source declares unresolvable
 counted apart, and a table by relation, scheme and container with sample addresses as the
-server lists them (`knowledge.source.list` with `unresolved`). The panel is folded until
-opened, and reads the report only then, never with the Sources list; **Reload** reads it
-again. While the first walk of the namespace's links runs, it says it is still checking
-and shows no line that every link resolves. A target the reader cannot read counts as
-unresolved and is never named. A source whose links are not checked, a server a release
-behind and an answer that holds no report for the reader each say so in words, with no
-count.
+server lists them (`knowledge.source.list` with `unresolved`). The panel is folded on
+every view, as the browser does not remember it open, and reads the report only when
+opened, never with the Sources list; **Reload** reads it again. While the first walk of
+the namespace's links runs, it says it is still checking and shows no line that every
+link resolves. A target the reader cannot read counts as unresolved and is never named.
+A source whose links are not checked, a server a release behind and an answer that
+holds no report for the reader each say so in words, with no count.
 
 A document's row says whether its sections are possibly stale, with the **Possibly
 stale** and **Assigned to me** filters, and a marked document opens on its text with a

@@ -11,7 +11,7 @@ Unresolved references posts `{consumer, org, namespace, unresolved: true}`
 (`listKnowledgeSources`), and `loom knowledge source list --unresolved` prints the same
 counts and every sample of that answer, over the linked corpus
 (tests/fixtures/linked_corpus.py) after the link target check pass ran in this process.
-Skips without LOOM_CH_HOST."""
+Skips without LOOM_BASE_URL or LOOM_CH_HOST."""
 
 from __future__ import annotations
 

@@ -1787,7 +1787,7 @@ def _lifecycle_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
-    if getattr(args, "unresolved", False):
+    if args.unresolved:
         return _cmd_list_unresolved(args)
     from server.cli.knowledge_source_sync import contract_lines, health_lines
 
@@ -1853,11 +1853,6 @@ def _show_unresolved(args: argparse.Namespace, out: dict[str, Any]) -> int:
     return 0
 
 
-def _count(value: object) -> int:
-    """A count as served, or 0 for anything but a non-negative int."""
-    return value if type(value) is int and value >= 0 else 0
-
-
 def _unresolved_lines(source: Mapping[str, Any]) -> list[str]:
     """One source's report: a head line, then a line per group in the answer's order with
     its sample addresses beneath, as served. A source answered without a report, one whose
@@ -1869,12 +1864,12 @@ def _unresolved_lines(source: Mapping[str, Any]) -> list[str]:
     if not isinstance(report, Mapping):
         return [f"{name}: not reported"]
     checking = report.get("complete") is not True
-    links = _count(report.get("links"))
+    links = report.get("links")
     if links == 0:
-        return [f"{name}: no links checked yet" if checking else f"{name}: no links"]
+        return [f"{name}: no links checked yet" if checking else f"{name}: no checked links"]
     noun = "link" if links == 1 else "links"
-    head = f"{name}: {_count(report.get('unresolved'))} unresolved of {links} {noun}"
-    if apart := _count(report.get("unresolvable")):
+    head = f"{name}: {report.get('unresolved')} unresolved of {links} {noun}"
+    if apart := report.get("unresolvable"):
         head += f"; {apart} to schemes declared unresolvable, counted apart"
     if checking:
         head += "; still checking, links not checked yet are in no count"
@@ -1887,8 +1882,8 @@ def _unresolved_lines(source: Mapping[str, Any]) -> list[str]:
         where = " · ".join(
             _one_line(str(group.get(key) or "")) for key in ("relation", "scheme", "container")
         )
-        line = f"  {where}: {_count(group.get('unresolved'))} unresolved"
-        if apart := _count(group.get("unresolvable")):
+        line = f"  {where}: {group.get('unresolved')} unresolved"
+        if apart := group.get("unresolvable"):
             line += f", {apart} declared unresolvable"
         lines.append(line)
         if isinstance(samples := group.get("samples"), list):

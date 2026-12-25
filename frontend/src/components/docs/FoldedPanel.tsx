@@ -2,16 +2,17 @@ import { type ReactNode, useId, useState } from "react";
 import { useFold } from "../../lib/folds";
 import { SectionHeading } from "../ui/SectionHeading";
 
-/** A document-view panel folded until a person opens it, as the browser remembers it. Its
- *  body mounts on the first open, so its read is made only then, and stays mounted after.
- *  `level` places its heading in the outline it is drawn in. */
+/** A panel folded until a person opens it. With a `name` the browser remembers it open;
+ *  without one it is folded again on each view. Its body mounts on the first open, so its
+ *  read is made only then, and stays mounted after. `level` places its heading in the
+ *  outline it is drawn in. */
 export function FoldedPanel({
   name,
   label,
   level = 3,
   children,
 }: {
-  name: string;
+  name?: string;
   label: string;
   level?: 3 | 4;
   children: () => ReactNode;

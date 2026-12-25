@@ -195,7 +195,9 @@ def test_a_failed_call_prints_one_line_and_exits_1(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (status, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None, org="acme", namespace="docs", server_url="http://x", unresolved=False
+    )
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
 
@@ -214,7 +216,9 @@ def test_list_prints_the_rule_the_server_answered(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None, org="acme", namespace="docs", server_url="http://x", unresolved=False
+    )
     assert cli._cmd_list(args) == 0
     # The answer is printed whole, so the rule shows with every code the server sent.
     assert json.loads(capsys.readouterr().out)["sources"][0]["access_rule"] == rule
