@@ -396,7 +396,14 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     access_missing: int = Field(
         default=0,
         ge=0,
-        description="Documents not stored: a mirrored source's upload had no usable access list.",
+        description="Documents of a mirrored source not stored for want of a usable access "
+        "list: the worker read none, or the server refused the one uploaded.",
+    )
+    acl_stale: int = Field(
+        default=0,
+        ge=0,
+        description="Documents the worker sent nothing of because their access list was "
+        "read upstream longer ago than the source's permission lag.",
     )
     withheld_n1: int = Field(
         default=0,
@@ -628,6 +635,12 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "the listing did not name was reported `absent`. Without it, as after a listing "
         "resumed from a checkpoint, the listing clears neither a held retirement nor "
         "`profile_changed`. Read on no other commit, nor with `absence_cut`.",
+    )
+    absence_retires: bool = Field(
+        True,
+        description="With `done`: false from a reader that retires no copy by absence, as a "
+        "table whose upstream marks each row it removes, so a turn that reported no copy "
+        "`absent` clears a retirement the share guard held. Read on no other commit.",
     )
     fields_digest: str | None = Field(
         None,

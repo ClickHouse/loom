@@ -32,6 +32,7 @@ from tests.integration._delegation import (
     call_op,
     consent_link,
     decide,
+    redeem,
     returned_query,
     signed_in,
 )
@@ -41,7 +42,6 @@ from tests.integration.test_delegation_consent import _rows
 from tests.integration.test_delegation_tokens import (
     _grant_ada,
     _operator,
-    _redeem,
     _search,
     _tokens,
 )
@@ -153,7 +153,7 @@ async def _consents(w: World, person: str, bot: str, key: str) -> None:
     approved = await decide(w, page, "approve")
     assert approved.status_code == 303, approved.text[:400]
     code = returned_query(approved.headers["location"])["code"][0]
-    redeemed = await _redeem(w, bot, key, code)
+    redeemed = await redeem(w, bot, key, code)
     assert redeemed.status_code == 200, redeemed.text[:400]
 
 
