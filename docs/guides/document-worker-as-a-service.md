@@ -1193,8 +1193,11 @@ rows, and `snapshot` only for a table that holds every document.
 - **It reads what changed.** A row whose copy has the row's revision is not read. Any
   other row is read by its id, with the container's value again, and uploaded with its
   title, link, date and tags, and with its author and creation time to a server that
-  stores them. An `html` row is uploaded as Markdown; a `text` or `markdown` row as it
-  is. A per-document row is uploaded with its list, or not at all.
+  stores them. An `html` row is uploaded as Markdown, and `sync.dropped_elements`
+  counts what its conversion left out
+  ([HTML conversion](../architecture/source-mapping.md#html-conversion)); a `text` or
+  `markdown` row is uploaded as it is. A per-document row is uploaded with its list, or
+  not at all.
 - **It retires what the table marks.** A row marked deleted is reported gone and its
   copy is retired. So is a row marked private, unless the profile sets `allow_private`:
   it is never read, it is not counted as a failure, and the copy of a row that turned

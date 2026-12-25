@@ -1976,9 +1976,9 @@ sync, for a reader that reports them.
 
 #### What converted HTML left out
 
-A worker reader that converts HTML, the sitemap reader and a mapping whose fetch is
-`text/html`, keeps headings, nested lists, code blocks and tables, and leaves out
-scripts, styles, navigation, images and embedded media
+A worker reader that converts HTML, the sitemap reader, a mapping whose fetch is
+`text/html` and the table reader for an `html` row, keeps headings, nested lists, code
+blocks and tables, and leaves out scripts, styles, navigation, images and embedded media
 ([HTML conversion](../architecture/source-mapping.md#html-conversion)). Once the
 conversion of a page the turn fetched left an element out, each commit of the turn
 carries the turn's total so far, by kind, and `knowledge.source.list` and `inspect`

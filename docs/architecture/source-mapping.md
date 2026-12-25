@@ -489,9 +489,10 @@ did not give is the page's `<title>`.
 
 ## HTML conversion
 
-`to_markdown` turns an HTML page into Markdown text, for the sitemap reader's pages and
-a mapping's `text/html` fetch. It reads the page in one pass with the standard library's
-parser, and the bounds below keep the text within a small multiple of the page's size.
+`to_markdown` turns an HTML page into Markdown text, for the sitemap reader's pages, a
+mapping's `text/html` fetch and a table's `html` rows. It reads the page in one pass with
+the standard library's parser, and the bounds below keep the text within a small
+multiple of the page's size.
 
 - **Region.** The text is that of the page's `<main>` elements, of its `<article>`
   elements when it has no `<main>`, and of its body otherwise. A region may open inside
@@ -1004,11 +1005,12 @@ for a row over 4,000,000 bytes, and `fetch` raises `too_large`. The document's d
 the `date` column, and the row's time when the profile maps none. Its format is the
 row's `body_format` column, or the profile's `body_format` when the row names none: a
 `text` row is sent as `text/plain`, a `markdown` row as `text/markdown`, and an `html`
-row converted to Markdown, `too_large` when that is over the bound. Any other format
-raises `protocol`, logged once a turn with its length. Its tags are the row's, without a
-tag over 64 characters, a tag that starts with a prefix the put sets itself, and any
-tag after the 32nd. The `created_at` column is read as a time and the `author` column as
-a content column, so a field profile reads the author only when it keeps it; the engine
+row converted to Markdown, `too_large` when that is over the bound, with the elements
+its conversion left out ([HTML conversion](#html-conversion)). Any other format raises
+`protocol`, logged once a turn with its length. Its tags are the row's, without a tag
+over 64 characters, a tag that starts with a prefix the put sets itself, and any tag
+after the 32nd. The `created_at` column is read as a time and the `author` column as a
+content column, so a field profile reads the author only when it keeps it; the engine
 sends both only to a server that lists `put_dates`.
 
 A `per_document` row is read with its access columns. A row whose `acl_checked_at` is
