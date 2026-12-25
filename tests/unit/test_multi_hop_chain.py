@@ -100,7 +100,7 @@ def test_bridge_rows_are_read_by_the_subjects_key_slug() -> None:
     from server.memory.app import ask as ma
     from server.memory.app.ask import completion, pool
 
-    assert completion.key_slug("Carlos Gómez") == "carlos_g_mez"
+    assert completion.key_slug("Inés Ruíz") == "in_s_ru_z"
     assert completion.key_slug("The University of the Arts") == "university_of_the_arts"
     assert completion.key_slug("Otto Vance") == "otto_vance"
     assert completion.key_slug("UK") == "uk"

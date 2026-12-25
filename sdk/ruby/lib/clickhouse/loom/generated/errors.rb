@@ -1345,7 +1345,7 @@ module ClickHouse
       CODE = "SENSITIVE_DEFINITION_REFUSED"
     end
 
-    # `SERVER_BUSY`: HTTP 429. 429 — this server process is at one of its in-flight limits (requests, held calls, body bytes, upload bytes or uploads, named in `reason`).
+    # `SERVER_BUSY`: HTTP 429. 429 — this server process is at one of its in-flight limits (requests, held calls, body bytes, upload bytes, claim upload bytes or uploads, named in `reason`).
     class ServerBusy < Error
       CODE = "SERVER_BUSY"
     end

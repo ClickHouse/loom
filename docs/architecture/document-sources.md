@@ -2539,10 +2539,18 @@ granted and the number of members resolved: the audit trail outlives erasure and
 no crawled person's address.
 
 Registration, update and rotation require a current org administrator who also
-administers the source namespace. Each approval binds the signing-key lifecycle,
-canonical registrant, exact selectors, items, credential hash, verified Workspace
-customer and source generation. Workers recheck that authority after provider and
-model waits and under the source lease. The process that runs the workers reads the
+administers the source namespace, and so do `check`, `sync_now`, `remove`, `exclude`
+and an update of `discover_org_wide`, `group_evidence` or `paused`. A caller that check
+refuses is answered `CREDENTIAL_REFUSED`, as a refused credential is, and so are `check`
+and `update` when the source's registrant fails it. Where a grant, account or namespace
+classification read that the check needed failed, it answers `BACKEND_UNAVAILABLE` with
+a `retry_after_s` instead: the check could not tell, and the same call may pass once
+the read does. Every one of those ops but a registration's `add`, `update` and `rotate`
+marks that answer `retryable`, since it checks before it writes; those three report
+`retryable: false`, as for a provider failure. Each approval binds the signing-key
+lifecycle, canonical registrant, exact selectors, items, credential hash, verified
+Workspace customer and source generation. Workers recheck that authority after provider
+and model waits and under the source lease. The process that runs the workers reads the
 signing keyring and the revocation list at its start and keeps both current, whether it
 also serves requests or is the workers' own process, and `loom knowledge sync` reads
 both before its pass and keeps both current while it runs; a turn that starts while

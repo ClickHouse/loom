@@ -1392,6 +1392,8 @@ export interface CodeCallersOutput {
   candidate_sites?: CodeCandidateSitesWire | null;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   cross_repo?: CrossRepoBlock | null;
   trace_run_id?: string;
 }
@@ -2116,8 +2118,8 @@ export interface CodeEditContextInput {
   flow_to?: string;
   clues?: string[];
   names?: string[];
-  /** Return bodies by default or locations for a required local read. */
-  source_mode?: "inline" | "local_read";
+  /** Return raw bodies by default, numbered lines or local read locations. */
+  source_mode?: "inline" | "numbered" | "local_read";
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
@@ -2614,6 +2616,8 @@ export interface CodeImpactOutput {
   paths_seen?: Array<Record<string, string>>;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   note?: string;
   overlay?: boolean;
   overlay_head_sha?: string;
@@ -4132,6 +4136,8 @@ export interface CodeSymbolInput {
   symbol_id?: string;
   /** Include retained implementation source when available; false returns metadata. */
   include_body?: boolean;
+  /** Return raw bodies by default or prefix source lines with their numbers. */
+  source_mode?: "inline" | "numbered";
   include_history?: boolean;
   include_examples?: boolean;
   /** Restrict usage examples to indexed tests. */
@@ -4364,6 +4370,8 @@ export interface CodeVerifyOutput {
   index_verdict?: string;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   trace_run_id?: string;
 }
 
@@ -13853,6 +13861,12 @@ export interface KnowledgeSourceSync {
   unconverted_reasons?: Record<string, number>;
   /** Only for a source assigned to a worker subject: why the last sync pass's `failed` documents failed, documents by reason, each one of checks_required, denied, fo */
   failed_reasons?: Record<string, number>;
+  /** A source assigned to a worker subject: the object rows its last turn handled whose media type is audio; 0 otherwise, and on a mirrored source. */
+  objects_audio?: number;
+  /** A source assigned to a worker subject: the object rows its last turn handled whose media type is video; 0 otherwise, and on a mirrored source. */
+  objects_video?: number;
+  /** A source assigned to a worker subject: the object rows its last turn handled of any other media type; 0 otherwise, and on a mirrored source. */
+  objects_document?: number;
   /** How many of the source's files are given up for their size: past LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES, a Drive spreadsheet whose export passes 10 MiB, or a */
   too_large?: number;
   /** Drive only, with `kind_options.include_comments`: the files the last sync pass wrote with only their first 500 comments, the section's last line saying more are */
@@ -15548,6 +15562,26 @@ export interface KnowledgeSourceWorkerCounts {
   redactions_drop?: number;
   /** Documents not sent: their record does not have the shape the reader's field profile needs. */
   profile_refused?: number;
+  /** Originals handed to transcription, waiting for it. */
+  queued?: number;
+  /** Originals of a format no extractor or transcriber of the deployment reads. */
+  no_extractor?: number;
+  /** Objects the worker found missing from their bucket. */
+  object_missing?: number;
+  /** Objects whose size or SHA-256 differs from what their row names. */
+  object_mismatch?: number;
+  /** Objects their bucket refused to the worker's credential (HTTP 401 or 403). */
+  object_refused?: number;
+  /** Object rows naming a bucket or prefix outside the worker's profile, refused before any request. */
+  object_outside?: number;
+  /** Originals the extractor or the transcriber refused; a document is fetched again at each listing, audio or video refused for good once its SHA-256 changes. */
+  extraction_failed?: number;
+  /** Object rows the turn handled whose media type is audio. */
+  objects_audio?: number;
+  /** Object rows the turn handled whose media type is video. */
+  objects_video?: number;
+  /** Object rows the turn handled of any other media type. */
+  objects_document?: number;
   /** Declared links of the turn's uploads not kept with their copy, which the worker could not read or the put found malformed, and links of its copies their derive  */
   links_invalid?: number;
   /** Declared facet values of the turn's uploads not kept with their copy: the worker could not read them, or the put found them malformed. */
@@ -15747,14 +15781,14 @@ export interface KnowledgeSourceWorkerPutInput {
   document_id: string;
   /** The host's revision of the document, at most 2048 bytes. */
   revision: string;
-  /** The SHA-256 of the document's text as UTF-8, lower-case hex. */
-  text_sha256: string;
+  /** The SHA-256 of the document's text, or of the transcript JSON, as UTF-8, lower-case hex; required with `text` and `transcript`. */
+  text_sha256?: string;
   /** The document's title; stored without control characters, cut at 512 characters. */
   title: string;
   /** An https link to the document at the host, with no user name; '' for none. */
   source_link?: string;
-  /** What the text is: text/plain or text/markdown. */
-  mime_type: string;
+  /** What the text is: text/plain or text/markdown; required with `text` and refused with the other kinds. */
+  mime_type?: string;
   /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
   modified_at?: string;
   /** When the host created the document, ISO 8601 with an offset; '' for unknown, and not stored at the epoch instant, before 1970 or from 2100 on. */
@@ -15763,8 +15797,8 @@ export interface KnowledgeSourceWorkerPutInput {
   source_author?: string;
   /** The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. */
   tags?: string[];
-  /** The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. */
-  payload: string;
+  /** The document's text, or the transcript JSON (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused */
+  payload?: string;
   /** How `payload` carries the text. */
   payload_encoding?: "identity" | "gzip";
   /** Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. */
@@ -15779,6 +15813,24 @@ export interface KnowledgeSourceWorkerPutInput {
   facets?: Record<string, unknown>;
   /** The id the host listed the document at before moving it to `document_id` ('' for none): while the source holds a copy there, the source's first-run window does  */
   moved_from?: string;
+  /** What the put carries: `text` (the document's text in `payload`), `original` (a file named by `filename` and `media_type`, uploaded under the claim as `upload_id */
+  payload_kind?: "text" | "original" | "transcript";
+  /** With `original`: the `upload_id` a claim upload answered; '' asks whether the bytes are needed. */
+  upload_id?: string;
+  /** With `original`: the file's name, which names its format with `media_type`. */
+  filename?: string;
+  /** With `original`: its media type. */
+  media_type?: string;
+  /** With `original`: the SHA-256 of the file's bytes, lower-case hex. */
+  content_sha256?: string;
+  /** With `original`: the file's size in bytes. */
+  size_bytes?: number;
+  /** With an audio or video `original`: when the recording started, ISO 8601 with an offset; '' for unknown. */
+  started_at?: string;
+  /** With an audio or video `original`: an https link to the recording; '' for none. */
+  recording_link?: string;
+  /** With an audio or video `original`: the people in the recording, at most 1,000; they fill the transcript's participant list and are never tied to a speaker the t */
+  participants?: KnowledgeMediaParticipant[];
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -15789,6 +15841,7 @@ export interface KnowledgeSourceWorkerPutOutput {
   status: string;
   source_uri?: string;
   reason?: string;
+  format?: string;
   links_invalid?: number;
   facets_invalid?: number;
   links_refused?: Record<string, number>;

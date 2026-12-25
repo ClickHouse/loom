@@ -331,6 +331,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return True
 
     monkeypatch.setattr(turns.revocation_purge, "queue", queue_purge)
+
+    async def no_media_jobs(org: str, namespace: str, source_id: str, *, besides: str = "") -> int:
+        """No source here has a media job open: a commit's retirement cancels none."""
+        return 0
+
+    monkeypatch.setattr(turns.ingest_jobs, "open_media_items", no_media_jobs)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_retirement_pending", retiring)
     monkeypatch.setattr(turns, "utc_now", lambda: fake.now)
@@ -1115,6 +1121,16 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "redactions_mask",
                 "redactions_drop",
                 "profile_refused",
+                "queued",
+                "no_extractor",
+                "object_missing",
+                "object_mismatch",
+                "object_refused",
+                "object_outside",
+                "extraction_failed",
+                "objects_audio",
+                "objects_video",
+                "objects_document",
                 "links_invalid",
                 "facets_invalid",
                 "links_capped",
@@ -2146,7 +2162,11 @@ class _Library:
 
     async def document_at(self, org: str, namespace: str, uri: str) -> dict[str, Any] | None:
         row = self.docs.get(uri)
-        return None if row is None else {"actor": row["actor"], **self._shown(uri)}
+        if row is None:
+            return None
+        bytes_sha256 = json.loads(row["metadata"]).get("source_bytes_sha256", "")
+        shown = {"actor": row["actor"], "title": row["title"], "bytes_sha256": bytes_sha256}
+        return shown | self._shown(uri)
 
     def _shown(self, uri: str) -> dict[str, Any]:
         row = self.docs[uri]
@@ -2414,8 +2434,9 @@ def _author_callers() -> dict[str, list[str]]:
 def test_only_the_worker_turn_handler_sets_the_author() -> None:
     """Fails when any code but a proved turn's upload passes `author`, by name or through
     `**kwargs`, or when an op's input can carry it."""
-    # The put's handler proves the turn and hands its checked upload to `_store_upload`.
-    assert _author_callers() == {"knowledge/app/source_worker_turns.py": ["_store_upload"]}
+    # The put's handler proves the turn and hands its checked copy to `write_copy`; a worker
+    # original's media job writes there the copy its put resolved under a proved turn.
+    assert _author_callers() == {"knowledge/app/source_worker_turns.py": ["write_copy"]}
     assert "author" in inspect.signature(kh.handle_knowledge_upsert).parameters
     for op in OPERATIONS_BY_NAME.values():
         assert "author" not in op.input_model.model_fields, op.name
