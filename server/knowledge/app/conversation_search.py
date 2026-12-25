@@ -196,7 +196,10 @@ def _narrowed(q: ConversationVectorQuery) -> bool:
     the caller's writer list alone, in a namespace where not every session is the
     caller's to read or with the caller's own sessions asked for. A read of named
     sessions alone counts as the whole scope: it leaves out only turns appended under
-    the thread id '' or '-', and a page they leave short falls to the scan."""
+    the thread id '' or '-', and a page they leave short falls to the scan. So does a
+    read that leaves out one thread (`exclude_thread`), most often the caller's current
+    session, which would otherwise always scan: a page that thread's turns leave short
+    asks for more candidates, then scans."""
     reach = q.reach.by_ns.get(q.namespace)
     return bool(
         q.mine

@@ -10,9 +10,10 @@ namespace where the user saved a message, conversation index or not; a drop step
 ignores what the mark step asked to drop; a drop that keeps the namespace's `build` row,
 whose cursor and recall sample are keys of the erased rows; a session erasure that leaves
 the copies of the session's turns in the graph until a rebuild, or that drops the graph
-of a namespace that holds none of them; a session predicate that takes the turns of a session whose id the
-erased one's is a prefix of; and a graph of a base table whose namespace erasure deletes
-rows of other namespaces too, whose copies would stay in those namespaces' partitions.
+of a namespace that holds none of them; a session predicate that takes the turns of a
+session whose id the erased one's is a prefix of; and a graph of a base table whose
+namespace erasure deletes rows of other namespaces too, whose copies would stay in those
+namespaces' partitions.
 """
 
 from __future__ import annotations

@@ -2130,8 +2130,10 @@ async def _step_mark_conversation_class_vectors_by_user(org: str, user_id: str) 
     found = await index_vector_steps.namespaces_of_user(org, user_id, table=spec.index_table)
     saved = {namespace for namespace, *_ in (await pg_steps.erased_messages(org)).saved}
     if saved:
-        # Read now; a state that cannot be read keeps every saved namespace.
-        rows = await index_state.state_rows(spec, org, fresh=True)
+        # Read now, as a decision read: a short answer would keep a graph that holds a
+        # copy of a saved turn. A state that cannot be read keeps every saved namespace.
+        with decision_reads():
+            rows = await index_state.state_rows(spec, org, fresh=True)
         if rows is not None:
             saved &= {str(r["namespace"]) for r in rows if r.get("slot") in (METHOD, BUILD)}
     namespaces = sorted({*found, *saved})

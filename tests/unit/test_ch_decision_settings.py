@@ -96,6 +96,7 @@ from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import (
     label_reach,
     org_delete,
@@ -602,6 +603,21 @@ async def _link_check(client: _SettingsRecorder) -> None:
         await source_locate.handle_knowledge_source_locate(body)
     assert any("AS whole_hits" in sql for sql, _ in client.sent)
     assert any("DISTINCT source_uri, source_link" in sql for sql, _ in client.sent)
+
+
+async def _conversation_marks(client: _SettingsRecorder) -> None:
+    """A user erasure's mark of the conversation indexes it drops: the namespaces of the
+    user's copies, and the state of a namespace where the user saved a message."""
+    conversations = CLASS_INDEXES["conversations"]
+
+    async def erased_messages(org: str) -> steps_pg.ErasedMessages:
+        return steps_pg.ErasedMessages(saved=[("team", "t-1", "agent", "m-1")], released=[])
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(steps_pg, "erased_messages", erased_messages)
+        await saga_steps._step_mark_conversation_class_vectors_by_user("acme", "ada")
+    index_state.forget(conversations, "acme")  # the fresh read is kept as the org's state
+    assert any(conversations.state_table in sql for sql, _ in client.sent)
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
@@ -2581,6 +2597,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "s-1",
         ch=c,  # type: ignore[arg-type]
     ),
+    # The namespaces an erasure that stopped before its drop asked to drop, which a user
+    # or session erasure drops too, and the class state a user erasure marks them by.
+    "erasure's pending index drops": lambda c: index_state.pending_drops(
+        CLASS_INDEXES["conversations"], "acme"
+    ),
+    "erased user's conversation index marks": _conversation_marks,
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
