@@ -236,8 +236,9 @@ function SpendTab() {
   const canEditCap = canUpdateNamespace(whoami, capRead.rows, identity, nsRow);
   const bothRead = capRead.rows !== null && nsRowRead === "answered";
   const capUnread = roleGap(capRead, whoami, identity.namespace);
-  // A restricted row's gate wants the direct grant even under an admin claim, whose role read
-  // skips list_mine: the store's grants, else this page's own read, as the settings dialog's.
+  // A restricted row's gate wants the direct grant even under an admin claim read as admin
+  // everywhere, whose role read skips list_mine: the store's grants, else this page's own
+  // read, as the settings dialog's.
   const restricted = nsRow?.classification === "restricted";
   const grantRows = useGrantRows(identity.org, restricted && whoami?.authenticated !== false);
   const editCapReason = (): string | null => {

@@ -1400,6 +1400,15 @@ describe("Slack rows", () => {
 });
 
 describe("Audit previews and passes", () => {
+  // An org admin's own token, which the server admits past its claim and grants.
+  const orgAdmin: api.WhoAmI = {
+    authenticated: true,
+    subject: "ana@acme.com",
+    org: "dev",
+    roles: ["ORG_ADMIN"],
+    namespaces: ["ns1"],
+    reads_org: true,
+  };
   const retention = (action: string): AuditEntry =>
     row("ana", JSON.stringify({ name: "board-calls", action }), "knowledge.source.set_retention");
 
@@ -1500,9 +1509,7 @@ describe("Audit previews and passes", () => {
     expect(screen.queryByRole("button", { name: "Check a document" })).toBeNull();
     cleanup();
     act(() => {
-      useStore.setState({
-        whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"], namespaces: ["ns1"] },
-      });
+      useStore.setState({ whoami: orgAdmin });
     });
     render(<Audit />);
     await userEvent.click(await screen.findByRole("button", { name: "Check a document" }));
@@ -1514,9 +1521,7 @@ describe("Audit previews and passes", () => {
   // over the namespace's exposure; or when Check a document sits in the filters'
   // sideways-scrolling box, which cut it off at a desktop width.
   it("names what each tab lists, and offers Check a document in the header", async () => {
-    useStore.setState({
-      whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"], namespaces: ["ns1"] },
-    });
+    useStore.setState({ whoami: orgAdmin });
     const { container } = render(<Audit />);
     await screen.findByText(/Memory deletes, promotions/);
     const header = container.querySelector("[data-page-header]") as HTMLElement;
@@ -1530,9 +1535,7 @@ describe("Audit previews and passes", () => {
   });
 
   it("starts Check a document afresh in another namespace", async () => {
-    useStore.setState({
-      whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"], namespaces: ["ns1"] },
-    });
+    useStore.setState({ whoami: orgAdmin });
     render(<Audit />);
     await userEvent.click(await screen.findByRole("button", { name: "Check a document" }));
     await userEvent.type(await screen.findByLabelText("Address or link"), "docs://contract.pdf");

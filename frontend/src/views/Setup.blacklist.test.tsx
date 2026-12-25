@@ -84,6 +84,15 @@ const viewerNoMemory: WhoAmI = {
   roles: ["VIEWER"],
   namespaces: ["code-clickhouse", "tracker-clickhouse"],
 };
+// A flat `*` admin claim, which the server admits past what the token names (`reads_org`).
+const starAdmin: WhoAmI = {
+  authenticated: true,
+  subject: "a@x",
+  org: ORG,
+  roles: ["ADMIN"],
+  namespaces: ["*"],
+  reads_org: true,
+};
 
 function seed(whoami: WhoAmI, mine: MyNamespaceEntry[] | null, namespace: string) {
   useStore.setState({
@@ -211,7 +220,7 @@ describe("Setup's 'Never save' panel", () => {
   });
 
   it("an admin claim lists once and gets the add form and the remove button", async () => {
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await openMemoryTab();
@@ -228,7 +237,7 @@ describe("Setup's 'Never save' panel", () => {
 
   // A suggested pattern is a regular expression: added as text, no value contains it.
   it("a starter sets the regular expression type and adds as one", async () => {
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await openMemoryTab();
@@ -252,7 +261,7 @@ describe("Setup's 'Never save' panel", () => {
   }, 15_000);
 
   it("drops the previous namespace's patterns on a switch: the list is keyed by its namespace", async () => {
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await openMemoryTab();
@@ -268,7 +277,7 @@ describe("Setup's 'Never save' panel", () => {
   });
 
   it("drops the previous namespace's webhooks on a switch: the section is keyed by its namespace", async () => {
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     const hook = {
       webhook_id: "w1",
       url: "https://hooks.example.com/loom",
@@ -315,7 +324,7 @@ describe("Setup's remembered connect choice", () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new DOMException("blocked", "SecurityError");
     });
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
@@ -326,7 +335,7 @@ describe("Setup's remembered connect choice", () => {
 
   it("a stored id that names no client falls back to the default", async () => {
     localStorage.setItem("loom_last_mcp_client_v1", "not-a-client");
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
@@ -351,7 +360,7 @@ describe("Setup's new-namespace button", () => {
     const created: MyNamespaceEntry = { ...codeRow("robot-ns", "code"), kind: "memory", role: "admin" };
     const home: MyNamespaceEntry = { ...codeRow(MEMORY_NS, "code"), kind: "memory", role: "writer" };
     vi.mocked(listMine).mockResolvedValueOnce([home]).mockResolvedValue([home, created]);
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
