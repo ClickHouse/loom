@@ -718,7 +718,7 @@ python scripts/codegen/docs_reference.py
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. | `<provider>`, `--profile`, `--server` |
 | `loom pointers` | Print the code pointer block for the task prompt on standard input. | `--namespace`, `--org`, `--top-k`, `--checkout-prefix`, `--server`, `--profile` |
 | `loom curator` | Report what in a namespace needs a person, ask a model about chosen proposals, set its curator mode and name its reminders inbox (`loom curator --help`). |  |
-| `loom curator run` | preview a team review or apply the changes you selected | `--namespace`, `--weekly`, `--questions`, `--post`, `--json`, `--choose`, `--plan`, `--recover`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
+| `loom curator run` | preview a team review or apply the changes you selected | `--namespace`, `--prefix`, `--merges-only`, `--weekly`, `--questions`, `--post`, `--json`, `--choose`, `--plan`, `--recover`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
 | `loom curator status` | the proposal queue, the facts that need a second look and the startup budget | `--namespace`, `--section`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom curator opinions` | ask the deployment's model for its opinion on chosen pending proposals | `<KEY>`, `--id`, `--namespace`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
 | `loom curator mode` | set whether the curator's scheduled pass reads the namespace | `<mode>`, `--namespace`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
@@ -833,6 +833,8 @@ python scripts/codegen/docs_reference.py
 | `loom live source list` | list the namespace's live sources | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `live.source.list` |
 | `loom live source rotate` | replace the credential | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--credential-file`, `--credential-env`, `--credential`, `name=value` [fields](#operation-fields) of `live.source.rotate` |
 | `loom live source remove` | remove a live source | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--confirm` |
+| `loom live catalogue` | confirm a held partition of a live source's entity catalogue |  |
+| `loom live catalogue confirm` | review and confirm a held partition | `--name`, `--operation`, `--partition`, `--preview-sha256`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom live query` | run one named operation of a live source | `<address>`, `<PARAM>`, `--calls-json`, `--estimate-only`, `--max-rows`, `--max-age-s`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory` | Write, read and search memories (`loom memory set\|get\|search`, as `loom call memory.set\|get\|search`); preview one change over a set of memories and apply a plan file; preview the merges of an agent's… |  |
 | `loom memory set` | write one memory: KEY VALUE [name=value ...] (`loom call memory.set`) |  |

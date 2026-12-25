@@ -9692,6 +9692,15 @@ fn live_source_approve() {
     assert!(encoded.is_object());
 }
 #[test]
+fn live_catalogue_confirm() {
+    let value: clickhouse_loom::LiveCatalogueConfirmInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"source_name\":\"sample\",\"operation\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::LiveCatalogueConfirmOutput = serde_json::from_str("{\"source_name\":\"sample\",\"operation\":\"sample\",\"partition\":\"sample\",\"accepted_rows\":1,\"proposed_rows\":1,\"would_retire\":1,\"preview_sha256\":\"sample\",\"confirmed\":false,\"refresh_requested\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn live_query() {
     let value: clickhouse_loom::LiveQueryInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();
@@ -14420,7 +14429,7 @@ fn ops_incidents() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "ops.incidents:incidents"
     );
-    assert_eq!(encoded["sources"], serde_json::from_str::<serde_json::Value>("{\"failing\":0,\"sample\":[],\"notice_waiting\":0,\"notice_waiting_sample\":[],\"read\":\"unread\"}").unwrap(), "ops.incidents:sources");
+    assert_eq!(encoded["sources"], serde_json::from_str::<serde_json::Value>("{\"failing\":0,\"sample\":[],\"notice_waiting\":0,\"notice_waiting_sample\":[],\"catalogues_held\":0,\"catalogues_held_sample\":[],\"read\":\"unread\"}").unwrap(), "ops.incidents:sources");
     assert_eq!(
         encoded["objectives"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),

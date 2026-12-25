@@ -1006,10 +1006,10 @@ without it as it refuses any namespace the caller cannot write; past that gate e
 failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
 claim that is not current. A namespace writer who is not the worker subject cannot
 commit, and nobody claims a source assigned to another subject. `stored`, `put`,
-`put_identities` and `renew` are answered as a commit is: the writer role on the
-namespace they name, then the assignment and a current claim, and 409 `CLAIM_LOST` for
-anything else, with nothing written. A token with a narrowed read scope is refused all
-six ops.
+`put_batch`, `put_identities` and `renew` are answered as a commit is: the writer role on
+the namespace they name, then the assignment and a current claim, and 409 `CLAIM_LOST`
+for anything else, with nothing written. A token with a narrowed read scope is refused
+all seven ops.
 
 **One turn per source.** A turn is the lease every source's sync turn takes
 (`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
@@ -1301,17 +1301,17 @@ came back empty retires no copy. A commit carries at most
 `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` observations and never more than 500,
 the bound of one bulk delete. A document the source holds no copy of is ignored; under
 the Postgres authority a copy whose newest commit still waits on its publication counts as
-held. The copies are retired in one bulk delete under the turn's
-lease, with one `knowledge.delete` audit row that carries the source id, the count and
-the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
-removal that was not applied. A copy a legal hold covers is kept, with a deferral the
-hold's release runs. A reported copy has no retirement queue entry, so when the holds
-cannot be read, or a hold placed since the read refuses the delete, the commit is
-refused with 503 `HOLDS_UNREADABLE` before its checkpoint is written, and the next turn
-reads again from the checkpoint before it. A copy past the source's retention that the
-retention funnel already removed stays removed, and the retry no longer counts it. The
-answer's `retired` is the number of copies retired, and the source's `sync.removed` is
-the total its turn's commits retired.
+held. Except on a last commit that reports revoked access (below), the copies are
+retired in one bulk delete under the turn's lease, with one `knowledge.delete` audit row
+that carries the source id, the count and the reason `reported`, before the checkpoint
+is written: a checkpoint never moves past a removal that was not applied. A copy a legal
+hold covers is kept, with a deferral the hold's release runs. A reported copy has no
+retirement queue entry, so when the holds cannot be read, or a hold placed since the
+read refuses the delete, the commit is refused with 503 `HOLDS_UNREADABLE` before its
+checkpoint is written, and the next turn reads again from the checkpoint before it. A
+copy past the source's retention that the retention funnel already removed stays
+removed, and the retry no longer counts it. The answer's `retired` is the number of
+copies retired, and the source's `sync.removed` is the total its turn's commits retired.
 A worker reader whose upstream marks each document it deletes sends no `absent`
 observation at all, so a copy its listing no longer names stays: a table profile with
 `deletion_mode: column` ([the table reader](source-mapping.md#the-table-reader)). One
@@ -1428,7 +1428,13 @@ status `revoked`. Outside that lease, so that no other write of the namespace's 
 waits for it, it then retires the source's copies for at most 10 seconds under the
 turn's lease and releases the lease. A retry of that commit is answered and leaves the
 lease to the request that retires. The `knowledge_source_retire` worker retires what is
-left, as for a removal. `sync.removed` counts every copy the source held when the entry
+left, as for a removal. The copies such a commit's `observations` report go with the
+rest, once the status is written, so legal holds that cannot be read do not refuse it.
+Before the rest, the request removes those of them past the source's retention that no
+hold keeps through the retention funnel for good, as any other commit does. A copy a
+hold covers stays, and the entry stays queued until the copy is gone: the request's own
+pass records a deferral for it, while on a mirrored source the worker's later passes
+record it `cancelled`. `sync.removed` counts every copy the source held when the entry
 was queued, counted as `documents_pending` is. The row stays active and keeps its name;
 `reconnect_required` retires nothing.
 
@@ -1527,16 +1533,17 @@ shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
 `profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
 `assignment`.
 
-The six ops have their own rate classes, apart from the knowledge buckets a reader draws
-from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per second per
-namespace; 200 and 40 per org) and `source.worker.write` for `commit`, `put` and
-`put_identities` (40 burst, one per two seconds per namespace; 200 and 20 per org), so a
-fleet of agents that each poll one namespace is bounded by the org and never by one
-agent's readers. A claim names no namespace, so its handler draws the poll's buckets
-before it reads anything. An agent's claim draws the namespace bucket on the agent's own
-namespace. The claim of a subject that is no agent's draws a slot of the caller's own in
-its place, keyed on the token's org and subject, so one worker's polls spend no other's.
-The other five ops are drawn by the transport, as for any op that names a namespace.
+The seven ops have their own rate classes, apart from the knowledge buckets a reader
+draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
+second per namespace; 200 and 40 per org) and `source.worker.write` for `commit`, `put`,
+`put_batch` and `put_identities` (40 burst, one per two seconds per namespace; 200 and 20
+per org), so a fleet of agents that each poll one namespace is bounded by the org and
+never by one agent's readers. A claim skips the gate's namespace check, so its handler
+draws the poll's buckets before it reads anything. An agent's claim draws the namespace
+bucket on the agent's own namespace. The claim of a subject that is no agent's draws a
+slot of the caller's own in its place, keyed on the token's org and subject, so one
+worker's polls spend no other's. The other six ops are drawn by the transport, as for any
+op that names a namespace.
 
 ### Removing an assigned source
 

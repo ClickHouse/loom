@@ -198,6 +198,13 @@ async def test_a_session_start_lists_the_pinned_ones_then_the_newest(team: _Team
         await _noted(team, memory_key=key, value=f"What {key} says", pinned=key == "note/pinned")
     first, *rest = [_key(line) for line in _lines(await _pack(team, mode="startup"))]
     assert (first, sorted(rest)) == ("note/pinned", newer)
+    pins = await _pack(team, mode="startup", startup_pins_only=True, only_sections=["memories"])
+    assert [_key(line) for line in _lines(pins)] == ["note/pinned"]
+    assert all(key not in pins["rendered"] for key in newer)
+    assert (
+        SECTION
+        not in (await _pack(team, "bob", mode="startup", startup_pins_only=True))["sections"]
+    )
 
 
 async def test_a_long_note_leaves_the_others_their_lines(team: _Team) -> None:

@@ -94,6 +94,7 @@ export class LoomMemoryStore {
     await this.agent.remember(`${this.keyPrefix}/${await sha256Hex20(text)}`, text, {
       ...this.scope,
       memory_type: this.memoryType,
+      wait_for_verdict: true, // a search right after the add finds the memory
       ...(tags.length ? { tags } : {}),
     });
   }

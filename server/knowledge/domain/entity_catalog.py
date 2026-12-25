@@ -11,21 +11,29 @@ nothing else an operation answers is ever copied. A catalogue's state lives in o
 failures and the time of its last attempt, which `is_due` reads so a failing catalogue
 waits for its next refresh. Two failed runs in a row make it `stale` and change no count.
 
+Each run passes a removal guard per partition (`guard`): a partition seen for the first
+time, or whose count is at least the keep ratio of its last accepted count, is accepted
+and applied in full; any other, a vanished one included, is held, and its previous records
+stay current until a namespace admin confirms the new count (`confirmed`) or enough later
+runs agree with it.
+
 Pure: no I/O. `project_rows` hashes match keys, so its caller loads the entity hash key
 first, as `put_records` does.
 """
 
 from __future__ import annotations
 
+import math
 import uuid
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.core import hashing
 from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.core.keyed_hash import contains_contact
 from server.core.listed_names import quoted_name
@@ -52,6 +60,11 @@ PARTITIONS_MAX: Final = 1_000
 STATE_PREFIX: Final = "entity_catalog:"
 # A run's outcome the next refresh retries; a second one in a row makes the catalogue stale.
 STALE_AFTER: Final = 2
+# not a setting: later runs agree with a held partition's proposal within 1% of it, or
+# within one row
+AGREE_TOLERANCE: Final = 0.01
+# not a setting: the confirmations a state row keeps, the latest last
+CONFIRMATIONS_KEPT: Final = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,12 +79,11 @@ class CatalogueRef:
 
     @property
     def key(self) -> str:
-        return f"{self.source_name}:{self.decl.operation}"
+        return catalogue_key(self.source_name, self.decl.operation)
 
     @property
     def origin(self) -> str:
-        """The origin its records are owned by (`entity_kinds.ORIGIN_RE`)."""
-        return f"catalog:{self.source_name}/{self.decl.operation}"
+        return origin_of(self.key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,10 +110,12 @@ def validate_declaration(
     op: Operation | None,
     credential_mode: str,
     namespace: str,
+    state: CatalogState | None = None,
 ) -> list[Problem]:
     """Every problem of `decl` in a spec whose operation of that name is `op`, which runs
     under `credential_mode` (its own, else its registration's), in `namespace` whose kind
-    of that name is `kind`; [] for a declaration a catalogue can run."""
+    of that name is `kind`, the catalogue's stored state being `state`; [] for a
+    declaration a catalogue can run."""
     name = decl.operation
     found: list[Problem] = []
 
@@ -127,6 +141,13 @@ def validate_declaration(
             "catalogue_needs_service_identity",
             "the operation reads with each caller's credential; a catalogue refreshes "
             "under the registration's service identity",
+        )
+    if kind_changed(state, decl.entity_kind):
+        problem(
+            "catalogue_kind_changed",
+            f"its records are of entity kind {records_kind(state)}, which a catalogue keeps; "
+            f"declare {decl.entity_kind} on another operation, and drop this catalogue so its "
+            "records retire",
         )
     if kind is None:
         problem(
@@ -360,6 +381,11 @@ ERROR_TEXT: Final[Mapping[str, str]] = {
     "limit": (
         "A row passed a record bound (key, value or alias count); fix the operation's columns."
     ),
+    "kind_changed": (
+        "The spec declares another entity kind than the one the catalogue's records are of; "
+        "declare the new kind on another operation, and remove this catalogue from the spec so "
+        "its records retire."
+    ),
     "kind_removed": (
         "The entity kind this catalogue writes is no longer registered; register it again, "
         "or remove the catalogue from the spec."
@@ -371,11 +397,37 @@ ERROR_TEXT: Final[Mapping[str, str]] = {
 class PartitionState(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    # The last accepted count, shown on the card.
+    # The records the last accepted run stored, shown on the card.
     rows: int = 0
-    # The highest accepted count; a refresh never lowers it.
+    # The count the removal guard judges the next run against: the last accepted run's,
+    # or a held proposal a namespace admin confirmed.
     baseline: int = 0
     accepted_at: str = ""
+
+
+class HeldPartition(BaseModel):
+    """A partition the removal guard holds: its previous records stay current."""
+
+    model_config = ConfigDict(extra="allow")
+
+    # The count the run that held it returned, which a confirmation accepts.
+    proposed: int
+    first_held_at: str
+    # Later runs whose count agreed with `proposed`.
+    agreeing_runs: int = 0
+
+
+class Confirmation(BaseModel):
+    """A held partition's count accepted by a namespace admin or by agreeing runs. The
+    admin is named only in the audit row, so the state row holds no person."""
+
+    model_config = ConfigDict(extra="allow")
+
+    partition: str
+    at: str
+    proposed: int
+    by: Literal["admin", "auto"]
+    request_id: str = ""
 
 
 class CatalogState(BaseModel):
@@ -388,7 +440,7 @@ class CatalogState(BaseModel):
     # partitions were counted under.
     entity_kind: str = ""
     partition_column: str = ""
-    # first_run | fresh | stale | removed
+    # first_run | fresh | stale | held | removed
     state: str = "first_run"
     failures: int = 0
     last_error: str = ""
@@ -403,6 +455,14 @@ class CatalogState(BaseModel):
     rows: int = 0
     partitions: dict[str, PartitionState] = Field(default_factory=dict)
     dropped: dict[str, int] = Field(default_factory=dict)
+    # Partitions the removal guard holds, by name.
+    held: dict[str, HeldPartition] = Field(default_factory=dict)
+    # The last CONFIRMATIONS_KEPT confirmations of held partitions.
+    confirmations: list[Confirmation] = Field(default_factory=list)
+    # When the catalogue was marked removed and its records retired; '' while declared.
+    removed_at: str = ""
+    # A removed catalogue whose records past the history window are all gone.
+    purged: bool = False
 
 
 def is_due(state: CatalogState | None, spec_digest: str, now: datetime, refresh_s: int) -> bool:
@@ -415,71 +475,152 @@ def is_due(state: CatalogState | None, spec_digest: str, now: datetime, refresh_
     return last is None or last + timedelta(seconds=refresh_s) <= now
 
 
-def after_failure(state: CatalogState, code: str, now: datetime, spec_digest: str) -> CatalogState:
-    """`state` after a failed run under the spec `spec_digest`: the failure counted, its
-    time and the spec kept, so the catalogue waits for its next refresh; stale from the
-    second failure in a row. No count or partition changes. A run is of a declared
-    catalogue, so one marked removed waits for its first run again."""
+def records_kind(state: CatalogState | None) -> str:
+    """The entity kind the catalogue's records are of; '' when it may hold none: no state,
+    or a removed catalogue whose records are all gone."""
+    if state is None or (state.state == "removed" and state.purged):
+        return ""
+    return state.entity_kind
+
+
+def kind_changed(state: CatalogState | None, entity_kind: str) -> bool:
+    """Whether a catalogue declared with `entity_kind` holds records of another kind. A
+    record's kind is part of its key, and a run, a retirement and a removal each read one
+    kind: a run of the new kind would leave the old records live with nothing to retire
+    them, so it does not run."""
+    return records_kind(state) not in ("", entity_kind)
+
+
+def after_failure(
+    state: CatalogState, code: str, now: datetime, spec_digest: str, entity_kind: str
+) -> CatalogState:
+    """`state` after a failed run under the spec `spec_digest` that declares the catalogue
+    with `entity_kind`: the failure counted, its time and the spec kept, so the catalogue
+    waits for its next refresh; stale from the second failure in a row. No count or
+    partition changes. A write that failed part way may have left records live, so a
+    removed catalogue, declared again since, is a first run that a later removal retires
+    again, and a catalogue without records takes the kind the run wrote."""
     failures = state.failures + 1
-    kept = "first_run" if state.state == "removed" else state.state
+    shown = "first_run" if state.state == "removed" else state.state
     return state.model_copy(
         update={
             "spec_digest": spec_digest,
+            "entity_kind": records_kind(state) or entity_kind,
             "failures": failures,
             "last_error": code,
             "last_attempt_at": iso_utc_ms(now),
             "requested": False,
             "missing_since": "",
-            "state": "stale" if failures >= STALE_AFTER else kept,
+            "state": "stale" if failures >= STALE_AFTER else shown,
+            "removed_at": "",
+            "purged": False,
         }
     )
 
 
-def _earlier_partitions(
-    state: CatalogState, decl: CatalogueDeclaration
-) -> dict[str, PartitionState]:
-    """The partitions of `state` an accepted run of `decl` keeps beside its own, since a
-    refresh retires nothing: every one, unless `decl` names another kind or partition
-    column than they were counted under, when none is one of the run's."""
-    same = (state.entity_kind, state.partition_column) == (
-        decl.entity_kind,
-        decl.partition_column or "",
-    )
-    return dict(state.partitions) if same else {}
+@dataclass(frozen=True, slots=True)
+class GuardOutcome:
+    """What the removal guard made of a run's counts per partition."""
+
+    # Partitions the run applies in full: first seen, within the keep ratio, or confirmed
+    # by agreeing runs.
+    accepted: frozenset[str]
+    # Partitions whose previous records stay current, by name.
+    held: dict[str, HeldPartition]
+    # The accepted partitions agreeing runs confirmed in this run.
+    auto: frozenset[str]
+    # The run's rows of each partition the guard judged, 0 for a vanished one.
+    counts: Mapping[str, int]
 
 
-def partitions_after(state: CatalogState, projected: Projected, decl: CatalogueDeclaration) -> int:
-    """How many partitions the state row holds after an accepted run of `decl` that
-    returned `projected`: the run's own and those of earlier runs it keeps."""
-    return len(projected.partitions.keys() | _earlier_partitions(state, decl).keys())
+def agrees(n: int, proposed: int) -> bool:
+    """Whether a run's count `n` agrees with a held partition's proposed count."""
+    return abs(n - proposed) <= max(1, math.floor(AGREE_TOLERANCE * proposed))
+
+
+def guard(
+    counts: Mapping[str, int],
+    state: CatalogState,
+    keep_ratio: float,
+    auto_confirm_runs: int,
+    now: datetime,
+) -> GuardOutcome:
+    """The removal guard over a run's rows per partition, `counts`, against the last
+    accepted baselines of `state`. A partition the state does not hold is first seen and
+    accepted; one the run did not return counts 0. A count of at least `keep_ratio` of
+    the baseline is accepted, a 0 baseline always. Any other partition is held: a count
+    that agrees with its held proposal counts one more agreeing run, and with
+    `auto_confirm_runs` above 0 that many confirm it; another count restarts the
+    proposal."""
+    accepted: set[str] = set()
+    held: dict[str, HeldPartition] = {}
+    auto: set[str] = set()
+    judged = {p: counts.get(p, 0) for p in sorted(set(counts) | set(state.partitions))}
+    for p, n in judged.items():
+        base = state.partitions.get(p)
+        # The ratio itself: a product such as 0.07 * 100 rounds above 7, so a count of
+        # exactly the share would read short of it.
+        if base is None or not base.baseline or n / base.baseline >= keep_ratio:
+            accepted.add(p)
+            continue
+        prev = state.held.get(p)
+        if prev is not None and agrees(n, prev.proposed):
+            runs = prev.agreeing_runs + 1
+            if 0 < auto_confirm_runs <= runs:
+                accepted.add(p)
+                auto.add(p)
+                continue
+            held[p] = prev.model_copy(update={"agreeing_runs": runs})
+        else:
+            held[p] = HeldPartition(proposed=n, first_held_at=iso_utc_ms(now))
+    return GuardOutcome(frozenset(accepted), held, frozenset(auto), judged)
+
+
+def partitions_after(outcome: GuardOutcome) -> int:
+    """How many partitions the state row holds after a run the guard judged (`outcome`):
+    the accepted ones the run returned rows of and the held ones, which keep their entries
+    while later runs miss them."""
+    return len(outcome.held) + sum(1 for p in outcome.accepted if outcome.counts.get(p))
+
+
+def _confirmations(state: CatalogState, more: Sequence[Confirmation]) -> list[Confirmation]:
+    return [*state.confirmations, *more][-CONFIRMATIONS_KEPT:]
 
 
 def after_success(
     state: CatalogState,
-    projected: Projected,
+    kept: Projected,
     refused: Mapping[str, int],
+    outcome: GuardOutcome,
     now: datetime,
     spec_digest: str,
     decl: CatalogueDeclaration,
 ) -> CatalogState:
-    """`state` after an accepted run of `decl` whose write refused `refused` records by
-    reason: each partition the run returned takes its count, and the earlier ones it keeps
-    (`_earlier_partitions`) their entries."""
+    """`state` after a run the guard judged (`outcome`) and whose write refused `refused`
+    records by reason, `kept` counting the records the write took. Each accepted partition
+    takes the run's count as its baseline and the records stored as its rows, and one the
+    run returned no row of leaves the state; a held partition keeps its entry. The run
+    applied, so it is the last accepted one even when a partition is held."""
     at = iso_utc_ms(now)
-    partitions = _earlier_partitions(state, decl)
-    for name, n in projected.partitions.items():
-        old = partitions.get(name)
-        partitions[name] = PartitionState(
-            rows=n, baseline=max(old.baseline if old else 0, n), accepted_at=at
-        )
-    dropped = Counter(projected.counts)
+    partitions = dict(state.partitions)
+    for name in outcome.accepted:
+        if n := outcome.counts.get(name, 0):
+            rows = kept.partitions.get(name, 0)
+            partitions[name] = PartitionState(rows=rows, baseline=n, accepted_at=at)
+        else:
+            partitions.pop(name, None)
+    auto = [
+        Confirmation(partition=p, at=at, proposed=outcome.counts.get(p, 0), by="auto")
+        for p in sorted(outcome.auto)
+    ]
+    dropped = Counter(kept.counts)
     dropped.update(refused)
     return state.model_copy(
         update={
             "spec_digest": spec_digest,
             "entity_kind": decl.entity_kind,
             "partition_column": decl.partition_column or "",
-            "state": "fresh",
+            "state": "held" if outcome.held else "fresh",
             "failures": 0,
             "last_error": "",
             "last_attempt_at": at,
@@ -490,6 +631,10 @@ def after_success(
             "rows": sum(p.rows for p in partitions.values()),
             "partitions": partitions,
             "dropped": dict(+dropped),
+            "held": dict(outcome.held),
+            "confirmations": _confirmations(state, auto),
+            "removed_at": "",
+            "purged": False,
         }
     )
 
@@ -497,25 +642,153 @@ def after_success(
 def after_found(state: CatalogState) -> CatalogState | None:
     """`state` of a catalogue an approved spec declares, after a pass that found it: a
     miss cleared, so two misses must be consecutive, and one marked removed waits for its
-    first run again. None when nothing changes."""
-    if not state.missing_since and state.state != "removed":
-        return None
-    kept = "first_run" if state.state == "removed" else state.state
-    return state.model_copy(update={"missing_since": "", "state": kept})
+    first run again, its removal cleared and of no kind once its records are all gone
+    (`records_kind`). None when nothing changes."""
+    if state.state != "removed":
+        return state.model_copy(update={"missing_since": ""}) if state.missing_since else None
+    return state.model_copy(
+        update={
+            "missing_since": "",
+            "state": "first_run",
+            "entity_kind": records_kind(state),
+            "removed_at": "",
+            "purged": False,
+        }
+    )
+
+
+def confirmed(state: CatalogState, partition: str, now: datetime, request_id: str) -> CatalogState:
+    """`state` once a namespace admin confirmed the held `partition`: its baseline is the
+    held proposal, so the next run whose count agrees with it is accepted, and a refresh
+    is asked for. Its rows change when that run applies."""
+    h = state.held[partition]
+    partitions = dict(state.partitions)
+    base = partitions.get(partition, PartitionState())
+    partitions[partition] = base.model_copy(update={"baseline": h.proposed})
+    held = {p: v for p, v in state.held.items() if p != partition}
+    by_admin = Confirmation(
+        partition=partition,
+        at=iso_utc_ms(now),
+        proposed=h.proposed,
+        by="admin",
+        request_id=request_id,
+    )
+    shown = state.state
+    if shown in ("held", "fresh"):
+        shown = "held" if held else "fresh"
+    return state.model_copy(
+        update={
+            "partitions": partitions,
+            "held": held,
+            "confirmations": _confirmations(state, [by_admin]),
+            "requested": True,
+            "state": shown,
+        }
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmPlan:
+    """What confirming a held partition accepts."""
+
+    # The partition's baseline before the confirmation.
+    accepted_rows: int
+    # The held count the confirmation accepts.
+    proposed_rows: int
+    # An estimate of the records the next run retires; that run decides.
+    would_retire: int
+    # What the confirming call sends.
+    preview_sha256: str
+
+
+def confirm_preview_sha256(
+    source_name: str, operation: str, partition: str, accepted_rows: int, proposed_rows: int
+) -> str:
+    """The hash of the decision an admin reviewed: a changed proposal or baseline changes
+    it."""
+    return hashing.sha256_value(
+        {
+            "source_name": source_name,
+            "operation": operation,
+            "partition": partition,
+            "accepted_rows": accepted_rows,
+            "proposed_rows": proposed_rows,
+        }
+    )
+
+
+def confirm_plan(
+    state: CatalogState, source_name: str, operation: str, partition: str
+) -> ConfirmPlan:
+    """What confirming the held `partition` of `state` accepts; KeyError for one that is
+    not held."""
+    proposed = state.held[partition].proposed
+    base = state.partitions.get(partition)
+    accepted_rows = base.baseline if base is not None else 0
+    return ConfirmPlan(
+        accepted_rows=accepted_rows,
+        proposed_rows=proposed,
+        would_retire=max(0, accepted_rows - proposed),
+        preview_sha256=confirm_preview_sha256(
+            source_name, operation, partition, accepted_rows, proposed
+        ),
+    )
 
 
 def after_miss(state: CatalogState, now: datetime, refresh_s: int) -> CatalogState | None:
     """`state` of a catalogue no approved spec declares, after one more pass that found
     it missing: the first miss is noted, and a miss `refresh_s` or more after it marks it
-    removed. None when nothing changes."""
-    if state.state == "removed":
+    removed, its records retired: no partition, count or hold is left, so a catalogue
+    declared again starts as a first run. A catalogue stays removed while its state is
+    `removed` with `removed_at` set and no run was attempted since. One removed without
+    it retired nothing, and a run since, even one that failed part way, may have written
+    records: each is removed again. None when nothing changes."""
+    # Both times are iso_utc_ms text, which sorts as the times do.
+    if state.state == "removed" and state.removed_at and state.last_attempt_at <= state.removed_at:
         return None
     since = parse_iso_aware(state.missing_since)
     if since is None:
         return state.model_copy(update={"missing_since": iso_utc_ms(now)})
     if since + timedelta(seconds=refresh_s) <= now:
-        return state.model_copy(update={"state": "removed"})
+        return state.model_copy(
+            update={
+                "state": "removed",
+                "removed_at": iso_utc_ms(now),
+                "rows": 0,
+                "partitions": {},
+                "held": {},
+                "purged": False,
+            }
+        )
     return None
+
+
+def purge_due(state: CatalogState, now: datetime, history_days: int) -> bool:
+    """Whether a removed catalogue's records are past the history window and not all gone
+    yet."""
+    removed = parse_iso_aware(state.removed_at) if state.state == "removed" else None
+    return (
+        removed is not None and not state.purged and removed + timedelta(days=history_days) <= now
+    )
+
+
+def catalogue_key(source_name: str, operation: str) -> str:
+    """The key of the catalogue of `operation` a live source declares, which names its
+    state row and its leases."""
+    return f"{source_name}:{operation}"
+
+
+def split_key(key: str) -> tuple[str, str]:
+    """The live source and the operation of the catalogue `key`: neither name holds `:`."""
+    source_name, _, operation = key.partition(":")
+    return source_name, operation
+
+
+def origin_of(key: str) -> str:
+    """The origin the records of the catalogue `key` are owned by
+    (`entity_kinds.ORIGIN_RE`)."""
+    source_name, operation = split_key(key)
+    return f"catalog:{source_name}/{operation}"
 
 
 # Lease names are hashed, so no tenant value appears in a lease row or its logs.

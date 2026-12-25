@@ -250,6 +250,12 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     names no row, id or value, so the narrowed token learns only that its write was
     refused.
 
+    Under ClickHouse alone an ordinary new key whose call does not wait (a call over MCP
+    does) runs this phase after its answer, once its search document is stored, against the
+    rows stored before it and pinned rows, and lands the verdict on its stored row
+    (`memory/app/set_after_answer.py`; which writes, in [a verdict reached after the
+    answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+
     No verdict on the write calls an LLM. With the conflict resolver on, the peer read
     reaches down to `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` (0.60), and a write
     that has a peer in that band, or answers `conflict`, is marked for the resolver
@@ -358,15 +364,18 @@ helper checks batch cardinality, width and finite values before a write consumes
 An embedding provider implements both methods in the `Embedder` protocol; writes never
 substitute a query vector when a document batch is malformed or unavailable.
 
-**Embedding stubs.** `memory.set` embeds before it inserts, so an embed failure fails the
-call and writes nothing; `memory.copy_to` and `memory.cross_promote` embed the copy the same
-way, from the texts `memory.set` embeds, and store it with its search document, so a search
-finds a copy once the call answers. A `high` copy and an `episodic` or `profile` one get no
-search document, as from `memory.set`. Writers that store a memory without its vector
-(`memory.promote` on an embed failure, `namespace.rollback`, a copy rule's run,
-`namespace.restore`) write a stub in the same call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore batch its request did not publish is
-queued by the delivery worker when it publishes the batch. The orphan scan of
-`embedding_worker` queues a memory whose key holds no live embedding row, such as a write
+**Embedding stubs.** A `memory.set` that waits for its verdict embeds before it inserts, so
+an embed failure fails the call and writes nothing; `memory.copy_to` and
+`memory.cross_promote` embed the copy the same way, from the texts `memory.set` embeds, and
+store it with its search document, so a search finds a copy once the call answers. A `high`
+copy and an `episodic` or `profile` one get no search document, as from `memory.set`. Writers
+that store a memory without its vector (`memory.promote` on an embed failure,
+`namespace.rollback`, a copy rule's run, `namespace.restore`) write a stub in the same call:
+`embedding_dim = 0` and a zero vector. A new key answered `pending` whose step after the
+answer fails or is cancelled before its search document is stored queues the row the same way
+(`memory/app/set_after_answer.py`). Under the Postgres authority a restore batch its request
+did not publish is queued by the delivery worker when it publishes the batch. The orphan scan
+of `embedding_worker` queues a memory whose key holds no live embedding row, such as a write
 that stopped before its stub, once the memory is older than
 `orphan_vector_reconcile_grace_seconds`: a younger one may be a write between its memory
 insert and its embedding insert, and a stub over that writer's vector would be filled
@@ -3979,9 +3988,9 @@ pass's own share.
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
 (`server/observability/audit.py`): no value, only identity, actor, key, id, content
-hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict. The
-row hash and the checkpoint chain are described in
-[audit](../features/observability/audit.md).
+hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict
+(`pending` for a write judged after its answer). The row hash and the checkpoint chain are
+described in [audit](../features/observability/audit.md).
 
 One write leaves no row of its own on ClickHouse: the tombstone a keyed write or delete
 leaves on another live version of the key (`handlers.tombstone_unannounced`,

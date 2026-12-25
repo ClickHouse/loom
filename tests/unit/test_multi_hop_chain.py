@@ -17,7 +17,7 @@ from server.memory.app.extract.keys import strip_value_suffix, strip_value_suffi
 
 def test_chain_questions_are_detected_and_single_hops_are_not() -> None:
     for q in (
-        "Which country does the current CEO of Twitter hold citizenship of?",
+        "Which country does the current CEO of Northwind hold citizenship of?",
         "What is the country of citizenship of the spouse of the author of Our Mutual Friend?",
         "In which location did the spouse of Oren of Vask pass away?",
         "What is the capital city of the country where the sport associated with Finn Hale has its origin?",
@@ -26,7 +26,7 @@ def test_chain_questions_are_detected_and_single_hops_are_not() -> None:
     ):
         assert is_chain_question(q), q
     for q in (
-        "Who is the CEO of Twitter?",
+        "Who is the CEO of Northwind?",
         "What is Melanie's dog's name?",
         "When did Melanie run a charity race?",
         "Where has Melanie camped?",
@@ -37,10 +37,10 @@ def test_chain_questions_are_detected_and_single_hops_are_not() -> None:
 
 
 def test_bridge_entities_are_the_hits_entities_the_question_does_not_name() -> None:
-    q = "Which country does the current CEO of Twitter hold citizenship of?"
+    q = "Which country does the current CEO of Northwind hold citizenship of?"
     hits = [
-        SimpleNamespace(memory_key="twitter_ceo", entities=["twitter", "otto vance"]),
-        SimpleNamespace(memory_key="twitter_hq", entities=["Twitter", "San Francisco"]),
+        SimpleNamespace(memory_key="northwind_ceo", entities=["northwind", "otto vance"]),
+        SimpleNamespace(memory_key="northwind_hq", entities=["Northwind", "San Francisco"]),
         SimpleNamespace(memory_key="x", entities=["user", "the"]),
         SimpleNamespace(memory_key="y", entities=["Lena Frost"]),
     ]
@@ -48,14 +48,14 @@ def test_bridge_entities_are_the_hits_entities_the_question_does_not_name() -> N
     assert bridge_entities(hits, q, limit=3) == ["otto vance", "San Francisco", "Lena Frost"]
     assert bridge_entities([], q) == []
     # An entity the question already names is not a bridge.
-    assert bridge_entities([SimpleNamespace(entities=["twitter", "ceo"])], q) == []
+    assert bridge_entities([SimpleNamespace(entities=["northwind", "ceo"])], q) == []
     # The wire hit model carries text, not entities: names come from the excerpt.
     wire = [
         SimpleNamespace(
-            memory_key="twitter_ceo",
-            content_excerpt='"The current CEO of Twitter is Otto Vance." (#twitter_ceo)',
+            memory_key="northwind_ceo",
+            content_excerpt='"The current CEO of Northwind is Otto Vance." (#northwind_ceo)',
         ),
-        SimpleNamespace(memory_key="k2", content_excerpt="User asked about Twitter on Monday."),
+        SimpleNamespace(memory_key="k2", content_excerpt="User asked about Northwind on Monday."),
         SimpleNamespace(
             memory_key="k3",
             content_excerpt="Eli Marsh was born in the city of Bengaluru. [eli_marsh_birthplace]",
@@ -82,10 +82,10 @@ def test_value_suffix_strip_only_drops_proper_nouns_the_value_states() -> None:
     # Never below three parts; never a token the value does not capitalise.
     assert strip_value_suffix("user_city_paris", "User lives in Paris.") == "user_city_paris"
     assert (
-        strip_value_suffix("apple_ceo_rex_holt", "The CEO of Apple Inc. is Rex Holt.")
-        == "apple_ceo"
+        strip_value_suffix("fabrikam_ceo_rex_holt", "The CEO of Fabrikam Inc. is Rex Holt.")
+        == "fabrikam_ceo"
     )
-    assert strip_value_suffix("apple_ceo", "Rex Holt") == "apple_ceo"
+    assert strip_value_suffix("fabrikam_ceo", "Rex Holt") == "fabrikam_ceo"
     facts = [
         ExtractedFact(
             "eli_marsh_birthplace_bengaluru", "Eli Marsh was born in the city of Bengaluru."
@@ -119,16 +119,16 @@ def test_bridges_come_from_fact_rows_before_chunks() -> None:
 
     from server.memory.app.ask.completion import bridge_entities
 
-    q = "Which country does the current CEO of Twitter hold citizenship of?"
+    q = "Which country does the current CEO of Northwind hold citizenship of?"
     hits = [
         SimpleNamespace(
             source="chunk",
-            content_excerpt="12. The CEO of Twitter is Cal Reed. 13. Paris is lovely.",
+            content_excerpt="12. The CEO of Northwind is Cal Reed. 13. Paris is lovely.",
             entities=[],
         ),
         SimpleNamespace(
             source="fact",
-            content_excerpt="The chief executive officer of Twitter is Otto Vance.",
+            content_excerpt="The chief executive officer of Northwind is Otto Vance.",
             entities=[],
         ),
     ]

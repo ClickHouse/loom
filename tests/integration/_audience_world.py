@@ -225,7 +225,7 @@ def _memory_namespaces(world: World) -> None:
         (world.n, (world.n_key, PHRASE)),
     ]:
         body = {"namespace": namespace, "agent": "a", "memory_key": key, "value": value}
-        world.ok("memory.set", body)
+        world.ok("memory.set", body | {"wait_for_verdict": True})
 
 
 def without_request_id(answer: httpx.Response) -> Any:

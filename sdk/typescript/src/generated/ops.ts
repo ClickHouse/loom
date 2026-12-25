@@ -5136,6 +5136,8 @@ export interface ContextPackInput {
   /** 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller t */
   namespace_scope?: "taken_up" | null;
   mode?: "startup" | "task" | "debug" | "handoff";
+  /** In a startup pack without a query, load only pins in memories and private notes. Use only_sections to choose which sections to receive. */
+  startup_pins_only?: boolean;
   include_knowledge?: boolean;
   include_conversations?: boolean;
   history_cue?: boolean;
@@ -17303,6 +17305,31 @@ export interface LearningsReviewOutput {
   report_id?: string;
 }
 
+export interface LiveCatalogueConfirmInput {
+  org: string;
+  namespace: string;
+  /** The live source whose spec declares the catalogue. */
+  source_name: string;
+  /** The catalogue's operation in that spec. */
+  operation: string;
+  /** The held partition; '' for a catalogue that declares no partition column. */
+  partition?: string;
+  /** The preview_sha256 a dry run of this confirmation answered; without it the call is that dry run and confirms nothing. */
+  preview_sha256?: string;
+}
+
+export interface LiveCatalogueConfirmOutput {
+  source_name: string;
+  operation: string;
+  partition: string;
+  accepted_rows: number;
+  proposed_rows: number;
+  would_retire: number;
+  preview_sha256: string;
+  confirmed: boolean;
+  refresh_requested: boolean;
+}
+
 export interface LiveCallIn {
   id?: string | null;
   op?: string | null;
@@ -17636,6 +17663,14 @@ export interface LiveCataloguePartition {
   name: string;
   rows: number;
   accepted_at: string;
+  held?: HeldView | null;
+}
+
+export interface HeldView {
+  accepted: number;
+  proposed: number;
+  first_held_at: string;
+  agreeing_runs: number;
 }
 
 export interface CatalogueColumns {
@@ -21209,6 +21244,8 @@ export interface MemorySetInput {
   char_limit?: number | null;
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
+  /** Wait for the conflict verdict and peers; default false: an unpinned new key may answer `pending`. A call over MCP waits unless it sends false. */
+  wait_for_verdict?: boolean;
   /** Store as a proposal, searchable once an admin of the namespace accepts it; default false. */
   proposed?: boolean;
   /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
@@ -24840,6 +24877,8 @@ export interface OpsIncidentSources {
   sample?: OpsFailingSource[];
   notice_waiting?: number;
   notice_waiting_sample?: OpsNoticeWaiting[];
+  catalogues_held?: number;
+  catalogues_held_sample?: OpsHeldCatalogue[];
   read?: "read" | "not_permitted" | "unread";
 }
 
@@ -24857,6 +24896,16 @@ export interface OpsNoticeWaiting {
   channel_name: string;
   waiting_since: string;
   status?: "source_notice_waiting";
+}
+
+export interface OpsHeldCatalogue {
+  namespace: string;
+  source_name: string;
+  operation: string;
+  accepted_rows: number;
+  proposed_rows: number;
+  held_since: string;
+  status?: "catalogue_held";
 }
 
 export interface OpsObjective {
@@ -29838,6 +29887,7 @@ export type OpName =
   | "learnings.list"
   | "learnings.quality"
   | "learnings.review"
+  | "live.catalogue.confirm"
   | "live.query"
   | "live.source.add"
   | "live.source.approve"
@@ -30451,6 +30501,7 @@ export interface OpMap {
   "learnings.list": { input: LearningsListInput; output: LearningsListOutput };
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
+  "live.catalogue.confirm": { input: LiveCatalogueConfirmInput; output: LiveCatalogueConfirmOutput };
   "live.query": { input: LiveQueryInput; output: LiveQueryOutput };
   "live.source.add": { input: LiveSourceAddInput; output: LiveSourceRow };
   "live.source.approve": { input: LiveSourceApproveInput; output: LiveSourceRow };
@@ -31064,6 +31115,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
+  { name: "live.catalogue.confirm", group: "live", method: "catalogueConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "live.query", group: "live", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, clientTimeoutMs: 130000, appliedFields: {"audience": "audience"} },
   { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "live.source.approve", group: "live", method: "sourceApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 65000, audit: true, readOnly: false, clientTimeoutMs: 90000, appliedFields: {"audience": "audience"} },

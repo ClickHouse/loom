@@ -914,13 +914,15 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.catalog:pushed_sets",
             "server.knowledge.store.catalog:repo_sets",
-            "server.memory.store.clean_up:_heads",
             "server.memory.store.names_replaced:_live_rows_sql",
             "server.memory.store.protected_reads:counts",
         ),
         _SHARED_COUNT,
     ),
-    "server.memory.store.clean_up:group_rows": _SHARED_REPORT,
+    **dict.fromkeys(
+        ("server.memory.store.clean_up:_heads", "server.memory.store.clean_up:group_rows"),
+        _SHARED_REPORT,
+    ),
     **dict.fromkeys(
         (
             "server.knowledge.store.documents:held_addresses_sql",

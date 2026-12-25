@@ -53,8 +53,11 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
 
 
 async def _set(key: str, value: str) -> None:
+    # Embedded before the answer, as every write under the Postgres authority is.
     await write_mod.handle_memory_set(
-        MemorySetInput(**IDENTITY, memory_key=key, value=value, classify=False)
+        MemorySetInput(
+            **IDENTITY, memory_key=key, value=value, classify=False, wait_for_verdict=True
+        )
     )
 
 

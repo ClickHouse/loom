@@ -1193,6 +1193,7 @@ class MemoryClient:
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
+        wait_for_verdict: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
         private: bool = False,
@@ -1247,28 +1248,27 @@ class MemoryClient:
         class from the token; a request may only downgrade.
 
         Returns the full server response — `version`, `pinned`, `memory_id`,
-        `content_sha256`. The content_sha256 is the SHA-256 of the value
-        just written; pass it back as `if_match_sha256` on the next write
-        to that key for guaranteed-no-clobber updates. On precondition
-        failure the server raises an `IdempotentConflict` you can catch
-        and decide whether to re-read + retry. From the third set of one
-        identity inside 200 ms the SDK coalesces sets into one
-        `memory.bulk_set`, and such a result carries `coalesced: true` and no
-        `memory_id` / `content_sha256`: read the hash with `get()` (a set
-        with `if_match_sha256` is never coalesced). A blacklisted value raises
-        the `ValidationError` (`BLACKLISTED`, 422); a new value for a pinned
-        key, or a close write against a pinned row, the `PreconditionFailed`
-        (`PINNED_CONFLICT`, 409); a write to a `read_only` key a `LoomError`
-        with code `LOCKED` (423); coalesced or not. Where the namespace
-        requires proposals from this writer or independent review of a service
-        account's writes, a new shared fact is stored as a proposal
-        (`status: "proposed"` and a `review_required:`
-        line in `advisories`), and its set over a key that holds a fact
-        raises a `LoomError` with code `KEY_HOLDS_FACT` (409), coalesced or
-        not.
+        `content_sha256`. The content_sha256 is the SHA-256 of the value just written; pass
+        it back as `if_match_sha256` on the next write to that key for guaranteed-no-clobber
+        updates. On precondition failure the server raises an `IdempotentConflict` you can
+        catch and decide whether to re-read + retry. From the third set of one identity
+        inside 200 ms the SDK coalesces sets into one `memory.bulk_set`, and such a result
+        carries `coalesced: true` and no `memory_id` / `content_sha256`: read the hash with
+        `get()` (a set with `if_match_sha256` is never coalesced). A blacklisted value
+        raises the `ValidationError` (`BLACKLISTED`, 422); a new value for a pinned key, or
+        a close write against a pinned row, the `PreconditionFailed` (`PINNED_CONFLICT`,
+        409; a close write answered `pending` is flagged `conflicted` with the row instead);
+        a write to a `read_only` key a `LoomError` with code `LOCKED` (423); coalesced or
+        not. Where the namespace requires proposals from this writer or independent review
+        of a service account's writes, a new shared fact is stored as a proposal
+        (`status: "proposed"` and a `review_required:` line in `advisories`), and its set
+        over a key that holds a fact raises a `LoomError` with code `KEY_HOLDS_FACT` (409),
+        coalesced or not.
 
         The response also carries the write-time conflict verdict
-        (`conflict_verdict`: clear | merge | duplicate | conflict | refines),
+        (`conflict_verdict`: clear | merge | duplicate | conflict | refines,
+        or `pending` for a new key whose check runs after the answer and lands
+        on the row's `status`; `wait_for_verdict=True` waits for it),
         the `peers` it was reached against (`memory_id`, `memory_key`,
         `excerpt`, `valid_at`, `similarity`), a `next` hint naming the op to
         reach for (`memory.update(key)` on a conflict, `memory.set` with
@@ -1346,6 +1346,7 @@ class MemoryClient:
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
+            wait_for_verdict=wait_for_verdict,
             proposed=proposed,
             citations=citations,
             private=private,
@@ -1497,9 +1498,10 @@ class MemoryClient:
         stage: str | None = None,
         only_for: str | None = None,
     ) -> MemorySetOutput:
-        """Reinforce: `set` with `pinned=True`, taking the same arguments. A
-        later write close to a pinned row is refused (409 PINNED_CONFLICT)
-        instead of conflicting. A pin decides, so `stage="undecided"` is refused.
+        """Reinforce: `set` with `pinned=True`, taking the same arguments. A later write
+        close to a pinned row is refused (409 PINNED_CONFLICT) instead of conflicting, or,
+        answered `pending`, flagged `conflicted` with it. A pin decides, so
+        `stage="undecided"` is refused.
 
         Returns the server response, as `set` does: a merged or no-op pin
         says so in `conflict_verdict` / `noop` (its `version` is 0). Unlike

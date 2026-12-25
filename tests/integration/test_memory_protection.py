@@ -567,7 +567,8 @@ def test_forget_request_over_a_protected_row_keeps_the_capture(
 def test_consolidation_keeps_a_protected_member(team: _Team) -> None:
     """The rows a merge may take, which a dry run counts without asking a model."""
     for n in range(3):
-        team.set("bot", f"Refunds take five days to settle, says bank {n}.", memory_key=f"k{n}")
+        text = f"Refunds take five days to settle, says bank {n}."
+        team.set("bot", text, memory_key=f"k{n}", wait_for_verdict=True)
     row = team.call("ann", "memory.get", agent=AGENT, memory_key="k0")
     team.call("ann", "memory.verify", memory_id=row["memory_id"])
 

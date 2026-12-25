@@ -1119,8 +1119,12 @@ def test_a_draft_that_declared_no_class_is_fenced_as_the_copied_document_it_draf
         Live(True, 3),
         content=True,
     )
-    own = app.draft_out(_row(title="Refunds", change_note="Tidy"), Live(True, 3), content=True)
-    assert (declared_none.source_class, own.source_class) == ("", "direct")
+    own = app.draft_out(
+        _row(source_class="asserted", title="Refunds", change_note="Tidy"),
+        Live(True, 3),
+        content=True,
+    )
+    assert (declared_none.source_class, own.source_class) == ("", "asserted")
     got = KnowledgeGetOutput(
         found=True,
         source_uri="a.md",

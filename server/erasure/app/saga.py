@@ -804,8 +804,8 @@ async def _handed_off(run: _Run) -> ErasureRequestOutput:
 # a Postgres copy), the attribution opt-out adder's (the registry row it rewrites is a
 # head) and the label reach's (the heads of other namespaces labelled with an erased name),
 # which a Postgres restore undoes, and a speaker saga's that write through the memory and
-# knowledge funnels (`speaker.suppress` is ClickHouse only). A saga of either authority
-# runs the three named here, and none marks the ledger row: each runs again after a
+# knowledge funnels (`speaker.suppress` is ClickHouse only). Sagas of either authority
+# run the three named here, and none marks the ledger row: each runs again after a
 # restore of either store, the label reach's ClickHouse half finding what it took gone. A
 # run again of an abandoned saga runs those its ledger row does not record
 # (`_run_steps`); a reconcile after a restore replays them or takes them off a checkpoint
@@ -826,8 +826,8 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
     if run.resumes_abandoned and pg.enabled():
         # The erasure's record before this run's first write. Then the marks: a Postgres
         # step commits its mark with its writes or after its last one, before a checkpoint
-        # names it, so one the ledger row does not record runs in this run, as do the two
-        # that mark nothing.
+        # names it, so one the ledger row does not record runs in this run, as do those
+        # of `PG_STEPS` that mark nothing.
         await record_erasure_again(input, erasure_id, row["actor"])
         run.completed -= PG_STEPS - await erasure_pg_ledger.pg_steps(input.org, erasure_id)
     if pg.enabled():
