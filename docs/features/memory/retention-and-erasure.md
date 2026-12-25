@@ -34,11 +34,13 @@ a run. The reply's `capture_demote_days` gives the interval from receipt
 (`LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS`, 7 by default). Null means no timer. Wait for
 every server and worker to upgrade before relying on it.
 
-The expiry sweep lowers confidence once. The observation remains readable. An edit to
-the text, a pin, verification or an explicit change to expiry cancels the timer.
+The expiry sweep lowers confidence once and leaves an already lower score alone.
+The observation remains readable. Repeating the same value keeps its timer. Editing
+the text, pinning, verifying or explicitly setting or clearing expiry cancels it.
 Only the original observation has the timer. A copy, a summary and a restored
-snapshot start without one. The timer never sets `expires_at`, so a [table deletion window](#configured-retention) keeps its
-own deadline even if an admin changes the window after capture.
+snapshot start without one. The timer never sets `expires_at`, so a
+[table deletion window](#configured-retention) keeps its own deadline even if
+an admin changes the window after capture.
 
 `run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's
 rows; `expire` gives them an expiry with `on_expire=demote`, so a row is hidden from when
@@ -285,7 +287,7 @@ All off by default (0 = keep forever).
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.                                                                                                     |
 | Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                                                                                                        |
-| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. It skips pinned, verified, promoted, locked, episodic and reflection rows. An observation can request expiry separately at capture.                                                 |
+| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. It skips pinned, verified, promoted, locked, episodic and reflection rows. An observation can request a separate confidence timer at capture.                                       |
 | A document source            | `knowledge.source.set_retention` (namespace admin)                                                         | Each document past N days after its item's own time (a meeting's start, a file's last change) is removed by the next governance pass and deleted for good within 24 hours, with the decisions mined only from it; no restore ([below](#source-retention)). |
 | A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                                                                                                |
 | The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks` with the coded copy of its vectors in `chunk_ivf` (no warm tier), `documents`.                        |

@@ -672,7 +672,11 @@ ATTESTATION_RESETS: Final[dict[str, Any]] = {
 
 
 def build_revision_row(
-    existing: MemoryRow, new: Mapping[str, Any], *, capture_origin: str | None = None
+    existing: MemoryRow,
+    new: Mapping[str, Any],
+    *,
+    capture_origin: str | None = None,
+    clear_expiry: bool = False,
 ) -> dict[str, Any]:
     """The version row of a revision: `new` (the columns the write sets) over
     the live row `existing`, through `build_memory_version_row`, with
@@ -687,6 +691,10 @@ def build_revision_row(
         if c not in new
     }
     overrides.update(new)
+    # Point and bulk writes supply the resolved deadline even when neither
+    # version has one. Only an explicit clear cancels the observation timer.
+    if not clear_expiry and existing.expires_at is None and overrides.get("expires_at") is None:
+        overrides.pop("expires_at", None)
     content_sha256 = str(overrides.get("content_sha256") or existing.content_sha256 or "")
     if capture_origin is None and content_sha256 == existing.content_sha256:
         capture_origin = existing.capture_origin

@@ -150,7 +150,7 @@ def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
         conf = float(getattr(row, "confidence", 1.0) or 0.0)
         new_conf = max(cfg.demote_floor, min(1.0, conf * cfg.demote_factor))
         if getattr(row, "capture_demote_days", None) is not None and row.expires_at is None:
-            return {"confidence": round(new_conf, 4), "capture_demote_days": None}
+            return {"confidence": min(conf, round(new_conf, 4)), "capture_demote_days": None}
         return {
             "expires_at": None,
             "confidence": round(new_conf, 4),

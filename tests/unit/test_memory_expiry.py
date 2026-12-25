@@ -84,6 +84,42 @@ def test_capture_timer_cannot_delete_or_override_expiry() -> None:
         assert build_memory_version_row(capture, **edit)["capture_demote_days"] is None
 
 
+@pytest.mark.parametrize("confidence", [0.0, 0.01, 0.04999])
+def test_capture_timer_never_raises_a_low_confidence(confidence: float) -> None:
+    row = _row(
+        memory_type="episodic", confidence=confidence, expires_at=None, capture_demote_days=7
+    )
+    assert X.plan(row, now=_NOW, cfg=X.ExpiryConfig()) == {
+        "confidence": confidence,
+        "capture_demote_days": None,
+    }
+
+
+@pytest.mark.parametrize("clear", [True, False])
+def test_restating_an_observation_keeps_its_timer_unless_cleared(clear: bool) -> None:
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import set_commit, write
+
+    src = _row(
+        memory_type="episodic", content_sha256="ac" * 32, expires_at=None, capture_demote_days=7
+    )
+    request = MemorySetInput(
+        org=src.org,
+        namespace=src.namespace,
+        agent=src.agent,
+        memory_key=src.memory_key,
+        value=src.value,
+        memory_type=src.memory_type,
+        clear_expiry=clear,
+    )
+    w = set_commit._SetWrite(
+        input=request, version=101, retyped_from="", existing=src, expires_at=None
+    )
+    w.serialized_value, w.new_sha = src.value, src.content_sha256
+    write._set_build_memory_row(w)
+    assert w.memory_row["capture_demote_days"] == (None if clear else 7)
+
+
 def test_plans() -> None:
     cfg = X.ExpiryConfig(demote_factor=0.5, demote_floor=0.05)
     t = X.plan(_row(), now=_NOW, cfg=cfg)

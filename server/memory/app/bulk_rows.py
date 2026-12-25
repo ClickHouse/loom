@@ -908,6 +908,9 @@ async def _settle_step(
         row["pinned_by"] = _pin_mark(state, step.entry, held)
     # built over the stored row: the key may hold another text by now
     row["confirmed_at"] = held.confirmed_at if same_bytes else None
+    # A previous write in this batch can retire the stored row's timer.
+    if held.step is not None and held.step.row.get("capture_demote_days") is None:
+        row["capture_demote_days"] = None
     level = str(row.get("sensitivity") or "")
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
     pin = bool(row["pinned"]), str(row.get("pinned_by") or "")
