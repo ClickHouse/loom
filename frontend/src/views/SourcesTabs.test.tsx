@@ -33,7 +33,7 @@ vi.mock("../api/composites", async (actual) => ({
   listComposites: composites.list,
 }));
 
-const LIST = <p>The namespace's sources</p>;
+const LIST = <p>The namespace&apos;s sources</p>;
 const moved = vi.fn();
 const tabNames = () => screen.getAllByRole("tab").map((t) => t.textContent);
 const EMPTY_PAGE = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null, ignored_args: [] };

@@ -19729,8 +19729,24 @@ in ClickHouse as before.
        until one of its registers rewrites the row. `tests/unit/test_namespace_ontology_types.py`
        checks N's gate and that its writes keep `source`, `tests/unit/test_type_tree.py` its
        checks, and `tests/unit/test_vocabulary_cache.py` the parent types its lines name.
+819. **A definition claim names `imported` for a head that names no class** (no migration;
+     no wire field added or removed). On `memory.definitions.disputes` (`claims[]`) and on
+     each read that serves the other claims of a disputed definition
+     (`use_guidance.definition_dispute.others[]`, on the reads
+     [using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)
+     lists), N names the class a claim's head stores, and `imported` for one that stores
+     none or a class N does not know (`provenance.fenced_class`); N-1 names the stored
+     value, `""` for none. So over MCP N fences such a claim's body, term and scope, and
+     on `memory.definitions.disputes` its aliases and source resource too; N-1 fences them
+     only where the record they are listed under is itself copied. The dashboard's
+     definitions view and `loom definitions disputes` print the class beside a claim's
+     writer: `imported` on N for such a claim that names a writer, where N-1 prints the
+     stored class, and none for an empty one. Nothing is stored in another form, so a
+     rollback needs no step. `tests/unit/test_definition_disputes.py` and
+     `tests/unit/test_dispute_mark.py` check N's side; the mixed-version gate does not
+     check this rule.
 
-819. **The version of the head a privacy removal read** (`410_document_removal_version.sql`,
+820. **The version of the head a privacy removal read** (`410_document_removal_version.sql`,
      the column `removed_version` of `loom.document_removals` with a default of 0):
      nothing is gated. N writes, on a record its privacy removal leaves `removed` with a
      head, the version of that head, and 0 on every other record, and carries the column
