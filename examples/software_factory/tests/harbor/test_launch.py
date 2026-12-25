@@ -277,7 +277,7 @@ class PublicLauncher(unittest.TestCase):
         create = next(args for args, _ in docker.calls if args[0] == "create")
         self.assertNotIn("--budget-usd", create)
 
-    def test_attempt_budget_reaches_the_plan_description_and_launch_record(self):
+    def test_attempt_budget_reaches_plan_and_launch_record_and_corrections_refuse_it(self):
         stdout = io.StringIO()
         argv = ["plan", "--pilot-task", "pallets__flask-4230", "--attempt-budget-usd", "0.60"]
         with contextlib.redirect_stdout(stdout):

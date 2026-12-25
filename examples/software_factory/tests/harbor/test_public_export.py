@@ -121,6 +121,7 @@ class NativePublicExport(TestCase):
         self.assertTrue(result["complete"])
         path = self.root / "public/results.json"
         public = json.loads(path.read_text())
+        self.assertEqual(public["attempt_budget_usd"], "0.6")
         row = public["attempts"][0]
         self.assertFalse(row["resolved"])
         self.assertEqual(row["generation_cost_usd"], 0.02)
@@ -168,4 +169,3 @@ class NativePublicExport(TestCase):
         export_public(self.protocol, output)
         public = json.loads((output / "results.json").read_text())
         self.assertEqual(public["metadata"]["submission_note"], SUBMISSION_NOTE)
-        self.assertEqual(public["attempt_budget_usd"], "0.6")
