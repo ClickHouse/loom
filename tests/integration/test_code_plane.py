@@ -2432,6 +2432,7 @@ async def test_edit_flow_uses_the_file_revision_when_ingest_keeps_parser_rows(
     from server.code.api.models_symbol import CodeEditContextInput
     from server.code.app import read
     from server.code.app.symbol import handle_code_edit_context
+    from server.code.store.index import build_row
     from server.embedding.fake import fake_model_name
     from server.settings import settings
     from tests.integration._resources import unique_org
@@ -2453,7 +2454,27 @@ def start():
     current = base.replace(b"+ 1", b"+ 2")
     head = "b" * 40
     await _ingest(repo, org, ns, source=base, path=path)
+    # Both tiers describe the same caller. Only the parser sees the next edit.
+    (caller,) = await repo.symbols_by_name(org, ns, "start")
+    compiler = build_row(
+        "code_symbols",
+        org=org,
+        namespace=ns,
+        tier="scip",
+        symbol_id=caller["symbol_id"],
+        qualified_name=caller["qualified_name"],
+        name=caller["name"],
+        kind=caller["kind"],
+        signature=caller["signature"],
+        path=path,
+        start_line=caller["start_line"],
+        end_line=caller["end_line"],
+        indexed_commit="a" * 40,
+    )
+    await repo.insert_rows("code_symbols", [compiler])
     changed = await _ingest(repo, org, ns, source=current, sha=head, path=path)
+    (ranked,) = await repo.symbols_by_name(org, ns, "start")
+    assert ranked["tier"] == "scip" and ranked["symbol_id"] == caller["symbol_id"]
     assert changed.chunks_kept and changed.symbols_new == changed.edges_new == 0
     await repo.set_state(org, ns, "git_head", head)
     request = CodeEditContextInput(org=org, namespace=ns, name="start", flow_to="target")

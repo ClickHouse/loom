@@ -1262,9 +1262,10 @@ class SymbolsMixin(CodeRepoBase):
         return out
 
     async def symbols_by_ids(
-        self, org: str, ns: str, symbol_ids: list[str]
+        self, org: str, ns: str, symbol_ids: list[str], *, collapse: bool = True
     ) -> list[dict[str, Any]]:
-        """Rows by symbol id, both tiers. The id is the last component of the
+        """Rows by symbol id, both tiers. Use `collapse=False` to check each tier's
+        freshness before choosing one definition. The id is the last component of the
         sort key, so a direct read scans the namespace (498k rows / 207 MB
         per call). Key discovery goes through the id-keyed side table
         `code_symbol_ids` (the same pattern as `symbols_by_name`, fed by a
@@ -1300,7 +1301,7 @@ class SymbolsMixin(CodeRepoBase):
                 ],
             },
         )
-        return _prefer_scip(rows)
+        return _prefer_scip(rows) if collapse else rows
 
     async def symbol_spans_by_ids(
         self,

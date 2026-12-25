@@ -21,6 +21,10 @@ MAX_SITES = 8
 _FUNCTIONS = {
     "function_definition",
     "function_declaration",
+    "generator_function",
+    "generator_function_declaration",
+    "constructor_declaration",
+    "compact_constructor_declaration",
     "method_definition",
     "method_declaration",
     "function_item",
@@ -102,7 +106,11 @@ def inspect_body(row: Row, text: str) -> Facts:
         return Facts()
     start = int(row["start_line"])
     facts = Facts(lines=dict(enumerate(lines, start)))
-    parsed = Declarations.parse(row["path"], text.encode())
+    source = text.encode()
+    parsed = Declarations.parse(row["path"], source)
+    if parsed and parsed.grammar == "java" and parsed.root.has_error:
+        # A standalone constructor needs class scope. Keep the first line fixed.
+        parsed = Declarations.parse(row["path"], b"class Owner {" + source + b"\n}")
     if parsed is None or parsed.root.has_error:
         return facts
     body = _body(parsed.root, bare_name(row["qualified_name"]))

@@ -63,6 +63,8 @@ class _Read:
         cfg = repo_for_namespace(org, ns)
         self.prefixes = cfg.path_prefixes if cfg else ()
         self.nodes: dict[str, Row] = {}
+        self.aliases: dict[str, str] = {}
+        self.blob_bytes_left = SOURCE_BYTES_PER_REQUEST
         self.seen: set[str] = set()
         self.files: dict[str, Row] = {}
         self.facts: dict[str, Facts] = {}
@@ -84,17 +86,34 @@ class _Read:
             a, b = candidates[:2]
             if a["end_line"] - a["start_line"] < b["end_line"] - b["start_line"]:
                 candidates = [a]
-        # Never borrow a compiler ID lent to every overload by a location lookup.
-        ids = [str(r["symbol_id"]) for r in candidates]
-        await self.load(ids)
-        return [
+        # A joined definition can have a distinct parser ID. Never use the
+        # compiler IDs lent to every overload by a location lookup.
+        groups = [[str(s) for s in r.get("tier_ids") or [r["symbol_id"]]] for r in candidates]
+        await self.load([sid for group in groups for sid in group])
+        found = []
+        for group, candidate in zip(groups, candidates, strict=True):
+            matches = self.endpoint_ids(group, candidate)
+            for sid in matches:
+                node = self.nodes[sid]
+                if not location or node["start_line"] <= location[1] <= node["end_line"]:
+                    found.append(sid)
+        return list(dict.fromkeys(found))
+
+    def endpoint_ids(self, group: list[str], candidate: Row) -> list[str]:
+        # A live parser supplies the span. When the compiler names this same
+        # definition with its own ID, read both IDs and walk the span once.
+        primary = str(candidate["symbol_id"])
+        matches = [
             sid
-            for sid, candidate in zip(ids, candidates, strict=True)
+            for sid in group
             if (node := self.nodes.get(sid))
             and node["path"] == candidate["path"]
             and node["qualified_name"] == candidate["qualified_name"]
-            and (not location or node["start_line"] <= location[1] <= node["end_line"])
         ]
+        parsed = [sid for sid in matches if self.nodes[sid]["tier"] == "treesitter"]
+        if len(parsed) == 1 and primary in matches and primary != parsed[0]:
+            self.aliases[primary] = parsed[0]
+        return parsed or [sid for sid in matches if sid == primary]
 
     async def load(self, ids: list[str]) -> None:
         wanted = list(dict.fromkeys(sid for sid in ids if sid and sid not in self.seen))
@@ -108,30 +127,36 @@ class _Read:
         rows = []
         for i in range(0, len(wanted), EDGE_READ_IDS_MAX):
             rows.extend(
-                await self.repo.symbols_by_ids(self.org, self.ns, wanted[i : i + EDGE_READ_IDS_MAX])
+                await self.repo.symbols_by_ids(
+                    self.org, self.ns, wanted[i : i + EDGE_READ_IDS_MAX], collapse=False
+                )
             )
         rows = [r for r in rows if r["kind"] in FUNCTION_KINDS and self.allowed(r["path"])]
         paths = sorted({r["path"] for r in rows} - self.files.keys())
         if paths:
             self.files.update(await self.repo.file_rows_for_paths(self.org, self.ns, paths))
         await self.current_compiler_paths(rows)
-        counts: dict[str, list[Row]] = defaultdict(list)
+        live: dict[str, list[Row]] = defaultdict(list)
         for row in rows:
-            counts[str(row["symbol_id"])].append(row)
-        for sid, matches in counts.items():
-            if len(matches) != 1 or sid not in wanted:
-                continue
-            row = matches[0]
+            sid = str(row["symbol_id"])
             file = self.files.get(row["path"])
             if (
-                file
+                sid in wanted
+                and file
                 and not file["index_error"]
                 and file["blob_sha"]
                 and file["indexed_commit"]
                 and self.current(row)
                 and 1 <= row["start_line"] <= row["end_line"] <= file["loc"]
             ):
-                self.nodes[sid] = row
+                live[sid].append(row)
+        # A stale compiler row must never hide a current parser span. Join
+        # only tiers of the same ID, qualified name and authorized file.
+        for sid, matches in live.items():
+            if len({(r["path"], r["qualified_name"]) for r in matches}) == 1:
+                self.nodes[sid] = next(
+                    (r for r in matches if r["tier"] == "treesitter"), matches[0]
+                )
 
     def current(self, row: Row) -> bool:
         # Ingest keeps a live parser row across file edits when the span or edge
@@ -176,14 +201,15 @@ class _Read:
         if not spans:
             return
         pins = {r.path: self.files[r.path]["indexed_commit"] for r in spans.values()}
-        await fill_verified_ranges(
+        spent = await fill_verified_ranges(
             self.repo,
             self.org,
             self.ns,
             list(spans.values()),
             expected_revisions=pins,
-            max_source_bytes=SOURCE_BYTES_PER_REQUEST * len(spans) // _MAX_BODIES,
+            max_source_bytes=self.blob_bytes_left,
         )
+        self.blob_bytes_left -= spent
         for sid, span in spans.items():
             if span.status == "complete" and span.indexed_commit == pins[span.path]:
                 bodies[sid] = span.windows[0].text
@@ -208,7 +234,7 @@ class _Read:
         self.facts.update(zip(missing, answers, strict=True))
 
     async def edges(self, frontier: set[str], side: int, kind: str) -> list[Row]:
-        ids = sorted(frontier)
+        ids = sorted(frontier | {sid for sid, owner in self.aliases.items() if owner in frontier})
         room = self.remaining_edges
         if kind == "overrides":
             room = min(room, 64)
@@ -237,7 +263,16 @@ class _Read:
         # A truncated call list can hide a competing binding at the same site.
         if kind == "calls" and len(rows) == room:
             return []
-        return scoped
+        if not self.aliases:
+            return scoped
+        return [
+            dict(
+                row,
+                from_symbol_id=self.aliases.get(row["from_symbol_id"], row["from_symbol_id"]),
+                to_symbol_id=self.aliases.get(row["to_symbol_id"], row["to_symbol_id"]),
+            )
+            for row in scoped
+        ]
 
     async def current_compiler_paths(self, rows: list[Row]) -> None:
         paths = {row["path"] for row in rows if row["tier"] == "scip"} - self.checked

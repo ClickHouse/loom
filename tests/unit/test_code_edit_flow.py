@@ -10,6 +10,7 @@ from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolOutput
 from server.code.app.symbol import flow, handle_code_edit_context
 from server.code.domain.flow import inspect_body
 from server.code.domain.units import estimate_json_tokens
+from server.code.store.index.symbol_rank import _prefer_scip
 from server.core.errors import ValidationError
 from tests.unit.code_edit_fakes import EditRepo, code_plane_on, edit_row
 
@@ -59,9 +60,19 @@ class Graph(EditRepo):
         assert key == "git_head"
         return SHA
 
-    async def symbols_by_ids(self, org, ns, ids):
+    async def symbols_by_name(self, org, ns, name, **kwargs):
+        rows = await super().symbols_by_name(org, ns, name, **kwargs)
+        return _prefer_scip([r.copy() for r in rows])
+
+    async def functions_for_paths(self, org, ns, paths, **kwargs):
+        rows = await super().functions_for_paths(org, ns, paths, **kwargs)
+        return _prefer_scip([dict(r, extent_commit=r["indexed_commit"]) for r in rows])
+
+    async def symbols_by_ids(self, org, ns, ids, *, collapse=True):
         assert (org, ns) == ("o", "n")
-        return [r for r in self.rows if r["symbol_id"] in ids]
+        assert len(ids) <= flow.EDGE_READ_IDS_MAX
+        rows = [r.copy() for r in self.rows if r["symbol_id"] in ids]
+        return _prefer_scip(rows) if collapse else rows
 
     async def file_rows_for_paths(self, org, ns, paths):
         return {
@@ -299,6 +310,30 @@ async def test_reverse_walk_cannot_hide_conflicting_bindings(graph):
     assert any(b["form"] == "conflicting_targets" for b in result["boundaries"])
 
 
+@pytest.mark.parametrize("compiler_id", ["start", "compiled_start"])
+async def test_stale_compiler_definition_keeps_the_live_parser_symbol(graph, compiler_id):
+    graph.node("start", "    middle()")
+    graph.node("middle", "    sink()")
+    graph.link("start", "middle")
+    graph.link("middle", "sink")
+    start, middle = graph.rows[1:]
+    graph.rows.extend(
+        [
+            dict(start, tier="scip", symbol_id=compiler_id, signature="stale"),
+            dict(middle, tier="scip", indexed_commit=OTHER, signature="stale"),
+        ]
+    )
+    graph.stale.add("src/start.py")
+    # Normal ranked lookups fold the parser rows into these compiler rows.
+    assert (await graph.symbols_by_name("o", "n", "start"))[0]["tier"] == "scip"
+    assert (await graph.symbols_by_ids("o", "n", ["middle"]))[0]["tier"] == "scip"
+    result = await run()
+    assert result["status"] == "found", result
+    assert [sym["id"] for sym in result["symbols"]] == ["start", "middle", "sink"]
+    assert all("stale" not in sym["signature"] for sym in result["symbols"])
+    assert graph.file_reads == []
+
+
 async def test_stale_compiler_rows_do_not_suppress_current_parser_evidence(graph):
     graph.node("start", "    sink()")
     graph.link("start", "sink", tier="scip")
@@ -391,3 +426,82 @@ async def test_frontier_reads_every_batch_inside_the_node_limit(graph, monkeypat
     assert not read.stop and read.remaining_edges == flow.MAX_EDGES - 1
     assert await read.edges(frontier, 1, "calls") == graph.edges[:2]
     assert read.remaining_edges == flow.MAX_EDGES - 3
+
+
+@pytest.mark.parametrize("tier", ["treesitter", "scip"])
+@pytest.mark.parametrize("name", ["start", "src/start.py:11"])
+async def test_current_compiler_locations_and_parser_spans_share_the_walk(graph, name, tier):
+    graph.node("start", "    sink()")
+    for row in graph.rows.copy():
+        graph.rows.append(dict(row, tier="scip", symbol_id="c_" + row["symbol_id"], end_line=10))
+    graph.link("start", "sink", tier=tier)
+    if tier == "scip":
+        graph.edges[-1].update(from_symbol_id="c_start", to_symbol_id="c_sink")
+    result = await run(name)
+    assert result["status"] == "found", result
+    assert [s["id"] for s in result["symbols"]] == ["start", "sink"]
+    assert result["hops"][0]["tier"] == tier
+    assert result["hops"][0]["line"] == result["symbols"][0]["end_line"] == 11
+
+
+async def test_blob_limit_charges_files_across_layers_instead_of_dividing_by_span(
+    graph, monkeypatch
+):
+    from server.code.app import read
+    from server.code.domain.git_blob import blob_sha
+
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    files = {
+        f"src/{sid}.py": b"\n" * 9 + source.encode() + b"#" * 400_000
+        for sid, source in graph.sources.items()
+    }
+    limits = []
+
+    async def metadata(org, ns, paths):
+        return {
+            path: dict(
+                indexed_commit=SHA,
+                blob_sha=blob_sha(files[path]),
+                loc=12,
+                index_error="",
+                chunk_count=1,
+                lang="python",
+            )
+            for path in paths
+        }
+
+    async def missing(*args, **kwargs):
+        return ""
+
+    async def mirror(_cfg):
+        return "local"
+
+    async def show_file(_mirror, commit, path, *, max_bytes):
+        limits.append(max_bytes)
+        assert commit == SHA and max_bytes >= len(files[path])
+        return files[path]
+
+    monkeypatch.setattr(graph, "file_rows_for_paths", metadata)
+    monkeypatch.setattr(flow, "symbol_body", missing)
+    monkeypatch.setattr(flow, "SOURCE_BYTES_PER_REQUEST", 1_000_000)
+    monkeypatch.setattr(read.settings, "code_ingest_max_file_bytes", 1_000_000)
+    monkeypatch.setattr(read, "present_dir", mirror)
+    monkeypatch.setattr(read.gitrepo, "show_file", show_file)
+    result = await run()
+    assert result["status"] == "found"
+    assert limits == [1_000_000, 1_000_000 - len(files["src/start.py"])]
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "body"),
+    [
+        ("run", "Run.java", "void run() { class Nested { Nested() { wrong(); } } right(); }"),
+        ("Run", "Run.java", "public Run() { right(); }"),
+        ("run", "run.js", "function* run() { yield right(); }"),
+        ("run", "run.js", "function run() { function* nested() { yield wrong(); } right(); }"),
+    ],
+)
+def test_call_ownership_for_constructors_and_generators(name, path, body):
+    row = edit_row("id", name, path, end_line=10)
+    assert inspect_body(row, body).calls == {(10, "right")}
