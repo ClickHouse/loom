@@ -919,7 +919,8 @@ def _owed_refusal(
 
 
 def _some(n: int, total: int, *, others: bool) -> str:
-    """`n` of the `total` namespaces to export, or `n` others once some are told to stay."""
+    """`n` of the `total` namespaces to export (the namespace, when it is the only one), or
+    `n` others once some are told to stay."""
     if others:
         return f"{n} other namespace{'' if n == 1 else 's'} to export"
     if total == 1:
