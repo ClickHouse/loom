@@ -3686,7 +3686,8 @@ def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
 ) -> None:
     """The label reach runs again after a restore of either store, with the plan its
     request row registered: run with no plan, or not at all after a Postgres restore, it
-    would leave the rows labelled with the erased name that the restore brought back."""
+    would leave the rows labelled with the erased name that the restore brought back. Its
+    wait rows take the reference of the entry the replay runs."""
     from server.erasure.app import label_reach, saga_steps
     from server.erasure.store import pg_ledger, steps_labels
     from server.memory.app import labels
@@ -3704,8 +3705,10 @@ def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
         assert names == ["r"]
         return {"other": labels.Reached((), ("r#5:everyone",))}
 
-    async def erase(org: str, erasure_id: str, n: str, r: Any, admitted: Any) -> Any:
-        erased.append((n, admitted))
+    async def erase(
+        org: str, erasure_id: str, n: str, r: Any, admitted: Any, *, reference: str
+    ) -> Any:
+        erased.append((n, admitted, reference))
         return 1, {}
 
     async def counted(*a: Any, **k: Any) -> int:
@@ -3727,10 +3730,13 @@ def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
     monkeypatch.setattr(replay.audit, "emit", none)
     # After a ClickHouse restore the entry is Postgres's ledger row, which keeps the plan.
     entry = _completed(
-        scope_type="namespace", scope_value="r", detail=json.dumps({"label_reach": "org"})
+        scope_type="namespace",
+        scope_value="r",
+        detail=json.dumps({"label_reach": "org"}),
+        reference="req-made-up-1",
     )
     assert asyncio.run(replay.replay(entry, restored, _now())) == "completed"
-    assert erased == [("other", None)]
+    assert erased == [("other", None, "req-made-up-1")]
 
 
 def test_the_postgres_ledger_row_keeps_the_detail_its_saga_registered(
