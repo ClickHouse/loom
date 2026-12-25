@@ -15597,15 +15597,19 @@ type LabelMapRule struct {
 
 // LabelPreview is a model used by Loom operations.
 type LabelPreview struct {
-	GrantHolders      int64     `json:"grant_holders"`
-	PersonsJudged     int64     `json:"persons_judged"`
-	PersonsLosing     int64     `json:"persons_losing"`
-	GroupsLosing      int64     `json:"groups_losing"`
-	RowsWithheld      *int64    `json:"rows_withheld,omitempty"`
-	AdminsLosing      *[]string `json:"admins_losing,omitempty"`
-	AdminsLosingTotal *int64    `json:"admins_losing_total,omitempty"`
-	CallerKeeps       *bool     `json:"caller_keeps,omitempty"`
-	PreviewSHA256     *string   `json:"preview_sha256,omitempty"`
+	GrantHolders                     int64           `json:"grant_holders"`
+	PersonsJudged                    int64           `json:"persons_judged"`
+	PersonsLosing                    int64           `json:"persons_losing"`
+	GroupsLosing                     int64           `json:"groups_losing"`
+	RowsWithheld                     *int64          `json:"rows_withheld,omitempty"`
+	AdminsLosing                     *[]string       `json:"admins_losing,omitempty"`
+	AdminsLosingTotal                *int64          `json:"admins_losing_total,omitempty"`
+	CallerKeeps                      *bool           `json:"caller_keeps,omitempty"`
+	WorkingForRows                   Optional[int64] `json:"working_for_rows,omitempty"`
+	WorkingForRowsNotByNamedBots     Optional[int64] `json:"working_for_rows_not_by_named_bots,omitempty"`
+	WorkingForDelegatorsWithoutGrant Optional[int64] `json:"working_for_delegators_without_grant,omitempty"`
+	WorkingForDelegatorsCapped       *bool           `json:"working_for_delegators_capped,omitempty"`
+	PreviewSHA256                    *string         `json:"preview_sha256,omitempty"`
 }
 
 // LabelSettingsOut is a model used by Loom operations.

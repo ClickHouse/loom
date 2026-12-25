@@ -30,7 +30,10 @@ no person of the org, so every audience narrows it and is refused. A trusted cal
 acting for a person (`X-Loom-On-Behalf-Of`) by attribution reads under its own token's
 roles, not as that person, so every audience narrows it too, `user:<the person>`
 included. One registered `acting_for: strict` reads only what that person may read, so
-`user:<the person>` narrows nothing, as for a delegation token.
+`user:<the person>` narrows nothing, as for a delegation token. Either also reads the
+bot's working namespace at the bot's role up to writer, though neither the person nor the
+audience holds a grant there, and serves its rows only when both read each namespace of its
+default label ([a bot's runs for people](../architecture/labels.md#a-bots-runs-for-people)).
 
 ## 2. Send every read of the request with the audience
 

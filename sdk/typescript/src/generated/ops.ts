@@ -4681,6 +4681,14 @@ export interface LabelPreview {
   admins_losing_total?: number;
   /** False when the caller is among the people losing it. A change names only namespaces the caller reads, so false means the caller's reach changed during the call. */
   caller_keeps?: boolean;
+  /** Live rows of the namespace and its shadow under the caller's label scope, counted whatever read scope serves them, which the bots in `working_for` read in their */
+  working_for_rows?: number | null;
+  /** Of them, those the named bots did not write themselves; every typed record counts, since a record keeps no writer. Null unless `working_for` changes to a non-em */
+  working_for_rows_not_by_named_bots?: number | null;
+  /** People whose live consent lets a named bot read as them and who hold no grant on the namespace under the name they consented with; null unless `working_for` cha */
+  working_for_delegators_without_grant?: number | null;
+  /** True when more people consented than one dry run reads: a lower bound. */
+  working_for_delegators_capped?: boolean;
   /** Send it back to confirm the change; '' on the answer that wrote it. */
   preview_sha256?: string;
 }
