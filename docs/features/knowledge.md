@@ -767,7 +767,10 @@ namespace admin who is not the owner does not: the server answers that preview `
 the list stops offering it once a review finds that the server knows no preview.
 
 Anyone else gets no menu, except on an assigned source that holds a retirement, where
-every reader gets that one item. A place that takes no new source offers Retire alone.
+every reader gets that one item, and on a `live` registration shared with the team, whose
+row adds, before Retire, the items that link and unlink a member's own account
+([document sources](dashboard.md#document-sources)). A place that takes no new source
+offers the unlinks of such a registration and Retire, and nothing else.
 Pause, Resume and a registration's Sync now show only when the list entry carries
 `paused`, and a registration's only when the entry carries its `worker` block: a worker
 row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
@@ -1162,8 +1165,10 @@ collection that has no source yet too. The dialog lists each approved profile by
 worker and profile ids, with its approved modes, whether team reads are approved, and
 whether the member's account is connected. **Connect my account**, on a profile a
 person authorizes, opens the authorization server's page; "Connecting is not available
-here" means the server refused the start. A profile an operator provisions shows the `worker-enroll` command
-for the connection the operator gives. The browser returns to the
+here" means the server refused the start. A profile an operator provisions takes the
+connection's ID and generation the operator gives, unless its worker enrolls no account,
+where the row says to ask the operator, and **Enroll connection** enrolls it, as
+`loom knowledge source worker-enroll` does. From a profile a person authorizes, the browser returns to the
 collection on the Documents page, whose Sources section says once how the attempt ended: "Your account is
 connected.", "You declined; nothing was connected." or "The account could not be
 connected." A collection that has no source yet shows the section for that sentence,
@@ -1425,7 +1430,8 @@ Members who linked this source must link it again.
 ```
 
 The second line is printed for a source shared with the team: a member's link is made
-for one selection, so each member links again (`loom knowledge source worker-link`). The
+for one selection, so each member links again (`loom knowledge source worker-link`, or
+**Read with my account…** in the source's row menu on the dashboard). The
 registration prints what becomes of the stored copies: "1 stored copies will be
 removed; the rest are kept.", "Stored copies are kept." or "Nothing is stored for this
 source." The source's next sync turn removes the copies of the resources taken out and

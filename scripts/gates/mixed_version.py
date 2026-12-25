@@ -142,6 +142,9 @@ Then it writes from each build and reads from the other, and checks:
   N-1 carries the entity pairs migration); an N-1 that refuses entity addresses refuses
   them with a 422 `entity_address_unsupported` and no retry, and another N-1's answer is
   printed;
+- an N-1 that does not switch a tracker's store refuses `store` on
+  `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry, before
+  it reads the binding, and N reads the field (another N-1's answer is printed);
 - a grant N-1 writes lists no field class on N, and N-1 lists N's grants; while N-1
   serves, N refuses a `grants.create` that lists `field_classes` with a 503 `OVERLOADED`
   `rollout_incomplete` and a 30-second retry and writes one that lists `[]`, and N-1
@@ -1200,6 +1203,7 @@ class Scenario:
         self.reads_as_across()
         self.run_reads_wait_for_the_fleet()
         self.entity_address_decisions_wait_for_the_fleet()
+        self.tracker_store_switch_across()
         self.grant_field_classes_across()
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
@@ -3056,6 +3060,29 @@ class Scenario:
                 f"N refuses entity.decide on entity addresses (dry_run {dry_run}) while N-1 "
                 f"serves {refused}",
             )
+
+    def tracker_store_switch_across(self) -> None:
+        """An N-1 that does not switch a tracker's store refuses `store` on
+        `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry,
+        before it reads the binding, so it never takes the call as a mapping change; another
+        N-1's answer is printed, not judged. N reads the field: it answers the call for a
+        binding the gate never registered as it answers any other call for one, never
+        with that refusal."""
+        body = {"org": self.org, "name": "gate-tracker-switch", "store": "loom"}
+        old = self.answer("N-1", "tracker.source.set_mapping", body)
+        said = (old[0], old[1].get("retry_after_s"), old[1].get("reason"))
+        if said[2] == "store_switch_unsupported":
+            self.check(
+                said == (422, None, "store_switch_unsupported"),
+                f"N-1 refuses a tracker store switch with a 422 and no retry {said}",
+            )
+        else:
+            print(f"  note  N-1 answers a tracker store switch {said}")
+        status, detail = self.answer("N", "tracker.source.set_mapping", body)
+        self.check(
+            detail.get("reason") != "store_switch_unsupported",
+            f"N reads a tracker store switch {(status, detail.get('reason'))}",
+        )
 
     def grant_field_classes_across(self) -> None:
         """A grant N-1 writes lists no field class on N, and N-1 lists the grants N

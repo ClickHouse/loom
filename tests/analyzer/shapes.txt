@@ -4967,6 +4967,7 @@ bd723c8cbff0	SELECT count() AS n FROM loom.entity_pairs WHERE org = {org:String}
 bd8230ed4ca5	SELECT count() AS n FROM loom.corrections WHERE org = {org:String} AND namespace = {ns:String}
 bd8b78a2cf85	SELECT src, dst, relation, direction, pair_co_occur, provenance, valid_from, valid_to FROM ( -- The aggregate alias must NOT be `co_occur`: shadowing the source -- column makes ClickHouse resolve the
 bd8fc18af493	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
+bd93bf7d4cd1	SELECT store, store_spec, active FROM loom.qa_sources FINAL WHERE org = {org:String} AND name = {name:String} LIMIT ?
 bd96c18aed1a	SELECT path, scope, symbol_ids, kind, start_line, end_line, content, embedding_model, shingles, uniqExact(path) OVER () AS admitted_files FROM ( SELECT path, scope, symbol_ids, kind, start_line, end_l
 bda3da077e66	DELETE FROM loom.run_intents WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync = ?
 bdb588883b7f	SELECT toString(record_id) AS rid, field_name, value_string, toString(value_state) AS state, toString(evidence_id) AS evidence FROM loom.memory_record_fields FINAL WHERE org = {org:String} AND namespa

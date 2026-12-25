@@ -607,7 +607,7 @@ module ClickHouse
         "tracker.source.remove" => OpSpec.new("tracker.source.remove", "tracker", "source_remove", true, false, "writer", "experimental", %w[org name confirm].freeze, %w[org name confirm].freeze),
         "tracker.source.rotate" => OpSpec.new("tracker.source.rotate", "tracker", "source_rotate", false, false, "writer", "experimental", %w[org name user password].freeze, %w[org name user password].freeze),
         "tracker.source.set_audience" => OpSpec.new("tracker.source.set_audience", "tracker", "source_set_audience", true, false, "writer", "experimental", %w[org name namespace audience dry_run].freeze, %w[org name namespace].freeze),
-        "tracker.source.set_mapping" => OpSpec.new("tracker.source.set_mapping", "tracker", "source_set_mapping", true, false, "writer", "experimental", %w[org name mapping dry_run store store_spec].freeze, %w[org name].freeze),
+        "tracker.source.set_mapping" => OpSpec.new("tracker.source.set_mapping", "tracker", "source_set_mapping", true, false, "writer", "experimental", %w[org name mapping dry_run store store_spec allow_address_ids].freeze, %w[org name].freeze),
         "tracker.test_signal" => OpSpec.new("tracker.test_signal", "tracker", "test_signal", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace test_name window_days code_namespace include_churn pr_number include_smells include_per_item].freeze, %w[namespace test_name].freeze),
         "ui.vitals" => OpSpec.new("ui.vitals", "ui", "vitals", true, false, "viewer", "experimental", %w[org namespace agent route lcp_ms long_task_ms inp_ms dom_nodes api_calls api_ms build cold].freeze, %w[org namespace route].freeze),
         "usage.month" => OpSpec.new("usage.month", "usage", "month", true, false, "platform_admin", "experimental", %w[month orgs bill].freeze, %w[month].freeze, false),
@@ -721,6 +721,7 @@ module ClickHouse
         "task.counts" => { "question_namespaces" => "", "reply_offset" => "" }.freeze,
         "task.history" => { "since_seq" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "task.list" => { "for_me" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
+        "tracker.source.set_mapping" => { "allow_address_ids" => "store", "store" => "store", "store_spec" => "store" }.freeze,
         "working_memory.append" => { "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "labels" => "label_checked" }.freeze,
         "working_memory.replace" => { "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "labels" => "label_checked" }.freeze,
         "working_memory.set" => { "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "labels" => "label_checked" }.freeze,
@@ -5172,7 +5173,7 @@ module ClickHouse
         end
 
         # `tracker.source.rotate` (writer, experimental).
-        # Replace a registered source's credential. An admin of every one
+        # Replace a registered source's credential; on a binding over Loom's store, that of
         # Required: org, name, user, password.
         def source_rotate(body = nil, request_options: nil, **fields)
           call_op("tracker.source.rotate", body, fields, request_options)
@@ -5186,7 +5187,7 @@ module ClickHouse
         end
 
         # `tracker.source.set_mapping` (writer, Idempotency-Key, experimental).
-        # Change a registered tracker's mapping, with the same
+        # Change a registered tracker's mapping, or switch the store it reads. A mapping change
         # Required: org, name.
         def source_set_mapping(body = nil, request_options: nil, **fields)
           call_op("tracker.source.set_mapping", body, fields, request_options)

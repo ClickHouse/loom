@@ -29793,24 +29793,28 @@ type TrackerSourceSetAudienceOutput struct {
 
 // TrackerSourceSetMappingInput is the request to tracker.source.set_mapping.
 type TrackerSourceSetMappingInput struct {
-	Org       string                               `json:"org"`
-	Name      string                               `json:"name"`
-	Mapping   Optional[map[string]json.RawMessage] `json:"mapping,omitempty"`
-	DryRun    *bool                                `json:"dry_run,omitempty"`
-	Store     Optional[string]                     `json:"store,omitempty"`
-	StoreSpec Optional[StoreSpec]                  `json:"store_spec,omitempty"`
+	Org             string                               `json:"org"`
+	Name            string                               `json:"name"`
+	Mapping         Optional[map[string]json.RawMessage] `json:"mapping,omitempty"`
+	DryRun          *bool                                `json:"dry_run,omitempty"`
+	Store           Optional[string]                     `json:"store,omitempty"`
+	StoreSpec       Optional[StoreSpec]                  `json:"store_spec,omitempty"`
+	AllowAddressIds *bool                                `json:"allow_address_ids,omitempty"`
 }
 
 // TrackerSourceSetMappingOutput is the response from tracker.source.set_mapping.
 type TrackerSourceSetMappingOutput struct {
-	IgnoredArgs *[]string                   `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string          `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                       `json:"mirrored,omitempty"`
-	Degraded    *[]string                   `json:"degraded,omitempty"`
-	Name        string                      `json:"name"`
-	Contract    *map[string]json.RawMessage `json:"contract,omitempty"`
-	DryRun      *bool                       `json:"dry_run,omitempty"`
-	Written     *bool                       `json:"written,omitempty"`
+	IgnoredArgs        *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                       `json:"mirrored,omitempty"`
+	Degraded           *[]string                   `json:"degraded,omitempty"`
+	Name               string                      `json:"name"`
+	Contract           *map[string]json.RawMessage `json:"contract,omitempty"`
+	DryRun             *bool                       `json:"dry_run,omitempty"`
+	Written            *bool                       `json:"written,omitempty"`
+	Store              *string                     `json:"store,omitempty"`
+	StoreSpec          Optional[StoreSpec]         `json:"store_spec,omitempty"`
+	IdsFollowAddresses Optional[int64]             `json:"ids_follow_addresses,omitempty"`
 }
 
 // TrackerTestSignalInput is the request to tracker.test_signal.

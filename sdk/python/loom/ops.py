@@ -9081,6 +9081,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.counts": {"question_namespaces": "", "reply_offset": ""},
     "task.history": {"since_seq": "", "reply_offset": "", "audience": "audience"},
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
+    "tracker.source.set_mapping": {
+        "allow_address_ids": "store",
+        "store": "store",
+        "store_spec": "store",
+    },
     "working_memory.append": {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
@@ -48123,7 +48128,7 @@ class TrackerSourceRemoveOutput(TypedDict, total=False):
 
 
 class TrackerSourceRotateInput(TypedDict, total=False):
-    "Replace a registered source's credential. An admin of every one"
+    "Replace a registered source's credential; on a binding over Loom's store, that of"
 
     org: Required[str]
     name: Required[str]
@@ -48132,7 +48137,7 @@ class TrackerSourceRotateInput(TypedDict, total=False):
 
 
 class TrackerSourceRotateBody(TypedDict, total=False):
-    "Replace a registered source's credential. An admin of every one"
+    "Replace a registered source's credential; on a binding over Loom's store, that of"
 
     org: NotRequired[str]
     name: Required[str]
@@ -48176,7 +48181,7 @@ class TrackerSourceSetAudienceOutput(TypedDict, total=False):
 
 
 class TrackerSourceSetMappingInput(TypedDict, total=False):
-    "Change a registered tracker's mapping, with the same"
+    "Change a registered tracker's mapping, or switch the store it reads. A mapping change"
 
     org: Required[str]
     name: Required[str]
@@ -48184,10 +48189,11 @@ class TrackerSourceSetMappingInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     store: NotRequired[Optional[Literal["external", "loom"]]]
     store_spec: NotRequired[Optional["StoreSpec"]]
+    allow_address_ids: NotRequired[bool]
 
 
 class TrackerSourceSetMappingBody(TypedDict, total=False):
-    "Change a registered tracker's mapping, with the same"
+    "Change a registered tracker's mapping, or switch the store it reads. A mapping change"
 
     org: NotRequired[str]
     name: Required[str]
@@ -48195,6 +48201,7 @@ class TrackerSourceSetMappingBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     store: NotRequired[Optional[Literal["external", "loom"]]]
     store_spec: NotRequired[Optional["StoreSpec"]]
+    allow_address_ids: NotRequired[bool]
 
 
 class TrackerSourceSetMappingOutput(TypedDict, total=False):
@@ -48202,6 +48209,9 @@ class TrackerSourceSetMappingOutput(TypedDict, total=False):
     contract: NotRequired[dict[str, Any]]
     dry_run: NotRequired[bool]
     written: NotRequired[bool]
+    store: NotRequired[Literal["external", "loom"]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
+    ids_follow_addresses: NotRequired[Optional[int]]
 
 
 class TrackerTestSignalInput(TypedDict, total=False):

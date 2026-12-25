@@ -279,7 +279,7 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
                 question,
                 run.memories,
                 reader.answer_chars,
-                **reader.later_kwargs("ask_synthesize_strong"),
+                **reader.later_kwargs(stage="ask_synthesize_strong"),
             )
             ans.serve(strong, _keys_cited(strong, run.memories))
             ans.tier, ans.reason, ans.escalated, ans.client = (
@@ -380,7 +380,7 @@ async def _deep_answer(
                 question,
                 run.memories + extra,
                 reader.answer_chars,
-                **reader.later_kwargs("ask_synthesize_deep", deep.block),
+                **reader.later_kwargs(stage="ask_synthesize_deep", raw_evidence=deep.block),
             )
             # Read before the excerpt call below writes its own.
             deep_verdict = _premise_verdict_of_last_call()

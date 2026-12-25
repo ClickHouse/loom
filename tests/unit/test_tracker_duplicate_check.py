@@ -280,7 +280,10 @@ class _Src:
         if name in self.down:
             raise TrackerUnavailable(f"{name} OPEN")
 
-    def repos(self):
+    async def reads_loom(self) -> bool:
+        return self.on_loom
+
+    async def repos(self):
         return [REPO]
 
     async def similar_item(self, org, ns, number):

@@ -70,7 +70,7 @@ async def issue_causes(
     leads of links, since the link read leaves each other end unchecked: a cause counts
     only when the tracker answers its ref as a pull request. Of the numbers it answers so,
     CAUSES_MAX of each authority are kept."""
-    linked = await _linked(org, tracker_ns, str(issue.get("url") or ""), source.repos())
+    linked = await _linked(org, tracker_ns, str(issue.get("url") or ""), await source.repos())
     asked_first = [pr for pr, authority in linked.items() if authority == "strong"]
     # A ref the tracker answers with no pull request is dropped before the cut, so none
     # crowds out a cause it answers. One read answers REFS_READ refs, the lowest past
