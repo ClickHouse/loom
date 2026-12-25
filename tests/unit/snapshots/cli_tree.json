@@ -55287,7 +55287,7 @@
             "update": {
              "prog": "loom knowledge source update",
              "usage": null,
-             "description": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; or cancel and resume the backfill an apply starts (knowledge.source.update).",
+             "description": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; cancel and resume the backfill an apply starts; or set the hosts whose pages its items' links are quoted from (knowledge.source.update).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -55357,7 +55357,14 @@
                 "json",
                 "derivation",
                 "tier",
-                "tier_override_reason"
+                "tier_override_reason",
+                "unfurl_host",
+                "unfurl_per_item",
+                "unfurl_timeout_s",
+                "unfurl_max_chars",
+                "unfurl_key_pattern",
+                "no_unfurl_key_patterns",
+                "no_unfurl"
                ]
               }
              ],
@@ -56194,6 +56201,111 @@
                "required": false,
                "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
                "metavar": "TEXT"
+              },
+              {
+               "option_strings": [
+                "--unfurl-host"
+               ],
+               "dest": "unfurl_host",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A host whose pages the links in the source's items are quoted from, after each item's text; under outbound_hosts_mode=enforce, one on the outbound host allowlist. Repeatable: the flags name the whole list. The unfurl options go alone, a namespace admin's; an update keeps what it does not name",
+               "metavar": "HOST"
+              },
+              {
+               "option_strings": [
+                "--unfurl-per-item"
+               ],
+               "dest": "unfurl_per_item",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_unfurl_limit",
+               "required": false,
+               "help": "Links quoted per item, at most the deployment's limit; setting takes that limit",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--unfurl-timeout-s"
+               ],
+               "dest": "unfurl_timeout_s",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_unfurl_limit",
+               "required": false,
+               "help": "Seconds one item's fetches may take together, at most the deployment's limit; setting takes that limit",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--unfurl-max-chars"
+               ],
+               "dest": "unfurl_max_chars",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_unfurl_limit",
+               "required": false,
+               "help": "Characters kept per quoted page, at most the deployment's limit; setting takes that limit",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--unfurl-key-pattern"
+               ],
+               "dest": "unfurl_key_pattern",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "An RE2 pattern: a link one matches may carry a key and is never requested. Repeatable: the flags name the whole list",
+               "metavar": "RE"
+              },
+              {
+               "option_strings": [
+                "--no-unfurl-key-patterns"
+               ],
+               "dest": "no_unfurl_key_patterns",
+               "action": "_StoreConstAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Clear the source's unfurl key patterns",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--no-unfurl"
+               ],
+               "dest": "no_unfurl",
+               "action": "_StoreConstAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Turn unfurl off: no link of the source's items is quoted from its next change",
+               "metavar": null
               }
              ]
             },
@@ -61401,7 +61513,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; or cancel and resume the backfill an apply starts (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; cancel and resume the backfill an apply starts; or set the hosts whose pages its items' links are quoted from (knowledge.source.update).",
              "metavar": "update"
             },
             {

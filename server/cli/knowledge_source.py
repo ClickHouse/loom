@@ -676,9 +676,9 @@ _UPDATE_HELP = (
     "followed channels or change its backfill window, change its file kinds or turn its "
     "decision mining on or off, the added items probed with the stored credential; pause or "
     "resume a source's sync; set a source's card; declare its upstream rate; set the age past "
-    "which its copies are rechecked live; preview and apply a change of its link profile; or "
-    "cancel and resume the backfill an apply starts "
-    "(knowledge.source.update)."
+    "which its copies are rechecked live; preview and apply a change of its link profile; "
+    "cancel and resume the backfill an apply starts; or set the hosts whose pages its "
+    "items' links are quoted from (knowledge.source.update)."
 )
 
 
@@ -763,7 +763,67 @@ def _register_update(ssub: Any) -> None:
         "--resume, which resumes a paused source). A namespace admin's, given alone.",
     )
     _tiering(p_update, update=True)
+    _unfurling(p_update)
     p_update.set_defaults(func=_cmd_update)
+
+
+def _unfurling(p: argparse.ArgumentParser) -> None:
+    """The unfurl option's flags of `update`, each None or [] when not given."""
+    p.add_argument(
+        "--unfurl-host",
+        action="append",
+        default=[],
+        metavar="HOST",
+        help="A host whose pages the links in the source's items are quoted from, after each "
+        "item's text; under outbound_hosts_mode=enforce, one on the outbound host allowlist. "
+        "Repeatable: the flags name the whole list. The unfurl options go alone, a namespace "
+        "admin's; an update keeps what it does not name",
+    )
+    for flag, what in (
+        ("--unfurl-per-item", "Links quoted per item"),
+        ("--unfurl-timeout-s", "Seconds one item's fetches may take together"),
+        ("--unfurl-max-chars", "Characters kept per quoted page"),
+    ):
+        p.add_argument(
+            flag,
+            type=_unfurl_limit,
+            default=None,
+            metavar="N",
+            help=f"{what}, at most the deployment's limit; setting takes that limit",
+        )
+    p.add_argument(
+        "--unfurl-key-pattern",
+        action="append",
+        default=[],
+        metavar="RE",
+        help="An RE2 pattern: a link one matches may carry a key and is never requested. "
+        "Repeatable: the flags name the whole list",
+    )
+    p.add_argument(
+        "--no-unfurl-key-patterns",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Clear the source's unfurl key patterns",
+    )
+    p.add_argument(
+        "--no-unfurl",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Turn unfurl off: no link of the source's items is quoted from its next change",
+    )
+
+
+def _unfurl_limit(value: str) -> int | str:
+    """An unfurl limit: a whole number, or `setting` to take the deployment's."""
+    if value == _SETTING:
+        return value
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError(
+            f"a whole number, or {_SETTING} to take the deployment's limit"
+        )
+    return int(value)
 
 
 def _recheck_seconds(value: str) -> int:
@@ -3353,6 +3413,24 @@ def _show_removed(out: dict[str, Any]) -> None:
 
 # The dests of the declared rate's options of `update`, each None or [] when not given.
 _RATE_OPTIONS = ("declared_rps", "burst", "class_rps", "no_rate_budget")
+# The dests of the unfurl option's flags of `update`, each None or [] when not given, and
+# the limit flags with the field each sets.
+_UNFURL_OPTIONS = (
+    "unfurl_host",
+    "unfurl_per_item",
+    "unfurl_timeout_s",
+    "unfurl_max_chars",
+    "unfurl_key_pattern",
+    "no_unfurl_key_patterns",
+    "no_unfurl",
+)
+_UNFURL_LIMITS = (
+    ("unfurl_per_item", "per_item"),
+    ("unfurl_timeout_s", "timeout_s"),
+    ("unfurl_max_chars", "max_chars"),
+)
+# The limit flags' word for the deployment's limit: the update sends null.
+_SETTING = "setting"
 # The dests of every `update` flag that changes the source, each None or [] when not
 # given (`--no-mining` gives False): `--pause`, `--resume` and the card options
 # (`_CARD_OPTIONS`) are given without them, and the rate options beside `--pause` and
@@ -3381,6 +3459,7 @@ _UPDATE_CHANGES = (
     "tier",
     "tier_override_reason",
     *_RATE_OPTIONS,
+    *_UNFURL_OPTIONS,
 )
 # The dests of the card options of `update`, each None, [] or False when not given.
 _CARD_OPTIONS = (
@@ -3625,6 +3704,82 @@ def _rate_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+# Why an update sends no unfurl option when inspect answers one with no stored form: the
+# option is stored whole, so it would drop what the run does not name.
+_UNFURL_UNREAD = (
+    "knowledge.source.inspect answered no stored unfurl option for this source, so none is "
+    "sent: it shows one only to a namespace admin."
+)
+
+
+def _stored_unfurl(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The source's unfurl option as `knowledge.source.inspect` stores it (`unfurl.stored`),
+    {} when it stores none or none this server can read; None once it has printed why the
+    run cannot change it."""
+    if (out := _inspected(args)) is None:
+        return None
+    view = out.get("unfurl")
+    if not isinstance(view, dict) or view.get("readable") is False:
+        return {}
+    stored = view.get("stored")
+    if isinstance(stored, dict):
+        return stored
+    print(_UNFURL_UNREAD, file=sys.stderr)
+    return None
+
+
+def _merged_unfurl(args: argparse.Namespace, stored: Mapping[str, Any]) -> dict[str, Any]:
+    """`stored` with the run's unfurl flags in place of what they name: a list flag names
+    the whole list, a limit flag its limit (`setting` sends null)."""
+    option: dict[str, Any] = {
+        "hosts": list(stored.get("hosts") or []),
+        **{field: stored.get(field) for _, field in _UNFURL_LIMITS},
+        "key_patterns": list(stored.get("key_patterns") or []),
+    }
+    if args.unfurl_host:
+        option["hosts"] = list(args.unfurl_host)
+    for dest, field in _UNFURL_LIMITS:
+        if (value := getattr(args, dest)) is not None:
+            option[field] = None if value == _SETTING else value
+    if args.unfurl_key_pattern:
+        option["key_patterns"] = list(args.unfurl_key_pattern)
+    if args.no_unfurl_key_patterns:
+        option["key_patterns"] = []
+    return option
+
+
+def _unfurl_update(args: argparse.Namespace) -> int:
+    """`update`'s unfurl options, given alone. The server stores the option whole, so the
+    flags are merged onto the stored one, read first through `knowledge.source.inspect`:
+    an update changes only what it names, and `--no-unfurl` turns it off. A source with no
+    option takes one only with its hosts (`--unfurl-host`)."""
+    others = [d for d in _UPDATE_CHANGES if d not in _UNFURL_OPTIONS]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        print("unfurl options go alone, with no other change", file=sys.stderr)
+        return 2
+    if args.no_unfurl:
+        if any(getattr(args, d) not in (None, []) for d in _UNFURL_OPTIONS if d != "no_unfurl"):
+            print("--no-unfurl goes without the other unfurl options", file=sys.stderr)
+            return 2
+        option: dict[str, Any] = {"hosts": []}
+    else:
+        if args.no_unfurl_key_patterns and args.unfurl_key_pattern:
+            print("--no-unfurl-key-patterns goes without --unfurl-key-pattern", file=sys.stderr)
+            return 2
+        if (stored := _stored_unfurl(args)) is None:
+            return 1
+        option = _merged_unfurl(args, stored)
+        if not option["hosts"]:
+            print(
+                "the source has no unfurl option to change: name its hosts with --unfurl-host",
+                file=sys.stderr,
+            )
+            return 2
+    body: dict[str, Any] = {"name": args.name, "unfurl": option}
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
 def _recheck_update(args: argparse.Namespace) -> int:
     """`update --recheck-after-s`: the flag alone, as the server takes it."""
     others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
@@ -3668,6 +3823,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         return _tier_update(args)
     if args.recheck_after_s is not None:
         return _recheck_update(args)
+    if any(getattr(args, d) not in (None, []) for d in _UNFURL_OPTIONS):
+        return _unfurl_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):
         return _rate_update(args)
     if args.paused is not None:

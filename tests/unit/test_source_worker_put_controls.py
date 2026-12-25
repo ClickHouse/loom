@@ -451,7 +451,7 @@ def test_a_retention_cleared_during_the_turn_retires_a_reported_copy_as_reported
     src = _assigned(world)
     controls["now"] = Controls(src.source_id, 30, "all")
     turn = SimpleNamespace(src=src, home=src.namespace, holder="h1")
-    cached = asyncio.run(turns._controls(turn))  # type: ignore[arg-type]
+    cached = asyncio.run(turns.turn_controls(turn))  # type: ignore[arg-type]
     assert cached.controls.retention_days == 30
     controls["now"] = Controls(src.source_id)
     assert _retired(src, "old") == ["old"] and removed == []

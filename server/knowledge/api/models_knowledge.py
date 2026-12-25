@@ -1682,6 +1682,41 @@ class KnowledgeFacetExplain(BaseModel):
         )
 
 
+class UnfurledRange(BaseModel):
+    """Where a quoted section sits in `content`, in characters, end exclusive."""
+
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+
+
+class UnfurledSection(BaseModel):
+    """A page a link in the item pointed to, quoted after the item's text."""
+
+    url: str = Field(description="The link the page was read from.")
+    fetched_at: datetime = Field(description="When Loom read the page, UTC.")
+    range: UnfurledRange = Field(
+        description="The section's place in the whole served text, as the hidden passages "
+        "count it, even when the call pages the text."
+    )
+    source_class: Literal["external"] = Field(
+        default="external",
+        description="The section's text is the page's, not the item's: its chunks are "
+        "external text, and links in it are leads.",
+    )
+
+
+class Unfurled(BaseModel):
+    """The pages a source's write quoted after the item's text from links to the hosts
+    its admin listed, and the links it did not quote."""
+
+    sections: list[UnfurledSection] = Field(default_factory=list)
+    skipped: dict[str, int] = Field(
+        default_factory=dict,
+        description="The links not quoted, by outcome: capability_url (it may carry a key), "
+        "not_allowlisted, over_limit and failed.",
+    )
+
+
 class HiddenPassageOut(BaseModel):
     """A passage of the returned text that the original file hid."""
 
@@ -1959,7 +1994,15 @@ class DocumentAnswer(FetchEvidence):
         # answer about an item that has facets.
         omitted = omit_none(
             data,
-            ("on_hold", "hold_ids", "fresh", "fresh_unavailable", "facets", "facet_explain"),
+            (
+                "on_hold",
+                "hold_ids",
+                "fresh",
+                "fresh_unavailable",
+                "facets",
+                "facet_explain",
+                "unfurled",
+            ),
         )
         return self._shaped(project(omitted, self._projection))
 
@@ -2136,6 +2179,10 @@ class DocumentAnswer(FetchEvidence):
     # The bidirectional control characters `content` holds, kept as written: they can
     # make text read in another order than it is stored. Absent at 0.
     bidi_controls: int = 0
+    # The pages its source's write quoted after the item's text from links to the hosts its
+    # admin listed, and the links it did not quote; absent when the write neither quoted
+    # nor skipped a link, and `sections` empty when it skipped every one.
+    unfurled: Unfurled | None = None
     # With machine_authored `exclude`: the turns bots or agents wrote left out of
     # `content`, or 1 when one of them wrote the whole document. Absent at 0.
     machine_omitted: int = 0

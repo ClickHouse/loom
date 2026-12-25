@@ -456,6 +456,16 @@ operation.
   mismatch stopped; `loom call knowledge.source.update`. Over MCP an update that sends
   `tier_override_reason` is refused: only a namespace admin, a person, gives it
   ([environment tiers](../architecture/security.md#environment-tiers)).
+- A source's unfurl option (`unfurl` on `knowledge.source.update`, answered by
+  `knowledge.source.inspect`; the last sync turn's counts in `sync.unfurl` on
+  `knowledge.source.list` and `.inspect`; the quoted sections in `unfurled` on
+  `knowledge.get`): in the dashboard, the source's details, **Unfurl links** with
+  **Edit…**; `loom knowledge source update` with `--unfurl-host`,
+  `--unfurl-per-item`, `--unfurl-timeout-s`, `--unfurl-max-chars`, `--unfurl-key-pattern`,
+  `--no-unfurl-key-patterns` and `--no-unfurl`, and `loom knowledge source inspect` prints it;
+  `loom call knowledge.source.update`. Over MCP an update that names hosts is refused:
+  only a namespace admin, a person, chooses them; turning it off is not
+  ([unfurling links](#unfurling-links-to-allowlisted-hosts)).
 - A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
   `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
   **Rolling window (days)** and **Re-derive copies within the window**;
@@ -2427,6 +2437,96 @@ or the current rate marked "(not declared)", with a tip that names the limit. An
 else reads no `rate` and causes no budget read. When the budget store does not answer,
 `rate` is left out of a list entry and of inspect, a card's `rate` is null, and the
 answer notes `rate_unread`.
+
+### Unfurling links to allowlisted hosts
+
+An item often says little more than a link: a ticket that points at a design page, a
+message that names a runbook. A namespace admin can have a source quote the pages its
+items link to, from hosts the admin lists. When the source writes an item, Loom reads
+the http(s) links in its text, in order, fetches the page each listed link points to and
+appends its text after the item's own, as a Markdown block quote under a header line that
+names the link and when it was read:
+
+```text
+> Unfurled from https://docs.example.com/runbooks/restart at 2026-01-14T09:30:00Z
+>
+> Restart the queue workers one zone at a time ...
+```
+
+The option applies to a source Loom syncs into its namespace and to a source assigned to a
+worker subject, whatever its access; a mirrored source Loom syncs, a connected source and a
+source worker's registration answer 422 `not_governable`. It is set alone, by a namespace
+admin: in the dashboard, the source's details show every reader an **Unfurl links** row
+with the hosts, the limits in force and the last sync's counts, and its **Edit…** opens
+the option as stored; or from the command line:
+
+```bash
+loom knowledge source update --namespace team-docs --name tickets \
+  --unfurl-host docs.example.com --unfurl-host wiki.example.com --unfurl-per-item 2
+loom knowledge source update --namespace team-docs --name tickets --unfurl-max-chars 5000
+loom knowledge source update --namespace team-docs --name tickets --no-unfurl
+```
+
+`unfurl` holds `hosts`, exact host names or IP literals with no scheme, port, path or
+wildcard, each once (`invalid_host` and `duplicate_host` otherwise, with `field` naming the
+host); `per_item`, the links quoted per item; `timeout_s`, the seconds one item's fetches
+may take together; `max_chars`, the characters kept per page; and `key_patterns`, RE2
+patterns of links that carry a key. A null limit takes the deployment's setting
+(`LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX`, `LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S`,
+`LOOM_KNOWLEDGE_UNFURL_MAX_CHARS`), and a value above the setting is refused with
+`out_of_range`; a setting lowered later binds every source at once. An update replaces the
+whole option, so the command line reads the stored one first and changes only what its
+flags name; `hosts: []` turns it off.
+
+The outbound host allowlist bounds the hosts only under `outbound_hosts_mode=enforce`:
+then each host must be on it (`host_not_allowlisted` otherwise), and a link to a host it
+stops admitting is not fetched. Under `off`, the default, or `report`, the source's own
+list alone decides which hosts are fetched from. A host on a private address is reached
+only when `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS` lists it, in every mode.
+
+What is fetched:
+
+- A link that may carry a key is never requested and counts `capability_url`: one with
+  user information, a fragment that is not a plain anchor, a query parameter whose name
+  holds a key word (`token`, `key`, `sig`, `session`, `auth` and the like), a match of
+  one of the source's key patterns, or a value the secret screen would mask, whatever the
+  source's secret policy lets through.
+- A link to a host the source does not list, or that the outbound host allowlist refuses
+  under `enforce`, counts `not_allowlisted`, and so does an `http` link: pages are read
+  over https, except from a host `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS` lists. A link past
+  the per-item limit counts `over_limit`. A link in a passage no read serves is left
+  alone: one the item's file hides, a comment, or an element its markup hides.
+- The rest are fetched side by side under the item's timeout, from the address the host
+  resolved to when checked, with no cookie, credential or identity, following no
+  redirect. A text, Markdown or HTML page is quoted (an HTML page without the passages it
+  hides, read within the same timeout); a redirect, another status or media type, an empty
+  page or one not read in time counts `failed`, and so does a host that does not answer.
+  After two unanswered fetches in a row a host is skipped for that source for ten minutes,
+  and a sync turn waits at most a minute in all on hosts that do not answer: the links it
+  skips count `failed` and are tried at the item's next change.
+
+The quoted text is the page's, not the item's: its chunks are stored as `source_class:
+external`, with the page's URL and read time in their metadata, and a link found in it is
+at most a lead. `knowledge.get` answers `unfurled`, each section's URL, read time and
+range in `content`, and the links not quoted by outcome; a sync turn records its counts
+in the source's `sync.unfurl`. The secret screen reads the quoted text after the item's
+own, and masks a value it finds there even under a `refuse` policy: the page is text the
+item's author did not write, so it keeps no item out, while a value in the item's own text
+is refused as before. A file stored with its original keeps it when the screen changes
+only the quoted text, since the original holds the item alone, and a hidden-text recheck
+(`loom docs recheck-hidden`) compares the original with the item's own text and keeps the
+quoted pages as they are. A person erasure's
+keep-out reads each page as fetched: a page that writes a form of a person an erasure
+erased the document for is not quoted and counts `failed`, and the item is written
+without it, as its own text allows. A change of the option applies to each item the next
+time it changes: items already stored keep their quotes, and an item whose own text did
+not change is not written again. An item written again quotes only the pages it links then,
+so with the option off, or its link gone, its copy keeps none. An edit of the copy keeps
+a quoted page while the copy still names it, by a link in the item's own text or by the
+page's block still in place under its header line: an edit that drops the link alone
+keeps the page, and one that removes the block, or both its header and the link, drops
+it. A speaker erasure or a retention cut that removes the only turn linking a page
+removes the page and its URL with the turn.
 
 ### Source cards
 

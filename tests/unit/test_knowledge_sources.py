@@ -764,7 +764,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     governed = {"store_deleted_held"}
     # From the change notifications the state records, to a namespace admin: none here.
     hinted = {"last_hint_at", "hint_share"}
-    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | judged | queued
+    # Left out while the last turn unfurled no link.
+    omitted = {"unfurl"}
+    shown = set(domain.SYNC_FIELDS) - omitted | assigned_only | derived | counted | judged | queued
     shown |= governed | hinted
     assert set(sync) == shown and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only | derived | queued | governed | hinted)

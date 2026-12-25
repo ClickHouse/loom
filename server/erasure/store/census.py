@@ -1339,15 +1339,16 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # (`tier_override`: an admin's free-text reason and actor id), and a crawl's
     # selected addresses, approval and registrant: configuration an admin wrote (ids,
     # names, a filter's name fragment), and each source's controls (an assigned source's
-    # first-run window among them: a day count), pending changes (values, change ids,
-    # counts and admin subjects) and kept items (item ids, item times, reasons), deleted by
-    # the step; no memory or document content. And the exclusion rules (typed values,
-    # which may name a participant, and notes; a document rule's note is the excluded
-    # document's title) and the controls' `exclude_authors` (upstream member or bot ids,
-    # which may name a person): deleted with the namespace; not by a user erasure, since a
-    # rule naming a person keeps that person's meetings out and a list naming a person
-    # keeps that person's posts out; a speaker erasure rewrites a document rule's note
-    # that names the person (source_rules.retitle_document_notes), so no title naming an
+    # first-run window among them: a day count, and the unfurl option: the hosts, limits
+    # and key patterns an admin wrote), pending changes (values, change ids, counts and
+    # admin subjects) and kept items (item ids, item times, reasons), deleted by the step;
+    # no memory or document content. And the exclusion rules (typed values, which may
+    # name a participant, and notes; a document rule's note is the excluded document's
+    # title) and the controls' `exclude_authors` (upstream member or bot ids, which may
+    # name a person): deleted with the namespace; not by a user erasure, since a rule
+    # naming a person keeps that person's meetings out and a list naming a person keeps
+    # that person's posts out; a speaker erasure rewrites a document rule's note that
+    # names the person (source_rules.retitle_document_notes), so no title naming an
     # erased speaker stays.
     # And the source cards: an admin's description and tags of a source and its items,
     # the contract choices and note on the terms an admin set, and who wrote them; no

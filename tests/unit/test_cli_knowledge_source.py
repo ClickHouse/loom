@@ -54,6 +54,9 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None, "tier": None, "tier_override_reason": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
+    base |= {"unfurl_host": [], "unfurl_per_item": None, "unfurl_timeout_s": None}
+    base |= {"unfurl_max_chars": None, "unfurl_key_pattern": [], "no_unfurl_key_patterns": None}
+    base |= {"no_unfurl": None}
     return SimpleNamespace(**(base | kw))
 
 

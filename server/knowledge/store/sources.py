@@ -137,6 +137,7 @@ from server.knowledge.domain.sources import (
     stored_reads_as,
     worker_source_marker,
 )
+from server.knowledge.domain.unfurl import Sections
 from server.knowledge.store import pg_source_retirements, pg_sources, source_retirements
 from server.knowledge.store.source_retirements import Retirement
 from server.settings import settings
@@ -2832,8 +2833,10 @@ async def every_copy(
     and every copy. With `pictures`, also whether the stored text still holds a picture's
     bytes as a reference definition (`inline_pictures`, "1" or ""), as a native document
     stored by an earlier conversion does, and the SHA-256 of the stored text
-    (`stored_content_sha256`): that reads every document's text, so only a full listing
-    asks; the hash is computed only for a flagged copy."""
+    (`stored_content_sha256`) and, for a copy that quotes pages after its text, the hash
+    of its own text its sections record (`stored_item_sha256`, `Sections.item_for`): that
+    reads every document's text, so only a full listing asks; the hashes are read only
+    for a flagged copy."""
     return await _revisions(org, namespace, tag, searchable="flag", pictures=pictures, ch=ch)
 
 
@@ -3127,7 +3130,11 @@ async def _copy_rows(
     `access`, each with its permission list."""
     checks = (
         "match(content, {pic:String}) AS inline_pictures, "
-        "if(inline_pictures, lower(hex(SHA256(content))), '') AS stored_content_sha256"
+        "if(inline_pictures, lower(hex(SHA256(content))), '') AS stored_content_sha256, "
+        # A flagged copy's quoted sections and the hash they are bound to, for the hash
+        # of the item's own text they record (`stored_item_sha256`).
+        "if(inline_pictures, unfurl_json, '') AS stored_unfurl_json, "
+        "if(inline_pictures, content_sha256, '') AS row_sha256"
         if pictures
         else "0 AS inline_pictures, '' AS stored_content_sha256"
     )
@@ -3214,6 +3221,10 @@ async def _with_liveness(
             "comment_count": str(r.get("comment_count") or "0"),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
+            "stored_item_sha256": Sections.item_for(
+                str(r.get("stored_unfurl_json") or ""), str(r.get("row_sha256") or "")
+            )
+            or "",
         }
         if searchable == "flag":
             doc["searchable"] = "1" if live else ""
@@ -3509,8 +3520,9 @@ async def document_at(
 ) -> dict[str, Any] | None:
     """The live document at `uri`, whoever wrote it: its actor, its title, the revision
     its metadata names, the digest of the bytes it was read from (`BYTES_KEY`, '' for
-    none), its document hash, whether its chunks are live and its access list; None when
-    no live document is there."""
+    none), its document hash, whether its chunks are live, its access list and its quoted
+    sections (`unfurl_json`, which the unchanged check binds to the hash, so no text is
+    read); None when no live document is there."""
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
         _LIVE_SQL,
@@ -3519,7 +3531,7 @@ async def document_at(
         "SELECT actor, title, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, {bytes_key:String}) AS bytes_sha256, "
-        f"content_sha256, {has_live_chunks} AS searchable, access_json "
+        f"content_sha256, {has_live_chunks} AS searchable, access_json, unfurl_json "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
         "AND superseded_at IS NULL LIMIT 1",
@@ -3551,7 +3563,7 @@ async def documents_at(
             "SELECT source_uri, actor, title, "
             "JSONExtractString(metadata, 'source_revision') AS source_revision, "
             "JSONExtractString(metadata, {bytes_key:String}) AS bytes_sha256, "
-            f"content_sha256, {has_live_chunks} AS searchable, access_json "
+            f"content_sha256, {has_live_chunks} AS searchable, access_json, unfurl_json "
             f"FROM loom.documents FINAL WHERE {scope} AND superseded_at IS NULL "
             "LIMIT 1 BY source_uri LIMIT {n:UInt32}",
             params={"org": org, "ns": namespace, "n": len(wanted), "bytes_key": BYTES_KEY},
@@ -3570,6 +3582,7 @@ def _held_of(row: Mapping[str, Any]) -> dict[str, Any]:
         "content_sha256": hash_text(row.get("content_sha256")),
         "searchable": bool(row.get("searchable")),
         "access": access_list.from_json(str(row.get("access_json") or "")),
+        "unfurl_json": str(row.get("unfurl_json") or ""),
     }
 
 
