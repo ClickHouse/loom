@@ -266,7 +266,7 @@ _REFRESH_TYPE = "session_refresh"
 # sessions reads that type alone, so it answers these invalid_grant instead of minting
 # the person's own token from one.
 _DELEGATION_REFRESH_TYPE = "public_delegation_refresh"
-_REFRESH_TYPES = [_REFRESH_TYPE, _DELEGATION_REFRESH_TYPE]
+_REFRESH_TYPES = list(pg_oauth_store.REFRESH_TYPES)
 # How long an owed revocation stands in for the revocation, the longest a session's lasts.
 _OWED_S = 30 * 86400  # not a setting: a refresh token's lifetime (oauth._REFRESH_TTL)
 
@@ -768,9 +768,9 @@ def copy_step(ch: Any) -> mode_steps.Step:
     """The one-time step that copies the live clients, refresh grants and owed revocations
     from ClickHouse into Postgres, a page of (record_type, id) keys at a time from the last
     key copied, then drops ClickHouse's partition of sign-in sessions' refresh grants, the
-    ones that may hold an identity provider token. No erasure reaches a
-    row, which holds no memory content, so it leaves no saga's scope out; an org's deletion,
-    which runs after the boot, deletes the copied grants of its sessions."""
+    ones that may hold an identity provider token. No erasure reaches a row, which holds no
+    memory content, so it leaves no saga's scope out; an org's deletion, which runs after
+    the boot, deletes the copied grants of its sessions."""
 
     async def page(after: list[str] | None) -> mode_steps.Page:
         key = None if after is None else mode_steps.key_of(after)
@@ -814,7 +814,8 @@ DROP_REFRESH_PARTITION = (
 
 
 async def _drop_refresh_partition(ch: Any) -> None:
-    """Drop ClickHouse's refresh grants once copied, so no identity provider token sealed
-    under a root a reseal retires stays there; metadata only, and a second run finds no
-    partition. Nothing reads them there under the Postgres authority."""
+    """Drop the sign-in sessions' refresh grants from ClickHouse once copied, the ones that
+    may hold an identity provider token, so none sealed under a root a reseal retires stays
+    there; metadata only, and a second run finds no partition. A public client's copied
+    grants stay until their TTL; nothing reads either there under the Postgres authority."""
     await ch.execute(DROP_REFRESH_PARTITION)

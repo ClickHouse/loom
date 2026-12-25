@@ -41,7 +41,9 @@ _GRANT_COLUMNS = (
 )
 # The refresh grants: a sign-in session's, and a public client's, which reads as the person
 # under the consent it names.
-_REFRESH_TYPES = ("session_refresh", "public_delegation_refresh")
+REFRESH_TYPES = ("session_refresh", "public_delegation_refresh")
+# The same as an SQL list, spelled out for the planner, on either store.
+REFRESH_TYPES_SQL = ", ".join(f"'{t}'" for t in REFRESH_TYPES)
 # Every column the copy writes.
 _COPY_COLUMNS = (
     "org",
@@ -137,8 +139,7 @@ async def refresh_grant(rid: str) -> dict[str, Any] | None:
         return None
     row = await pg.fetchrow(
         f"SELECT org, record_type, {', '.join(_GRANT_COLUMNS)} FROM loom.oauth_state "
-        "WHERE record_type IN ('session_refresh', 'public_delegation_refresh') AND id = $1 "
-        "LIMIT 1",
+        f"WHERE record_type IN ({REFRESH_TYPES_SQL}) AND id = $1 LIMIT 1",
         rid,
     )
     return None if row is None else dict(row)
@@ -185,7 +186,7 @@ async def live_sessions(after: str | None, limit: int) -> list[dict[str, Any]]:
     (`loom cell scim`'s sessions)."""
     rows = await pg.fetch(
         "SELECT id, org, subject, verified_email, family, generation, created_at "
-        f"FROM loom.oauth_state WHERE record_type = 'session_refresh' AND id > $1 "
+        f"FROM loom.oauth_state WHERE record_type IN ({REFRESH_TYPES_SQL}) AND id > $1 "
         f"AND expires_at > {NOW_S} ORDER BY id LIMIT $2",
         after or "",
         int(limit),
@@ -199,7 +200,7 @@ async def live_sessions(after: str | None, limit: int) -> list[dict[str, Any]]:
 def _copied(r: dict[str, Any]) -> dict[str, Any]:
     """A ClickHouse row as the copy stores it: a client or an owed revocation under org ''."""
     out = {name: r.get(name) for name in _COPY_COLUMNS}
-    if r["record_type"] not in _REFRESH_TYPES:
+    if r["record_type"] not in REFRESH_TYPES:
         out["org"] = ""
     return out
 

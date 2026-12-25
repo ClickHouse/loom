@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 
-from server.auth import oauth_store
+from server.auth import oauth_store, pg_oauth_store
 from server.auth.oauth_store import ClickHouseStore, Grant
+from server.cli import cell_scim
 
 
 def _grant(**over: Any) -> Grant:
@@ -56,15 +57,21 @@ async def test_a_public_clients_grant_keeps_its_type_and_consent_through_the_sto
     rows: tuple[ClickHouseStore, _Rows],
 ) -> None:
     store, ch = rows
-    await store._save_refresh_grant("rid", _grant(kind="delegation", consent_id="c-1"))
+    saved = _grant(kind="delegation", consent_id="c-1")
+    await store._save_refresh_grant("rid", saved)
     [(version_read, params)] = ch.sent
     assert params["t"] == "public_delegation_refresh"
     [row] = ch.inserted
     assert (row["record_type"], row["consent_id"]) == ("public_delegation_refresh", "c-1")
     ch.row, ch.sent = row, []
     got = await store.refresh_grant("rid")
-    assert got is not None
-    assert (got["kind"], got["consent_id"], got["generation"]) == ("delegation", "c-1", 3)
+    assert got == {
+        **saved,
+        "verified_email": "",
+        "upstream_lost": False,
+        "connection_id": "",
+        "connection_issuer": "",
+    }
     [(read, params)] = ch.sent
     assert "WHERE record_type IN {ts:Array(String)} AND id = {id:String}" in read
     assert "consent_id" in read
@@ -76,3 +83,22 @@ def test_a_sign_in_sessions_grant_names_no_consent() -> None:
     assert (row["record_type"], row["consent_id"]) == ("session_refresh", "")
     got = oauth_store._grant(row)
     assert "kind" not in got and "consent_id" not in got
+
+
+async def test_the_provisioning_census_checks_both_kinds_of_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a person whose only live credential is a public client's session is left
+    out of the check a cell runs before it requires provisioning, on either store."""
+    both = "record_type IN ('session_refresh', 'public_delegation_refresh')"
+    assert both in cell_scim._page_sql("sessions")
+    sent: list[str] = []
+
+    async def fetch(sql: str, *_: Any) -> list[dict[str, Any]]:
+        sent.append(sql)
+        return []
+
+    monkeypatch.setattr(pg_oauth_store.pg, "fetch", fetch)
+    assert await pg_oauth_store.live_sessions(None, 10) == []
+    [read] = sent
+    assert both in read

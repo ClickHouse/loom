@@ -928,9 +928,10 @@ moved to another bot since the page, or the org was suspended. Deny records noth
 redeems the code at `/oauth/token` with its `client_id` and PKCE verifier alone. The token
 reads as the person under the consent and names its kind `public_client` in the `ck` claim, so
 its writes follow the person rules ([writer rules](../architecture/labels.md#writer-rules)). It
-comes with a refresh token. As for a consented bot, a disable revokes the consents people gave
-the bot, and a move to another org or a replace that makes it another kind of bot is refused
-until a disable revokes them.
+comes with a refresh token once every replica runs a build that reads one; until then the client
+authorizes again for the next token. As for a consented bot, a disable revokes the consents
+people gave the bot, and a move to another org or a replace that makes it another kind of bot is
+refused until a disable revokes them.
 
 The client refreshes at `/oauth/token` with `grant_type=refresh_token`, its `client_id` and
 the refresh token: no key, and no page for the person. Each refresh answers a new access
@@ -944,7 +945,9 @@ bot or a person revoked, or an account no longer active, answers `invalid_grant`
 refresh token presented again ends the session: its refresh tokens and every access token
 it minted are refused, as for a sign-in session (see below). Logging out at
 `/oauth/revoke` with the refresh token ends the session the same way. An access token
-whose consent was revoked is refused `delegation_required` at once.
+whose consent was revoked is refused `delegation_required` on every replica within the
+revocation list's refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`), and `revoked` once
+the bot is disabled.
 
 The token reads for the person who signed in and for no other person. A content read under
 `user:<another person>` is refused 403 `AUTH_INSUFFICIENT` with `reason`

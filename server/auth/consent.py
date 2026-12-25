@@ -2105,7 +2105,7 @@ async def redeem_public_code(
     every read that decides the token has been made, so a redemption answered 503 can be
     sent again. No refresh grant: the client has no key to exchange one with. The token
     ends with `session`, the session the token endpoint's refresh tokens for the client
-    rotate in (`refresh_public`). `since` was taken before anything was read.
+    rotate in (`refresh_public`; '' for none). `since` was taken before anything was read.
 
     Nothing is counted in `loom.auth.delegation` until the code's signature verifies: a
     public client proves no key, so a code it did not get from an approval would let any
