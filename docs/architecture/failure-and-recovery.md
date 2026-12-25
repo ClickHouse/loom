@@ -408,9 +408,10 @@ key is set or the package installed.
   reads while that one runs (`ingest_jobs.due`'s `probing`), so another route's due job
   still takes a free slot. So while a service stays down, each process asks it once per
   hold period: one job's run, then the outage check. A run that read its job before the
-  hold began puts it back (`dependency_hold` for a document job; for a transcription,
-  `extractor_unavailable` or the wait `ingest_run._route_down_wait` keeps, as step 2 of
-  [a transcription run](document-extraction.md#transcription-jobs) gives it).
+  hold began puts a document job back (`dependency_hold`), and puts a transcription back,
+  or ends it, as step 2 of [a transcription run](document-extraction.md#transcription-jobs)
+  says: it waits `extractor_unavailable` or the wait `ingest_run._route_down_wait` keeps,
+  or ends with `source_changed`, `unsupported_source`, `original_gone` or `too_large`.
 - **A sync turn** sets a dependency failure aside uncharged. A later item that writes
   shows that the store and the upstream answered, so the failures set aside for those
   are charged; the embedder's and the extractor's wait, since that item may have reused

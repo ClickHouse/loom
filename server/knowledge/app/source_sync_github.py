@@ -117,7 +117,7 @@ from server.clients.github_issues import Installation, InstalledRepo
 from server.core import leases
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.knowledge.app import github_boards, native_write, sync_health
+from server.knowledge.app import github_boards, native_write, source_unread, sync_health
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
@@ -1124,7 +1124,8 @@ async def _entry(
 ) -> bool:
     """Handle one listed issue or pull request through `sync.sync_item`; False when the
     turn must stop. An issue whose stored copy lacks the node id its entry gives is
-    fetched again at an unchanged revision, so the copy gets it."""
+    fetched again at an unchanged revision, so the copy gets it. One an ignored label
+    keeps out is noted for the listing's unread record under that label."""
     n, title = int(entry["number"]), str(entry.get("title") or "")
     pull = "pull_request" in entry
     f = {
@@ -1141,6 +1142,8 @@ async def _entry(
     result.documents_seen += 1
     if why := github.ignored(entry, repo.item):
         repo.counts[f"ignored_{why}"] += 1
+        if label := github.ignored_label(entry, repo.item):
+            source_unread.note("ignored_label", f["uri"], rule_id=f"label:{label}")
         sync.forget_files(result, [f["id"]])  # never written while it is ignored
         if f["id"] in repo.copies:
             repo.ruled.add(f["id"])  # its stored copy is retired by the rule

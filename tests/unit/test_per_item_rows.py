@@ -1,7 +1,8 @@
 """Which of a person erasure's derived rows are per-item (`per_item_rows`): a row stored in
-a mirror, or one whose label carries items, admitted only when the check admits every one
-of its items and never for a mirror's own item, counted once on the first mirror line in
-code order that holds one of its items, and on none when no line in reach does.
+a mirror, or one whose label carries items or whose sources hold the person's copies
+behind a mirror line, admitted only when the check admits every one of its items and
+never for a mirror's own item, counted once on the first mirror line in code order that
+holds one of its items, and on none when no line in reach does.
 
 A defect these fail on: a row with namespace labels only, or none, taken as per-item; a
 mirror's row or a set holding the retired marker admitted; a row admitted on some of its
@@ -26,6 +27,13 @@ def test_a_mirror_row_and_a_row_whose_label_carries_items_are_per_item() -> None
     # Namespace labels only, and no label at all.
     assert not pr.is_per_item("eng~derived", ())
     assert not pr.is_per_item("eng", ())
+
+
+def test_a_rows_copies_are_its_sources_behind_a_mirror_line() -> None:
+    """As found, (namespace, address) tuples; as recorded, JSON lists."""
+    assert pr.copies({("eng", "zoom://acme/planning"), (MIRROR, A.source_uri)}) == (A,)
+    assert pr.copies([["eng", "zoom://acme/planning"], [OTHER, B.source_uri]]) == (B,)
+    assert pr.copies(()) == ()
 
 
 def test_a_mirror_rows_only_item_is_its_mirror_with_no_address() -> None:

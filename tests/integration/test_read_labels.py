@@ -148,11 +148,13 @@ def test_mcp_results_carry_each_items_label_outside_the_models_text(
     assert all('"_meta"' not in block.get("text", "") for block in searched["content"])
     for ns, label in ((world.p, "internal"), (world.s, "members")):
         at = {"org": world.org, "namespace": ns}
+        # A search reads the person's other collections too unless it names this one alone.
+        alone = {**at, "query": world.words[ns], "namespace_scope": "this"}
         found = _mcp(
             control_plane_url,
             world.token,
             "loom_op",
-            {"op": "knowledge.search", "arguments": {**at, "query": world.words[ns]}},
+            {"op": "knowledge.search", "arguments": alone},
         )
         ifc = found["_meta"]["ifc"]
         assert ifc["audience_labels"] == [label] and ifc["unlabelled"] == 0

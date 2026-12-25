@@ -18,6 +18,7 @@ import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
+import type { KnowledgeSourceUnread } from "./sourceUnread";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -927,6 +928,10 @@ export interface KnowledgeSource {
   /** How far the source's current listing has come, as the server shows it to this
    *  caller; null or absent from a server that does not report it. */
   progress?: KnowledgeSourceProgress | null;
+  /** What the source's last complete full listing did not read, to a namespace admin: null
+   *  before one was recorded, when it could not be read, and to anyone else; absent from a
+   *  server that does not count it. */
+  unread?: KnowledgeSourceUnread | null;
   /** Only on a source worker's registration: how it reads, its refresh interval and how
    *  many resources it selected, as the server answers every reader of the place. Null or
    *  absent on any other source, and on a registration the server cannot read. */

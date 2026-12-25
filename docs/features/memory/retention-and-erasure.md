@@ -1677,10 +1677,13 @@ answers, per namespace:
   name them, each with its basis and path, 500 of each kind listed. Those the erasure
   reaches that are past the list, in namespaces the caller does not administer or
   behind a label the caller cannot read are counted in `derived_more`, and those outside
-  its reach in `derived_outside_scope`. A row stored in a mirror, or whose label carries
-  per-item entries, is listed only when every item's permission list admits the caller;
+  its reach in `derived_outside_scope`. A row stored in a mirror, a row whose label
+  carries per-item entries, or a row also built from one of the person's copies behind a
+  mirror line (a document's `derived_from` link, or a shadow row whose label carries the
+  copy) is listed only when every item's permission list admits the caller;
   otherwise it is in none of these figures and counts only on its mirror line's
-  `derived`, which a platform admin alone sees
+  `derived`, which a platform admin alone sees. A row built only from the person's
+  copies behind a mirror line is in none of them: the erasure keeps it
   ([per-item rows](../../architecture/speaker-erasure.md#per-item-rows));
 - the forms a text may name the person by: emails, ids, `@` handles and names, which the
   identifier search looks for elsewhere
@@ -1748,9 +1751,9 @@ current text quotes the person's words from those items, or, for one its writer 
 any version it still stores, and removes from the ones it keeps the earlier versions that
 quote them; `include_naming_decisions` extends both to
 the rows that only name the person. A derived row is judged against the person's words in
-the items it records as its sources only, so a row built from other items, or from an
-item the request leaves out, is kept, and a row written again after its judgement is
-judged again on its new text. It also purges the older versions
+the items it records as its sources only, so a row built from other items, from an item
+the request leaves out or only from the person's copies behind a mirror line is kept, and
+a row written again after its judgement is judged again on its new text. It also purges the older versions
 of each other document in those namespaces that names the person by email, Slack member
 id or account in an older version though its current text no longer does, such as one
 edited at its source before the preview, which the preview does not list. Such a
