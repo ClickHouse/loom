@@ -40,7 +40,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Final, Protocol, cast
+from typing import Any, Final, NamedTuple, Protocol, cast
 
 from server.auth import machines
 from server.auth.context import current_auth
@@ -53,6 +53,7 @@ from server.core.logging_config import request_id_var
 from server.core.naming import validate_namespace_name
 from server.core.read_envelope import (
     LEG_CHARS,
+    PAGE_MARGIN_CHARS,
     Applied,
     Cut,
     CutReason,
@@ -62,7 +63,6 @@ from server.core.read_envelope import (
 )
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
-from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.live.api.models import (
     PAGE_LIMIT_DEFAULT,
     LiveCallEstimate,
@@ -1190,13 +1190,16 @@ async def _plan(
     reply with no rows at all (the skeleton) is measured once, with each call that can
     store its rows answered as a cut whose handle and `next` are as long as any it is
     given, so the cuts never take the reply past the budget, and with the line that says
-    what the fences mean when a row is fenced; a call that answers whole leaves that room
-    unused. What the skeleton leaves is shared by `fairshare.allocate`. A call within its
-    share answers whole; another answers the whole rows that fit its share, found by
-    bisection, and `store` keeps all its rows for its `next`. A call whose first row
-    needs more than all that is left answers `reply_budget_too_small`, and its share goes
-    to the others. The filled reply is measured again, and what it is over taken from the
-    largest previews; a routed call arrives fitted to its own share and is never cut."""
+    what the fences mean when a row a reply can hold is fenced or holds a marker
+    (`_needs_note`). A refusal's least budget counts that line too when a row a reply of
+    that least can hold needs it, so the least serves the call's first row; a call that
+    answers whole leaves that room unused. What the skeleton leaves is shared by
+    `fairshare.allocate`. A call within its share answers whole; another answers the
+    whole rows that fit its share, found by bisection, and `store` keeps all its rows for
+    its `next`. A call whose first row needs more than all that is left answers
+    `reply_budget_too_small`, and its share goes to the others. The filled reply is
+    measured again, and what it is over taken from the largest previews; a routed call
+    arrives fitted to its own share and is never cut."""
     reason = budget.cut_reason
     for d in done:
         if d.fmt == "table":
@@ -1212,21 +1215,29 @@ async def _plan(
         else:
             sizes = formats.row_sizes(d.table, d.fmt, d.constants)
         d.prefix = list(itertools.accumulate(sizes, initial=0))
-    fenced = False
-    # A csv text names no class, so the transport sends it as written.
-    if budget.fences_copied_text and (sent := [d for d in done if d.fmt != "csv"]):
-        fenced = await asyncio.to_thread(_add_fences, sent, budget.chars)
+    noted = False
+    if budget.fences_copied_text:
+        # A csv text names no class, so the transport sends it as written.
+        if sent := [d for d in done if d.fmt != "csv"]:
+            noted = await asyncio.to_thread(_add_fences, sent, budget.chars)
+        # A row the fence leaves as written can still hold a marker, a csv cell's too.
+        noted = noted or await asyncio.to_thread(_needs_note, done, budget.chars, fence=False)
     # The transport names what set every budget it binds; one that names nothing is the
     # call's, never a planner that raises.
     bound_by = budget.bound_by or "call"
     skeleton = _measure(
-        _fill(out, done, reason, placeholder=store is not None), budget, noted=fenced
+        _fill(out, done, reason, placeholder=store is not None), budget, noted=noted
     ) + _margin(budget)
     available = max(0, budget.chars - skeleton)
     for d in done:
         first = d.prefix[1] if len(d.prefix) > 1 else 0
         if first > available:
             least = skeleton + first
+            # Sent back at `least`, the reply reaches rows this one did not, and a fenced
+            # cell or a marker among them adds the line on the markers to the skeleton.
+            if budget.fences_copied_text and not noted:
+                if await asyncio.to_thread(_needs_note, done, least, fence=True):
+                    least += units.NOTE_LINE_CHARS
             d.refusal = {
                 "min_reply_chars": least,
                 "bound_by": bound_by,
@@ -1278,13 +1289,13 @@ def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) 
     than its dump), the audience echoed, the keys the op does not read and the request's
     notes and `degraded` notes among it, and the coverage sentence on its own line
     before the JSON (`ReplyBudget.writes_coverage_line`); over HTTP, the `degraded`
-    notes. Then the clamp of the call's `reply_chars` in `applied`. When the transport
-    fences copied text (`ReplyBudget.fences_copied_text`, MCP), the reply is measured
-    fenced, as a page of a search cut's live hits is sent (`prompt_fence.fence_untrusted`),
-    with the line before the text block that says what the markers mean; with `noted`,
-    that line is counted though `out` holds no fenced text, as for the skeleton of a reply
-    whose rows are. The mentor's hint follows from the answer: the room `_margin` keeps
-    holds it."""
+    notes. Then the clamp of the call's `reply_chars` in `applied`. Over MCP the reply is
+    measured as its text block is written (`units.text_block_chars`): fenced, as a page of
+    a search cut's live hits is sent, with the line that says what the markers mean
+    whenever the text holds a marker, a csv cell too; with `noted`, that line is counted
+    though `out` holds no marker, as for the skeleton of a reply whose rows are fenced or
+    hold one. The mentor's hint follows from the answer: the room `_margin` keeps holds
+    it."""
     payload = out.model_dump(mode="json")
     if budget.sent_adds is not None:
         payload = budget.sent_adds(payload)
@@ -1292,22 +1303,69 @@ def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) 
         payload["degraded"] = notes
     if budget.clamped_from is not None:
         payload = read_envelope.with_clamp(payload, budget)
-    lead = 0
-    if budget.fences_copied_text:
-        nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
-        payload, count = prompt_fence.fence_untrusted(payload, nonce)
-        lead = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count or noted else 0
-    coverage = out.coverage
-    if budget.writes_coverage_line and coverage is not None and coverage.summary:
-        lead += len(coverage.summary) + 1
-    return units.reply_chars(payload) + lead
+    return units.text_block_chars(payload, budget, out.coverage, noted=noted)
 
 
 def _margin(budget: ReplyBudget) -> int:
-    """The room a reply keeps beyond its measure (`fetch_page.PAGE_MARGIN_CHARS`): over
+    """The room a reply keeps beyond its measure (`read_envelope.PAGE_MARGIN_CHARS`): over
     MCP, for the mentor's hint and a note taken after the reply is planned; none over
     HTTP, which adds no hint."""
     return PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
+
+
+def _reach(d: _Done, chars: int) -> int:
+    """How many rows of call `d` a reply of `chars` can hold, and always the first, whose
+    size a refusal names."""
+    return max(1, bisect.bisect_right(d.prefix, chars) - 1)
+
+
+def _written_cells(d: _Done, reach: int) -> dict[str, Any]:
+    """The cells the transport's fence reads for the first `reach` rows of call `d`, as its
+    answer writes them (`_entry`)."""
+    rendered = formats.render(d.table, d.fmt, reach, d.constants)
+    return {
+        "columns": list(d.table.columns),
+        "constants": rendered.constants,
+        "rows": rendered.rows,
+    }
+
+
+class _Fenced(NamedTuple):
+    """A call's first rows as its answer writes them, and their cells as the transport's
+    fence writes them (`_fenced_cells`)."""
+
+    rows: Any  # the rows as its answer writes them
+    cells: Any  # the cells the fence reads for them (`_written_cells`), fenced
+    fenced_count: int  # how many strings the fence fenced
+
+
+def _fenced_cells(d: _Done, reach: int) -> _Fenced | None:
+    """The first `reach` rows of call `d` as the transport's fence
+    (`prompt_fence.fence_untrusted`) writes them; None, with nothing written, when they can
+    hold no fenced cell (`prompt_fence.may_fence_rows`)."""
+    names = [name for name, _ in d.table.columns]
+    if not prompt_fence.may_fence_rows(names, itertools.islice(d.table.rows, reach)):
+        return None
+    written = _written_cells(d, reach)
+    cells, count = prompt_fence.fence_untrusted(written, prompt_fence.new_nonce())
+    return _Fenced(written["rows"], cells, count)
+
+
+def _needs_note(done: Sequence[_Done], chars: int, *, fence: bool) -> bool:
+    """Whether MCP writes the line that says what the markers mean for a call's rows that a
+    reply of `chars` can hold (`_reach`), as its answer writes them
+    (`lean_results.tool_text`): when they hold a data fence marker
+    (`prompt_fence.has_fence`), as a cell that keeps text fenced earlier does, a csv text's
+    cells included; with `fence`, also when the fence fences a cell of a call that is not
+    csv, as `_add_fences` finds for the same rows (`_fenced_cells`)."""
+    for d in done:
+        reach = _reach(d, chars)
+        found = _fenced_cells(d, reach) if fence and d.fmt != "csv" else None
+        # A call the fence cannot change is read as written.
+        cells, count = (found.cells, found.fenced_count) if found else (_written_cells(d, reach), 0)
+        if units.note_chars(cells, count):
+            return True
+    return False
 
 
 def _add_fences(done: Sequence[_Done], chars: int) -> bool:
@@ -1315,30 +1373,19 @@ def _add_fences(done: Sequence[_Done], chars: int) -> bool:
     (`prompt_fence.fence_untrusted`) adds to its rows as its answer writes them; whether
     it fences a cell of any call. A fence only adds, so a row whose unfenced prefix passes
     `chars` is never inlined and keeps its unfenced size: only the rows before it are
-    written and fenced to be measured, and always the first, whose size a refusal names.
-    A call whose rows can hold no fenced cell (`prompt_fence.may_fence_rows`) is not
-    written at all."""
+    written and fenced to be measured, and always the first, whose size a refusal names
+    (`_reach`). A call whose rows can hold no fenced cell
+    (`prompt_fence.may_fence_rows`) is not written at all (`_fenced_cells`)."""
     fenced = False
     for d in done:
-        reach = max(1, bisect.bisect_right(d.prefix, chars) - 1)
-        names = [name for name, _ in d.table.columns]
-        held = itertools.islice(d.table.rows, reach)
-        if not d.table.rows or not prompt_fence.may_fence_rows(names, held):
-            continue
-        rendered = formats.render(d.table, d.fmt, reach, d.constants)
-        # The cells a table's fence reads, as `_entry` writes them.
-        cells = {
-            "columns": list(d.table.columns),
-            "constants": rendered.constants,
-            "rows": rendered.rows,
-        }
-        out, count = prompt_fence.fence_untrusted(cells, prompt_fence.new_nonce())
-        if not count:
+        reach = _reach(d, chars)
+        found = _fenced_cells(d, reach) if d.table.rows else None
+        if found is None or not found.fenced_count:
             continue
         fenced = True
         adds = (
             0 if new is row else units.reply_chars(new) - units.reply_chars(row)
-            for new, row in zip(out["rows"], rendered.rows, strict=True)
+            for new, row in zip(found.cells["rows"], found.rows, strict=True)
         )
         added = list(itertools.accumulate(adds, initial=0))
         d.prefix = [size + added[min(k, reach)] for k, size in enumerate(d.prefix)]

@@ -203,15 +203,15 @@ def stack_keys(input: Any, out: Any) -> Keys:
 def search_query_keys(input: Any, out: Any) -> Keys:
     """search.query: the memory section's hits it kept and the caller's private notes beside
     them, unless the call came through the assistant toolset, whose memory section records
-    no usage (`fanout._memory_input`)."""
+    no usage (`fanout._memory_input`). The hits are the search's models, as many as the
+    section holds (`read_receipts.search_query_items`): a dumped row has lost the namespace
+    its row is stored in."""
     if assistant_call():
         return []
     memory = out.memory or {}
-    return [
-        hit_row(h, input.namespace)
-        for h in [*(memory.get("results") or []), *(memory.get("private_results") or [])]
-        if isinstance(h, dict) and h.get("memory_key")
-    ]
+    rows, notes = memory.get("results") or [], memory.get("private_results") or []
+    hits = [*out._memory_hits[: len(rows)], *out._private_hits[: len(notes)]]
+    return [hit_row(h, input.namespace) for h in hits if h.memory_key]
 
 
 # The window of the served figure a summary answers: today and the six days before it,

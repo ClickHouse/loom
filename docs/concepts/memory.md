@@ -484,7 +484,8 @@ A searchable `memory.set` runs these checks in order:
    - cosine at or above the duplicate threshold with the same content words, no
      differing value (a number, time, amount or unit; "27:10" / "26:30") and the same
      negations ("supports resumable uploads" / "does not support resumable uploads"
-     differ; "doesn't" and "does not" count as the same negation) → `duplicate`;
+     differ; "doesn't" and "does not" count as the same negation), and not one span
+     replaced by another ("dark_mode is enabled" / "dark_mode is disabled") → `duplicate`;
    - cosine at or above the conflict threshold but different → `conflict`, both rows
      `conflicted`;
    - no close peer → `clear`.
@@ -604,11 +605,10 @@ is printed, so a budget smaller than those can be exceeded; the other definition
 are printed only in the room the rows left. The answer also names the rows the block
 prints, each with its line and the lines under it (`printed`): a reader that keeps what
 a session was already given, as the coding plugins do, takes a line the session holds
-out and adds no block that holds nothing new, and leaves in a row that has lines under
-it. A team row, a decision and a constraint are marked `binding`, and the reader leaves
-those in under every file; a refuted or set-aside one is held to the budget as the other
-rows are, and is not `binding`. The MCP result leaves `printed` out, since `rendered`
-holds the lines.
+out, with the lines under it, and adds no block that holds nothing new. A team row, a
+decision and a constraint are marked `binding`, and the reader leaves those in under
+every file; a refuted or set-aside one is held to the budget as the other rows are, and
+is not `binding`. The MCP result leaves `printed` out, since `rendered` holds the lines.
 
 With `include_taken_up: true` the lookup also reads the memory namespaces the caller
 [took up](../features/namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces),

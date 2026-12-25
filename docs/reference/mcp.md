@@ -257,8 +257,8 @@ the `/mcp` URL is ignored and the request is unauthenticated: request lines land
 and access logs, where a URL token would be written in the clear.
 
 A bearer that verifies but fails required cell provisioning is refused in every mode;
-an unavailable provisioning read answers retryable 503. Neither becomes an anonymous
-caller. See [cell provisioning](../architecture/cells.md#scim-and-sign-in-across-cells).
+one whose account state cannot be read answers a retryable 503. Neither becomes an
+anonymous caller. See [cell provisioning](../architecture/cells.md#scim-and-sign-in-across-cells).
 
 ### OAuth
 
@@ -451,8 +451,9 @@ What a client gets with and without a plugin is in
   no audience: its `audience` is not looked up and does not address the call, so the gate
   refuses it on the namespace it names or the one filled in, in the words of a namespace
   that does not exist (`AUTH_INSUFFICIENT`), never `audience_unresolved`, whatever the
-  audience. `loom_erasure_speaker_preview` and `loom_erasure_export` are refused
-  `reason: grants_only` by name instead.
+  audience. `loom_erasure_export` is refused `reason: grants_only` by name instead. MCP
+  serves no person preview to any caller: it refuses `erasure.speaker_preview` as a hidden
+  op (`OP_NOT_ON_MCP`).
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on
@@ -1093,7 +1094,7 @@ The default listing is 9 tools, 22,677 bytes (22.7 KB) and 5,669 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,677 | 22.7 | 5,669 |
 | `core`, `compact` | 9 | 14,040 | 14.0 | 3,510 |
-| `core`, `full` | 9 | 105,956 | 106.0 | 26,489 |
+| `core`, `full` | 9 | 106,019 | 106.0 | 26,504 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,541 | 36.5 | 9,135 |
 | `coding`, `standard` | 24 | 42,625 | 42.6 | 10,656 |
 | `coding`, `compact` | 24 | 29,775 | 29.8 | 7,443 |
@@ -1106,7 +1107,7 @@ The default listing is 9 tools, 22,677 bytes (22.7 KB) and 5,669 tokens. The bud
 | `tracker`, `standard` | 16 | 24,984 | 25.0 | 6,246 |
 | `readonly`, `standard` | 47 | 58,664 | 58.7 | 14,666 |
 | `assistant`, `standard` | 37 | 67,707 | 67.7 | 16,926 |
-| `all`, `standard` | 80 | 124,671 | 124.7 | 31,167 |
+| `all`, `standard` | 80 | 125,406 | 125.4 | 31,351 |
 | `context`, `standard` | 4 | 12,809 | 12.8 | 3,202 |
 | `core+context`, `standard` | 11 | 30,408 | 30.4 | 7,602 |
 | `coding+context`, `standard` | 26 | 51,829 | 51.8 | 12,957 |
@@ -1120,16 +1121,16 @@ Other combinations of the selectors:
 | `tracker`, `compact` | 16 | 14,892 | 14.9 | 3,723 |
 | `readonly`, `compact` | 47 | 45,575 | 45.6 | 11,393 |
 | `assistant`, `compact` | 37 | 54,334 | 54.3 | 13,583 |
-| `all`, `compact` | 80 | 92,049 | 92.0 | 23,012 |
+| `all`, `compact` | 80 | 92,375 | 92.4 | 23,093 |
 | `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
 | `core+context`, `compact` | 11 | 21,717 | 21.7 | 5,429 |
 | `coding+context`, `compact` | 26 | 39,636 | 39.6 | 9,909 |
-| `all`, `full` | 80 | 530,084 | 530.1 | 132,521 |
+| `all`, `full` | 80 | 535,645 | 535.6 | 133,911 |
 | `coding+tracker`, `standard` | 34 | 53,683 | 53.7 | 13,420 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 147,543 | 147.5 | 36,885 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 148,278 | 148.3 | 37,069 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,536 | 81.5 | 20,384 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,272 | 44.3 | 11,068 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 148,578 | 148.6 | 37,144 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 149,313 | 149.3 | 37,328 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,754 | 26.8 | 6,688 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,072 | 16.1 | 4,018 |
 

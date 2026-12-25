@@ -11276,6 +11276,11 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:outside_line"
     );
+    assert_eq!(
+        encoded["user_erasure_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:user_erasure_sentence"
+    );
 }
 #[test]
 fn erasure_export() {
@@ -11389,6 +11394,11 @@ fn erasure_list() {
         encoded["truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "erasure.list:truncated"
+    );
+    assert_eq!(
+        encoded["user_erasure_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.list:user_erasure_sentence"
     );
 }
 #[test]
@@ -12720,6 +12730,11 @@ fn namespace_register() {
         "namespace.register:review_policy"
     );
     assert_eq!(
+        encoded["writer_proposals"],
+        serde_json::from_str::<serde_json::Value>("\"off\"").unwrap(),
+        "namespace.register:writer_proposals"
+    );
+    assert_eq!(
         encoded["memory_protection"],
         serde_json::from_str::<serde_json::Value>("\"off\"").unwrap(),
         "namespace.register:memory_protection"
@@ -12738,6 +12753,16 @@ fn namespace_register() {
         encoded["attribution_preview"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register:attribution_preview"
+    );
+    assert_eq!(
+        encoded["label_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register:label_preview"
+    );
+    assert_eq!(
+        encoded["label_settings"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register:label_settings"
     );
     assert_eq!(
         encoded["label_person_writes"],
@@ -12977,6 +13002,21 @@ fn namespace_get() {
         "namespace.get:review_policy"
     );
     assert_eq!(
+        encoded["writer_proposals"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:writer_proposals"
+    );
+    assert_eq!(
+        encoded["writer_proposals_exempt"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.get:writer_proposals_exempt"
+    );
+    assert_eq!(
+        encoded["writer_proposals_ready"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.get:writer_proposals_ready"
+    );
+    assert_eq!(
         encoded["memory_protection"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:memory_protection"
@@ -13055,6 +13095,11 @@ fn namespace_get() {
         encoded["label_person_writes"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:label_person_writes"
+    );
+    assert_eq!(
+        encoded["label_settings"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:label_settings"
     );
     assert_eq!(
         encoded["created_at"],
@@ -13366,6 +13411,21 @@ fn namespace_register_category() {
         encoded["written"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register_category:written"
+    );
+}
+#[test]
+fn namespace_remove_category() {
+    let value: clickhouse_loom::NamespaceRemoveCategoryInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"if_match_sha256\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceRemoveCategoryOutput =
+        serde_json::from_str("{\"removed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["category_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.remove_category:category_id"
     );
 }
 #[test]
@@ -14526,6 +14586,16 @@ fn collection_settings_set() {
         encoded["label_person_writes"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:label_person_writes"
+    );
+    assert_eq!(
+        encoded["label_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:label_preview"
+    );
+    assert_eq!(
+        encoded["label_settings"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:label_settings"
     );
 }
 #[test]

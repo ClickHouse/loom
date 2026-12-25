@@ -52,6 +52,11 @@ its cluster `default` (a server with no such cluster takes one URL per node):
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full \\
         --leg analyst-isolation --serving-ch-url https://loom:<password>@<serving>:8443 \\
         --analyst-ch-url https://loom:<password>@<analyst>:8443
+
+How the document costs grow with the corpus, under either storage authority, is measured
+by `bench/documents_scale_ladder.py`, which runs legs of its own (search by each vector
+method, ingestion, store bytes, erasure and org deletion) at rising document and chunk
+counts and fits an exponent to each figure; the permissioned leg stays here.
 """
 
 from __future__ import annotations

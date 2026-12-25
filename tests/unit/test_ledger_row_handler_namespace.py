@@ -1449,7 +1449,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     assert dict(found) == {
         ("note_row_namespace", "server/auth/authz.py", "row_in_scope"): 1,
         ("note_row_namespace", "server/code/app/draft_doc.py", "_require_target"): 1,
-        ("note_row_namespace", "server/identity/app/namespace.py", "handle_namespace_register"): 1,
+        ("note_row_namespace", "server/identity/app/namespace.py", "_admit_registration_update"): 1,
         ("note_row_namespace", "server/memory/app/id_namespace.py", "_one_reached"): 1,
         ("files_row", "server/code/app/draft_targets.py", "handle_code_draft_targets"): 1,
         ("files_row", "server/code/app/repo_scope.py", "readable_repository"): 1,
@@ -1509,7 +1509,7 @@ _ASKS_THE_RULES = {
         "server/memory/app/extraction_policy.py",
         "handle_extraction_policy_get",
     ): "extraction_policy.get",
-    ("server/identity/app/namespace.py", "handle_namespace_register"): "namespace.register",
+    ("server/identity/app/namespace.py", "_admit_registration_update"): "namespace.register",
 }
 _REPO_SCOPE = "server/code/app/repo_scope.py"
 # A function that finds the row's namespace for other functions, of its file or of
@@ -1684,6 +1684,7 @@ _FINDS_THE_ROW_IN = {
     "code.draft_doc": "_require_target",
     "code.why": "requested_repository",
     "decision.review": "_reviewed_row",
+    "namespace.register": "_admit_registration_update",
 }
 
 
@@ -1750,7 +1751,7 @@ _FILED_BY_THE_HANDLERS_CHECK = (
 
 # How the source of such an op's handler, or of its lookup, says that its check names the
 # namespace of the row. `memory.cross_promote` checks both namespaces in one loop, and
-# the writer check of `code.draft_doc` and the handler of `namespace.register`, once its
+# the writer check of `code.draft_doc` and the update check of `namespace.register`, once its
 # admin check passed, note the namespace themselves.
 _NAMES_THE_ROWS_NAMESPACE = (
     "namespace_for_id(",

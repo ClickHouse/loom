@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.code.domain import units
-from server.core import ifc, invisible_chars, label_scope, pg
+from server.core import audit_label, ifc, invisible_chars, label_scope, pg
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -38,6 +38,7 @@ from server.core.errors import (
 )
 from server.core.evidence import Authority, SyncedFrom, TextRange, clean_iso
 from server.core.read_envelope import (
+    PAGE_MARGIN_CHARS,
     Cut,
     NextCall,
     ReplyBudget,
@@ -1355,7 +1356,7 @@ def _graph_room(
 ) -> item_links_read.Room | None:
     """What the reply budget leaves `output`'s graph once every other field `fields` keeps
     is measured as the reply sends it (`_sent_chars`) with the room a page leaves
-    (`fetch_page.PAGE_MARGIN_CHARS`), and with text the least page of it
+    (`read_envelope.PAGE_MARGIN_CHARS`), and with text the least page of it
     (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room; None with no
     budget. An answer without text keeps that room only where the transport counts what it
     adds (`ReplyBudget.sent_adds`, MCP): over HTTP it is measured as dumped, every null
@@ -1370,12 +1371,12 @@ def _graph_room(
     bare = output.model_copy(update={"graph": None})  # a graph that is None is not dumped
     served, keep = output._served, output._projection
     if served is None or (keep is not None and "content" not in keep):
-        margin = fetch_page.PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
+        margin = PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
         rest = budget.chars - _sent_chars(bare, budget) - margin
     else:
         req = _page_request(input, served.text)
         text = _without_text(bare, input, req, budget)
-        rest = budget.chars - text - fetch_page.PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
+        rest = budget.chars - text - PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
     room = rest - _GRAPH_KEY_CHARS
     return item_links_read.Room(
         room,
@@ -2195,7 +2196,7 @@ def _planned(
         return fetch_page.plan_page(text, req, None)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
     without = _without_text(output, input, req, budget)
-    output._beside_page = without + fetch_page.PAGE_MARGIN_CHARS
+    output._beside_page = without + PAGE_MARGIN_CHARS
     room = budget.chars - output._beside_page
     try:
         page = fetch_page.plan_page(text, req, room)
@@ -2253,12 +2254,18 @@ def _without_text(
     """What the answer takes without its text, as `budget` sends it (`_sent_chars`): with
     every passage of the span at its offset in the text, and the longest `range`, count of
     controls and `cut` the read can name, none of them empty; a document copied from
-    outside Loom with the fence its text sits in. The `cut` names a `reply_chars` at the
-    widest a call may send, whether or not the call sent one, so the least budget a
-    refusal names serves the call when it is sent back as `reply_chars`."""
+    outside Loom with the fence its text sits in; and the line that says what the markers
+    mean when the text the page can serve holds a marker, as a Loom-written text can,
+    which the stand-in does not. The `cut` names a `reply_chars` at the widest a call may
+    send, whether or not the call sent one, so the least budget a refusal names serves the
+    call when it is sent back as `reply_chars`."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
+    # The page starts where earlier pages stopped (`fetch_page.plan_page`) and ends by the
+    # span's end.
+    page = served.text[req.start + req.offset : req.end] if served is not None else ""
+    marked = prompt_fence.has_fence(page)
     passages = served.passages if served is not None else ()
     input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = output.model_copy(
@@ -2280,30 +2287,20 @@ def _without_text(
             ),
         }
     )
-    return _sent_chars(skeleton, budget) - len(_TEXT_STAND_IN)
+    return _sent_chars(skeleton, budget, noted=marked) - len(_TEXT_STAND_IN)
 
 
-def _sent_chars(output: KnowledgeGetOutput, budget: ReplyBudget) -> int:
+def _sent_chars(output: KnowledgeGetOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
     """`output` as `units.reply_chars` measures a reply written as `budget` sends it
     (`ReplyBudget.as_sent`: over MCP, without the empty values it leaves out and with what
-    the reply adds from the request; knowledge.get's own trims there only leave more out).
-    With the lines MCP's text block writes before the JSON (`lean_results.tool_text`):
-    when the transport fences copied text (`ReplyBudget.fences_copied_text`), a document
-    copied from outside Loom is measured as the reply fences it
-    (`prompt_fence.fence_untrusted`), with the line that says what the markers mean; and
-    when it writes the coverage sentence on a line of its own
-    (`ReplyBudget.writes_coverage_line`), any read at another time with that line. The
-    room a page leaves (`fetch_page.PAGE_MARGIN_CHARS`) holds the mentor's hint and a note
-    or `include_per_item` count taken after the page is planned."""
-    sent, lead = budget.as_sent(output.model_dump(mode="json")), 0
-    if budget.fences_copied_text:
-        nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
-        sent, count = prompt_fence.fence_untrusted(sent, nonce)
-        lead = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
-    coverage = output.history_coverage
-    if budget.writes_coverage_line and coverage is not None and coverage.summary:
-        lead += len(coverage.summary) + 1
-    return units.reply_chars(sent) + lead
+    the reply adds from the request; knowledge.get's own trims there only leave more out),
+    with the lines MCP's text block writes before the JSON (`units.text_block_chars`): a
+    document copied from outside Loom measured fenced, with the line that says what the
+    markers mean, as with `noted`, and any read at another time with its coverage
+    sentence's line. The room a page leaves (`read_envelope.PAGE_MARGIN_CHARS`) holds the
+    mentor's hint and a note or `include_per_item` count taken after the page is planned."""
+    sent = budget.as_sent(output.model_dump(mode="json"))
+    return units.text_block_chars(sent, budget, output.history_coverage, noted=noted)
 
 
 def _repeated(input: KnowledgeGetInput) -> dict[str, Any]:
@@ -2386,7 +2383,7 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
             ),
         }
     )
-    used = _sent_chars(skeleton, budget) + fetch_page.PAGE_MARGIN_CHARS
+    used = _sent_chars(skeleton, budget) + PAGE_MARGIN_CHARS
     k = 0
     for chars in _passage_chars(rest, output.source_class, budget):
         used += chars
@@ -2417,18 +2414,20 @@ def _passage_chars(
     `budget` sends it, with the separator before it, as `units.reply_chars` measures it:
     its dump, of which MCP's lean only leaves more out. When the transport fences copied
     text (`ReplyBudget.fences_copied_text`, MCP), a passage of a document copied from
-    outside Loom is measured as the reply fences it, and the first one fenced brings the
-    line that says what the markers mean."""
-    note = len(prompt_fence.UNTRUSTED_NOTE) + 1
+    outside Loom is measured as the reply fences it, and the first passage the reply fences
+    or whose text holds a marker brings the line that says what the markers mean
+    (`units.note_chars`)."""
+    noted = False
     for passage in passages:
         sent: Any = passage.model_dump(mode="json")
-        count = 0
+        note = 0
         if budget.fences_copied_text:
             held = {"source_class": source_class or "", "passages": [sent]}
             fenced, count = prompt_fence.fence_untrusted(held, prompt_fence.new_nonce())
             sent = fenced["passages"][0]
-        yield units.reply_chars(sent) + 2 + (note if count else 0)
-        note = 0 if count else note
+            note = 0 if noted else units.note_chars(sent, count)
+            noted = noted or bool(note)
+        yield units.reply_chars(sent) + 2 + note
 
 
 def _passages_digest(passages: Sequence[DocumentPassage]) -> str:
@@ -2478,6 +2477,9 @@ async def served_chunks(
         org, namespace, source_uri, embedding_model=get_embedder().model_name
     )
     rows, _ = await pg_serving.keep_served(org, listed)  # as the outline's
+    for r in rows:
+        # The call's audit rows name a labelled document only to the readers of its label.
+        audit_label.note(r)
     shown = [r for r in rows if include_hidden or not r.hidden]
     out = [
         corpus_chunk(source_uri, r.chunk_idx, r.content, r.chunk_metadata, r.hidden_reason)

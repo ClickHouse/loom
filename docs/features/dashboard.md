@@ -787,18 +787,18 @@ offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which has nothing to set yet; **Governance**,
-which holds the attribution opt-out and the labelling of people's writes; and **Vector
-search**, which holds the **Document vector search** block (a repository's namespace has
-the same tabs, with nothing to set under Governance or Vector search). Anyone else reads
-one pane with no tab bar: General with every field locked and the reason, then the vector
-search method and its state. A field the server does not return, as from a server a
-release behind, is read-only with "This server does not serve this setting yet." A shared
-collection's menu offers **Settings…** before **Budget…**, to its admins and to platform
-admins (anyone else sees it unavailable with the role it needs), on the same four tabs:
-General and Governance hold the same archive, person grouping, opt-out and labelling
-fields as a namespace's, saved through `collection.settings_set`, and Answers and Vector
-search have nothing to set yet. A server without `collection.settings_set` is said: "This
-server does not serve collection settings yet."
+which holds the attribution opt-out, the labelling of people's writes and the labels; and
+**Vector search**, which holds the **Document vector search** block (a repository's
+namespace has the same tabs, with nothing to set under Governance or Vector search).
+Anyone else reads one pane with no tab bar: General with every field locked and the
+reason, then the vector search method and its state. A field the server does not return,
+as from a server a release behind, is read-only with "This server does not serve this
+setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to its
+admins and to platform admins (anyone else sees it unavailable with the role it needs), on
+the same four tabs: General and Governance hold the same archive, person grouping, opt-out
+and label fields as a namespace's, saved through `collection.settings_set`, and Answers
+and Vector search have nothing to set yet. A server without `collection.settings_set` is
+said: "This server does not serve collection settings yet."
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -833,6 +833,19 @@ answers "Not applied by this server: …", and what was typed stays. When the se
 cannot be read again after a stored change, the dialog says "Saved; couldn't read the
 settings again" with the reason, and General's fields keep what was typed.
 
+Governance's **Labels** sets the [label settings](../architecture/labels.md#default-label).
+**Default label** and **Working for**, comma-separated namespaces and bots, show only to an
+org admin. **Dry run…** answers who loses reach, the rows withheld, the admins who lose the
+namespace's administration and whether you keep reach, and **Confirm** applies that exact
+change; when the namespace changed since the dry run, the dialog says so and offers the dry
+run again. A dry run that counts nothing says the labels already hold these values.
+Emptying the label clears the bots too, since they need one. A label that names namespaces
+you cannot read is locked, with how many it names, and the bots stay editable. Below them,
+an admin of the namespace or collection sets, with **Save labels** and no dry run, who
+declassifies (on a collection, **Group that declassifies**, a group with a grant on it; on
+a namespace, its admins) and **List labelled rows for review**. When the server could not read the label settings, the whole
+control is locked and says so.
+
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
 [proposal policy](memory/writing.md#proposals): the counts of passed and failed graded
@@ -857,12 +870,16 @@ change it. Saving is allowed while some are missing. The pass runs only where th
 deployment's operator has turned the curator on. On a person's own namespace the control
 is disabled and says why.
 
+Use **Settings → Proposals → Require proposals from writers** when an admin should
+review what the team adds. Pick **Required** and **Save**. Writers' and agents' new
+shared memories now wait in **Review queue → Proposals**. Admins can still save directly
+or ask for review. Turning this off leaves pending proposals in the queue.
+
 On a memory namespace the dialog's **Independent review** turns the namespace's
-[review rule](memory/writing.md#the-review-rule) **On** or **Off**. Under it the dialog
-says who the rule covers: "Shared-memory writes by service accounts (tokens made for
-agents, scripts and CI) and by Loom's own pipelines wait for a person. An agent signed in
-as a person writes as that person and is not covered. While it is off, an admin also
-accepts their own proposals and publishes their own skill drafts, recorded as their own."
+[review rule](memory/writing.md#the-review-rule) **On** or **Off**. Turn it on when another
+admin needs to check each submission, including proposals and skill drafts by admins.
+Leave it off if admins should be able to approve their own work. To have an agent
+signed in as a person submit proposals too, use **Require proposals from writers**.
 A pick of **On** first lists what changes and saves from **Save**: new shared facts from
 service accounts and pipelines become proposals; they cannot revise a shared fact, settle
 a conflict between shared rows or save the namespace guide; a fact is changed through a
@@ -2137,19 +2154,19 @@ when the next is due:
 - "Next run" and a time. A due time that has passed reads "due now". A paused rule and a
   rule with no schedule keep their last run line and show no due time.
 
-| Line                                                                                | The last run                                                                      |
-| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Waiting: 25 proposals undecided. Decide some and the next run proposes more.        | Proposed nothing, because the rule held its 25 undecided proposals.               |
-| Stopped: the owner no longer reads the source or writes here by a grant.            | Was refused: the owner lost a grant on the source or on this namespace.           |
-| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.    | Was refused: the owner can no longer sign in.                                     |
-| Stopped: a scheduled run never reads a restricted namespace.                        | Was refused: the source or this namespace is restricted.                          |
-| Stopped: the rule selects more than 1,000 memories. Narrow it.                      | Was refused: a run never covers a part of what a rule selects.                    |
-| Stopped: read receipts are off, so the served-to condition cannot be checked.       | Was refused: a condition on recorded reads cannot be checked.                     |
-| Stopped: this server cannot read what the rule selects.                             | Was refused: the stored conditions hold one this build does not know.             |
-| Failed: the owner's access could not be checked. It is tried again within the hour. | Failed while reading the owner's access.                                          |
-| Failed. It is tried again within the hour.                                          | Failed for another reason. The server log holds it.                               |
-| Stopped. The reason is shown to the rule's owner and to readers of the source.      | Was refused or failed, and the viewer neither owns the rule nor reads its source. |
-| Stopped for a reason this dashboard does not know, with the code.                   | Has an outcome or a reason a later build of the server names.                     |
+| Line                                                                                     | The last run                                                                                |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Waiting: 25 proposals undecided. Decide some and the next run proposes more.             | Proposed nothing, because the rule held its 25 undecided proposals.                         |
+| Stopped: the owner no longer reads the source or writes here by a grant.                 | Was refused: the owner lost a grant on the source or on this namespace.                     |
+| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.         | Was refused: the owner can no longer sign in.                                               |
+| Stopped: a scheduled run never reads a restricted namespace or one with a default label. | Was refused: the source or this namespace is restricted, or the source has a default label. |
+| Stopped: the rule selects more than 1,000 memories. Narrow it.                           | Was refused: a run never covers a part of what a rule selects.                              |
+| Stopped: read receipts are off, so the served-to condition cannot be checked.            | Was refused: a condition on recorded reads cannot be checked.                               |
+| Stopped: this server cannot read what the rule selects.                                  | Was refused: the stored conditions hold one this build does not know.                       |
+| Failed: the owner's access could not be checked. It is tried again within the hour.      | Failed while reading the owner's access.                                                    |
+| Failed. It is tried again within the hour.                                               | Failed for another reason. The server log holds it.                                         |
+| Stopped. The reason is shown to the rule's owner and to readers of the source.           | Was refused or failed, and the viewer neither owns the rule nor reads its source.           |
+| Stopped for a reason this dashboard does not know, with the code.                        | Has an outcome or a reason a later build of the server names.                               |
 
 When the deployment makes no scheduled run
 ([the switch](../architecture/copy-rules.md#the-switch)), the page says above the rules
@@ -3063,8 +3080,8 @@ answer lists nothing.
 **A draft's action is the person's own click**, under their role. A guide or category draft
 has a tick box, and **Apply selected** opens a dialog that shows each ticked draft once: its
 target, its title, the guide as a diff of its current and proposed text or the category's
-name and description, and under it "Undo: available" for a guide draft or "No undo:
-corrected by registering it again" for a category. **Apply** sends the ticked drafts in one
+name and description, and under it "Undo: available" for a guide draft or "Undo: available
+while no memory is filed under it" for a category. **Apply** sends the ticked drafts in one
 `namespace.tune_apply`, by id and never by value, so what is written is what the server
 would itself propose now; a call that fails keeps the dialog open with the reason, and
 **Apply** again is the same request, which writes nothing twice. Each draft then shows its
@@ -3076,7 +3093,11 @@ the card's heading. With nothing ticked, **Apply selected** says that no draft i
 and it takes the focus back when the dialog closes. An applied guide draft
 offers **Undo**: after a confirmation it saves the guide's previous text on top of the
 revision the draft wrote and keeps the guide's summary; when the guide changed since, it
-restores nothing and says to open the guide to merge. A guide draft also opens in the guide
+restores nothing and says to open the guide to merge. An applied category draft offers
+**Undo** too: after a confirmation it removes the category with `namespace.remove_category`,
+at the description the draft registered. When memories are filed under the category by then,
+or its description changed since, it removes nothing and says which; a category that is
+already gone reads **Undone**. A guide draft also opens in the guide
 editor on top of the guide read now, on its conflict view when the guide changed since the
 draft was read, for a person who wants to change it before saving. A relation verb or
 entity type draft has a tick box, **Accept** and **Reject**, each named by the entry name
@@ -3491,7 +3512,9 @@ row's details show the request id with **Copy** and, for a row of the picked nam
 **What this request served**, which opens the request's panel on the Runs page. When the
 server reports audit rows it could not write, a notice above the list says "This log may
 be incomplete."
-([limits and failure modes](observability/audit.md#limits-and-failure-modes)).
+([limits and failure modes](observability/audit.md#limits-and-failure-modes)). A page that
+lists no row while older ones remain, as when its rows name labelled rows the reader does
+not read, says that no event is loaded yet, never that there are none, above **Load more**.
 
 The rows of one automatic pass are one line, at the place of the pass's newest row:
 "214 meeting transcripts deleted for good from `weekly-planning` by the source's

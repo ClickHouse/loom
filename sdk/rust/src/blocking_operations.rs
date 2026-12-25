@@ -5180,6 +5180,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::NamespaceRegisterCategoryOutput>, crate::CallFailure> {
         self.call("namespace.register_category", &request, options)
     }
+    /// Call `namespace.remove_category`.
+    pub fn namespace_remove_category(
+        &self,
+        request: crate::NamespaceRemoveCategoryInput,
+    ) -> Result<crate::NamespaceRemoveCategoryOutput, crate::Error> {
+        self.namespace_remove_category_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.remove_category` with per-request options and metadata.
+    pub fn namespace_remove_category_with_options(
+        &self,
+        request: crate::NamespaceRemoveCategoryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceRemoveCategoryOutput>, crate::CallFailure> {
+        self.call("namespace.remove_category", &request, options)
+    }
     /// Call `namespace.list_categories`.
     pub fn namespace_list_categories(
         &self,

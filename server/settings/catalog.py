@@ -1810,6 +1810,30 @@ class CodeSettings(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _check_twin_purge_interval(self) -> CodeSettings:
+        """A purge's cutoff is one interval back. Were the interval shorter than the time
+        from a chunk row's version to its insert, a row built before the cutoff and inserted
+        after the purge's copy would lose to the copy, or go with the delete. A chunk row is
+        stamped with its version when its writer builds it and written within the writer's
+        pass: the ingest pass's deadline (`code_ingest_max_pass_seconds`), or the pass
+        deadline of embed recovery or `code_paths_apply`, the other workers that write chunk
+        rows, under an hour. A pass cut at its deadline can leave its last insert running
+        until that insert's own deadline (`ch_timeout_write_s`, a minute), which another
+        section sets: the check requires the hour and the ingest pass's deadline and assumes
+        that margin, which the defaults' six hours over fifteen minutes leave many times
+        over. A writer with no pass deadline (a refresh, a CLI command) either writes a
+        round of files' rows when the round ends (`code_ingest_round_files`) or sooner at
+        `code_ingest_round_write_rows` rows, minutes at the defaults, or stamps a row just
+        before it writes it. The pinned deadlines: `tests/unit/test_code_twin_purge.py`."""
+        interval = self.code_twin_purge_interval_seconds
+        if 0 < interval < max(3600, self.code_ingest_max_pass_seconds):
+            raise ValueError(
+                "LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS must be 0, or at least 3600 and "
+                "LOOM_CODE_INGEST_MAX_PASS_SECONDS"
+            )
+        return self
+
     # --- open-PR fill ---
     # Open-PR rows per pass whose head_sha / base_sha / files the PR-history
     # worker fills from the mirror; rows the mirror lacks fall back to GitHub
@@ -1928,6 +1952,11 @@ class CodeSettings(BaseModel):
     # Copies per key (active rows / distinct keys) at which a code vector table
     # is OPTIMIZE ... FINAL'd.
     code_compact_min_ratio: float = Field(default=1.5, gt=0.0)
+    # Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer
+    # serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`.
+    code_twin_purge_interval_seconds: int = Field(default=21600, ge=0)
+    # Rows per live key at which the ingest pass purges a namespace's prefix twin.
+    code_twin_purge_min_ratio: float = Field(default=1.5, gt=1.0)
     # --- an index another Loom instance ships ---
     # Take the index another Loom instance ships for an entry whose `indexer` is `external`
     # (code.paths_ingest). Off: the operation refuses every part.
@@ -3461,7 +3490,7 @@ class KnowledgeSettings(BaseModel):
     # The default vector search method of tracker items: `exact` or `codes_first` (exact on
     # a table without a codec). No search reads it.
     vector_method_default_tracker: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The default vector search method of categories, query nodes and events: `exact` or
+    # The default vector search method of categories and query nodes: `exact` or
     # `codes_first` (exact on a table without a codec). No search reads it.
     vector_method_default_other: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
     # Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's
@@ -3506,7 +3535,7 @@ class KnowledgeSettings(BaseModel):
     vector_method_threshold_tracker: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
+    # The scan threshold of categories and query nodes, 10,000 to 50,000,000.
     # Reserved: nothing reads it yet.
     vector_method_threshold_other: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
@@ -5615,8 +5644,9 @@ class MemoryAskSettings(BaseModel):
     memory_ask_knowledge_top_k: Annotated[int, LIVE] = Field(default=5, ge=1)
 
     # memory.ask keeps declared-external, unattested rows out of the synthesis pool and the
-    # derived aggregate its searches compute (they still surface as hits). Off = they are
-    # synthesized and counted like any other row.
+    # derived aggregate its searches compute (they still surface as hits), and the chunks,
+    # session digests, observations and shared-scope lifted facts that repeat one out of the
+    # pool. Off = they are synthesized and counted like any other row.
     memory_ask_exclude_unverified_external: Annotated[bool, LIVE] = True
 
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
@@ -6736,6 +6766,9 @@ class ObservabilitySettings(BaseModel):
     # (operation worker.<name>.pass, kind='worker'); loom.worker_status records
     # every pass.
     worker_ledger_rows: bool = True
+    # loom.write_trace rows: a memory, record, working memory or conversation write's stages
+    # and acceptance, and each step it ran after its answer. false writes none.
+    write_trace_enabled: Annotated[bool, LIVE] = True
 
     # Self-hosted adoption reports, including public aggregate activity for contact domains.
     # Set false to stop adoption reporting.
@@ -10551,6 +10584,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # that changes ref rows takes the repositories' refs leases, waiting at most 2 s, and
     # leaves owed items when they are held: it is never refused for a busy lease.
     "namespace.register_ontology": 250,
+    # Two reads (the live category and the grouped link count), each made again under the
+    # name's claim, the version read and one insert; no embedding.
+    "namespace.remove_category": 300,
     "namespace.restore": 3000,
     # Bounded by max_keys; one FULL OUTER JOIN + batched inserts.
     "namespace.rollback": 10000,

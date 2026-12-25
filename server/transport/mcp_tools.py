@@ -1370,7 +1370,8 @@ def _memory_section_lines(
     out-of-date or upstream-changed line prints no code note, and an out-of-date one names
     the writer of a row the caller did not write (`by=`, from its event's `writer`, set
     only on a server with sign-in). A meeting decision's words no person checked print one
-    `Check …` line each under its line (`check_flags.check_lines`). A hit copied from
+    `Check …` line each under its line (`_fenced_checks`), its words and suggested term
+    fenced whatever the hit's class, as the block fences them. A hit copied from
     outside Loom has its excerpt fenced on its line (`_untrusted`), what it names of a
     replaced decision inside the fence, and a claim copied so has its body fenced on its
     item's line, as the block fences them (`reader_block`).
@@ -1457,7 +1458,7 @@ def _memory_section_lines(
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
             + (f" [why: {why}]" if why else "")
         )
-        out.extend(f"    {line}" for line in check_lines(h.get("check_flags") or ()))
+        out.extend(f"    {line}" for line in _fenced_checks(h))
         for claim in claims:
             nonce = prompt_fence.new_nonce() if claim.copied else None
             item = dispute_item_line(claim, body_chars=200, read=not read_named, nonce=nonce)
@@ -1786,6 +1787,13 @@ def _copied(hit: dict[str, Any]) -> bool:
     return any(map(copied_claim, others or ()))
 
 
+def _fenced_checks(hit: dict[str, Any]) -> list[str]:
+    """The `Check …` lines a plain hit line prints under it, one per text of its open flags,
+    each fencing the words it quotes and the term it suggests on a hit of any class: the
+    flag keeps no class of them (`check_flags.check_line`)."""
+    return check_lines(hit.get("check_flags") or (), fence=True)
+
+
 def _fence_note(
     memory: dict[str, Any],
     mem_hits: list[dict[str, Any]],
@@ -1796,12 +1804,19 @@ def _fence_note(
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
     a live hit or row or a facet count's values (`fenced_lines`), a memory or knowledge hit
-    or private note (`notes`) it fences (`_copied`), or the reader block (`memory`'s) when
-    it fences any text, as its check lines do on a hit of any class; none otherwise. The
-    reader block prints every memory hit, the plain lines the first `top_k`."""
+    or private note (`notes`) it fences (`_copied`), a check line under a plain memory
+    line or private note (`_fenced_checks`), or the reader block (`memory`'s) when it
+    fences any text; check lines fence on a hit of any class. None otherwise. The reader
+    block prints every memory hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
     printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
-    fenced = bool(fenced_lines) or prompt_fence.has_fence(block) or any(_copied(h) for h in printed)
+    plain = [*([] if block else mem_hits[:top_k]), *notes]
+    fenced = (
+        bool(fenced_lines)
+        or prompt_fence.has_fence(block)
+        or any(_copied(h) for h in printed)
+        or any(_fenced_checks(h) for h in plain)
+    )
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
 

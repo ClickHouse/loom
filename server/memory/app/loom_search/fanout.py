@@ -44,6 +44,7 @@ from server.core.read_envelope import (
     LegState,
     NextCall,
     RerankLeg,
+    WithheldReason,
     audience_marked,
     coverage_add_leg,
     coverage_notes,
@@ -1352,7 +1353,13 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             knowledge.notes = permission_recheck.served_notes(
                 knowledge.notes, [hit["ref"] for hit in payload["knowledge"].get("results", ())]
             )
-        return payload, _coverage(results.values(), payload, held, cut=reach.audience_cut())
+        return payload, _coverage(
+            results.values(),
+            payload,
+            held,
+            cut=reach.audience_cut(),
+            withheld=reach.withheld_counts(),
+        )
 
 
 def _render_reader(
@@ -1498,6 +1505,7 @@ def _coverage(
     held: dict[str, dict[str, int]],
     *,
     cut: bool = False,
+    withheld: Mapping[WithheldReason, int] | None = None,
 ) -> Coverage:
     """One leg per section result, in order, as its section set it: a served leg with the
     hits its section serves and what its literal passes did for the first of them
@@ -1507,8 +1515,11 @@ def _coverage(
     some section would have read, so every leg searched whole reads partly searched for
     the audience (`audience_marked`), once every section finished, but a section's that
     counted what the audience cost it, which reads so when part of that went uncounted
-    (`SectionResult.audience_lost`)."""
+    (`SectionResult.audience_lost`). `withheld`: what the request withheld beyond its
+    sections (`reach.withheld_counts`)."""
     cov = Coverage(complete=True, summary="")
+    for reason, n in (withheld or {}).items():
+        coverage_withhold(cov, reason, n)
     for result in results:
         leg = result.leg
         if leg.state in SERVED_STATES:
@@ -1521,8 +1532,8 @@ def _coverage(
         coverage_add_leg(cov, audience_marked(leg, lost))
         for extra in result.legs:
             coverage_add_leg(cov, audience_marked(extra, cut))
-        for withheld, n in result.withheld.items():
-            coverage_withhold(cov, withheld, n)
+        for reason, n in result.withheld.items():
+            coverage_withhold(cov, reason, n)
         for trimmed, n in result.trimmed.items():
             coverage_trim(cov, trimmed, n)
         cov.sources.extend(result.sources)

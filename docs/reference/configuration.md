@@ -554,6 +554,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` | `int` | `10000` |  | A bulk `loom code` pass that wrote at least this many chunk rows ends by compacting the prefix/twin vector tables past code_compact_min_ratio. 0 = off; loom.code_chunks is compacted only by the CLI. |
 | `LOOM_CODE_COMPACT_MIN_RATIO` | `float` | `1.5` |  | Copies per key (active rows / distinct keys) at which a code vector table is OPTIMIZE ... FINAL'd. |
+| `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` | `int` | `21600` |  | Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`. |
+| `LOOM_CODE_TWIN_PURGE_MIN_RATIO` | `float` | `1.5` |  | Rows per live key at which the ingest pass purges a namespace's prefix twin. |
 
 ### An index another Loom instance ships
 
@@ -1154,7 +1156,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_METHOD_DEFAULT_CONVERSATIONS` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of conversations and session summaries: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
 | `LOOM_VECTOR_METHOD_DEFAULT_ENTITIES` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of entities: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
 | `LOOM_VECTOR_METHOD_DEFAULT_TRACKER` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
-| `LOOM_VECTOR_METHOD_DEFAULT_OTHER` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of categories, query nodes and events: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
+| `LOOM_VECTOR_METHOD_DEFAULT_OTHER` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of categories and query nodes: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
 | `LOOM_VECTOR_IVF_PROBES` | `int` | `64` | live | Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's recall check raises it for the namespace. |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` | `int` | `10000` | live | Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768. |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER` | `int` | `50` | live | Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a build's recall check raises it for the namespace. |
@@ -1164,7 +1166,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_METHOD_THRESHOLD_CONVERSATIONS` | `int` | `1070000` | live | The scan threshold of conversations and session summaries, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_ENTITIES` | `int` | `1070000` | live | The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_TRACKER` | `int` | `1070000` | live | The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_OTHER` | `int` | `1070000` | live | The scan threshold of categories, query nodes and events, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_OTHER` | `int` | `1070000` | live | The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS` | `int` | `604800` | live | Seconds a replaced chunk version of a document of class `imported` is kept before knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version. |
 | `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` | `int` | `300` |  | Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that stopped at its 16 lists of versions or at its time budget (1 to 3600). |
 | `LOOM_KNOWLEDGE_DOCUMENT_PURGE_BEHIND_INTERVAL_SECONDS` | `int` | `30` |  | Seconds knowledge_document_purge waits, instead of its 600, after a pass that left due records: 16 batches done, the page cut, or the deadline share reached (1 to 600). |
@@ -1908,7 +1910,7 @@ memory.ask: evidence assembly and answer synthesis.
 | `LOOM_MEMORY_ASK_ENTITY_FOLLOW_MAX` | `int` | `3` | live | A chain question ("the citizenship of the CEO of X") follows the first hop's answer entity into one more retrieval per bridge entity; this is the most entities it follows. |
 | `LOOM_MEMORY_ASK_ENTITY_FOLLOW_TOP_K` | `int` | `6` | live | Rows retrieved for each followed bridge entity. |
 | `LOOM_MEMORY_ASK_KNOWLEDGE_TOP_K` | `int` | `5` | live | Passages the knowledge.search leg appends to the synthesis window. |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `bool` | `True` | live | memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits). Off = they are synthesized and counted like any other row. |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `bool` | `True` | live | memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), and the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool. Off = they are synthesized and counted like any other row. |
 | `LOOM_MEMORY_ASK_PRECEDENTS` | `bool` | `False` | live | Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one. A per-request precedents field overrides. |
 | `LOOM_MEMORY_ASK_PRECEDENTS_MAX_AGE_HOURS` | `int` | `0` | live | Hours a stored precedent stays servable; 0 = no age bound, the evidence alone decides. |
 | `LOOM_MEMORY_ASK_PRECEDENTS_NAMESPACES` | `str` | `''` | live | Comma-separated fnmatch globs the precedent flag applies to; '' = every namespace. Scope it to namespaces whose traffic is real repeats (e.g. "support-*"): on a shared server a paired A/B would answer its second arm from the first. |
@@ -2219,6 +2221,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_LATENCY_BUDGET_OVERRIDES` | `str` | `''` |  | JSON map {op: ms \| "&lt;n>x"} over the op budgets table (OP_BUDGETS_P99_MS in server/settings/catalog.py): an integer replaces that op's budget, "3x" multiplies it. Checked after the per-consumer overrides and `admin/budget.set`; a value that is neither ms nor "&lt;n>x" stops startup, an op this build lacks is logged and ignored. '' = the table as declared. |
 | `LOOM_LATENCY_BUDGET_OVERRIDES_BY_CONSUMER` | `str` | `''` |  | JSON map {consumer: {op \| "*": ms \| "&lt;n>x"}}: an integer is a budget in ms, "3x" multiplies the op's declared budget. Checked after runtime `admin/budget.set` overrides, before per-op ones; malformed = logged once and ignored. '' = none. |
 | `LOOM_WORKER_LEDGER_ROWS` | `bool` | `True` |  | One agent_events row per worker pass that spent something or failed (operation worker.&lt;name>.pass, kind='worker'); loom.worker_status records every pass. |
+| `LOOM_WRITE_TRACE_ENABLED` | `bool` | `True` | live | loom.write_trace rows: a memory, record, working memory or conversation write's stages and acceptance, and each step it ran after its answer. false writes none. |
 | `LOOM_ADOPTION_TELEMETRY_ENABLED` | `bool` | `True` |  | Self-hosted adoption reports, including public aggregate activity for contact domains. Set false to stop adoption reporting. |
 | `LOOM_ADOPTION_TELEMETRY_POSTGRES_HOSTING` | `'auto' \| 'cloud' \| 'oss'` | `'auto'` |  | Postgres hosting label in adoption reports. auto detects known managed endpoints. Set cloud or oss to classify a custom endpoint. |
 | `LOOM_OTEL_ENABLED` | `bool` | `True` |  | Master switch for OTel emission. `init_otel()` also refuses under pytest regardless: server/main.py calls it at import, and a test run must never ship rows into production observability tables. |

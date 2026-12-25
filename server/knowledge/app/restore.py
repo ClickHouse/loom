@@ -28,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from server.auth.authz import row_in_scope
-from server.core import governance_journal, org_quota
+from server.core import audit_label, governance_journal, org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
@@ -140,6 +140,7 @@ async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None
                 "revision": doc.revision,
                 "deleted_at": at.replace(tzinfo=UTC, microsecond=0).isoformat(),
                 "restored_version": restored_version,
+                **audit_label.subject_field(doc),
             },
             request_id=request_id_var.get() or "",
         )

@@ -53,6 +53,7 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.read_envelope import (
+    PAGE_MARGIN_CHARS,
     Cut,
     LegCoverage,
     NextCall,
@@ -113,7 +114,6 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import CatalogPosition, Entry, PageTooSmall
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.knowledge.domain.source_worker_schedule import parsed_time
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
@@ -1423,12 +1423,12 @@ def _without_entries(
     generations: str,
     budget: ReplyBudget,
 ) -> int:
-    """What a page takes without its entries, as `units.reply_chars` measures a reply
-    written as `budget` sends it (`ReplyBudget.as_sent`), with the coverage sentence MCP
-    writes on a line before the JSON (`ReplyBudget.writes_coverage_line`): with the
-    longest cut and `next` it can carry, each as the reply names it, their `reply_chars`,
-    when the request sends one, at the widest a call may send, so the least budget a
-    refusal names serves the page when it is sent back as `reply_chars`."""
+    """What a page takes without its entries, as `units.text_block_chars` measures a reply
+    written as `budget` sends it (`ReplyBudget.as_sent`), with the lines MCP writes before
+    the JSON (the coverage sentence's, and the one on the markers when it holds one): with
+    the longest cut and `next` it can carry, each as the reply names it, their
+    `reply_chars`, when the request sends one, at the widest a call may send, so the least
+    budget a refusal names serves the page when it is sent back as `reply_chars`."""
     cursor = "0" * catalog_fill.longest_cursor(every, at_ms, generations)
     arguments = _arguments(input, cursor)
     if "reply_chars" in arguments:
@@ -1442,11 +1442,8 @@ def _without_entries(
             "next": nxt,
         }
     )
-    sent = units.reply_chars(budget.as_sent(skeleton.model_dump(mode="json")))
-    coverage = skeleton.coverage
-    if budget.writes_coverage_line and coverage is not None and coverage.summary:
-        sent += len(coverage.summary) + 1
-    return sent
+    sent = budget.as_sent(skeleton.model_dump(mode="json"))
+    return units.text_block_chars(sent, budget, skeleton.coverage)
 
 
 def _page(
@@ -1458,13 +1455,14 @@ def _page(
     """The page of `every` after `position`, at most CATALOG_ENTRIES_MAX entries in what
     `budget` leaves once the page's `skeleton` is measured (no bound with no budget). A
     budget that holds not the first entry is refused with the least that serves it."""
+    measure, header = catalog_page.measures(budget)
     fill = functools.partial(
         catalog_fill.fill,
         every,
         start=position.place if position is not None else None,
         most=CATALOG_ENTRIES_MAX,
-        measure=catalog_page.measure(budget),
-        header=catalog_page.measure_header(),
+        measure=measure,
+        header=header,
     )
     if budget.chars is None:
         return fill(room=None)

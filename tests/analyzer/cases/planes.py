@@ -80,6 +80,8 @@ _BY_NAME: dict[str, Any] = {
     "schema_name": "ticket",
     "name": "ticket",
     "owner_email": "owner@example.test",
+    # This case creates a namespace. There is no existing owner to compare.
+    "expected_owner_email": None,
     "subject": "corpus@example.test",
     "role": "writer",
     "decision": "approve",
@@ -1666,15 +1668,35 @@ async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
     )
 
 
+async def _category_removal(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """namespace.remove_category at the digest of the stub's live description: the read of
+    the live category, the link count, then the version read of its row. The filled drive
+    builds no input for it: no dummy is the 64 hex characters its digest takes."""
+    import hashlib
+
+    from server.identity.api.models_namespace_catalog import NamespaceRemoveCategoryInput
+    from server.identity.app.namespace_catalog import handle_namespace_remove_category
+
+    await handle_namespace_remove_category(
+        NamespaceRemoveCategoryInput(
+            org=ORG, namespace=NS, name="work", if_match_sha256=hashlib.sha256(b"").hexdigest()
+        )
+    )
+
+
 async def _namespace_register_applied(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    """namespace.register applied: the filled drive's `dry_run` answers the preview before the
-    inbox checks. The filled input sends no opt-out list (each dummy fails its length check),
-    so the drive reaches the inbox ownership read and ends at its refusal: the stub holds none."""
+    """namespace.register applied: the filled drive stops before the inbox checks, at its
+    `dry_run` preview or, with a label field, at the fleet check (`machines.require_fleet`),
+    which the stub's empty heartbeat read refuses. This input sends no opt-out list (each
+    dummy fails its length check) and no label field, so the drive reaches the inbox
+    ownership read and ends at its refusal: the stub holds none."""
     from server.identity.api.models import NamespaceRegisterInput
+    from server.identity.api.models_labels import LABEL_FIELDS
     from server.identity.app.namespace import handle_namespace_register
 
     filled = make_input(NamespaceRegisterInput, filled=True)
-    await handle_namespace_register(filled.model_copy(update={"dry_run": False}))
+    unlabelled = dict.fromkeys(LABEL_FIELDS)
+    await handle_namespace_register(filled.model_copy(update={"dry_run": False, **unlabelled}))
 
 
 async def _inbox_notice_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -4028,6 +4050,15 @@ def cases() -> list[Case]:
             "handlers.category_guard",
             "server.identity.app.namespace_catalog",
             _category_guard,
+            {},
+            rows=_HANDLER_ROWS,
+        )
+    )
+    out.append(
+        Case(
+            "handlers.category_removal",
+            "server.identity.app.namespace_catalog",
+            _category_removal,
             {},
             rows=_HANDLER_ROWS,
         )

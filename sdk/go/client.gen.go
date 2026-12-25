@@ -3557,6 +3557,12 @@ type KnownSet = wire.KnownSet
 // LabelMapRule is a model used by Loom operations.
 type LabelMapRule = wire.LabelMapRule
 
+// LabelPreview is a model used by Loom operations.
+type LabelPreview = wire.LabelPreview
+
+// LabelSettingsOut is a model used by Loom operations.
+type LabelSettingsOut = wire.LabelSettingsOut
+
 // LagBoundsInput is a model used by Loom operations.
 type LagBoundsInput = wire.LagBoundsInput
 
@@ -4786,6 +4792,12 @@ type NamespaceRegisterOntologyOutput = wire.NamespaceRegisterOntologyOutput
 
 // NamespaceRegisterOutput is the response from namespace.register.
 type NamespaceRegisterOutput = wire.NamespaceRegisterOutput
+
+// NamespaceRemoveCategoryInput is the request to namespace.remove_category.
+type NamespaceRemoveCategoryInput = wire.NamespaceRemoveCategoryInput
+
+// NamespaceRemoveCategoryOutput is the response from namespace.remove_category.
+type NamespaceRemoveCategoryOutput = wire.NamespaceRemoveCategoryOutput
 
 // NamespaceRestoreInput is the request to namespace.restore.
 type NamespaceRestoreInput = wire.NamespaceRestoreInput
@@ -6961,6 +6973,9 @@ type TuneApplyProposal = wire.TuneApplyProposal
 
 // TuneApplyResult is a model used by Loom operations.
 type TuneApplyResult = wire.TuneApplyResult
+
+// TuneCategoryUndo is a model used by Loom operations.
+type TuneCategoryUndo = wire.TuneCategoryUndo
 
 // TuneCodeSkip is a model used by Loom operations.
 type TuneCodeSkip = wire.TuneCodeSkip
@@ -13614,6 +13629,17 @@ func (s NamespaceService) RegisterOntology(ctx context.Context, in NamespaceRegi
 	return callOperation[NamespaceRegisterOntologyOutput](s.client, ctx, "namespace.register_ontology", in)
 }
 
+// RemoveCategory calls namespace.remove_category.
+func (s NamespaceService) RemoveCategory(ctx context.Context, in NamespaceRemoveCategoryInput) (*NamespaceRemoveCategoryOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceRemoveCategoryOutput](s.client, ctx, "namespace.remove_category", in)
+}
+
 // Restore calls namespace.restore.
 func (s NamespaceService) Restore(ctx context.Context, in NamespaceRestoreInput) (*NamespaceRestoreOutput, error) {
 	if in.Org == "" {
@@ -16161,6 +16187,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.register":                     {idempotent: true, readOnly: false, replays: true},
 	"namespace.register_category":            {idempotent: false, readOnly: false, replays: true},
 	"namespace.register_ontology":            {idempotent: true, readOnly: false, replays: true},
+	"namespace.remove_category":              {idempotent: true, readOnly: false, replays: true},
 	"namespace.restore":                      {idempotent: true, readOnly: false, replays: true},
 	"namespace.rollback":                     {idempotent: false, readOnly: false, replays: true},
 	"namespace.search_categories":            {idempotent: true, readOnly: true, replays: true},
@@ -16420,7 +16447,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
-	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}},
+	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"working_for", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
@@ -16430,7 +16457,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"facts.traverse":                         {{"closure", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"grants.create":                          {{"field_classes", ""}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}},
-	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_sha256", ""}, {"parent_type", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
 	"namespace.list_ontology":                {{"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},

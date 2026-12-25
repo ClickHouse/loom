@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 
 from server.code.domain.audit_names import NAMING_OPS, scoped_audit_subject
+from server.core.audit_label import without_labels
 from server.core.errors import stored_caller_text
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -86,10 +87,11 @@ def caller_audit_subject(
     listed_namespaces: frozenset[str] = frozenset(),
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
-    tail return it: an erasure's failure reason cut by `shown_reason`, a copy's
-    subject by who reads its source, a repository group edit's and a trunk access
-    change's by which of the namespaces it names `code.repos` lists to the caller, any
-    other subject as stored.
+    tail return it: without the labels of the rows it names (`audit_label.without_labels`;
+    each reader serves only the rows whose labels the caller's scope admits), an erasure's
+    failure reason cut by `shown_reason`, a copy's subject by who reads its source, a
+    repository group edit's and a trunk access change's by which of the namespaces it
+    names `code.repos` lists to the caller, any other subject as stored.
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
     it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
@@ -101,6 +103,7 @@ def caller_audit_subject(
     since its source cannot be read from it. A group edit's subject, and a trunk access
     change's, names only the namespaces in `listed_namespaces` and counts the others
     (`scoped_audit_subject`). Each default withholds."""
+    subject = without_labels(subject)
     if event_type in NAMING_OPS:
         return scoped_audit_subject(event_type, subject, listed_namespaces)
     if event_type in SOURCE_NAMING_EVENTS:

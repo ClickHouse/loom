@@ -11,7 +11,7 @@ import {
   type TuneCodeSkip,
   type TuneProposal,
 } from "../../../api";
-import { termMoved } from "../../../api/structure";
+import { categoryKept, removeCategory, termMoved } from "../../../api/structure";
 import { confirmAction } from "../../../components/ConfirmDialog";
 import { CopyButton } from "../../../components/CopyButton";
 import { toast, toastError, toastErrorLine, toastWithId } from "../../../components/Toast";
@@ -68,8 +68,10 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
  * control. A guide or category draft has a tick box; "Apply selected" opens the review of
  * the ticked drafts, and its confirm sends them, by id, in one namespace.tune_apply (a
  * writer's). Each draft then shows what the answer said in place of its tick box: an applied
- * guide draft can be undone, and one that changed since the read offers to read the drafts
- * again. A guide draft also opens in the guide editor on top of the guide read now. An
+ * guide draft is undone by saving the guide it replaced and an applied category draft by
+ * removing the category, each the write the answer names, and one that changed since the
+ * read offers to read the drafts again. A guide draft also opens in the guide editor on top
+ * of the guide read now. An
  * ontology draft, from memories or from code, has a tick box too, and Accept and Reject,
  * each the draft's own namespace.register_ontology write (an admin's), one draft or the
  * ticked ones at a time. An accept is sent at once; a reject is held while its Undo toast
@@ -155,6 +157,7 @@ export function TuneBody({
   const stale = fresh ? null : staleReason(readAt);
   const applyReason = stale ?? callReason("namespace.tune_apply", roleRead, whoami, tune.namespace);
   const guideReason = stale ?? callReason("namespace.guide_set", roleRead, whoami, tune.namespace);
+  const removeReason = stale ?? callReason("namespace.remove_category", roleRead, whoami, tune.namespace);
   const ontologyReason = stale ?? callReason("namespace.register_ontology", roleRead, whoami, tune.namespace);
 
   const applicable = tune.proposals.filter(tuneApplies);
@@ -215,6 +218,32 @@ export function TuneBody({
       toast("Guide restored", "ok");
     } catch (e) {
       toastError("Restoring the guide failed", e);
+    }
+  };
+
+  /** The undo of an applied category draft: the removal its answer names, at the digest of
+   *  the description the draft registered. A category that is already gone is undone too. */
+  const undoCategory = async (p: TuneProposal, digest: string) => {
+    const name = draftName(p);
+    const ok = await confirmAction({
+      title: `Remove the category ${name} this draft registered?`,
+      confirmLabel: "Remove",
+    });
+    if (!ok) return;
+    try {
+      const r = await removeCategory(scope, name, digest);
+      setUndone((was) => new Set(was).add(p.id));
+      toast(r.removed ? "Category removed" : "The category was already removed", "ok");
+    } catch (e) {
+      const kept = categoryKept(e);
+      if (kept === "moved") toast(`${name} changed since the draft was applied; it was not removed.`, "info");
+      else if (kept) {
+        const n = kept.in_use;
+        toast(
+          `${count(n, "memory", "memories")} ${n === 1 ? "is" : "are"} filed under ${name} now; it was not removed.`,
+          "info",
+        );
+      } else toastError("Removing the category failed", e);
     }
   };
 
@@ -389,19 +418,22 @@ export function TuneBody({
     const r = outcomes[p.id];
     if (!r) return null;
     const changed = r.status === "refused" || r.status === "not_proposed";
-    const undoOf = r.status === "applied" && !undone.has(p.id) ? r.undo : null;
+    // An applied draft answers one undo: the guide's write, or a category's removal.
+    const undoable = r.status === "applied" && !undone.has(p.id);
+    const undoOf = undoable ? r.undo : null;
+    const removalOf = undoable ? r.undo_category : null;
+    const undoIt = undoOf
+      ? () => undo(p, undoOf.expected_revision)
+      : removalOf
+        ? () => undoCategory(p, removalOf.if_match_sha256)
+        : null;
     return (
       <div className="space-y-1" data-testid="tune-outcome" data-status={r.status}>
         <p className="text-sm font-medium text-text">{undone.has(p.id) ? "Undone" : STATUS_WORDS[r.status]}</p>
         {r.detail && <p className="text-xs text-text-muted break-words">{r.detail}</p>}
-        {undoOf && (
-          <Unavailable reason={guideReason}>
-            <Button
-              type="secondary"
-              htmlType="button"
-              onClick={() => void undo(p, undoOf.expected_revision)}
-              aria-label={`Undo ${p.title}`}
-            >
+        {undoIt && (
+          <Unavailable reason={undoOf ? guideReason : removeReason}>
+            <Button type="secondary" htmlType="button" onClick={() => void undoIt()} aria-label={`Undo ${p.title}`}>
               Undo
             </Button>
           </Unavailable>

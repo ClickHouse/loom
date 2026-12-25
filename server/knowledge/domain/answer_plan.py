@@ -127,6 +127,14 @@ def cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _refusal(e: Exception) -> str:
+    """Why the parser refused an object: its message, or one for the two refusals that
+    carry none, an integer past its digit limit and nesting past its depth."""
+    if isinstance(e, json.JSONDecodeError):
+        return e.msg
+    return "nested too deep" if isinstance(e, RecursionError) else "a number of too many digits"
+
+
 def read_proposal(text: str) -> Proposal:
     """The plan or the question in a model's reply: the first JSON object in it
     that holds `plan` or `ambiguous`, so a reply wrapped in prose or a code fence,
@@ -141,11 +149,11 @@ def read_proposal(text: str) -> Proposal:
     while start >= 0:
         try:
             found, _ = _DECODER.raw_decode(text, start)
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:
             if _OPENS_OBJECT.match(text, start):
-                object_error = object_error or e.msg
+                object_error = object_error or _refusal(e)
             else:
-                prose_error = prose_error or e.msg
+                prose_error = prose_error or _refusal(e)
         else:
             if isinstance(found, dict) and ("plan" in found or "ambiguous" in found):
                 obj = found

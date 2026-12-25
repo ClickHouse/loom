@@ -14,7 +14,7 @@ from contextlib import nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import label_scope, org_quota, pg, pg_lease
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now
@@ -1900,8 +1900,8 @@ async def _bulk_review(
     ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState
 ) -> review_policy.ReadRules:
     """Phase 0, once a pass: whether the batch lands as proposals, and the namespace's
-    review rule read for it ({} for a batch the rule does not cover: a person's, one to a
-    user's or a session's scope, a strict append, which is never split). With the rule
+    review rule read for it ({} for a batch outside the shared scope or a strict
+    append, which is never split). With the rule
     on, or for a capture its writer reviews (`_propose`), `state.review` is set and
     `state.fact_keys` holds the batch's keys that hold an accepted fact. A failed rule
     read refuses the batch with 503.
@@ -1921,11 +1921,13 @@ async def _bulk_review(
             input.org, input.namespace, [entry.memory_key for entry in input.entries], ch=ch
         )
         return {}
-    covered = review_policy.applies(review_gate.writer(), input.user_id, input.session_id)
+    writer = review_gate.writer()
+    covered = review_policy.applies(input.user_id, input.session_id)
     if state.strict_append or not covered:
         return {}
-    rules = await review_gate.rule_of(ch, input.org, input.namespace)
-    if review_policy.rule_on(rules[(input.org, input.namespace)].review):
+    scope = input.org, input.namespace
+    rules = await review_gate.rule_of(ch, *scope)
+    if await review_gate.rule_for(*scope, writer, rules[scope]):
         state.review = True
         state.fact_keys = await memory_repo.keys_holding_facts(
             input.org, input.namespace, [entry.memory_key for entry in input.entries], ch=ch
@@ -2271,8 +2273,9 @@ async def _audit_bulk_write(
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes ('' for
     a `high` row; never text — set_from_messages carries raw conversation), the writer,
-    the verdict counts and the label fields of the stored entries a labelled write
-    computed a label for (`_entry_labels`). Best-effort; never fails the write."""
+    the verdict counts, the label fields of the stored entries a labelled write computed a
+    label for (`_entry_labels`) and the label of each stored row it names that is labelled
+    (`audit_label.subject_field`). Best-effort; never fails the write."""
     from server.observability import audit as _audit
 
     if not memory_rows and not plan.merged and not plan.rejected_pinned:
@@ -2299,6 +2302,8 @@ async def _audit_bulk_write(
                 "conflicted": len(plan.conflicted),
                 "unchecked": plan.unchecked,
                 **_entry_labels(input, named),
+                # The stored rows' labels, of the rows the subject names.
+                **audit_label.subject_field(*named),
             },
         )
     except Exception as e:  # noqa: BLE001 — the write stands; logged

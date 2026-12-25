@@ -401,7 +401,9 @@ describe("Namespaces in your org: requesting a private namespace by name", () =>
   });
 
   it("offers no request to an admin by claim, who already reaches every namespace", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["ORG_ADMIN"] } });
+    // A flat `*` admin claim, which the server admits past what the token names.
+    const whoami = { authenticated: true, subject: "alice", org: "acme", roles: ["ADMIN"], namespaces: ["*"] };
+    useStore.setState({ whoami: { ...whoami, reads_org: true } });
     render(<Browse />);
     await screen.findByText("Support team runbooks");
     await userEvent.type(screen.getByRole("textbox", { name: "Search namespaces" }), "secret-ops");

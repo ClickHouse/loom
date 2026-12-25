@@ -24,6 +24,16 @@ from server.identity.api.models_attribution import (
     PreviewShaField,
 )
 from server.identity.api.models_grants import FieldClassName
+from server.identity.api.models_labels import (
+    DeclassifyReviewField,
+    DeclassifyRoleField,
+    DefaultLabelField,
+    LabelPersonWritesField,
+    LabelPreviewField,
+    LabelSettingsReadField,
+    LabelSettingsWrittenField,
+    WorkingForField,
+)
 from server.identity.domain.clean_up import CleanUpAuto
 from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import DocumentRulesOut
@@ -99,20 +109,6 @@ FacetPersonGroupingField = Annotated[
     ),
 ]
 
-# Whether people's writes here are labelled from their runs' reads, set by
-# namespace.register and collection.settings_set: a person's decision, refused on MCP
-# (`person_fields`).
-LabelPersonWritesField = Annotated[
-    bool | None,
-    Field(
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Label people's writes in this namespace or collection from their runs' reads "
-            "too. Default unchanged (off)."
-        ),
-    ),
-]
-
 
 class NamespaceTypeConfig(BaseModel):
     """Per-(org, namespace, memory_type) configuration.
@@ -183,6 +179,13 @@ class NamespaceRegisterInput(BaseModel):
             'Your own subject, "" for none, or a person of the org (a verified email becomes '
             "their handle); send a login account's stored owner back to update its settings."
         )
+    )
+    expected_owner_email: str | None = Field(
+        default=None,
+        description=(
+            "For a settings update, send the owner_email returned by namespace.get. "
+            "If the namespace is missing or its owner changed, the save returns 409."
+        ),
     )
     # Every setting left None (or omitted) keeps the stored value, and a fresh row takes the
     # default named here, so a re-register that sends only what it changes resets nothing.
@@ -374,6 +377,15 @@ class NamespaceRegisterInput(BaseModel):
             "None keeps the stored rule."
         ),
     )
+    writer_proposals: Literal["off", "required"] | None = Field(
+        default=None,
+        description=(
+            "With `required`, writers and agents submit new shared memories as proposals "
+            "for a person who administers the namespace to accept. An admin can still "
+            "write directly on their own call. Only a signed-in admin acting in person "
+            "can change this rule. The default is `off`. Omission keeps the stored rule."
+        ),
+    )
     memory_protection: Literal["off", "people"] | None = Field(
         default=None,
         description=(
@@ -415,7 +427,13 @@ class NamespaceRegisterInput(BaseModel):
     facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
+    # The label settings (`label_settings`): a person's decision about who reads the
+    # namespace's rows, each refused on MCP (`person_fields`).
+    default_label: DefaultLabelField = None
+    working_for: WorkingForField = None
+    declassify_role: DeclassifyRoleField = None
     label_person_writes: LabelPersonWritesField = None
+    declassify_review: DeclassifyReviewField = None
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -434,6 +452,7 @@ class NamespaceRegisterOutput(BaseModel):
     retention_applies_by: datetime | None = None
     # The review rule stored by this write: `off`, or the stored word.
     review_policy: str = "off"
+    writer_proposals: str = "off"
     # The memory protection stored by this write: `off`, or the stored word.
     memory_protection: str = "off"
     # The automatic clean-up stored by this write; '' is off.
@@ -442,6 +461,8 @@ class NamespaceRegisterOutput(BaseModel):
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
     attribution_preview: AttributionPreviewField = None
+    label_preview: LabelPreviewField = None
+    label_settings: LabelSettingsWrittenField = None
     # Whether people's writes here are labelled from their runs' reads, as this call stores
     # it (a dry run: would store it); None when the call did not name `label_person_writes`.
     label_person_writes: bool | None = None
@@ -481,6 +502,7 @@ class _NamespaceEntry(BaseModel):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str = "off"
+    writer_proposals: str = "off"
     # Whether only a person may change a memory a person pinned or verified: `off` for a
     # row that never set the rule, else the stored word (`people`).
     memory_protection: str = "off"
@@ -628,6 +650,11 @@ class NamespaceGetOutput(AudienceEcho):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str | None = None
+    # Writers submit new shared memories for review when this is `required`.
+    writer_proposals: str | None = None
+    # Whether the caller is an admin making a direct call, exempt from writer proposals.
+    writer_proposals_exempt: bool = False
+    writer_proposals_ready: bool = False
     # Whether only a person may change a memory a person pinned or verified: `off` for a
     # row that never set the rule, else the stored word (`people`).
     memory_protection: str | None = None
@@ -674,6 +701,7 @@ class NamespaceGetOutput(AudienceEcho):
     # (`label_person_writes`); None when not found, or when the label settings could not
     # be read.
     label_person_writes: bool | None = None
+    label_settings: LabelSettingsReadField = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).

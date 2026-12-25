@@ -627,8 +627,8 @@ async def _decidable(
     makes (`_admitted`). The subject's admin grant does not stand for the token, which
     may hold less: a delegated token holds no more than its creator holds now, and a
     role map no more than it names. On a restricted namespace the gate also needs the
-    token's own role at admin, which a `writer` sign-in lacks, and it refuses everyone a
-    namespace whose settings carry a default label (`namespace_labels.filter_reach`): a
+    token's own role at admin, which a `writer` sign-in lacks, and it refuses a namespace
+    whose default label the request does not hold (`namespace_labels.filter_reach`): a
     request there that `grants.approve` would refuse the caller is not listed to it. A
     request on a namespace with no admin waits on whoever the gate admits as its admin
     (the org's admins, whom `namespace.adopt` also admits, and a flat admin token whose

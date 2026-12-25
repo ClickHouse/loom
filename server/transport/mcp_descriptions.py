@@ -589,7 +589,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "erasure.export": (
         "Export the rows about a user, a namespace, a list of namespaces or a person from a "
         "preview, at most `section_limit` rows a section a page; a section's `next` reads "
-        "its next page."
+        "its next page. MCP refuses the `speaker` scope: a person exports it on the "
+        "dashboard's Erasures tab or with `loom erasure speaker export`."
     ),
     # ---- Namespace lifecycle + membership ----
     "namespace.register": (
@@ -735,6 +736,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Send `if_match_sha256`: 'absent' to create only, or the SHA-256 of "
         "the description read to replace only that; without it a "
         "registered name is replaced."
+    ),
+    "namespace.remove_category": (
+        "Remove a registered category that no memory is filed under. **Call "
+        "this only after a person asked for the category to be removed.** "
+        "Send the name and, as `if_match_sha256`, the SHA-256 of the "
+        "description read. It removes no memory and no link, and is refused "
+        "(409) while a memory is filed under the category or when its "
+        "description changed since it was read. Registering the name again "
+        "brings the category back."
     ),
     "namespace.list_categories": (
         "Enumerate registered categories with item counts. **Call this "

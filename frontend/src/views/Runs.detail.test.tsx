@@ -62,6 +62,16 @@ async function pickGrade(value: string): Promise<void> {
   );
 }
 
+// A flat admin claim the server admits past what the token names: admin on every namespace.
+const ADMIN = {
+  authenticated: true,
+  subject: "alice",
+  org: "dev",
+  roles: ["admin"],
+  namespaces: ["*"],
+  reads_org: true,
+};
+
 const row = (over: Partial<RunRow> = {}): RunRow => ({
   run_id: "r-hollow",
   agent: "reporter",
@@ -438,7 +448,7 @@ describe("Runs page", () => {
   });
 
   it("shows the verdict run.get carries, which the list row does not", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     // run.list answers with RUNS_FIELDS alone, so the row has no grade fields.
     const listed = Object.fromEntries(RUNS_FIELDS.map((f) => [f, full[f as keyof RunRow]])) as unknown as RunRow;
     listRuns.mockResolvedValue([listed]);
@@ -453,7 +463,7 @@ describe("Runs page", () => {
   // Fails when a grade made in the open run's panel leaves the panel's status, or the row
   // behind it, as each was read before the grade.
   it("after a grade in the open run's panel, draws it in the panel's status and reads the list again", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     const passed = { ...full, grade: "pass", grade_source: "ci" };
     listRuns.mockResolvedValueOnce([passed]).mockResolvedValue([{ ...full, grade: "fail" }]);
     getRun.mockResolvedValue(detail({ run: passed }));
@@ -485,7 +495,7 @@ describe("Runs page", () => {
   // Fails when a grade that answers after another run was opened is written into that
   // run's run.get answer, or when it reads no list.
   it("leaves the run open now as read when an earlier run's grade answers, and reads the list again", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     const other = { ...full, run_id: "r-other", goal: "the other run", grade: "pass", grade_source: "ci" };
     listRuns.mockResolvedValue([full, other]);
     getRun.mockImplementation(async (_scope: unknown, id: string) => detail({ run: id === "r-other" ? other : full }));
@@ -511,7 +521,7 @@ describe("Runs page", () => {
   // Fails when the read a grade causes drops the grade filter picked: the list would draw
   // runs the filter leaves out.
   it("reads the list again under the grade filter picked", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     listRuns.mockResolvedValue([full]);
     getRun.mockResolvedValue(detail({ run: full }));
     gradeRun.mockResolvedValue({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
@@ -530,7 +540,7 @@ describe("Runs page", () => {
   // Fails when closing the panel over a list the grade emptied leaves the focus on the
   // list's box, which then holds nothing and has no name to say.
   it("hands the focus to the page's heading when the grade took the list's only row", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     listRuns.mockResolvedValueOnce([full]).mockResolvedValueOnce([full]).mockResolvedValue([]);
     getRun.mockResolvedValue(detail({ run: full }));
     gradeRun.mockResolvedValue({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
@@ -558,7 +568,7 @@ describe("Runs page", () => {
   // Fails when the panel is closed before the read the grade caused has answered, the row
   // then leaves the list with the focus on it, and the focus is left on the page.
   it("hands the focus on when the graded row leaves the list after the panel closed", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     let land: (rows: RunRow[]) => void = () => {};
     listRuns
       .mockResolvedValueOnce([full])
@@ -589,7 +599,7 @@ describe("Runs page", () => {
 
   // Fails when the read a grade caused moves the focus off a row that stays in the list.
   it("leaves the focus on the graded row when the read after the panel closed still lists it", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     let land: (rows: RunRow[]) => void = () => {};
     listRuns
       .mockResolvedValueOnce([full])
@@ -622,7 +632,7 @@ describe("Runs page", () => {
   // Fails when the read a grade caused fails after the panel closed, the error takes the
   // place of the row with the focus on it, and the focus is left on the page.
   it("hands the focus to the page's heading when the read a grade caused fails after the panel closed", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     let fail: (e: unknown) => void = () => {};
     listRuns
       .mockResolvedValueOnce([full])
@@ -653,7 +663,7 @@ describe("Runs page", () => {
   // Fails when History, drawn again after a grade, takes that grade for a new one: its
   // first read moves the focus from the page to the list, though no grade caused the read.
   it("moves no focus when History is opened again after a grade and reads its list", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     let land: (rows: RunRow[]) => void = () => {};
     listRuns
       .mockResolvedValueOnce([full])
@@ -689,7 +699,7 @@ describe("Runs page", () => {
   // Fails when a run closed and opened again before its grade answered keeps the run.get
   // answer it asked for before the grade, which the grade is not in.
   it("reads the run again when its grade answers while the run, opened again, is still being read", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     listRuns.mockResolvedValue([full]);
     let early: (d: RunGetResponse) => void = () => {};
     getRun
@@ -719,7 +729,7 @@ describe("Runs page", () => {
   // Fails when a grade that answers in the same turn as the run's read, before the page has
   // drawn that read, takes the run for one still being read and reads it again.
   it("writes a grade into a read that answers in the same turn, and reads the run no more", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     listRuns.mockResolvedValue([full]);
     let late: (d: RunGetResponse) => void = () => {};
     getRun
@@ -1103,7 +1113,7 @@ describe("Runs page", () => {
   // Fails when what the run did on the way comes before what it was asked, how it ended,
   // its grade, its memories and its cost.
   it("tells the run's story before what it did on the way", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     const told = { ...full, user_request: "fix the invoice total", final_response: "Fixed it." };
     listRuns.mockResolvedValue([told]);
     getRun.mockResolvedValue(detail({ run: told, summary: { done: "fixed the thing", dropped: [] }, checks: [] }));

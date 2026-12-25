@@ -35,7 +35,7 @@ from server.memory.domain.definitions import (
     written_names,
 )
 from server.memory.domain.excerpt import build_excerpt
-from server.memory.domain.search_types import SHARED_AGENT, hit_row, is_computed_row
+from server.memory.domain.search_types import SHARED_AGENT, is_computed_row, named_row
 from server.memory.domain.trust import live_sha256
 from server.memory.store import shared as shared_repo
 from server.memory.store.embeddings import live_vectors
@@ -274,8 +274,9 @@ async def _read(
             d,
             namespace,
             whole=whole,
-            # a definition whose source was not read, or does not hold its text, is named
-            # by no class here and is fenced as copied text
+            # `source_reasons` names the class of every governed definition, whose source
+            # it read holding its text; `imported` is the fail-closed default for a key it
+            # did not name
             source_class=named.classes.get(d.memory_key, "imported"),
             verified=d.memory_key in named.attested,
         )
@@ -516,7 +517,7 @@ def merge(
     keys = {(namespace, h.memory_key) for h in governed}
 
     def ordinary(rows: list[_MemorySearchHit]) -> list[_MemorySearchHit]:
-        return [h for h in rows if hit_row(h, namespace) not in keys]
+        return [h for h in rows if named_row(h, namespace) not in keys]
 
     computed = [h for h in hits if is_computed_row(h)]
     rest = ordinary([h for h in hits if not is_computed_row(h)])

@@ -403,8 +403,8 @@ describe("Sidebar admin drawer", () => {
     }
   });
 
-  it("an admin claim polls even when list_mine failed", async () => {
-    seed({ ...viewer, roles: ["ADMIN"] }, null);
+  it("an admin claim that reaches every namespace polls even when list_mine failed", async () => {
+    seed({ ...viewer, roles: ["ADMIN"], namespaces: ["*"], reads_org: true }, null);
     render(<Sidebar />);
     await painted();
     expect(readReviewWork).toHaveBeenCalledTimes(1);

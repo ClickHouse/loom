@@ -210,7 +210,7 @@ def accessible(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_grants(org: str, subjects: list[str]) -> set[str]:
         return set()
 
-    async def unlabelled(org: str) -> list[str]:
+    async def unlabelled(auth: Any, org: str, among: Any = None) -> list[str]:
         return []
 
     class _NoBranches:

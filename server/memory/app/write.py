@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import org_quota, pg
+from server.core import audit_label, org_quota, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -944,6 +944,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     if w.label is not None:
         # The stored label, in place of the one carried from the row it replaces.
         memory_row.update(namespace=_stored_in(input, w.label), **labels.label_columns(w.label))
+        # The request's other audit rows name the row it stores only to its readers.
+        audit_label.note(memory_row)
     w.memory_id = memory_id
     w.had_existing_row = had_existing_row
     w.writer_actor = writer_actor
@@ -1177,7 +1179,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             out.next = out.next or pin_step
         out._states_facts = graph_holders.states_graph_facts(w.memory_row)
     if review and _waits_for_review(out):
-        out.advisories = [review_policy.SET_ADVISORY, *out.advisories]
+        out.advisories = [review_policy.set_advisory(review), *out.advisories]
     out.advisories = [*out.advisories, *advice]
     if out.status == "proposed" and not out.next:
         out.next = proposal_next_hint(input.namespace)
@@ -1195,8 +1197,8 @@ async def _after_stored(w: _SetWrite) -> None:
     await kind_status.after_set([w.memory_row], [w.existing])
 
 
-async def _review_outcome(w: _SetWrite, ch: Any) -> bool:
-    """Whether the namespace's review rule makes the write continue as a proposal, asked
+async def _review_outcome(w: _SetWrite, ch: Any) -> str:
+    """The rule that makes this write a proposal, or the empty string. Asked
     once a pass. Under the rule a covered write is stored as a proposal, as a write that
     sent `proposed` is; a restatement of the served row is stored as it is. A failed read
     refuses the write with 503. A write that sent `proposed` itself reads no rule: its
@@ -1210,17 +1212,20 @@ async def _review_outcome(w: _SetWrite, ch: Any) -> bool:
         raise _held_apart()
     writer = review_gate.writer()
     if input.proposed or not review_policy.decides(
-        writer, input.user_id, input.session_id, dry_run=input.dry_run
+        input.user_id,
+        input.session_id,
+        dry_run=input.dry_run,
     ):
-        return False
-    rules = await review_gate.rule_of(ch, input.org, input.namespace)
-    rule = rules[(input.org, input.namespace)].review
+        return ""
+    scope = input.org, input.namespace
+    rules = await review_gate.rule_of(ch, *scope)
+    rule = await review_gate.rule_for(*scope, writer, rules[scope])
     if not review_policy.proposes(rule, w.existing, w.restated):
-        return False
+        return ""
     if apart:
         raise _held_apart()
     w.input = input.model_copy(update={"proposed": True})
-    return True
+    return rule
 
 
 async def _agents_pin_step(w: _SetWrite, ch: Any) -> str:
@@ -1247,7 +1252,7 @@ def _waits_for_review(out: MemorySetOutput) -> bool:
 
 
 async def _set_decided(
-    w: _SetWrite, ch: Any, _cfg_task: Any, embedder: Any, *, review: bool
+    w: _SetWrite, ch: Any, _cfg_task: Any, embedder: Any, *, review: str
 ) -> MemorySetOutput:
     """The phases of a pass once the review rule's outcome is known. `review`: the rule
     stores the write as a proposal, so a key that holds a fact refuses it after the
@@ -1258,7 +1263,7 @@ async def _set_decided(
         await _refuse_proposal_over_fact(w)
     await _set_check_if_match(w)
     if review:
-        await _refuse_proposal_over_fact(w, review=True)
+        await _refuse_proposal_over_fact(w, review=review)
     if input.if_match_sha256:
         # The precondition's head was read under the key lock: the version is drawn after
         # it, so only a delete that lands after the read is above it (write_fence).
@@ -1356,7 +1361,7 @@ def _stamp_lifecycle(
     return ""
 
 
-async def _refuse_proposal_over_fact(w: _SetWrite, *, review: bool = False) -> None:
+async def _refuse_proposal_over_fact(w: _SetWrite, *, review: str = "") -> None:
     """A proposal may not land on a key that holds an established fact: under any identity
     of the namespace, or in a version of the key under either name that the request is
     served (`w.pair`) — same-key supersession would retire that fact in favour of an
@@ -1378,7 +1383,7 @@ async def _refuse_proposal_over_fact(w: _SetWrite, *, review: bool = False) -> N
             status_code=409,
             detail={
                 "code": "KEY_HOLDS_FACT",
-                "message": review_policy.SET_OVER_FACT
+                "message": review_policy.over_fact(review)
                 if review
                 else (
                     f"{input.memory_key!r} already holds an accepted fact in "

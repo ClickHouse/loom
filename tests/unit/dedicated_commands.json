@@ -438,6 +438,28 @@
   },
   {
     "cli": "sdk",
+    "words": ["namespace", "set"],
+    "ops": ["namespace.get", "namespace.register"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["namespace", "set", "support", "retention_days=30", "--apply", "--json"],
+    "answers": {
+      "namespace.get": {
+        "found": true,
+        "namespace": "support",
+        "owner_email": "alice@example.com",
+        "tags": [],
+        "retention_days": 0
+      },
+      "namespace.register": {
+        "registered": true,
+        "namespace": "support",
+        "updated_at": "2026-11-02T10:00:00Z"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["parity", "run"],
     "ops": [
       "/v1/whoami",
@@ -679,7 +701,19 @@
     "ops": ["knowledge.vector_search_set"],
     "json": true,
     "refusal_exit": 1,
-    "example": ["knowledge", "vector-search", "set", "exact", "--org", "acme", "--namespace", "eng", "--class", "memory", "--json"],
+    "example": [
+      "knowledge",
+      "vector-search",
+      "set",
+      "exact",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--class",
+      "memory",
+      "--json"
+    ],
     "answers": {
       "knowledge.vector_search_set": {
         "classes": [
@@ -721,7 +755,18 @@
     "ops": ["knowledge.vector_search_status"],
     "json": true,
     "refusal_exit": 1,
-    "example": ["knowledge", "vector-search", "status", "--org", "acme", "--namespace", "eng", "--class", "memory", "--json"],
+    "example": [
+      "knowledge",
+      "vector-search",
+      "status",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--class",
+      "memory",
+      "--json"
+    ],
     "answers": {
       "knowledge.vector_search_status": {
         "classes": [

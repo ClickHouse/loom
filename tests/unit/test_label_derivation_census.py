@@ -254,7 +254,9 @@ NOT_STORING: dict[str, str] = {
     "knowledge.links.confirm": (
         "adds a decided assertion to a link in the item link tables, no labelled table"
     ),
-    "knowledge.move": "moves documents and their chunks to new addresses, columns kept",
+    "knowledge.move": (
+        "moves documents and their chunks to new addresses, columns kept; a source with a default label is refused"
+    ),
     "knowledge.query_history.add": "registers a query history source, no labelled table",
     "knowledge.query_history.list": _READS,
     "knowledge.reports.evidence": (
@@ -406,6 +408,8 @@ NOT_STORING: dict[str, str] = {
 
 # Ops that store content in a labelled table with no label computed from the writer's
 # reads yet: each row is stored in the namespace itself. Shrinks as each one is labelled.
+# The copies, the forks and the move take no content field and write a row read from
+# another namespace, so the content check does not find them: they are listed here by name.
 UNLABELLED: dict[str, str] = {
     "conversation.append": "stores a turn in the thread's namespace",
     "conversation.import": "stores imported turns in the thread's namespace",
@@ -455,7 +459,9 @@ UNLABELLED: dict[str, str] = {
     "requirement.record": "stores a requirement's record and memory in the namespace",
     "session.brief_save": "stores a session brief in the namespace",
     "skill.decide": "rewrites a skill with the decision note it sends, under its row's label",
-    "skill.fork": "copies a skill of another namespace into the namespace with no label",
+    "skill.fork": (
+        "copies a skill of another namespace into the namespace with no label; a source with a default label is refused"
+    ),
     "skill.save": "stores a skill in the namespace",
 }
 
@@ -472,12 +478,18 @@ DERIVES: dict[str, str] = {
         "carries:a row that carries a label or a removal is refused (LABELLED_COPY_REFUSED), "
         "so the shared copy names nothing its row did not"
     ),
-    "memory.copy_to": "unlabelled:copies a memory into another namespace with no label",
-    "memory.copy_rule.run": (
-        "unlabelled:copies a rule's source memories into its namespace with no label"
+    "memory.copy_to": (
+        "unlabelled:copies a memory into another namespace with no label; a source with a default label is refused"
     ),
-    "memory.cross_promote": "unlabelled:copies a memory into another namespace with no label",
-    "procedure.fork": "unlabelled:adopts a procedure from another namespace with no label",
+    "memory.copy_rule.run": (
+        "unlabelled:copies a rule's source memories into its namespace with no label; a source with a default label is refused"
+    ),
+    "memory.cross_promote": (
+        "unlabelled:copies a memory into another namespace with no label; a source with a default label is refused"
+    ),
+    "procedure.fork": (
+        "unlabelled:adopts a procedure from another namespace with no label; a source with a default label is refused"
+    ),
 }
 
 

@@ -1856,8 +1856,10 @@ def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> lis
     for kind in ("code_repos", "knowledge_sources"):
         if n := len(left[kind]):
             lines.append(f"  left behind: {kind}: {n} to register again")
+    # A kind counts live rows, or things each built from several rows (a suite, a skill, a
+    # steward), so the count carries no unit.
     for kind, n in sorted(counted.items()):
-        lines.append(f"  left behind: {kind}: {n} row(s)")
+        lines.append(f"  left behind: {kind}: {n}")
     if p.problems:
         lines.append(f"{len(p.problems)} problem(s): the plan is refused")
         for problem in p.problems:
