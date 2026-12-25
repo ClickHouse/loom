@@ -7,8 +7,8 @@ loses its partition.
 A defect these fail on: a set that writes no method row, a build that finds nothing to
 do after the set, a status that says a graph serves while searches scan, a dry run that
 writes or answers no figure, a refusal that writes, a `brute_force` set that leaves
-searches on the index or does not name the scan it resolved to, and a partition left
-behind once the method is off.
+searches on the index or does not name the scan it resolved to, a partition left behind
+once the method is off, and a scope listed for a call's latency reading.
 
 The deployment's minimum chunk count is lowered for the test and cleared after it; the
 build's turns run in the test's process.
@@ -212,3 +212,23 @@ async def test_a_dry_run_below_the_minimum_warns_and_a_refusal_writes_nothing(
     async with _in_process.stores():
         rows = await _vector_index.state_rows(ns.org)
     assert rows == []
+
+
+async def test_a_call_over_its_budget_lists_no_scope(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A call over its latency budget leaves a reading on `loom.events` in its namespace
+    (`events_stream`), which records that the call ran and holds no vector. A namespace
+    that holds nothing else lists no scope of any class; fails when a class counts the
+    reading as a row of its vectors."""
+    from server.observability import events_stream
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
+        ns = Namespace(c, "vs-slow-call", mint_test_token)
+        reading = events_stream.to_event(
+            events_stream.BUDGET_VIOLATION_KIND,
+            {"org": ns.org, "namespace": NS, "operation": "knowledge.search", "budget_ms": 0},
+        )
+        ch_client.insert("loom.events", [list(reading.values())], column_names=list(reading))
+        status = await ns.op("knowledge.vector_search_status")
+    assert [c["scopes"] for c in status["classes"]] == [[]] * len(status["classes"]), status

@@ -759,7 +759,6 @@ async def test_a_class_default_change_is_read_at_the_next_status(
         codes_state.reset()
     assert {c.vector_class: c.exact_tables for c in answer.classes}["other"] == [
         "categories",
-        "events",
         "query_nodes",
     ]
     monkeypatch.setattr(settings, "vector_method_default_code", "exact")

@@ -26,12 +26,14 @@ aggregate function included):
 | `conversations` | `conversation_embeddings.embedding`, `session_summaries.summary_embedding`                                                                                                     |
 | `entities`      | `entity_vectors.entity_embedding`, `entity_summaries.summary_embedding`                                                                                                        |
 | `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
-| `other`         | `categories.embedding`, `query_nodes.embedding`, `events.embedding`                                                                                                            |
+| `other`         | `categories.embedding`, `query_nodes.embedding`                                                                                                                                |
 
 Excluded: the graph tables `chunk_vectors` and `memory_vectors` (copies of a class's
-column), `embedding_cache` (provider embeddings kept by text, which no search ranks), and
-lists of scores or confidences that are not vectors (`search_trace_log.returned_scores`,
-`code_search_trace.returned_scores`, `discussion_turns.turn_confidence`, `events.scores`).
+column), `embedding_cache` (provider embeddings kept by text, which no search ranks),
+`events.embedding` (the request telemetry stream, whose rows record that a call ran; no
+writer fills the column and no search ranks it), and lists of scores or confidences that
+are not vectors (`search_trace_log.returned_scores`, `code_search_trace.returned_scores`,
+`discussion_turns.turn_confidence`, `events.scores`).
 
 ## Methods
 
@@ -52,7 +54,7 @@ default, a later change of it included. A method a class does not serve is refus
 Each class has a default method, the live platform setting
 `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`: `hnsw` for documents and `codes_first` for every
 other class, which reads a table whose column carries no codec (`code_chunks_prefix`,
-`query_nodes`, `events`, or every table of an install without the codec) exactly. A
+`query_nodes`, or every table of an install without the codec) exactly. A
 setting admits only the methods its class serves. A default is reported: no build begins
 for a scope whose row does not name `hnsw` or `ivf`, and such a scope is read by its
 class's scan. The memory default sets the method of a write's conflict check candidate
@@ -93,8 +95,10 @@ with, `vector_copy` (the documents class's coded copy, [the coded
 copy](../features/document-vector-search.md#the-coded-copy)) and `scopes`. A class lists
 its scopes only where the namespace holds its vectors (one `LIMIT 1` read per table, on
 the `(org, namespace)` key prefix) or a `method` or `build` row of it; the
-whole-namespace scope comes first. While the existence read fails, every class lists
-its scopes. A call that names a class in `vector_class` answers that class alone, with
+whole-namespace scope comes first. No class holds a table a call writes a row about
+itself in, such as the latency readings on `events`, so how long a call took lists no
+scope (`tests/unit/test_vector_classes.py`). While the existence read fails, every class
+lists its scopes. A call that names a class in `vector_class` answers that class alone, with
 its scopes whatever the namespace holds. Beside the classes it answers
 `can_change_defaults` (the caller is a platform admin) and, for a namespace admin,
 `org_budget`: the loaded bytes of the org's graphs over its share of the memory budget
