@@ -318,6 +318,10 @@ def another_org_refusal(auth: AuthorizationClaims, org: str) -> str:
 
 _ACTED_FOR_REVOKED = "the subject this request acts for is revoked or deprovisioned"
 _ACTED_FOR_NO_BOT = "an sa: subject is acted for only while it names an active bot or its agent"
+# What a call answers when the account state behind its token could not be read. That
+# read runs with SCIM configured or not, and for a bot's token too on a cell that requires
+# provisioning, so the text names no feature and no person.
+ACCOUNT_STATE_UNREAD = "the account state behind this token could not be read; retry shortly"
 
 
 class ActedForRefused(PermissionError):
@@ -349,7 +353,7 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
     except login.SignInUnavailable as e:
         if isinstance(e.__cause__, LoomServerError):
             raise e.__cause__ from None
-        raise BackendUnavailableError("SCIM provisioning cannot be checked yet") from e
+        raise BackendUnavailableError(ACCOUNT_STATE_UNREAD) from e
     if refused:
         raise ActedForRefused(_ACTED_FOR_REVOKED)
 
@@ -492,7 +496,7 @@ async def _scim_deactivated(email: str, org: str) -> bool:
     except login.SignInUnavailable as e:
         if isinstance(e.__cause__, LoomServerError):
             raise e.__cause__ from None  # its own code and Retry-After, as _bot_ended does
-        raise BackendUnavailableError("cannot read whether SCIM deactivated the subject") from e
+        raise BackendUnavailableError(ACCOUNT_STATE_UNREAD) from e
 
 
 async def bot_ended(name: str) -> bool:

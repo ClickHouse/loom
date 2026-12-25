@@ -527,19 +527,26 @@ def test_an_email_scim_deactivated_is_not_acted_for_where_it_has_no_account(
         asyncio.run(authz.check_acted_for(_acting("Alice@corp.com", "*"), "acme"))
 
 
+_UNREAD = "the account state behind this token could not be read; retry shortly"
+
+
+@pytest.mark.parametrize("subject", ["alice@corp.com", "alice"], ids=["named", "held"])
 @pytest.mark.parametrize(
     ("cause", "kept"),
     [(BackendTimeoutError("scim users timed out"), True), (RuntimeError("Code: 60"), False)],
     ids=["loom-error-kept", "server-error-wrapped"],
 )
 def test_an_unread_scim_deactivation_refuses(
-    monkeypatch: pytest.MonkeyPatch, cause: Exception, kept: bool
+    monkeypatch: pytest.MonkeyPatch, cause: Exception, kept: bool, subject: str
 ) -> None:
+    """An address the token names is read first, and one the acted-for subject only holds
+    a grant under after it. A failed read of either refuses: a Loom error as itself, any
+    other in one text that names no feature the install may not have."""
     from server.auth import authz, login, scim
     from server.core import grant_cache
 
     async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
-        return grant_cache.GrantMap(ranks={}, held=(subject,))
+        return grant_cache.GrantMap(ranks={}, held=(subject, "alice@corp.com"))
 
     async def unreadable(email: str, *, org: str = "") -> bool:
         raise login.SignInUnavailable from cause
@@ -548,11 +555,12 @@ def test_an_unread_scim_deactivation_refuses(
     monkeypatch.setattr(scim, "deactivated", unreadable)
     authz._ENDED.clear()
     with pytest.raises(LoomServerError) as refused:
-        asyncio.run(authz.check_acted_for(_acting("alice@corp.com"), "acme"))
+        asyncio.run(authz.check_acted_for(_acting(subject), "acme"))
     if kept:
         assert refused.value is cause
     else:
         assert type(refused.value) is BackendUnavailableError
+        assert str(refused.value) == _UNREAD
 
 
 def test_a_refreshed_snapshot_folds_a_revocation_written_in_another_case(
