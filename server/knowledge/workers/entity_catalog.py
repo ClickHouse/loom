@@ -97,10 +97,26 @@ def _hold_back(ref: CatalogueRef) -> None:
     _BACKOFF[(ref.org, ref.namespace, ref.key)] = until
 
 
+def _hold_back_unreadable(ref: CatalogueRef, e: OverloadedError) -> None:
+    """Hold back a catalogue whose state row a later build wrote: neither a run nor its
+    failure can be recorded on it, and the pass reads it as a first run's, always due.
+    Raises `e` again for any other refusal."""
+    if e.extra.get("reason") != entity_catalog_state.STATE_UNREADABLE:
+        raise e
+    log.warning("entity catalogue %s/%s/%s: state unreadable", ref.org, ref.namespace, ref.key)
+    _hold_back(ref)
+
+
 async def _record(ref: CatalogueRef, code: str) -> None:
-    """Record a failed run; while the state lease stays busy, hold the catalogue back in
-    this process for `refresh_s`, so no run repeats before then."""
-    if await entity_catalog.record_failure(ref, code) is None:
+    """Record a failed run; while the state lease stays busy, or the state row is one a
+    later build wrote, hold the catalogue back in this process for `refresh_s`, so no run
+    repeats before then."""
+    try:
+        recorded = await entity_catalog.record_failure(ref, code)
+    except OverloadedError as e:
+        _hold_back_unreadable(ref, e)
+        return
+    if recorded is None:
         _hold_back(ref)
 
 
@@ -201,12 +217,7 @@ async def _refresh_one(ref: CatalogueRef) -> None:
         )
         await _record(ref, "timeout")
     except OverloadedError as e:
-        if e.extra.get("reason") != entity_catalog_state.STATE_UNREADABLE:
-            raise
-        # A later build wrote the state row: neither a run nor its failure can be recorded
-        # on it, and the pass reads it as a first run's, always due.
-        log.warning("entity catalogue %s/%s/%s: state unreadable", ref.org, ref.namespace, ref.key)
-        _hold_back(ref)
+        _hold_back_unreadable(ref, e)
 
 
 async def _run(ref: CatalogueRef) -> None:

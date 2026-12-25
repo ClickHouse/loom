@@ -14,6 +14,7 @@ up to the retired one, so no older live version comes back under FINAL.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from itertools import batched
@@ -24,6 +25,7 @@ from server.core.background import bounded_gather
 from server.core.ch import decision_reads, decision_settings, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.item_links import passing
 from server.memory.domain.entity_kinds import (
     PERSON_KEYS_SQL,
     REACH_SQL,
@@ -106,10 +108,11 @@ _LIVE_OF_ORIGIN: Final = (
     "ORDER BY key LIMIT {limit:UInt32}"
 )
 # Every column of a live row of one origin but its state, retirement time and version: what
-# its retired version copies. Point reads on the sort key.
+# its retired version copies; the version is read for the retired one to pass. Point reads
+# on the sort key.
 _RETIRED_COPIES: Final = tuple(c for c in COLUMNS if c not in ("state", "retired_at", "version"))
 _RETIRING: Final = (
-    f"SELECT {', '.join(_RETIRED_COPIES)} FROM {TABLE} FINAL "
+    f"SELECT {', '.join(_RETIRED_COPIES)}, version FROM {TABLE} FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
     "AND key IN {keys:Array(String)} AND origin = {origin:String} AND state = 'live' "
     "LIMIT {limit:UInt32}"
@@ -381,17 +384,19 @@ async def live_of_origin(
     return [LiveRow(str(r["key"]), str(r["partition"])) for r in rows]
 
 
-def retired_row(row: Mapping[str, Any], at: datetime) -> dict[str, Any]:
+def retired_row(row: Mapping[str, Any], at: datetime, now_ns: int) -> dict[str, Any]:
     """The retired version of a live row `_RETIRING` read: every column kept, the state
-    `retired` and the retirement time `at`; the version is the column's default, the time
-    of the insert."""
+    `retired`, the retirement time `at`, and a version past the live row's at `now_ns`.
+    Live versions come from the application's clock too, so the retirement replaces the
+    row under FINAL whatever ClickHouse's clock says."""
     out = {c: row[c] for c in _RETIRED_COPIES}
     for c in ("names", "name_keys", "aliases", "match_keys", "person_keys"):
         out[c] = list(out[c])
     out["attributes"] = dict(out["attributes"])
     out["first_seen"] = to_naive_utc(out["first_seen"])
     out["last_seen"] = to_naive_utc(out["last_seen"])
-    return {**out, "state": "retired", "retired_at": to_naive_utc(at)}
+    version = passing(now_ns, int(row["version"]))
+    return {**out, "state": "retired", "retired_at": to_naive_utc(at), "version": version}
 
 
 async def retire(
@@ -415,7 +420,8 @@ async def retire(
             rows = await client.query_all(
                 _RETIRING, params={**params, "keys": part, "limit": len(part)}
             )
-        await insert([retired_row(r, at) for r in rows], ch=client)
+        now_ns = time.time_ns()
+        await insert([retired_row(r, at, now_ns) for r in rows], ch=client)
         retired += len(rows)
     return retired
 

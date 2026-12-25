@@ -1115,6 +1115,35 @@ async def test_a_run_its_lease_cut_is_recorded_as_a_timeout(
     assert run.recorded == ["timeout"]
 
 
+async def test_a_timeout_on_a_state_row_this_build_cannot_read_holds_the_catalogue_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run its lease cut, whose state row a later build wrote meanwhile,
+    leaves the catalogue due at the next check: the timeout cannot be recorded on that
+    row, and the pass reads it as a first run's."""
+    Run(monkeypatch)
+    refusal = OverloadedError("unreadable", retry_after_s=30, reason="state_unreadable")
+
+    async def refused(ref: CatalogueRef, code: str) -> CatalogState | None:
+        raise refusal
+
+    @asynccontextmanager
+    async def cut(name: str, **_: Any) -> AsyncIterator[bool]:
+        yield True
+        raise leases.ClaimExpired("cut")
+
+    monkeypatch.setattr(worker.entity_catalog, "record_failure", refused)
+    monkeypatch.setattr(worker.leases, "holding", cut)
+    await worker._refresh_one(_ref())
+    assert worker._BACKOFF[("acme", "eng", "inventory:services")] > worker.time.monotonic()
+    # Any other refusal is the pass's to log, and holds nothing back.
+    worker._BACKOFF.clear()
+    refusal = OverloadedError("busy", retry_after_s=5)
+    with pytest.raises(OverloadedError):
+        await worker._refresh_one(_ref())
+    assert worker._BACKOFF == {}
+
+
 async def test_a_failing_catalogue_of_a_newly_approved_spec_runs_once_a_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

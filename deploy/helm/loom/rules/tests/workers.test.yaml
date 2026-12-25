@@ -382,7 +382,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: "An entity catalogue partition is held by the removal guard"
-              description: "A refresh returned fewer rows for a partition than knowledge_entity_catalog_partition_keep_ratio of its last accepted count, so the partition's previous records stay current. ops.incidents names the namespace, live source, operation and partition (catalogues_held_sample). A namespace admin checks the upstream system and confirms with live.catalogue.confirm (Library → Sources → Live), or fixes the operation so the next refresh returns the whole partition."
+              description: "A refresh returned fewer rows for a partition than knowledge_entity_catalog_partition_keep_ratio of its last accepted count, so the partition's previous records stay current. ops.incidents names the namespace, live source and operation (catalogues_held_sample); loom live source list or Library → Sources → Live shows the held partition. A namespace admin checks the upstream system and confirms with live.catalogue.confirm (Library → Sources → Live), or fixes the operation so the next refresh returns the whole partition."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcatalogueheld
   - name: page store sources inside their unshare bound stay quiet
     interval: 1m

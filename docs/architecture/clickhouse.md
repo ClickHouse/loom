@@ -2806,7 +2806,8 @@ is for erasure, documents removed for privacy and the decisions mined from them,
 vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
 chunk versions of imported documents, an instance transfer's stored bundle and older
 versions, the audit chain's markers of removed receipts once expiry covers their windows,
-and the lineage links `assert_lineage_links` erases.
+the lineage links `assert_lineage_links` erases, and the entity records a catalogue retired
+longer ago than `knowledge_entity_catalog_history_days`.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -3120,6 +3121,27 @@ and the lineage links `assert_lineage_links` erases.
   (`lightweight_deletes_sync = 2`); neither table carries a projection. Only
   `assert_lineage_links` with `erase` runs it
   ([links](links.md#decision-addresses-and-lineage-links)).
+
+- **The catalogue history expiry** (`entity_records.remove_expired`,
+  `server/memory/app/entity_records.py`) removes the entity records a catalogue retired
+  longer ago than `knowledge_entity_catalog_history_days`, 2,000 keys at a time under the
+  kind's lease, after a run that applied and on the worker's pass for a removed catalogue.
+  The link writer tombstones the alias rows each record owns up to its retired version
+  first, so no alias outlives its record. A lightweight `DELETE FROM` then takes every
+  version of each key up to its own retired version, waited for on every replica
+  (`lightweight_deletes_sync = 2`):
+
+  ```sql
+  DELETE FROM loom.entity_records
+  WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}
+    AND key IN {keys:Array(String)}
+    AND version <= transform(key, {keys:Array(String)}, {cuts:Array(UInt64)}, toUInt64(0))
+  ```
+
+  The delete names no state: an older live version a merge has not yet replaced would
+  come back under `FINAL`. The cut is per key, so a version written after the read stays.
+  `entity_records` carries no projection
+  ([retired records](entity-identity.md#retired-records)).
 
 - **The privacy purges** delete every version and copy of a document removed for privacy
   (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the

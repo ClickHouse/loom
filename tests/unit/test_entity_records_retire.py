@@ -301,7 +301,7 @@ def _live_row(key: str) -> dict[str, Any]:
         digest="d",
     )
     # As the driver answers them: arrays as tuples, the map as a mapping.
-    out = {c: row[c] for c in store._RETIRED_COPIES}
+    out = {c: row[c] for c in (*store._RETIRED_COPIES, "version")}
     return {**out, "names": tuple(out["names"]), "aliases": tuple(out["aliases"])}
 
 
@@ -331,16 +331,24 @@ async def test_the_live_rows_of_an_origin_are_a_page_of_its_range_in_key_order()
     }
 
 
-async def test_a_retired_version_copies_the_live_row_with_its_state_and_time() -> None:
+# The live row's version is 3: a clock behind it still gives a version past it.
+@pytest.mark.parametrize(("clock", "version"), [(9, 9), (2, 4)])
+async def test_a_retired_version_copies_the_live_row_with_its_state_and_time(
+    monkeypatch: pytest.MonkeyPatch, clock: int, version: int
+) -> None:
+    """Fails when the retired version does not pass the live row's on the clock live
+    writes take their versions from: a ClickHouse clock behind it would leave the live row
+    the newest under FINAL."""
+    monkeypatch.setattr(store.time, "time_ns", lambda: clock)
     ch = RecordingCH().on("AND key IN {keys:Array(String)} AND origin", [_live_row("api")])
     assert await store.retire("acme", "eng", "service", ORIGIN, ["api", "api"], AT, ch=ch) == 1  # type: ignore[arg-type]
     (read,) = ch.statements("AND key IN {keys:Array(String)} AND origin")
     assert read.params["keys"] == ["api"] and read.params["limit"] == 1
-    assert "state = 'live'" in read.sql and "version" not in read.sql.split("FROM")[0]
+    assert "state = 'live'" in read.sql and read.sql.split(" FROM ")[0].endswith(", version")
     (row,) = ch.inserted(store.TABLE)
     assert (row["key"], row["state"], row["retired_at"]) == ("api", "retired", AT)
-    assert "version" not in row
-    assert set(row) == set(store._RETIRED_COPIES) | {"state", "retired_at"}
+    assert row["version"] == version
+    assert set(row) == set(store.COLUMNS)
 
 
 async def test_the_expired_read_takes_retired_rows_outside_the_history_window() -> None:
