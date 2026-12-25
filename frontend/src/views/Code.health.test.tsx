@@ -334,7 +334,14 @@ describe("HealthTab: Refresh now by role", () => {
   it("keeps Refresh now unavailable for an admin claim's `*` token on a restricted repository", async () => {
     seed("admin");
     useStore.setState({
-      whoami: { authenticated: true, subject: "a@example.com", org: "dev", roles: ["ADMIN"], namespaces: ["*"] },
+      whoami: {
+        authenticated: true,
+        subject: "a@example.com",
+        org: "dev",
+        roles: ["ADMIN"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
       myNamespaces: [],
     });
     const restricted = { ...REPO, classification: "restricted" } as CodeRepoSummary;

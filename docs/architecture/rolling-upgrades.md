@@ -19912,26 +19912,29 @@ in ClickHouse as before.
      or where whoami says `reads_org` (rule 465: an org admin's own reach, or a flat `*`
      claim), and never on a delegated token (rule 461). It reads a flat token's other admin
      claim per namespace from the `namespace.list_mine` row, as it reads a writer claim:
-     the row's `token_role` where the gate answered one, the flat claim on a `jwt` row
-     without one, else the grant's role, since the gate caps a claim at the grant its
-     subject holds on a namespace the token names and goes by the grant alone on one it
-     does not name. With no row the role is unknown: the controls `canCall` and
-     `callReason` gate hold back there and send nothing. N-1's dashboard reads every admin
-     claim that is not delegated as admin everywhere, so a tab on N-1's bundle offers a
-     token whose admin claim names other namespaces, or whose grant there is lower,
-     controls whose calls answer 403. N-1 answers whoami without `reads_org`, and N's
-     dashboard then takes the platform admin role for it (rule 465): a tab on N's bundle
-     whose whoami an N-1 replica answered reads an org admin's and a `*` admin claim's role
-     per row too. On a namespace where the token's subject holds a lower grant it shows
-     that role and holds back the controls above it, and on one with no row the controls
-     `canCall` and `callReason` gate hold back, naming the role they need to an org admin
-     and saying the server decides to a `*` claim, though the server would admit the call,
-     until a reload reaches an N replica. A platform admin reads as admin everywhere
-     throughout. The dashboard's gating only chooses what it offers: the server checks
-     every call on both builds, so the window admits nothing more. Nothing is stored, so a
-     rollback needs no step. `frontend/src/lib/role.test.ts`,
-     `frontend/src/lib/namespaceRole.test.ts` and `frontend/src/lib/canCall.test.ts` check
-     N's side; the mixed-version gate does not check this rule.
+     the row's `token_role` where the gate answered one; on a `jwt` row without one, no
+     role where the list says the gate answered (`token_roles_read`) and the flat claim
+     where it does not; else the grant's role, since the gate caps a claim at the grant its
+     subject holds on a namespace the token names and goes by the grant alone on one a
+     claim over named namespaces does not name. With no row the role is unknown: the
+     controls `canCall` and `callReason` gate hold back there and send nothing. N-1's
+     dashboard reads every admin claim that is not delegated as admin everywhere, so a tab
+     on N-1's bundle offers a token whose admin claim names other namespaces, or whose
+     grant there is lower, controls whose calls answer 403. A replica older than rule 465
+     answers whoami without `reads_org`, and N's dashboard then takes the platform admin
+     role for it (rule 465): a tab on N's bundle whose whoami such a replica answered reads
+     an org admin's and a `*` admin claim's role per row too. On a namespace where the
+     token's subject holds a lower grant it shows that role and holds back the controls
+     above it; on one with no row the controls `canCall` and `callReason` gate hold back,
+     naming the role they need to an org admin and saying the server decides to a `*`
+     claim; and on either it hides the Admin drawer, its org-wide entries included, though
+     the server would admit the calls, until a reload reaches a replica that answers the
+     field. A platform admin reads as admin everywhere throughout. The dashboard's gating
+     only chooses what it offers: the server checks every call on both builds, so the
+     window admits nothing more. Nothing is stored, so a rollback needs no step.
+     `frontend/src/lib/role.test.ts`, `frontend/src/lib/namespaceRole.test.ts` and
+     `frontend/src/lib/canCall.test.ts` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

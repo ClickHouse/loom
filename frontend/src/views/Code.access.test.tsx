@@ -426,7 +426,7 @@ describe("AccessTab's reasons for an unread or a scoped caller", () => {
     ],
     [
       "an admin claim over `*` with no direct grant",
-      { roles: ["ADMIN"], namespaces: ["*"] },
+      { roles: ["ADMIN"], namespaces: ["*"], reads_org: true },
       null,
       "To change its access, your token must name code-app, and you need a direct maintainer grant on acme/app @ main.",
     ],

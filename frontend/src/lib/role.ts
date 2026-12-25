@@ -121,19 +121,26 @@ function flatClaim(whoami: WhoAmI): NamespaceRole | null {
   return null;
 }
 
-/** The role a list_mine row gives the caller on its namespace: the gate's answer for the
- *  token there (`token_role`) where it is given; for a token whose role is its own on every
- *  row (`rolePerRow`), none without it (the gate admits it at no role there, or could not
- *  answer), since a grant row names the subject's role, which the token's can be below; on a
- *  claim-only row (`jwt`) the gate was not asked about, the flat claim, admin included, which
- *  the server honours there (`authz.check_authorized`); else the grant row's role, which the
- *  gate caps the claim at on a namespace the token names (`authz.claim_cap`) and goes by
- *  alone on one it does not. A pending row gives none. */
-export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry): NamespaceRole | null {
+/** The role a row of `mine` (list_mine's) gives the caller on its namespace: the gate's
+ *  answer for the token there (`token_role`) where it is given; for a token whose role is its
+ *  own on every row (`rolePerRow`), none without it (the gate admits it at no role there, or
+ *  could not answer), since a grant row names the subject's role, which the token's can be
+ *  below; on a claim-only row (`jwt`), which the gate is asked about too, none where it
+ *  answered (`token_roles_read`: it admits the token at no role there, as on a restricted
+ *  namespace its claim names), and the flat claim, admin included, where it could not or the
+ *  server is one that does not ask; else the grant row's role, which the gate caps the claim
+ *  at on a namespace the token names (`authz.claim_cap`) and goes by alone on one a claim
+ *  over named namespaces does not name. A pending row gives none. */
+export function rowRole(
+  whoami: WhoAmI,
+  row: MyNamespaceEntry,
+  mine: readonly MyNamespaceEntry[],
+): NamespaceRole | null {
   if (row.status === "pending") return null;
   if (row.token_role) return row.token_role;
   if (rolePerRow(whoami)) return null;
-  return row.role === "jwt" ? flatClaim(whoami) : row.role;
+  if (row.role !== "jwt") return row.role;
+  return (mine as MineRows).token_roles_read === true ? null : flatClaim(whoami);
 }
 
 export function hasOrgAdminClaim(whoami: WhoAmI | null): boolean {
@@ -192,5 +199,5 @@ export function isNamespaceAdmin(whoami: WhoAmI | null, mine: MyNamespaceEntry[]
   if (!whoami) return false;
   if (mine === null || tokenRolesUnread(whoami, mine)) return true;
   const row = mine.find((m) => m.namespace === namespace);
-  return !!row && rowRole(whoami, row) === "admin";
+  return !!row && rowRole(whoami, row, mine) === "admin";
 }

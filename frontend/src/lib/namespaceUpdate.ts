@@ -69,7 +69,7 @@ export function canSeeReads(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | nu
   if (hasOrgAdminClaim(whoami) || adminEverywhere(whoami)) return true;
   if (!whoami) return false;
   if (mine === null || tokenRolesUnread(whoami, mine)) return true;
-  return mine.some((row) => rowRole(whoami, row) === "admin");
+  return mine.some((row) => rowRole(whoami, row, mine) === "admin");
 }
 
 const WRITER_CLAIMS = new Set(["writer", "admin", "org_admin", "platform_admin"]);
@@ -98,10 +98,12 @@ export function holdsAdminGrant(
   return claimDecides(whoami, grant) && held === "admin";
 }
 
-/** A flat admin claim with no grant row of its subject on the namespace (`grant`: none, or
- *  list_mine's claim-only `jwt` row): the claim alone decides its role there. A grant row of
- *  any role or status caps it, so a role list_mine read before that row changed counts for
- *  nothing. */
+/** A flat admin claim with no grant row of its subject in the namespace's list (`grant`:
+ *  none, or list_mine's claim-only `jwt` row): the claim alone decides its role there. An
+ *  active or pending row of any role caps it, so a role list_mine read before that row
+ *  changed counts for nothing. The list answers no revoked row, which caps the claim too
+ *  (`authz.claim_cap`): there the role list_mine read stands until it is read again, and
+ *  the server refuses the call. */
 function claimDecides(whoami: WhoAmI | null, grant: { role: string } | undefined): boolean {
   return (!grant || grant.role === "jwt") && !!whoami && !rolePerRow(whoami) && hasAdminClaim(whoami);
 }

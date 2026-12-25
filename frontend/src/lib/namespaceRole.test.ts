@@ -61,6 +61,10 @@ describe("roleOnNamespace", () => {
     // A claim-only row the gate was not asked about takes the flat claim, admin included.
     expect(roleOnNamespace(flat, [row("shared", "jwt")], "shared")).toBe("admin");
     expect(roleOnNamespace({ ...flat, roles: ["ORG_ADMIN"] }, [row("shared", "jwt")], "shared")).toBe("admin");
+    // One the gate answered with no role gives none: the claim is not read in its place.
+    const answered = Object.assign([row("shared", "jwt")], { token_roles_read: true });
+    expect(roleOnNamespace(flat, answered, "shared")).toBeNull();
+    expect(roleOnNamespace(user(["WRITER"]), answered, "shared")).toBeNull();
   });
 
   it("reads an org admin's role per row from an older replica's whoami, which has no reads_org", () => {

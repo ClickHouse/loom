@@ -315,7 +315,14 @@ describe("Spending cap editor on a restricted namespace", () => {
     ];
     vi.mocked(api.listMine).mockResolvedValue(grants as never);
     useStore.setState({
-      whoami: { authenticated: true, subject: "a@example.com", org: "dev", namespaces: ["*"], roles: ["ADMIN"] },
+      whoami: {
+        authenticated: true,
+        subject: "a@example.com",
+        org: "dev",
+        namespaces: ["*"],
+        roles: ["ADMIN"],
+        reads_org: true,
+      },
       myNamespaces: [
         { ...viewerGrant, role: "admin" as never },
         { ...viewerGrant, namespace: "team-b", role: "admin" as never },
