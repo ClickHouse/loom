@@ -235,10 +235,11 @@ class AssistantAnswer:
     budget (`AssistantHistoryUsed`); None from a server that predates fitting, which
     reads no `name` or `speaker` and refuses a history over its context bound.
 
-    `namespaces_read`: the namespaces it read, its own first, then each named one its
-    caller (and its `audience`) may read; `namespaces_unread_count`: how many named ones it
-    left out, never which; `audience`: the audience it was written for, as the server
-    reads it (stripped and lower-cased), or ''. Each is empty from an older server."""
+    `namespaces_read`: the namespaces it read, its own first, then each one of its set
+    (those named, or its namespace's default answer set) its caller (and its `audience`)
+    may read; `namespaces_unread_count`: how many of the set it left out, never which;
+    `audience`: the audience it was written for, as the server reads it (stripped and
+    lower-cased), or ''. Each is empty from an older server."""
 
     text: str
     run_id: str

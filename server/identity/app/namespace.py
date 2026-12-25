@@ -429,11 +429,8 @@ def registry_row(
         **namespace_lifecycle.stored(existing),
         **namespace_lifecycle.patch_of(input),
         # An omitted set keeps the stored one; [] clears it.
-        "assistant_default_namespaces": _set_or_stored(
-            answer_defaults.sent(input, input.namespace),
-            existing,
-            "assistant_default_namespaces",
-            [],
+        answer_defaults.FIELD: _set_or_stored(
+            answer_defaults.sent(input, input.namespace), existing, answer_defaults.FIELD, []
         ),
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
@@ -1307,7 +1304,7 @@ async def handle_namespace_register(
             row.update(opt_out.column())
         refuse_curator_mode(row)
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
-        await answer_defaults.admit(row["assistant_default_namespaces"], existing, ch)
+        await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
         # Each rule this call changes: its stored value before, and the person who did it.
@@ -1815,18 +1812,18 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         or max(0, settings.retention_conversations_days)
     )
 
+    # One reach for both served lists: a namespace named in each is asked once.
+    reach = namespace_lifecycle.reach_of(input.org)
     tag_registry, guides, ownership, rules, completes, preferred = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
         namespace_guides.summaries(input.org, [input.namespace]),
         _ownership(input.org, input.namespace, row),
         document_rules.served_of(input.org, input.namespace),
         _caller_completes(input.org, input.namespace, row),
-        namespace_lifecycle.served_preferred(
-            row.get("preferred_namespaces") or [], namespace_lifecycle.reach_of(input.org)
-        ),
+        namespace_lifecycle.served_preferred(row.get("preferred_namespaces") or [], reach),
     )
     admin = await _caller_administers(input.org, input.namespace)
-    defaults = await answer_defaults.served(input.org, answer_defaults.stored_of(row), admin=admin)
+    defaults = await answer_defaults.served(answer_defaults.stored_of(row), reach, admin=admin)
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     rules_note = await document_rules.rules_note(input.org, input.namespace, rules)
     return NamespaceGetOutput(

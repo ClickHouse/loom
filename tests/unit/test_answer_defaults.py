@@ -153,15 +153,30 @@ async def test_a_reader_who_is_no_admin_is_served_only_the_members_they_reach(
     reach: list[str],
 ) -> None:
     stored = ["docs-restricted", "docs-public", "docs-unverified"]
-    assert await answer_defaults.served("o", stored, admin=False) == ["docs-public"]
+    served = await answer_defaults.served(stored, namespace_lifecycle.reach_of("o"), admin=False)
+    assert served == ["docs-public"]
     assert sorted(reach) == sorted(stored)
+
+
+async def test_a_member_the_replacements_named_is_not_asked_again(reach: list[str]) -> None:
+    """`namespace.get` serves the replacements and the set through one reach."""
+    shared = namespace_lifecycle.reach_of("o")
+    assert await namespace_lifecycle.served_preferred(["wiki/handbook"], shared) == [
+        "wiki/handbook"
+    ]
+    assert await answer_defaults.served(["wiki", "docs-public"], shared, admin=False) == [
+        "wiki",
+        "docs-public",
+    ]
+    assert reach == ["wiki", "docs-public"]
 
 
 async def test_an_admin_is_served_the_whole_set_and_no_member_is_checked(
     reach: list[str],
 ) -> None:
-    assert await answer_defaults.served("o", STORED, admin=True) == STORED
-    assert await answer_defaults.served("o", [], admin=False) == []
+    shared = namespace_lifecycle.reach_of("o")
+    assert await answer_defaults.served(STORED, shared, admin=True) == STORED
+    assert await answer_defaults.served([], shared, admin=False) == []
     assert reach == []
 
 

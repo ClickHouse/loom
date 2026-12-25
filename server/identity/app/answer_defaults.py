@@ -3,18 +3,19 @@
 `collection.list`, and read by an assistant answer whose request names no namespaces.
 
 The set is stored as its admin wrote it. A reader who does not administer the namespace
-is served only the members they reach, so a setting never names a namespace its reader
+is served only the members they reach, so the setting names to them no namespace they
 cannot read; an answer applies its asker's reach itself (`server.assistant.app.answer_set`).
 An older build's `namespace.register` writes the registry row without the column, which
 resets it, so a change waits for every live replica to run the migration (`admit`)."""
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Final
 
 from server.auth import machines
+from server.identity.api.models import NamespaceRegisterInput
+from server.identity.api.models_collections import CollectionSettingsSetInput
 from server.identity.app import namespace_lifecycle
 from server.identity.domain.answer_defaults import ANSWER_DEFAULTS_MIGRATION, normalized
 from server.identity.store import namespaces as namespaces_repo
@@ -23,10 +24,12 @@ from server.settings import settings
 FIELD: Final = "assistant_default_namespaces"
 
 
-def sent(request: Any, namespace: str) -> list[str] | None:
+def sent(
+    request: NamespaceRegisterInput | CollectionSettingsSetInput, namespace: str
+) -> list[str] | None:
     """The set `request` sends for `namespace`, as stored (`normalized`, bounded by
     `assistant_max_namespaces`); None when it sends none, which keeps the stored set."""
-    value = getattr(request, FIELD)
+    value = request.assistant_default_namespaces
     if value is None:
         return None
     return normalized(value, namespace=namespace, limit=int(settings.assistant_max_namespaces))
@@ -46,20 +49,14 @@ async def admit(written: list[str] | None, existing: Mapping[str, Any] | None, c
     await machines.require_fleet(ch, ANSWER_DEFAULTS_MIGRATION)
 
 
-async def _reachable(org: str, names: Collection[str]) -> frozenset[str]:
-    """The `names` the caller reaches as a viewer, each asked once and all at once."""
-    reach = namespace_lifecycle.reach_of(org)
-    distinct = list(dict.fromkeys(names))
-    answers = await asyncio.gather(*map(reach, distinct))
-    return frozenset(n for n, ok in zip(distinct, answers, strict=True) if ok)
-
-
-async def served(org: str, stored: Sequence[str], *, admin: bool) -> list[str]:
+async def served(
+    stored: Sequence[str], reach: namespace_lifecycle.Reach, *, admin: bool
+) -> list[str]:
     """`stored` as the caller is served it: whole to an admin of the namespace, else only
-    the members the caller reaches, in order."""
+    the members `reach` admits, in order."""
     if admin or not stored:
         return list(stored)
-    reachable = await _reachable(org, stored)
+    reachable = await namespace_lifecycle.reached_names(stored, reach)
     return [n for n in stored if n in reachable]
 
 
@@ -70,8 +67,8 @@ async def served_rows(
     registry row, whole for those in `administered`; one read, and each member reached
     once."""
     rows = await namespaces_repo.answer_defaults(org, namespaces)
-    others = [n for ns, held in rows.items() if ns not in administered for n in held]
-    reachable = await _reachable(org, others)
+    others = (n for ns, held in rows.items() if ns not in administered for n in held)
+    reachable = await namespace_lifecycle.reached_names(others, namespace_lifecycle.reach_of(org))
     return {
         ns: held if ns in administered else [n for n in held if n in reachable]
         for ns, held in rows.items()

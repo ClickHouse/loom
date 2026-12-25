@@ -175,15 +175,19 @@ def test_the_wires_bound_is_the_ceiling_of_the_namespace_limit() -> None:
 @pytest.fixture
 def defaults(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str] | None]:
     """The stored default answer sets, by namespace; `defaults[NS] = None` makes the
-    read fail. Each read is counted under the key `"reads"`."""
+    read fail, and an exception there is raised as it is. Each read is counted under the
+    key `"reads"`."""
     held: dict[str, Any] = {"reads": 0}
 
     async def stored(org: str, namespace: str) -> list[str]:
         assert org == ORG
         held["reads"] += 1
-        if held.get(namespace, []) is None:
+        value = held.get(namespace, [])
+        if value is None:
             raise ConnectionError("the registry could not be read")
-        return list(held.get(namespace, []))
+        if isinstance(value, Exception):
+            raise value
+        return list(value)
 
     monkeypatch.setattr(answer_defaults, "stored", stored)
     return held
@@ -216,6 +220,16 @@ def test_an_unread_default_refuses_and_never_reads_the_home_alone(
     defaults[NS] = None
     with pytest.raises(BackendUnavailableError):
         _resolved(None)
+    assert gate == []
+
+
+def test_a_coded_refusal_of_the_default_read_keeps_its_own_wait(
+    gate: list[str], defaults: dict[str, Any]
+) -> None:
+    defaults[NS] = OverloadedError("the registry is busy; retry", retry_after_s=7)
+    with pytest.raises(OverloadedError) as refused:
+        _resolved(None)
+    assert refused.value.extra["retry_after_s"] == 7
     assert gate == []
 
 

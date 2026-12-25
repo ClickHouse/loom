@@ -46,7 +46,8 @@ loom namespace set docs assistant_default_namespaces:=[] --apply
 ```
 
 A list sent replaces the stored one, `[]` clears it, and an omitted or null field keeps
-it. The list is stored with blanks, repeats and the namespace itself dropped; more than
+it. Each name is stripped, and a name of spaces only, a repeat and the namespace itself
+are dropped; an empty string fails the op's input model, 422. More than
 `assistant_max_namespaces` counted with the namespace is refused 422
 `VALIDATION_FAILED`, reason `namespaces_over_limit`. The list is stored as written and
 never checked against the writer's reach: each answer applies its asker's checks to
@@ -232,7 +233,8 @@ alone to a host that asked for an audience. Rules 879 and 883 of
 - A namespace left out is never named: not in the answer, a refusal or a tool error.
 - The asker's reach, audience included, bounds every namespace of the set.
 - A request over the limit is refused whole, never cut.
-- A setting never names a namespace its reader cannot read.
+- A setting never names, to a reader who does not administer the namespace, a namespace
+  that reader cannot read.
 
 ## Related
 

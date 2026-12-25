@@ -243,10 +243,11 @@ export interface AssistantAnswer {
    *  predates fitting, which reads no `name` or `speaker` and refuses a history over its
    *  context bound. */
   historyUsed: AssistantHistoryUsed | null;
-  /** The namespaces it read: its own first, then each named one its caller (and its
-   *  audience) may read; [] from an older server. */
+  /** The namespaces it read: its own first, then each one of its set (those named, or
+   *  its namespace's default answer set) its caller (and its audience) may read; [] from
+   *  an older server. */
   namespacesRead: string[];
-  /** How many named namespaces it left out, never which. */
+  /** How many namespaces of its set it left out, never which. */
   namespacesUnreadCount: number;
   /** The audience it was written for, as the server reads it (stripped and lower-cased);
    *  '' for none. */
