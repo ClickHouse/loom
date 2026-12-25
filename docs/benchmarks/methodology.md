@@ -1397,15 +1397,20 @@ recall 0.60, due precision 0.90, lineage precision 0.90 and lineage recall 0.70.
 attribution or lineage precision over no items is not measured (the miner stated no such
 value or joined no items). Decision precision over no mined decision fails, since nothing
 then shows the miner works on that origin, and so does a recall figure over no gold.
-`check --minimum N` counts what a run scores: on each origin a run loads (meeting and
-document), N `person_verified` gold decisions, at least 30 of them naming an owner, and 30
-same-decision item pairs between items a run loads, so both recall figures are measured on
-those origins. Chat, email and issue are not measured, and a pair with one of their items
-counts on no origin. An origin passes only with at least 100 `person_verified` gold
+`check --minimum N` checks the dataset's coverage: per origin, all five included, N gold
+decisions of any provenance, at least 30 of them naming an owner, and 30 same-decision item
+pairs, so both recall figures can be measured on every origin. `check --scored` counts what
+a run scores: on each origin a run loads (meeting and document), 100 `person_verified` gold
+decisions, 30 of them naming an owner, and 30 same-decision item pairs between items a run
+loads, held by verified gold. Gold on an item a run does not load counts in no figure and
+still joins its `same_as` group, so a meeting and a document that each restate an issue's
+decision are one decision. An origin passes only with at least 100 `person_verified` gold
 decisions and every figure passing or not measured; with fewer it reads `unverified`. A run
-cut by its timeout, its spend cap, a failed ingest or a failed request reads `broken` and
-scores nothing, so a cut never reads as low recall; a review queue that lists no decision
-by the timeout reads `broken` the same way. A run whose server serves a decision under an origin it did not load, or under
+cut by its timeout, its spend cap, a failed ingest or a failed request reads `broken`,
+scores nothing and turns upload mining off, so a cut never reads as low recall; a review
+queue that lists no decision by the timeout reads `broken` the same way. The run reads the
+namespace's spend every 30 seconds, so it can pass the cap by what mining spends between
+two reads. A run whose server serves a decision under an origin it did not load, or under
 another origin than that of the item the decision was mined from, is `broken` too:
 precision counts under the served origin, so such a run would score one origin's decisions
 under another.

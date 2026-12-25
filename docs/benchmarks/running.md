@@ -2420,12 +2420,14 @@ its item, a `same_as` pointer that names another set or no gold decision, a row 
 verified with no `by` key) and exits 1 on any; a field it does not know, a licence other
 than `synthetic` with no `attribution`, or a meeting speaker that a WebVTT voice tag cannot
 carry as it is (over 80 characters, an angle bracket, a run of whitespace), stops it at
-that file and line. `check --dataset DIR --minimum N`, for a set meant to gate a release,
-also counts what a run scores: on each origin a run loads, N person-verified gold
-decisions, 30 of them naming an owner, and 30 same-decision item pairs between items a run
-loads. The example set holds too few to pass it. `run` without `--paid` prints the plan
-(items and gold per origin, how each origin is loaded, the spend cap and the wait) and
-calls nothing.
+that file and line. Two counts are for a set meant to gate a release, and the example set
+holds too few to pass either. `check --dataset DIR --minimum N` checks the dataset's
+coverage: per origin, all five included, N gold decisions of any provenance, 30 of them
+naming an owner, and 30 same-decision item pairs. `check --dataset DIR --scored` counts
+what a run scores: on each origin a run loads, 100 person-verified gold decisions, 30 of
+them naming an owner, and 30 same-decision item pairs between items a run loads, which may
+join through an item it does not load. `run` without `--paid` prints the plan (items and
+gold per origin, how each origin is loaded, the spend cap and the wait) and calls nothing.
 
 A run uploads the meeting and document items, each meeting as a WebVTT transcript and
 each document as a Markdown file. It loads no chat, email or issue item: the server mines
@@ -2456,10 +2458,12 @@ review queue, read with `origin` unset, must list a decision and read the same f
 `--settle-s` (600), longer than the mining worker's period. Past `--timeout-s` (3600), with
 the namespace's spend past the cap, a failed ingest, a request that failed after its
 retries, or a decision served under an origin the run did not load or other than that of
-the item it was mined from, the run is `broken`, scores nothing and exits 2. It writes
-`results.json` and `report.md` to `--out` and erases the namespace unless `--keep`, which
-registers it so the idle cleanup leaves it. `--origins meeting` runs one origin; `--org`
-defaults to `LOOM_ORG`, else `bench`.
+the item it was mined from, the run is `broken`, scores nothing, turns upload mining off
+and exits 2. The run reads the spend at each 30-second poll and sets no cap on the server,
+so it can pass the cap by what mining spends between two polls. It writes `results.json`
+and `report.md` to `--out` and erases the namespace unless `--keep`, which registers it so
+the idle cleanup leaves it. `--origins meeting` runs one origin; `--org` defaults to
+`LOOM_ORG`, else `bench`.
 
 To gate a run and commit its result:
 

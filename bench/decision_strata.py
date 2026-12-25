@@ -167,14 +167,12 @@ class Dataset:
     def strata_items(self) -> dict[str, ds.Item]:
         return {item_id: it.item() for item_id, it in self.items.items()}
 
-    def scored(
-        self, origins: Sequence[str]
-    ) -> tuple[dict[str, ds.Item], list[ds.GoldDecision], list[str]]:
-        """What a run on `origins` scores: their items, those items' gold, and the refs of
-        that gold no person verified, which counts neither way."""
+    def scored(self, origins: Sequence[str]) -> tuple[dict[str, ds.Item], list[str]]:
+        """What a run on `origins` scores against the whole gold set: their items, and the
+        refs of the gold no person verified, which counts neither way. Gold on another
+        origin's items counts nowhere and still joins its `same_as` group."""
         items = {i: it.item() for i, it in self.items.items() if it.origin in origins}
-        gold = [g for g in self.gold if g.item in items]
-        return items, gold, [g.ref for g in gold if self.provenance[g.ref] != "person_verified"]
+        return items, [r for r, p in self.provenance.items() if p != "person_verified"]
 
     def of_origin(self, origin: str) -> list[DatasetItem]:
         """An origin's items in said-time order."""
@@ -355,21 +353,29 @@ def load_dataset(directory: Path) -> Dataset:
     return Dataset(items, tuple(gold), provenance, by, gold_version(directory))
 
 
-def check_lines(data: Dataset, minimum: int = 0) -> list[str]:
-    """`check_gold`'s lines; with `minimum`, each origin a run loads (`LOADERS`) short of
-    what makes its recall measurable, counted as a run scores it (`Dataset.scored`); then
-    each gold decision people stand behind with no `by` key."""
-    lines = ds.check_gold(data.strata_items(), data.gold)
-    if minimum > 0:
-        items, gold, unchecked = data.scored(tuple(LOADERS))
-        lines += ds.origin_problems(
-            items, gold, origins=tuple(LOADERS), minimum=minimum, unchecked=unchecked
-        )
-    return lines + [
+def check_lines(data: Dataset, minimum: int = 0, *, scored: bool = False) -> list[str]:
+    """`check_gold`'s lines, with `minimum` the coverage of every stratum origin by every
+    gold decision; then each gold decision people stand behind with no `by` key; then, with
+    `scored`, each origin a run loads (`LOADERS`) short of what a run needs there to pass,
+    counted as it scores (`Dataset.scored`): `VERIFIED_MINIMUM` person-verified gold
+    decisions, and owners and item pairs enough to measure both recall figures."""
+    lines = ds.check_gold(data.strata_items(), data.gold, minimum=minimum)
+    lines += [
         f"gold {g.ref}: provenance {data.provenance[g.ref]} needs a by key"
         for g in data.gold
         if data.provenance[g.ref] != "unverified" and not data.by.get(g.ref)
     ]
+    if scored:
+        items, unchecked = data.scored(tuple(LOADERS))
+        lines += ds.origin_problems(
+            items,
+            data.gold,
+            origins=tuple(LOADERS),
+            minimum=VERIFIED_MINIMUM,
+            unchecked=unchecked,
+            what="person-verified gold decisions",
+        )
+    return lines
 
 
 # --- placing served quotes ------------------------------------------------------------------
@@ -579,9 +585,11 @@ def score(
     person-verified gold counts, any other is evidence neither way (`ds.figures`'
     `unchecked`). An origin passes only with enough person-verified gold and every figure
     passing or not measured."""
-    items, gold, unchecked = data.scored(origins)
-    matching = ds.match(items, gold, mined, unchecked=unchecked)
-    figs = ds.figures(items, gold, mined, matching, person=person_of(data), unchecked=unchecked)
+    items, unchecked = data.scored(origins)
+    matching = ds.match(items, data.gold, mined, unchecked=unchecked)
+    figs = ds.figures(
+        items, data.gold, mined, matching, person=person_of(data), unchecked=unchecked
+    )
     report: dict[str, Any] = {}
     for o in STRATUM_ORIGINS:
         if o not in origins:
@@ -958,7 +966,7 @@ def _queue_body(ctx: RunContext, cursor: str = "", limit: int = 100) -> dict[str
     """A review-queue page of every decision, every date, with its quotes. `origin` is left
     unset so a decision served under an origin the run did not load shows too, and breaks
     the run (`check_served_origins`); `_setup` names each run origin once, so a queue that
-    does not list one refuses the run."""
+    refuses one by name refuses the run."""
     body = {"org": ctx.org, "namespace": ctx.namespace, "window_days": 0, "include_quotes": True}
     return body | {"limit": limit, "cursor": cursor}
 
@@ -994,7 +1002,8 @@ async def wait_mined(
     """Polls every 30 s until every upload is ingested, then until the review queue lists a
     decision and has read the same for the settle (`SETTLE_S`). An empty queue never
     settles, so a miner that has not started reads broken, never as recall 0. Broken past
-    the timeout, or when the namespace spent more than the cap."""
+    the timeout, or when the namespace spent more than the cap, read at each poll, so the
+    spend can pass the cap by what mining spends between two polls."""
     deadline = _clock() + timeout_s
     last: list[str] | None = None
     since = 0.0
@@ -1049,14 +1058,25 @@ async def _setup(client: Client, ctx: RunContext, run: Sequence[UploadLoader]) -
         await _served(client, "decision.review_queue", body)
 
 
+async def _stop_mining(client: Client, ctx: RunContext) -> None:
+    """Turns upload mining off in a broken run's namespace, so a kept namespace stops
+    spending on the uploads not mined yet; a call that fails is named, since the run is
+    already broken."""
+    body = {"org": ctx.org, "namespace": ctx.namespace, "mine_uploads": False}
+    try:
+        await client.call("collection.settings_set", body)
+    except httpx.HTTPError as e:
+        print(f"upload mining is still on in {ctx.namespace}: {e}", file=sys.stderr)
+
+
 async def paid_run(
     client: Client, data: Dataset, ctx: RunContext, *, timeout_s: float, keep: bool
 ) -> dict[str, Any]:
     """Sets mining up in a bench namespace (`_setup`, which refuses a server that does not
     serve what the run sends), loads each origin's items, waits for mining to settle, reads
     the mined decisions and scores them; a failed ingest or request, or a decision served
-    under another origin than its item's (`check_served_origins`), breaks the run. Erases
-    the namespace unless `keep`."""
+    under another origin than its item's (`check_served_origins`), breaks the run and turns
+    upload mining off. Erases the namespace unless `keep`."""
 
     async def post(path: str, body: dict[str, Any]) -> Any:
         return await client.call(path.removeprefix("/v1/"), body)
@@ -1087,6 +1107,7 @@ async def paid_run(
             cut = e if isinstance(e, Broken) else Broken("error", f"a request failed: {e}")
             if cut.detail:
                 print(cut.detail, file=sys.stderr)
+            await _stop_mining(client, ctx)
             return broken_results(data, ctx.origins, cut.reason)
         return score(data, ctx.origins, mined, unplaced, model)
 
@@ -1103,7 +1124,8 @@ def plan_lines(data: Dataset, origins: Sequence[str], args: argparse.Namespace) 
         lines.append(f"  {o}: {counts}; {LOADERS[o]().how}")
     keep = "kept" if args.keep else "erased"
     return lines + [
-        f"mining: upload mining on in the bench namespace, its spend capped at {cap}",
+        f"mining: upload mining on in the bench namespace, its spend read every {POLL_S} s"
+        f" against {cap}, and off once the run breaks",
         f"wait: every {POLL_S} s until every upload is ingested, then until the review queue"
         f" lists a decision and reads the same for {args.settle_s} s; cap {args.timeout_s} s",
         f"out: {args.out}/results.json and report.md; the bench namespace is {keep}",
@@ -1201,10 +1223,13 @@ def parser() -> argparse.ArgumentParser:
     check = sub.add_parser("check", help="the gold set's free checks")
     check.add_argument("--dataset", type=Path, default=DATASET)
     check.add_argument(
-        "--minimum",
-        type=int,
-        default=0,
-        help="person-verified gold decisions each origin a run loads needs (0: none)",
+        "--minimum", type=int, default=0, help="gold decisions each origin needs (0: none)"
+    )
+    check.add_argument(
+        "--scored",
+        action="store_true",
+        help=f"also count what a run scores on each origin it loads: {VERIFIED_MINIMUM}"
+        " person-verified gold decisions, owners and item pairs between those origins' items",
     )
     run = sub.add_parser(
         "run", help="mine and score the stratum on a live server (dry unless --paid)"
@@ -1263,7 +1288,7 @@ def main(
             return 0
         if args.command in ("check", "release-check"):
             if args.command == "check":
-                lines = check_lines(load_dataset(args.dataset), args.minimum)
+                lines = check_lines(load_dataset(args.dataset), args.minimum, scored=args.scored)
             else:
                 lines = release_lines(args.dataset, paths)
             for line in lines:

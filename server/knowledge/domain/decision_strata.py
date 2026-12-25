@@ -14,7 +14,9 @@ never compared with these: a server turn is a run of one speaker, so its ids shi
 Gold decisions that state one decision on several items of a set are one group (the closure
 of `same_as`). Decisions join into one only within one scope, so a group's gold decisions in
 one scope are one gold decision there: a mined decision pairs with that whole unit, and a
-second mined decision on it is a split, counted wrong for precision.
+second mined decision on it is a split, counted wrong for precision. Gold on an item outside
+the `items` given counts nowhere and still joins its group, so two items a run scores join
+through one it does not load.
 
 Gold that no person checked, which `match`, `figures` and the coverage counts take as
 `unchecked`, is evidence neither way: it counts in no recall figure or coverage count, a
@@ -341,11 +343,13 @@ def origin_problems(
     origins: Sequence[str],
     minimum: int,
     unchecked: Collection[str],
+    what: str = "gold decisions",
 ) -> list[str]:
     """A line for each origin of `origins` holding fewer than `minimum` gold decisions, fewer
     than `RECALL_MINIMUM` naming an owner, or fewer than `RECALL_MINIMUM` same-decision item
-    pairs, counted among `items` as the figures count them: gold in `unchecked` counts in
-    none, and still joins its `same_as` group."""
+    pairs, counted among `items` as the figures count them: gold in `unchecked` or on an
+    item outside `items` counts in none, and still joins its `same_as` group. `what` names
+    the gold decisions counted."""
     skip = frozenset(unchecked)
     placed = [(items[g.item].origin, g) for g in gold if g.item in items and g.ref not in skip]
     decisions: Counter[str] = Counter(o for o, _ in placed)
@@ -354,13 +358,13 @@ def origin_problems(
     lines = []
     for o in origins:
         if decisions[o] < minimum:
-            lines.append(f"origin {o}: {decisions[o]} gold decisions, fewer than {minimum}")
-        for count, what in (
-            (owners[o], "gold decisions naming an owner"),
+            lines.append(f"origin {o}: {decisions[o]} {what}, fewer than {minimum}")
+        for count, counted in (
+            (owners[o], f"{what} naming an owner"),
             (pairs.get(o, 0), "same-decision item pairs"),
         ):
             if count < RECALL_MINIMUM:
-                lines.append(f"origin {o}: {count} {what}, fewer than {RECALL_MINIMUM}")
+                lines.append(f"origin {o}: {count} {counted}, fewer than {RECALL_MINIMUM}")
     return lines
 
 
@@ -394,9 +398,13 @@ def check_gold(
 # --- groups and pairs -----------------------------------------------------------------------
 
 
-def _groups(by_item: Mapping[str, list[GoldDecision]]) -> dict[str, str]:
-    """Each gold ref's group: the lowest ref of its `same_as` closure. A pointer joins only
-    when it states exactly one gold decision of another item."""
+def _groups(gold: Iterable[GoldDecision]) -> dict[str, str]:
+    """Each gold ref's group: the lowest ref of its `same_as` closure over every gold decision
+    given, whatever its item, so two items join through an item left out of a run. A pointer
+    joins only when it states exactly one gold decision of another item."""
+    by_item: dict[str, list[GoldDecision]] = defaultdict(list)
+    for g in gold:
+        by_item[g.item].append(g)
     parent = {g.ref: g.ref for golds in by_item.values() for g in golds}
 
     def root(ref: str) -> str:
@@ -418,11 +426,12 @@ def _groups(by_item: Mapping[str, list[GoldDecision]]) -> dict[str, str]:
 def _gold_pairs(
     items: Mapping[str, Item],
     by_item: Mapping[str, list[GoldDecision]],
-    unchecked: Collection[str] = (),
+    group: Mapping[str, str],
+    unchecked: Collection[str],
 ) -> set[tuple[str, str, str]]:
     """(group, item, item) for each pair of items of one scope holding gold of one group,
-    counting only checked gold on each item; the groups are the closure of every gold."""
-    group = _groups(by_item)
+    counting only checked gold on each item; `group` is the closure of every gold
+    (`_groups`)."""
     holders: dict[str, set[str]] = defaultdict(set)
     for item_id, golds in by_item.items():
         for g in golds:
@@ -445,9 +454,10 @@ def pairs_by_origin(
     items: Mapping[str, Item], gold: Sequence[GoldDecision], *, unchecked: Collection[str]
 ) -> dict[str, int]:
     """The gold same-decision item pairs per origin, as lineage recall counts them: held by
-    gold outside `unchecked`, which still joins its group."""
+    checked gold on two of `items`; gold in `unchecked` or on another item still joins its
+    group."""
     counts: Counter[str] = Counter()
-    for _, a, b in _gold_pairs(items, _by_item(items, gold), unchecked):
+    for _, a, b in _gold_pairs(items, _by_item(items, gold), _groups(gold), unchecked):
         counts.update(_origins_of(items, a, b))
     return dict(counts)
 
@@ -461,7 +471,7 @@ class _Edge(NamedTuple):
 
     unchecked: bool  # the quotes state only unchecked gold of the unit, so it sorts last
     rank: int  # minus the quotes that overlap, so the most overlapping sorts first
-    ref: str  # the lowest gold ref of the unit
+    ref: str  # the lowest gold ref of the unit that the quotes state
     mined: str
     unit: tuple[str, str]  # (group, scope)
     refs: tuple[str, ...]  # the unit's gold refs the quotes state
@@ -479,10 +489,11 @@ def match(
     checked gold (outside `unchecked`) before one holding only unchecked gold, then has the
     most overlapping quotes, then the lowest gold ref. Best candidates are taken in that
     order, then by mined id, one to one; a mined decision whose best candidate another one
-    already holds is a split and pairs with nothing else."""
+    already holds is a split and pairs with nothing else. Gold on an item outside `items`
+    is no candidate and still joins its group."""
     skip = frozenset(unchecked)
     by_item = _by_item(items, gold)
-    group = _groups(by_item)
+    group = _groups(gold)
     edges: list[_Edge] = []
     for m in mined:
         overlap: Counter[tuple[str, str]] = Counter()
@@ -577,12 +588,12 @@ def _lineage(
     t: _Tally,
     items: Mapping[str, Item],
     by_item: Mapping[str, list[GoldDecision]],
+    group: Mapping[str, str],
     mined: Sequence[MinedDecision],
     unchecked: frozenset[str],
 ) -> None:
     """Item pairs a mined decision joins against the gold same-decision item pairs, both read
     from checked gold only: an item whose quotes state only unchecked gold joins no pair."""
-    group = _groups(by_item)
     joined: set[tuple[str, str, str]] = set()
     for m in mined:
         stated: dict[str, set[str]] = defaultdict(set)  # item -> gold refs its quotes there state
@@ -598,7 +609,7 @@ def _lineage(
             same = quoted[a] & quoted[b] if items[a].scope == items[b].scope else set()
             joined |= {(root, a, b) for root in same}
             t.add(_origins_of(items, a, b), "lineage_precision", bool(same))
-    for root, a, b in sorted(_gold_pairs(items, by_item, unchecked)):
+    for root, a, b in sorted(_gold_pairs(items, by_item, group, unchecked)):
         t.add(_origins_of(items, a, b), "lineage_recall", (root, a, b) in joined)
 
 
@@ -625,7 +636,8 @@ def figures(
     whole turn's speaker, else the span's text. `unchecked` holds the refs of gold no person
     checked: they count in no recall figure, attribution reads only checked gold, a mined
     decision whose quotes state only unchecked gold counts in no precision or lineage figure,
-    and an item whose quotes state only unchecked gold joins no lineage pair."""
+    and an item whose quotes state only unchecked gold joins no lineage pair. Gold on an item
+    outside `items` counts in no figure and still joins its group."""
     t = _Tally()
     skip = frozenset(unchecked)
     by_item = _by_item(items, gold)
@@ -643,7 +655,7 @@ def figures(
     for ref, g in refs.items():
         if ref not in skip:
             t.add((items[g.item].origin,), "decision_recall", ref in paired_refs)
-    _lineage(t, items, by_item, judged, skip)
+    _lineage(t, items, by_item, _groups(gold), judged, skip)
     return t.figures()
 
 

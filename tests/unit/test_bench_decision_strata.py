@@ -99,19 +99,60 @@ def test_check_prints_each_problem_of_a_broken_copy(
     ]
 
 
-def test_check_with_a_minimum_counts_what_a_run_scores(
+def test_check_with_a_minimum_counts_every_gold_decision_on_every_origin(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    # Only person-verified gold on the origins a run loads: m2-sync is unverified, and the
-    # beta decision's link from meeting-1 to chat-1 and issue-1 joins no item a run loads.
+    # Unverified gold counts too (m2-sync makes meeting's three), and so does every origin,
+    # whether or not a run loads it: the beta decision's link pairs meeting-1, chat-1 and
+    # issue-1.
     assert b.main(["check", "--minimum", "3"]) == 1
     assert capsys.readouterr().out.splitlines() == [
-        "origin meeting: 2 gold decisions, fewer than 3",
         "origin meeting: 1 gold decisions naming an owner, fewer than 30",
-        "origin meeting: 0 same-decision item pairs, fewer than 30",
-        "origin document: 2 gold decisions, fewer than 3",
-        "origin document: 1 gold decisions naming an owner, fewer than 30",
-        "origin document: 0 same-decision item pairs, fewer than 30",
+        "origin meeting: 2 same-decision item pairs, fewer than 30",
+        *(
+            line
+            for o, pairs in (("chat", 2), ("email", 0), ("issue", 2), ("document", 0))
+            for line in (
+                f"origin {o}: 2 gold decisions, fewer than 3",
+                f"origin {o}: 1 gold decisions naming an owner, fewer than 30",
+                f"origin {o}: {pairs} same-decision item pairs, fewer than 30",
+            )
+        ),
+    ]
+
+
+def test_check_scored_counts_verified_gold_and_pairs_among_the_items_a_run_loads(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # m2-sync is unverified, and the beta decision pairs meeting-1 with no item a run loads.
+    assert b.main(["check", "--scored"]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        line
+        for o in RUN
+        for line in (
+            f"origin {o}: 2 person-verified gold decisions, fewer than 100",
+            f"origin {o}: 1 person-verified gold decisions naming an owner, fewer than 30",
+            f"origin {o}: 0 same-decision item pairs, fewer than 30",
+        )
+    ]
+    # Put document-1 in the launch set, restating the beta decision of issue-1: a run loads
+    # no issue, and that issue's gold still joins meeting-1 and document-1 into one pair.
+    dataset = _copy(tmp_path)
+    _rewrite(
+        dataset,
+        "items.jsonl",
+        lambda rows: [{**r, "set": "launch"} if r["id"] == "document-1" else r for r in rows],
+    )
+    beta = {"item": "issue-1", "span": {"turn": 1, "start": 14, "end": 40}}
+    _rewrite_gold(
+        dataset,
+        lambda rows: [{**r, "same_as": [beta]} if r["ref"] == "d1-backups" else r for r in rows],
+    )
+    assert b.main(["check", "--dataset", str(dataset), "--scored"]) == 1
+    pairs = [line for line in capsys.readouterr().out.splitlines() if "item pairs" in line]
+    assert pairs == [
+        "origin meeting: 1 same-decision item pairs, fewer than 30",
+        "origin document: 1 same-decision item pairs, fewer than 30",
     ]
 
 
@@ -510,15 +551,31 @@ def test_a_run_past_its_timeout_is_broken_and_scores_nothing(
     assert server.calls[-1][0] == "erasure.request"
 
 
-def test_a_namespace_spending_past_the_cap_breaks_the_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+@pytest.mark.parametrize("keep", [(), ("--keep",)])
+def test_a_namespace_spending_past_the_cap_breaks_the_run_and_turns_mining_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock, keep: tuple[str, ...]
 ) -> None:
     server = FakeServer(SERVED["rows"], spent=50.01)
-    assert _paid(tmp_path, monkeypatch, server) == 2  # the cap is 50
+    assert _paid(tmp_path, monkeypatch, server, *keep) == 2  # the cap is 50
     results = json.loads((tmp_path / "out" / "results.json").read_text())
     assert (results["state"], results["reason"]) == ("broken", "budget")
     assert all(e["figures"] == {} for e in results["origins"].values())
-    assert server.calls[-1][0] == "erasure.request"
+    # Off before the erase, and in a kept namespace the last call, so mining spends no more.
+    settings = [body for op, body in server.calls if op == "collection.settings_set"]
+    assert [body["mine_uploads"] for body in settings] == [True, False]
+    last = "collection.settings_set" if keep else "erasure.request"
+    assert server.calls[-1][0] == last
+
+
+def test_a_broken_run_names_the_upload_mining_it_could_not_turn_off(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = FakeServer([], failing="collection.settings_set")
+    ctx = b.RunContext("acme", "bench-ns", RUN, 5.0, date(2026, 3, 2))
+    asyncio.run(b._stop_mining(server, ctx))
+    off = {"org": "acme", "namespace": "bench-ns", "mine_uploads": False}
+    assert server.calls == [("collection.settings_set", off)]
+    assert "upload mining is still on in bench-ns: connection refused" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

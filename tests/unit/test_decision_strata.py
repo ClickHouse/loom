@@ -341,6 +341,32 @@ def test_gold_pairs_across_scopes_are_not_lineage_gold() -> None:
     assert ds.pairs_by_origin(items, LINKED_GOLD, unchecked=()) == {"meeting": 1, "chat": 1}
 
 
+def test_gold_on_an_item_outside_the_items_given_still_joins_its_group() -> None:
+    # The meeting and the document each restate the issue's decision, and the run left the
+    # issue out: its gold counts nowhere and still makes the other two one decision.
+    issue = Span(1, 0, 20)
+    gold = [
+        GoldDecision("gi", "i", (issue,)),
+        GoldDecision("gm", "m", (Span(1, 0, 20),), same_as=(Pointer("i", issue),)),
+        GoldDecision("gd", "d", (Span(0, 0, 20),), same_as=(Pointer("i", issue),)),
+    ]
+    items = {
+        "m": Item("m", "meeting", "set-1", "s", (40,), True),
+        "d": Item("d", "document", "set-1", "s", (40,), False),
+    }
+    both = MinedDecision("x", "meeting", (("m", Span(1, 0, 4)), ("d", Span(0, 0, 4))))
+    m = ds.match(items, gold, [both], unchecked=())
+    assert (m.pairs, m.split, m.missed) == ((("x", "gd"), ("x", "gm")), (), ())
+    figs = ds.figures(items, gold, [both], m, person=_person, unchecked=())
+    assert _figs(figs, "meeting")["decision_precision"] == (1, 1)
+    for o in ("meeting", "document"):
+        assert _figs(figs, o)["decision_recall"] == (1, 1)
+        assert _figs(figs, o)["lineage_precision"] == (1, 1)
+        assert _figs(figs, o)["lineage_recall"] == (1, 1)
+    assert _figs(figs, "issue")["decision_recall"] == (0, 0)
+    assert ds.pairs_by_origin(items, gold, unchecked=()) == {"meeting": 1, "document": 1}
+
+
 def test_origin_problems_count_checked_gold_among_the_items_given() -> None:
     # Unchecked, gm holds no pair but still joins ch and is; without the issue item, the
     # pairs left are those of the items given.
