@@ -1,10 +1,12 @@
-"""An assistant answer's tool calls read per-item content as the answer's request asked.
+"""An assistant answer's tool calls, and the reads it makes for itself, read per-item
+content as the answer's request asked.
 
 `assistant.ask` takes `include_per_item`, and its tool calls are requests of their own on
 the in-process MCP connection of the assistant toolset. The answer sends the value its
 request's scope was resolved from on that connection's URL, and every call on the
 assistant's connection reads the URL's value in place of its own field. A call on any
-other connection keeps its own: there the value is the primer's alone.
+other connection keeps its own: there the value is the primer's alone. A read the answer
+makes for itself, such as its catalogue, sends the value in its body.
 """
 
 from __future__ import annotations
@@ -18,10 +20,13 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from server.assistant.app import agent, service, tools
+from server.assistant.app import agent, catalogue, service, tools
+from server.assistant.domain import corpus_context
 from server.core import per_item_scope
 from server.core.per_item_scope import CensusClass, Items, RequestFacts, Rows, resolve
+from server.knowledge.api.models_catalog import CatalogCard, CatalogItem, KnowledgeCatalogOutput
 from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp, mcp_call
 from tests.unit._assistant_script import tool_call
@@ -162,4 +167,64 @@ def test_a_call_on_another_connection_keeps_its_own_field(
     assert not answer["result"]["isError"], answer
     assert [(s.items, s.rows, s.requested) for s in served] == [
         (Items.ADMITTED, Rows.ADMITTED, None)
+    ]
+
+
+# A mirrored copy's item, which the catalogue lists only under a scope that serves per-item
+# items.
+MIRRORED_ITEM = "launch-plans"
+
+
+@pytest.fixture
+def catalogued(monkeypatch: pytest.MonkeyPatch) -> list[per_item_scope.PerItemScope]:
+    """The server's own op endpoint, as the answer's catalogue read reaches it:
+    `knowledge.catalog` answers one source, listing its mirrored item only where the
+    request's scope serves per-item items, and keeps the scope each read ran under."""
+    from server.transport import http as http_mod
+
+    serve_probe(monkeypatch)
+    seen: list[per_item_scope.PerItemScope] = []
+
+    async def handler(_inp: Any) -> KnowledgeCatalogOutput:
+        scope = per_item_scope.current()
+        seen.append(scope)
+        item = CatalogItem(key="channel:c1", name=MIRRORED_ITEM, visibility="full")
+        card = CatalogCard(
+            name="chat",
+            namespace="n",
+            kind="chat",
+            engine="native",
+            owner="namespace",
+            state="current",
+            items=[item] if scope.items is Items.ADMITTED else [],
+        )
+        return KnowledgeCatalogOutput(sources=[card])
+
+    op = replace(OPERATIONS_BY_NAME["knowledge.catalog"], handler=handler)
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    monkeypatch.setattr(tools, "_app", app)
+    return seen
+
+
+def test_a_corpus_answer_asked_false_lists_no_mirrored_item(
+    catalogued: list[per_item_scope.PerItemScope],
+) -> None:
+    """Two answers of one reader, one asking nothing and one asking `false`: each reads the
+    catalogue as it asked, and the second does not take the first's kept catalogue."""
+
+    async def listed(asked: per_item_scope.Sent) -> str:
+        answer = tools.Tools("acme", "n", "alice", "answer", include_per_item=asked)
+        read = await catalogue.read(answer, ["n"], reader_digest="r", mirrored=True)
+        assert catalogue.corpus_of(read) and not read.failed, read
+        return corpus_context.render_catalogue(
+            read.cards, 10_000, more=read.more, nonce_of=lambda _text: "n0"
+        )
+
+    unasked, refused = asyncio.run(listed(None)), asyncio.run(listed(False))
+    assert MIRRORED_ITEM in unasked and MIRRORED_ITEM not in refused
+    assert [(s.items, s.requested) for s in catalogued] == [
+        (Items.ADMITTED, None),
+        (Items.NONE, False),
     ]
