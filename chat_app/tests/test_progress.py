@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Backend, eventually
+from conftest import T0, Backend, eventually
 from core.turns import QUESTION, TTL, both_passes, in_channel, put, turn
 from fake_loom import FakeLoom
 from loom.assistant import AssistantStep
@@ -27,7 +27,7 @@ from loom_chat_app.adapters.base import (
     Target,
     ThreadRef,
 )
-from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
+from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member, message
 from loom_chat_app.adapters.testing.memory import MemoryPost
 from loom_chat_app.audience import Resolution
 from loom_chat_app.lifecycle import Runner, TurnContext
@@ -52,7 +52,7 @@ QUEUED = "Queued; I'll start as soon as I can."
 CONTEXT = TurnContext(
     "direct",
     Asker("person", "member-1@example.com"),
-    QUESTION,
+    message(MessageRef("dm-1", "m1"), "member-1", QUESTION, T0),
     Resolution(None, "thread", False, "direct"),
 )
 
@@ -154,7 +154,8 @@ async def test_the_signals_come_before_loom_answers_and_clear_after_it(
     question = MessageRef(conversation, "m1")
     assert platform.marks == [(question, "eyes")]
     session = ThreadRef(conversation, thread_key or "m1")
-    assert platform.statuses == [(session, "processing", "")]
+    # The session's title is its question, set with no model call.
+    assert platform.statuses == [(session, "processing", QUESTION)]
     assert shown(platform) == [WORKING] and firsts == [surface]
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None

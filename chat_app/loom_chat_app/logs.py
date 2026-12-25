@@ -41,6 +41,12 @@ FIELDS = frozenset(
         # detail.
         "kind",
         "detail",
+        # History: the messages a question sent and how many the app cut, and the
+        # counts Loom read and left out.
+        "items",
+        "cut",
+        "read",
+        "left_out",
     }
 )
 

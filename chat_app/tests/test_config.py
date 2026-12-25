@@ -143,6 +143,8 @@ def test_identity_and_limits_load_with_their_defaults(
     per_person = cfg.limits.per_person
     assert (cfg.limits.queue_wait_s, per_person.questions, per_person.window_s) == (30, 6, 60)
     assert cfg.ui.marks.limited == "hourglass"
+    assert (cfg.threads.history_messages, cfg.threads.dm_message_cap) == (50, 50)
+    assert (cfg.ui.late_reply_after_s, cfg.ui.edit_window_s) == (60, 240)
     # Asking for the unmapped as the app needs no domain list.
     data = {**valid(files), "identity": {"unmapped": "service"}}
     assert load(write(tmp_path, data)).identity.email_domains == []
@@ -163,6 +165,16 @@ def test_identity_and_limits_load_with_their_defaults(
         ),
         ({"limits": {"queue_wait_s": 601}}, "out_of_bounds", "limits.queue_wait_s"),
         ({"ui": {"marks": {"limited": "Hour Glass"}}}, "invalid_value", "ui.marks.limited"),
+        # Loom takes at most 50 history messages.
+        (
+            {"threads": {"history_messages": 60}},
+            "history_messages_over_cap",
+            "threads.history_messages",
+        ),
+        ({"threads": {"history_messages": 0}}, "out_of_bounds", "threads.history_messages"),
+        ({"threads": {"dm_message_cap": 501}}, "out_of_bounds", "threads.dm_message_cap"),
+        ({"ui": {"late_reply_after_s": 5}}, "out_of_bounds", "ui.late_reply_after_s"),
+        ({"ui": {"edit_window_s": 3601}}, "out_of_bounds", "ui.edit_window_s"),
     ],
 )
 def test_a_limit_out_of_its_bounds_is_refused(
