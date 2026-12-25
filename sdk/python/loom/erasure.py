@@ -243,6 +243,9 @@ CONFIRM_IS_ENTRY_ID = (
 # A server a release behind does not know `address`: it refuses the address as the
 # confirmation (`CONFIRM_REQUIRED`) and removes nothing.
 N1_REMOVE_WORDS = "This server cannot remove one document yet; nothing was removed."
+# An entry's `documents_held_out` the server could not read (null), the same on the
+# dashboard and the CLI: never shown as no document kept out whole.
+HELD_OUT_UNREAD = "documents kept out whole not counted (the count could not be read)"
 
 
 def _added(values: Sequence[str], more: Sequence[str]) -> list[str]:
@@ -725,6 +728,7 @@ class ErasureClient:
 __all__ = [
     "CHAT_KIND",
     "CONFIRM_IS_ENTRY_ID",
+    "HELD_OUT_UNREAD",
     "N1_REMOVE_WORDS",
     "REMOVE_DIALOG",
     "ErasureClient",

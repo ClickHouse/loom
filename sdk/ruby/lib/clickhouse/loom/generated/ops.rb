@@ -2157,7 +2157,7 @@ module ClickHouse
         end
 
         # `erasure.suppressions_remove` (admin, Idempotency-Key, experimental).
-        # Stop keeping one erased person's words out of later syncs, or, with `address`, let
+        # Let one erased person's words back into later syncs, or, with `address`, one document.
         # Required: org, namespace, entry_id.
         def suppressions_remove(body = nil, request_options: nil, **fields)
           call_op("erasure.suppressions_remove", body, fields, request_options)

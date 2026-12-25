@@ -9,12 +9,13 @@ and its erasure's requester only for a caller who may read that erasure.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from server.auth import context as auth_context
-from server.core.ch import class_timeout_s, statement_timeout
+from server.core.ch import class_timeout_s, statement_timeout, stops_when_cut
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
 from server.erasure.api.models_speaker import (
@@ -52,8 +53,8 @@ LET_BACK = (
 # More entries hold the address than one read answers: nothing partial is decided.
 _HOLDERS_PAST = "more keep-out entries hold this address than one read answers; nothing was removed"
 _NO_DROPS = store.Dropped(0, 0, 0, None)
-# The longest the held-out count beside a page may run: it hashes every address of the
-# namespace, and the page answers without it rather than fail.
+# The longest the held-out count beside a page may run, all its statements together: it
+# hashes every address of the namespace, and the page answers without it rather than wait.
 _HELD_OUT_READ_S = 5.0  # not a setting: a count that must not hold the page it is beside
 
 
@@ -61,7 +62,8 @@ async def handle_erasure_suppressions_list(
     input: ErasureSuppressionsListInput,
 ) -> ErasureSuppressionsListOutput:
     """One page of the namespace's active entries, newest first; the cursor is bound to
-    the namespace and to the email's hash, so it pages no other list."""
+    the namespace and to the email's hash, so it pages no other list. What each entry kept
+    out, the documents it keeps out whole and the requesters are read together."""
     email_hash = person_hash(input.org, "email", input.person_email) if input.person_email else ""
     scope = ("erasure.suppressions_list", input.org, input.namespace, email_hash)
     after = decode_bound_cursor(input.cursor, scope) if input.cursor else None
@@ -69,9 +71,11 @@ async def handle_erasure_suppressions_list(
         input.org, input.namespace, limit=input.limit + 1, after=after, email_hash=email_hash
     )
     rows = read[: input.limit]
-    dropped = await store.dropped_counts(input.org, input.namespace, [r["entry_id"] for r in rows])
-    held_out = await _held_out(input.org, input.namespace, rows)
-    requesters = await _requesters(input.org, {r["erasure_id"] for r in rows})
+    dropped, held_out, requesters = await asyncio.gather(
+        store.dropped_counts(input.org, input.namespace, [r["entry_id"] for r in rows]),
+        _held_out(input.org, input.namespace, rows),
+        _requesters(input.org, {r["erasure_id"] for r in rows}),
+    )
     next_cursor = None
     if len(read) > input.limit:
         next_cursor = encode_bound_cursor(scope, rows[-1]["created_at"], rows[-1]["entry_id"])
@@ -97,11 +101,14 @@ async def _held_out(
     if not added:
         return {}
     read_s = class_timeout_s("read")
+    bound_s = min(read_s, _HELD_OUT_READ_S) if read_s > 0 else _HELD_OUT_READ_S
     try:
-        with statement_timeout(min(read_s, _HELD_OUT_READ_S) if read_s > 0 else _HELD_OUT_READ_S):
-            stored = await document_state.stored_at(
-                org, namespace, {h for hs in added.values() for h in hs}
-            )
+        # One deadline over every statement of the count, each stopped when it is cut.
+        async with asyncio.timeout(bound_s):
+            with statement_timeout(bound_s), stops_when_cut():
+                stored = await document_state.stored_at(
+                    org, namespace, {h for hs in added.values() for h in hs}
+                )
     except Exception as e:  # the count must not fail the entries' list
         log.warning("erasure.suppressions_list: the held-out count was not read", exc_info=True)
         degradations.partial("erasure.suppressions_list", "held_out_unread", e)

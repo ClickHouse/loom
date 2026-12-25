@@ -19966,7 +19966,7 @@
             },
             {
              "dest": "remove",
-             "help": "let later syncs write this person's turns again",
+             "help": "let this person's turns back into later syncs, or with --address one document",
              "metavar": "remove"
             }
            ]

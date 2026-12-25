@@ -33,7 +33,7 @@ from typing import Any, Final
 from loom import cli_output, cli_text
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_erasure_saga import person_text
-from loom.erasure import CONFIRM_IS_ENTRY_ID, N1_REMOVE_WORDS, REMOVE_DIALOG
+from loom.erasure import CONFIRM_IS_ENTRY_ID, HELD_OUT_UNREAD, N1_REMOVE_WORDS, REMOVE_DIALOG
 from loom.errors import LoomError, NotAppliedError, NotFound
 
 DEFAULT_LIMIT: Final = 50
@@ -62,7 +62,10 @@ def add_parsers(cmds: Any) -> None:
     listing.add_argument("--cursor", metavar="C", help="the next page, as the last one printed it")
     listing.add_argument("--json", action="store_true", help="print the server's answer")
     _session_options(listing)
-    remove = sub.add_parser("remove", help="let later syncs write this person's turns again")
+    remove = sub.add_parser(
+        "remove",
+        help="let this person's turns back into later syncs, or with --address one document",
+    )
     remove.add_argument("entry_id", metavar="ID", help="the entry id, as list prints it")
     remove.add_argument("--namespace", required=True, help="the namespace")
     remove.add_argument(
@@ -104,8 +107,11 @@ def entry_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
             kept += f" and {_plural(comments, 'comment', 'comments')} out of change history"
         if last := _day(e.get("last_dropped_at")):
             kept += f", last {last}"
-        if whole := int(e.get("documents_held_out") or 0):
-            kept += f"; {_plural(whole, 'document', 'documents')} kept out whole"
+        # null: the server could not read the count; absent: a server a release behind.
+        if (whole := e.get("documents_held_out", 0)) is None:
+            kept += f"; {HELD_OUT_UNREAD}"
+        elif whole:
+            kept += f"; {_plural(int(whole), 'document', 'documents')} kept out whole"
         out.append(_SEP.join([_line(e.get("entry_id")), _day(e.get("created_at")), kept]))
         tail = [person_text(e.get("identifiers") or {})]
         if e.get("reference"):

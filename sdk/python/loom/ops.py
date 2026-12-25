@@ -20975,7 +20975,7 @@ class SuppressionIdentifierCounts(TypedDict, total=False):
 
 
 class ErasureSuppressionsRemoveInput(TypedDict, total=False):
-    "Stop keeping one erased person's words out of later syncs, or, with `address`, let"
+    "Let one erased person's words back into later syncs, or, with `address`, one document."
 
     org: Required[str]
     namespace: Required[str]
@@ -20985,7 +20985,7 @@ class ErasureSuppressionsRemoveInput(TypedDict, total=False):
 
 
 class ErasureSuppressionsRemoveBody(TypedDict, total=False):
-    "Stop keeping one erased person's words out of later syncs, or, with `address`, let"
+    "Let one erased person's words back into later syncs, or, with `address`, one document."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

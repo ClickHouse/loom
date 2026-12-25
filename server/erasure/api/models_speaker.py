@@ -725,8 +725,10 @@ class ErasureSuppressionsListOutput(BaseModel):
 
 
 class ErasureSuppressionsRemoveInput(BaseModel):
-    """Stop keeping one erased person's words out of later syncs, or, with `address`, let
-    one document the entry keeps out whole back in at its next sync."""
+    """Let one erased person's words back into later syncs, or, with `address`, one document.
+
+    With `address` the entry stays: only the document it keeps out whole at that address is
+    stored again, at its next sync."""
 
     org: str
     namespace: str

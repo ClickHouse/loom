@@ -271,7 +271,7 @@ The words kept out after speaker erasures in one namespace: one entry per erased
 
 ## `erasure.suppressions_remove`
 
-Stop keeping one erased person's words out of later syncs, or, with `address`, let one document the entry keeps out whole back in at its next sync.
+Let one erased person's words back into later syncs, or, with `address`, one document.
 
 `POST /v1/erasure.suppressions_remove` · not served over MCP · role `admin` · idempotent · audited · experimental
 

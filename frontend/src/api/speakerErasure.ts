@@ -626,10 +626,14 @@ export function keptOutText(e: SuppressionEntry): string {
   return held === null || held ? `${last}; ${heldOutText(held)}` : last;
 }
 
+/** A held-out count the server could not read (null): the CLI's list prints the same words
+ *  (`HELD_OUT_UNREAD` of the Python SDK; a test holds them equal). */
+export const HELD_OUT_UNREAD = "documents kept out whole not counted (the count could not be read)";
+
 /** "K documents kept out whole": the documents an entry keeps out that Loom does not store,
  *  or that they were not counted when the server could not read the count (null). */
 export function heldOutText(n: number | null): string {
-  if (n === null) return "documents kept out whole not counted (the count could not be read)";
+  if (n === null) return HELD_OUT_UNREAD;
   return `${count(n, "document", "documents")} kept out whole`;
 }
 

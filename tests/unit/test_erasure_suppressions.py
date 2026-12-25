@@ -7,6 +7,7 @@ version so the suppressor no longer applies it, and one that lets one document b
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -565,6 +566,35 @@ async def test_a_held_out_count_that_cannot_be_read_leaves_the_entries_listed(
     assert note.startswith("erasure.suppressions_list: held_out_unread")
     [logged] = [r for r in caplog.records if r.name == suppressions.__name__]
     assert logged.levelname == "WARNING" and logged.exc_info is not None
+
+
+async def test_the_held_out_count_runs_beside_the_page_under_one_deadline(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The count is read while the page's other reads run, and one deadline covers all its
+    statements: a count still waiting past it answers None, noted, and what each entry kept
+    out is still read."""
+    counting = asyncio.Event()
+    dropped_counts = store.dropped_counts
+
+    async def dropped_once_the_count_runs(*args: Any) -> Any:
+        await asyncio.wait_for(counting.wait(), 5)  # a count read after these never sets it
+        return await dropped_counts(*args)
+
+    async def stored_at(org: str, namespace: str, hashes: Any) -> frozenset[str]:
+        counting.set()
+        await asyncio.sleep(60)
+        return frozenset()
+
+    monkeypatch.setattr(store, "dropped_counts", dropped_once_the_count_runs)
+    monkeypatch.setattr(document_state, "stored_at", stored_at)
+    monkeypatch.setattr(suppressions, "_HELD_OUT_READ_S", 0.05)
+    degradations.begin()
+    out = {e.entry_id: e for e in (await _list()).entries}
+    assert {e.documents_held_out for e in out.values()} == {None}
+    assert out[ANA_ENTRY].turns_dropped > 0
+    [note] = degradations.current()
+    assert note.startswith("erasure.suppressions_list: held_out_unread")
 
 
 async def test_letting_one_document_back_drops_its_hash_and_keeps_the_entry(
