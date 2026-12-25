@@ -342,8 +342,11 @@ For one edit with a positive budget or `source_mode: local_read`, Loom looks
 up lessons only after it verifies a single definition. It checks links at
 the file revision and keeps reviewed guidance marked `follow_if_applicable`
 for that symbol or a verified forwarding caller. Changed dependencies,
-unresolved disputes and undecided proposals keep a lesson out. Definitions
-of terms require a completed dispute check. A lesson read that runs out of
+unresolved disputes and undecided proposals keep a lesson out. A changed
+dependency on any matching link excludes the lesson even when the answer
+cannot name that dependency. A definition of a term requires a completed
+dispute check in a single readable lesson namespace. A read spanning several
+namespaces leaves that check unknown. A lesson read that runs out of
 time sets `lessons_unread` on the target. Use `code.symbol` for the wider
 set of lessons and their review or recheck instructions.
 
