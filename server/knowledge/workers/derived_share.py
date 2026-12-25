@@ -52,7 +52,7 @@ async def run_pass() -> dict[str, float | int]:
             checked += 1
             if got.share > threshold:
                 over += 1
-        outcome |= {"tables_checked": checked, "over_alert": over, "failed": failed}
+        outcome |= {"tables_checked": checked, "over_threshold": over, "failed": failed}
         rec.outcome = outcome
     log.info(
         "%s: %d tables read, %d over %.2f, %d unread", WORKER, checked, over, threshold, failed

@@ -59,9 +59,11 @@ async def test_the_pass_publishes_every_derived_table(
     try:
         outcome = await worker.run_pass()
     finally:
-        ch_client.command(
-            "DELETE FROM loom.item_links WHERE org = {org:String}", parameters={"org": org}
-        )
+        # item_link_ends_mv copied the links' ends; the copy goes first, as erasure orders it.
+        for table in ("item_link_ends", "item_links"):
+            ch_client.command(
+                f"DELETE FROM loom.{table} WHERE org = {{org:String}}", parameters={"org": org}
+            )
     assert outcome["failed"] == 0, outcome
     assert outcome["tables_checked"] == len(DERIVED_TABLES)
     readings = dict(metrics_gauges._derived_shares)

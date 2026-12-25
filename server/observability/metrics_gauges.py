@@ -1994,15 +1994,20 @@ def _lineage_lag(gauge: str) -> Any:
     return observe
 
 
+def _lost_workers_lease() -> bool:
+    """True on a process that runs under the workers' lease without holding it: it no
+    longer runs the workers' passes, so their last readings here are not the deployment's,
+    and the holder's are the ones that count."""
+    from server.workers import leader
+
+    lease = leader.current()
+    return lease is not None and not lease.held
+
+
 def _compaction_overdue(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
-    from server.workers import leader
-
-    # A process that lost the workers' lease no longer runs the pass, and the holder's
-    # reading is the one that counts.
-    lease = leader.current()
-    if lease is not None and not lease.held:
+    if _lost_workers_lease():
         return []
     with _worker_failure_lock:
         if time.monotonic() >= _compaction_due_until:
@@ -2013,12 +2018,8 @@ def _compaction_overdue(_options: Any) -> Any:
 
 def _fresh_derived_shares() -> list[tuple[str, float, int]]:
     """(table, share, tombstone rows) read within _DERIVED_SHARE_FRESH_S, on a process that
-    holds the workers' lease or runs without one; nothing on a process that lost it, whose
-    last readings are no longer the deployment's."""
-    from server.workers import leader
-
-    lease = leader.current()
-    if lease is not None and not lease.held:
+    holds the workers' lease or runs without one; nothing on a process that lost it."""
+    if _lost_workers_lease():
         return []
     now = time.time()
     with _worker_failure_lock:
