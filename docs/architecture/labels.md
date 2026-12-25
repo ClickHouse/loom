@@ -389,7 +389,29 @@ merges versions first. A cache of a read's answer keys on the scope beside the r
 arguments (`LabelScope.cache_key`): a grant change moves the scope and leaves the rows and
 their namespace version as they were, so one reader's `memory.list` counts, query spellings
 or code search directories are never served to another. A search document carries its memory
-row's label set and removals, which the search legs test on the document.
+row's label set and removals, which the search legs test on the document. Each leg also
+reads the namespace its row is in, which the hit keeps off the wire beside the target its
+reply names (`search_types.stored_namespace`). Every later read of the row by its key (the
+guidance and review heads, the date window, the Postgres authority's check) reads a labelled
+row in its shadow, and only for the hits the legs' condition admitted. A `bodies="source"`
+passage, named by the row's shadow, is read under the label scope of the shadow's target
+(`payload._source_passages`), which admits only the label sets the request holds there. A
+parked page is served to whoever sends its handle, so its next read tests each row against
+the label condition of the caller reading it (`guidance._label_denied`): a fact or anchor
+row on its head, read in the namespace it is stored in, and a chunk, record or observation
+row on the label columns its leg read with it. A row of a shadow that neither test can reach
+is left out, and the page counts a row the condition leaves out with the rows it withholds,
+not with the stale ones. `memory.ask`'s own lookups (identifiers, completions, a mention
+window, the bridge read) read the namespace and label columns with each row, and the
+observation, interval, record and chunk legs note each row they serve with its label
+columns. The model's window can hold a row the answer's `results` leave out, and every
+synthesis prompt names the ranked rows the window leaves out by count, dates and key, so the
+ask notes each row of its settled window and each ranked row the window leaves out for the
+run's record, with the label columns its leg read or, without them, its namespace's fallback
+(`read_receipts.note_window`). A parked page runs no leg, so it notes each record or
+observation row it serves, and each chunk with no parent memory: the receipt names no row of
+either. The hit's read receipt and the run's record name the shadow, so a write made after
+the search takes the row's label.
 
 `label_scope.terms` gives a read both forms of one scope: the whole condition for the
 rows it serves and the names alone for the tables beside them that hold no label column

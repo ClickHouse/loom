@@ -10,7 +10,7 @@ import re
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
-from server.core import pg
+from server.core import pg, request_work
 from server.core.datetimes import to_naive_utc_second
 from server.core.tag_sql import excluded_where, required_where
 from server.core.vectors.search_settings import vector_search_settings
@@ -26,6 +26,8 @@ from server.memory.domain.search_types import (
     _CHClient,
     hit_sort_key,
     row_identity,
+    row_label,
+    row_namespace,
 )
 from server.memory.domain.sensitivity import reads_high
 from server.memory.domain.temporal_sql import served_statuses
@@ -439,6 +441,7 @@ def _chunk_stage2_one_trip_sql(
                 """
     cand_branch = f"""
             (SELECT
+                c.namespace AS namespace,
                 c.agent AS agent,
                 c.user_id AS user_id,
                 c.session_id AS session_id,
@@ -446,6 +449,8 @@ def _chunk_stage2_one_trip_sql(
                 c.content_sha256 AS content_sha256,
                 c.created_at AS created_at,
                 c.parent_memory_key AS parent_memory_key,
+                c.label_set_id AS label_set_id,
+                c.reach_removed AS reach_removed,
                 c.content AS content,
                 {distance_select} AS distance,
                 {overlap_count_select} AS entity_overlap_count,
@@ -462,6 +467,7 @@ def _chunk_stage2_one_trip_sql(
         nb_branch = f"""
             UNION ALL
             (SELECT
+                c.namespace AS namespace,
                 c.agent AS agent,
                 c.user_id AS user_id,
                 c.session_id AS session_id,
@@ -469,6 +475,8 @@ def _chunk_stage2_one_trip_sql(
                 c.content_sha256 AS content_sha256,
                 c.created_at AS created_at,
                 c.parent_memory_key AS parent_memory_key,
+                c.label_set_id AS label_set_id,
+                c.reach_removed AS reach_removed,
                 c.content AS content,
                 cosineDistance(c.embedding, {{q:Array(Float32)}}) AS distance,
                 0 AS entity_overlap_count,
@@ -483,6 +491,7 @@ def _chunk_stage2_one_trip_sql(
             'episodic' AS memory_type,
             substring(c.content, 1, 1200) AS content_excerpt,
             c.content AS content_full,
+            c.namespace AS namespace,
             c.agent AS agent,
             c.user_id AS user_id,
             c.session_id AS session_id,
@@ -490,6 +499,8 @@ def _chunk_stage2_one_trip_sql(
             c.content_sha256 AS content_sha256,
             c.created_at AS created_at,
             c.parent_memory_key AS parent_memory_key,
+            c.label_set_id AS label_set_id,
+            c.reach_removed AS reach_removed,
             c.distance AS distance,
             c.entity_overlap_count AS entity_overlap_count,
             c.is_neighbor AS is_neighbor,
@@ -790,6 +801,8 @@ def _chunk_primary_hit(
         parent_memory_key=str(r.get("parent_memory_key") or ""),
         session_id=str(r.get("session_id") or ""),
         identity=row_identity(r),
+        row_namespace=row_namespace(r),
+        label=row_label(r),
         chunk_sha256=_chunk_row_sha(r),
         score_components={
             "semantic": max(0.0, 1.0 - distance),
@@ -869,6 +882,8 @@ def _chunk_neighbor_hit(r: dict[str, Any], q: SearchQuery, q_tokens: set[str]) -
         parent_memory_key=str(r.get("parent_memory_key") or ""),
         session_id=str(r.get("session_id") or ""),
         identity=row_identity(r),
+        row_namespace=row_namespace(r),
+        label=row_label(r),
         chunk_sha256=_chunk_row_sha(r),
         score_components={
             "semantic": max(0.0, 1.0 - distance),
@@ -1083,7 +1098,9 @@ def _served(hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[S
     """The first `n` hits whose chunk text does not read as high. A chunk written
     as one has no vector and never gets here; this holds back one an earlier build embedded.
     Every embedded version of a key the read returned is checked: a hit is held back when
-    any of them reads as high, whichever one the hit came from."""
+    any of them reads as high, whichever one the hit came from. The run's record takes the
+    namespace and label columns of each hit kept: memory.ask can hand the model a chunk
+    its results leave out, which no receipt then names."""
     versions: dict[str, list[str]] = {}
     for r in rows:
         versions.setdefault(str(r["memory_key"]), []).append(str(r["content_full"]))
@@ -1093,6 +1110,12 @@ def _served(hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[S
             break
         if not any(reads_high(text) for text in versions[hit.memory_key]):
             served.append(hit)
+            label = hit.label
+            request_work.note_served_row(
+                hit.row_namespace,
+                label_set_id=None if label is None else label[0],
+                reach_removed=None if label is None else label[1],
+            )
     return served
 
 
@@ -1140,10 +1163,13 @@ def _chunk_neighbor_sql(
                 substring(c.content, 1, 1200) AS content_excerpt,
                 c.content AS content_full,
                 cosineDistance(c.embedding, {{q:Array(Float32)}}) AS distance,
+                c.namespace AS namespace,
                 c.agent AS agent,
                 c.user_id AS user_id,
                 c.session_id AS session_id,
                 c.parent_memory_key AS parent_memory_key,
+                c.label_set_id AS label_set_id,
+                c.reach_removed AS reach_removed,
                 c.content_sha256 AS content_sha256,
                 {date_select}
             FROM loom.memory_chunks AS c FINAL

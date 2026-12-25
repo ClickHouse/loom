@@ -843,6 +843,34 @@ test("a subagent holds its own records: what the main thread was handed is print
   }
 });
 
+test("a disputed definition the prompt gave whole is printed at its file with the definitions under it", async () => {
+  const box = sandbox(["one.py", "two.py"]);
+  // The server prints another definition on a line under the definition's own, in its
+  // one `printed` line; the recall gives the definition's text, and can leave that out.
+  const claim =
+    '  - [lessons/other by=agent:b] DISPUTED with whole (name "active%20user"): none is preferred, so show ' +
+    "both or ask which applies. ninety days (every claim: memory.definitions.disputes)";
+  const disputed = (file) => {
+    const one = block(file, ["whole"]);
+    const line = `${head("whole")}\n${claim}`;
+    return { ...one, rendered: one.rendered.replace(head("whole"), line), printed: [{ ...one.printed[0], line }] };
+  };
+  const files = { "one.py": disputed("one.py"), "two.py": disputed("two.py") };
+  const srv = await loom("ok", { files, pack: recall("whole") });
+  try {
+    await prompt(box, srv.url);
+    assert.ok(state(box).held[`${LESSONS}/whole`], "the prompt gave the record whole");
+    const first = (await hook(box, srv.url, "PostToolUse", cat("one.py"))).context;
+    assert.deepEqual(printedIn(first), { "one.py": ["whole"] });
+    assert.ok(first.includes(claim), "with the definition under it");
+    // A block printed the row with that line: another file's leaves both out.
+    assert.equal((await hook(box, srv.url, "PostToolUse", cat("two.py"))).context, "");
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
 test("before an edit a record the session holds is left out, and a block that names rows it left out is still sent", async () => {
   const box = sandbox(["one.py", "two.py", "three.py"]);
   const more = '- … 2 more; memory.for_file(path="three.py") lists them.';

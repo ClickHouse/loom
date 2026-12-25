@@ -24,7 +24,7 @@ from typing import Any, Final
 from fastapi import HTTPException
 
 from server.auth import machines
-from server.core import governance_journal, label_scope, lease_writes, naming, pg
+from server.core import governance_journal, label_scope, lease_writes, naming, pg, request_work
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -55,6 +55,7 @@ from server.memory.domain.labels import LabelSet, Pair
 from server.memory.store import pg_working_memory
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
+from server.observability.otel import traced
 from server.settings import settings
 
 WORKING_MEMORY_SET: Final = "working_memory.set"
@@ -335,7 +336,9 @@ async def _write_block(
         return await _write_pg(input, change, label, keeps_text=keeps_text)
     scope = await _scope(input)
     async with _block_lease(input) as uncertain:
-        pair = _pair(await _block_rows(input), scope)
+        with traced("working_memory.head"):
+            rows = await _block_rows(input)
+        pair = _pair(rows, scope)
         now = _now()
         row, stored, new_set = _new_row(input, pair, change, label, keeps_text=keeps_text, now=now)
         if new_set:
@@ -361,7 +364,8 @@ async def _delete_block(input: Any) -> bool:
         return await _delete_pg(input)
     scope = await _scope(input)
     async with _block_lease(input) as uncertain:
-        rows = await _block_rows(input)
+        with traced("working_memory.head"):
+            rows = await _block_rows(input)
         live = [r for r in rows if not _tombstoned(r)]
         if not live:
             raise _NoBlock
@@ -386,15 +390,17 @@ async def _block_lease(input: Any) -> AsyncIterator[Callable[[bool], None]]:
 
 async def _insert(uncertain: Callable[[bool], None], *inserts: list[dict[str, Any]]) -> None:
     """Send a write's non-empty inserts in order, the lease uncertain from the first send
-    to the last answer."""
+    to the last answer; the write is accepted once its first insert returns."""
     uncertain(True)
     try:
         # Committed, not batched: the table is partitioned by (org, namespace), so a
         # shared flush still makes a part per namespace, and a flush that spans more than
         # 100 namespaces fails for every insert in it. One write spans two at most.
-        for rows in inserts:
-            if rows:
-                await get_client().insert("loom.working_memory", rows)
+        with traced("working_memory.insert"):
+            for rows in inserts:
+                if rows:
+                    await get_client().insert("loom.working_memory", rows)
+                    request_work.note_accepted()
     except Exception as e:  # any failure after the send may have landed
         raise BackendUnavailableError(
             _MAY_HAVE_LANDED, operation="working_memory", outcome_unknown=True
@@ -467,13 +473,16 @@ async def _pg_write[T](
     identity: dict[str, Any], input: Any, decide: pg_working_memory.Decide[T]
 ) -> pg_working_memory.Decided[T]:
     try:
-        return await pg_working_memory.write(
-            identity, input.block_key, decide, actor=writer_actor() or ""
-        )
+        with traced("working_memory.commit"):
+            decided = await pg_working_memory.write(
+                identity, input.block_key, decide, actor=writer_actor() or ""
+            )
     except pg.PostgresUnavailableError as e:
         if pg.may_have_committed(e):
             raise pg.PostgresUnavailableError(_MAY_HAVE_LANDED, outcome_unknown=True) from e
         raise
+    request_work.note_accepted()
+    return decided
 
 
 def _mutation_output(row: dict[str, Any], label: LabelSet) -> WorkingMemoryMutationOutput:

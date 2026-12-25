@@ -4815,7 +4815,7 @@ def test_a_copied_meeting_with_many_participants_is_served_in_pages(
     them, the participants leave no room for a page. Each page fits the ceiling as sent and
     fills it but for the margin a page keeps, names the next, and the pages join to the
     text."""
-    from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
     from server.settings import settings
 
     text = _meeting_text(800)
@@ -5109,6 +5109,68 @@ def test_the_passages_of_a_copied_document_read_at_a_past_time_are_paged_fenced(
     served = [p["content"].split("\n")[1] for page in sent for p in page["passages"]]
     assert served == [p.content for p in passages]
     assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
+
+
+def test_a_loom_written_document_whose_text_holds_a_marker_is_measured_with_the_note() -> None:
+    """A Loom-written document is not fenced, but text that holds a data fence marker, as
+    a page an agent stored from a fenced read can, makes MCP write the line that says what
+    the markers mean (`lean_results.tool_text`). Fails when knowledge.get measures a page,
+    a passage or a graph without that line: a page is planned on a skeleton whose text is
+    a stand-in, and a passage and a graph are measured apart from the answer. Each one
+    holding a marker measures as the same one holding none, plus the line; over HTTP no
+    line is written. A marker in the text earlier pages served adds no line to a later
+    page."""
+    from server.core.read_envelope import ReplyBudget
+    from server.knowledge.api.models_knowledge import (
+        DocumentPassage,
+        KnowledgeGetInput,
+        KnowledgeGetOutput,
+    )
+    from server.knowledge.api.models_links import Graph, GraphNode
+    from server.knowledge.app import document_reads, item_links_read
+    from server.knowledge.domain import fetch_page, hidden_text
+
+    marker = prompt_fence.fenced_line("text", "kept from a fenced read")
+    plain = marker.replace("<<data ", "<<note ")
+    assert prompt_fence.has_fence(marker) and not prompt_fence.has_fence(plain)
+    note = len(UNTRUSTED_NOTE) + 1
+    uri = "notes/kept.md"
+    request = KnowledgeGetInput(org="acme", namespace="team", source_uri=uri)
+
+    def page(said: str, budget: ReplyBudget, *, served: int = 0) -> int:
+        text = f"Kept from a read: {said}\n" + "A line read before.\n" * 19
+        out = KnowledgeGetOutput(
+            found=True,
+            source_uri=uri,
+            doc_id="d-1",
+            source_class="asserted",
+            body_total=len(text),
+            line_count=20,
+        )
+        out._served = hidden_text.Served(text, 0, (), False)
+        req = fetch_page.PageRequest(0, len(text), offset=served)
+        return document_reads._without_text(out, request, req, budget)
+
+    def passage(said: str, budget: ReplyBudget) -> int:
+        held = [DocumentPassage(chunk_idx=0, content=said, doc_version=1)]
+        [chars] = document_reads._passage_chars(held, "asserted", budget)
+        return chars
+
+    def graph(said: str, budget: ReplyBudget) -> int:
+        node = GraphNode(
+            address=uri, title=said, kind="document", namespace="team", state="live", hop=0
+        )
+        return item_links_read.graph_chars(Graph(nodes=[node], edges=[]), "asserted", budget)
+
+    mcp = ReplyBudget(
+        chars=20_000, bound_by="call", fences_copied_text=True, writes_coverage_line=True
+    )
+    http = ReplyBudget(chars=20_000, bound_by="call")
+    for measure in (page, passage, graph):
+        assert measure(marker, mcp) == measure(plain, mcp) + note, measure.__name__
+        assert measure(marker, http) == measure(plain, http), measure.__name__
+    later = len(f"Kept from a read: {marker}\n")
+    assert page(marker, mcp, served=later) == page(plain, mcp, served=later)
 
 
 def test_a_copied_meeting_cut_for_its_depth_is_planned_with_its_nulls(

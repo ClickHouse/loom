@@ -1000,6 +1000,13 @@ def principal_set_digest(
 # What bound a reply budget: the call's `reply_chars`, the connection's `?reply_chars=`,
 # or the transport's ceiling (`mcp_reply_max_chars`).
 BoundBy = Literal["call", "connection", "transport_ceiling"]
+# not a setting: the room a reply fitted to its budget (a document's page, a catalogue
+# page, a live.query reply) keeps for what the sent reply adds and its measure leaves out:
+# the mentor's hint, a note or knowledge.get's `include_per_item` count taken after the
+# reply is planned and, for an answer measured as dumped (HTTP, an item of a read of
+# several), `ignored_args`, the audience echoed, the `include_per_item` entry and the
+# request's notes, which an answer measured as sent counts (`ReplyBudget.as_sent`)
+PAGE_MARGIN_CHARS: Final = 512
 
 
 @dataclasses.dataclass(frozen=True)

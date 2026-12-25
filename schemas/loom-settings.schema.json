@@ -10569,6 +10569,11 @@
           "minimum": 1,
           "type": "integer",
           "description": "Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody."
+        },
+        "write_trace_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "loom.write_trace rows: a memory, record, working memory or conversation write's stages and acceptance, and each step it ran after its answer. false writes none."
         }
       }
     }

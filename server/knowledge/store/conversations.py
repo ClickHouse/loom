@@ -18,7 +18,7 @@ from typing import Any, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import label_scope, org_registry, pg, pg_registry
+from server.core import label_scope, org_registry, pg, pg_registry, request_work
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
@@ -247,6 +247,7 @@ async def append(
     else:
         insert_settings = batched_insert_settings()
     await ch.insert("loom.conversations", [row], settings=insert_settings)
+    request_work.note_accepted()
 
 
 async def message_exists(
