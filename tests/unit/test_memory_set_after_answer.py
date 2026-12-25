@@ -170,7 +170,8 @@ async def test_a_new_key_answers_pending_once_its_row_is_stored(monkeypatch) -> 
 @pytest.mark.asyncio
 async def test_a_new_key_stores_its_label_state_before_its_row(monkeypatch) -> None:
     """A label with removal entries only (a read of a namespace every reader of the target
-    reads) leaves the row in the target, and its entries are stored before it."""
+    reads) leaves the row in the target, and its entries are stored before it. The graph
+    takes no entity of it, since no graph read applies a removal."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     _heads(monkeypatch, ch)
     label = LabelSet((), ("org#1:bot",), "bot", "registered_bot")
@@ -183,10 +184,19 @@ async def test_a_new_key_stores_its_label_state_before_its_row(monkeypatch) -> N
         recorded.append((written, _tables(ch)))
 
     monkeypatch.setattr(write_mod, "_write_label", write_label)
+    projected: list[str] = []
+
+    def project(_input: Any, *, memory_id: str, **_: Any) -> list[Any]:
+        projected.append(memory_id)
+        return []
+
     monkeypatch.setattr(write_mod.labels, "record_write", record_write)
+    monkeypatch.setattr(set_after_answer, "_entity_projection_tail", project)
     out = await write_mod.handle_memory_set(_new(), labelled=True)
     assert out.conflict_verdict == "pending"
     assert recorded == [(label, [])]
+    unlabelled = await write_mod.handle_memory_set(_new(memory_key="another_key"))
+    assert projected == [unlabelled.memory_id]
 
 
 @pytest.mark.asyncio

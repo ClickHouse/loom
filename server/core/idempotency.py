@@ -18,11 +18,12 @@ revisions (the update ops once every replica reads such a commit,
 
 A stored answer belongs to whoever caused it: the row key
 is `scoped_key` over the caller's org, subject, the end user its token is
-pinned to, the operation and the client's key, the row carries the org the call
-acted in and that subject for erasure, and both transports consult the cache only
-after the token, authorization and policy gates have admitted the call. A replay
-therefore never reaches an anonymous caller, another tenant, another end user of
-the same subject or another operation.
+pinned to, the parties its call runs through, the operation and the client's key,
+the row carries the org the call acted in and that subject for erasure, and both
+transports consult the cache only after the token, authorization and policy gates
+have admitted the call. A replay therefore never reaches an anonymous caller,
+another tenant, another end user of the same subject, a call of the subject
+through another party or another operation.
 
 The row of a call to an op addressed by a row's id also records, in `row_namespace`,
 the namespace its handler's check admitted the caller on as the one that holds that
@@ -247,31 +248,46 @@ def request_hash(
 
 
 def scoped_key(
-    client_key: str, *, org: str, subject: str, operation: str, pinned_user: str = ""
+    client_key: str,
+    *,
+    org: str,
+    subject: str,
+    operation: str,
+    pinned_user: str = "",
+    acting_parties: Mapping[str, str] | None = None,
 ) -> str:
     """The stored row key for `client_key` sent by (org, subject) to
     `operation`, hashed so the ORDER BY column keeps one fixed width.
     `pinned_user` is the end user the caller's token is pinned to: a part of
     its own, hashed only when there is one, so a pinned token's key is no other
     pin's and no unpinned token's, whatever client key either sends.
+    `acting_parties` holds the parties the call runs through, by the claim that
+    names each (`server.auth.context.acting_parties`): the ones that are set are
+    one part after the pin, an object keyed by claim, hashed only when there is
+    one, so a call through a party has no other party's key and not the key of a
+    call through none. No pin and no client key encodes as an object, and one
+    value under two claims is two keys.
 
     The parts are hashed as a JSON array, never joined on a separator: a
     separator a caller can put in its own key or subject would let two
     different tuples encode to the same bytes. "v3" marks rows keyed this way."""
-    parts = ["v3", org, subject, operation, client_key]
+    parts: list[str | dict[str, str]] = ["v3", org, subject, operation, client_key]
     if pinned_user:
         parts.append(pinned_user)
-    encoded = json.dumps(parts, separators=(",", ":"), ensure_ascii=False)
+    parties = {claim: party for claim, party in (acting_parties or {}).items() if party}
+    if parties:
+        parts.append(parties)
+    encoded = json.dumps(parts, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
 class Scope:
     """One request's replay row: its key, and the org and subject the row is stamped
-    with. The key is a hash of the caller's org, subject and pinned end user,
-    the op and the client's key. `org` is the org the row is filed under, the one
-    the call acted in, and `subject` the caller's: erasure finds an org's or a
-    principal's cached answers by them."""
+    with. The key is a hash of the caller's org, subject and pinned end user, the
+    parties its call runs through, the op and the client's key. `org` is the org the
+    row is filed under, the one the call acted in, and `subject` the caller's:
+    erasure finds an org's or a principal's cached answers by them."""
 
     key: str
     org: str
@@ -285,14 +301,22 @@ def scope(
     subject: str,
     operation: str,
     pinned_user: str,
+    acting_parties: Mapping[str, str],
     filed_under: str,
 ) -> Scope:
-    """The replay row of a request by (org, subject, `pinned_user`) to `operation`.
-    `pinned_user` is "" for a caller with no pin and has no default, so a call site
-    that leaves it out fails the type check. `filed_under` is the org the call acted
-    in, which the row carries; the key is hashed over `org`, the caller's own."""
+    """The replay row of a request by (org, subject, `pinned_user`) through
+    `acting_parties` to `operation`. `pinned_user` is "" for a caller with no pin and
+    `acting_parties` empty for a call through no party; neither has a default, so a
+    call site that leaves one out fails the type check. `filed_under` is the org the
+    call acted in, which the row carries; the key is hashed over `org`, the caller's
+    own."""
     key = scoped_key(
-        client_key, org=org, subject=subject, operation=operation, pinned_user=pinned_user
+        client_key,
+        org=org,
+        subject=subject,
+        operation=operation,
+        pinned_user=pinned_user,
+        acting_parties=acting_parties,
     )
     return Scope(key=key, org=filed_under, subject=subject)
 

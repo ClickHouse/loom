@@ -425,6 +425,15 @@ requires-dist = [
     { name = "pydantic-ai-slim", marker = "extra == 'pydantic-ai'", specifier = ">=2.68,<3" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'aws'", specifier = ">=2.8" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'machine'", specifier = ">=2.8" },
+    { name = "tree-sitter", marker = "extra == 'scip'", specifier = ">=0.25" },
+    { name = "tree-sitter-cpp", marker = "extra == 'scip'", specifier = ">=0.23" },
+    { name = "tree-sitter-go", marker = "extra == 'scip'", specifier = ">=0.23" },
+    { name = "tree-sitter-java", marker = "extra == 'scip'", specifier = ">=0.23" },
+    { name = "tree-sitter-javascript", marker = "extra == 'scip'", specifier = ">=0.23" },
+    { name = "tree-sitter-kotlin", marker = "extra == 'scip'", specifier = ">=1.1" },
+    { name = "tree-sitter-python", marker = "extra == 'scip'", specifier = ">=0.23" },
+    { name = "tree-sitter-scala", marker = "extra == 'scip'", specifier = ">=0.26.15" },
+    { name = "tree-sitter-typescript", marker = "extra == 'scip'", specifier = ">=0.23" },
 ]
 provides-extras = ["agno", "haystack", "machine", "aws", "compliance", "langchain", "llamaindex", "openai-agents", "crewai", "autogen", "pydantic-ai", "ag2", "agent-framework", "claude-memory", "google-adk", "pipecat", "dspy", "scip"]
 

@@ -26,6 +26,8 @@ def _key(i: int, ns: str = "n") -> dict[str, Any]:
         "user_id": "u",
         "session_id": "s",
         "memory_key": f"k{i}",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
 

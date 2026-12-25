@@ -54,7 +54,7 @@ from server.settings.catalog import OP_BUDGETS_P99_MS
 
 # Bound source reads independently of the graph. Each caller is parsed at most once.
 # Past a bound the trace answers with what it read, so none is a capacity to raise.
-_MAX_BODIES = 24  # not a setting: a bound on one trace's source reads, the same everywhere
+_MAX_BODIES = 24  # not a setting: a bound on one trace's source reads and peer lookups
 _MAX_SOURCE_CHARS = 64 * 1024  # not a setting: the same bound, in characters of one body
 _MAX_SOURCE_LINES = 4000  # not a setting: the same bound, in lines of one body
 
@@ -585,7 +585,8 @@ def _pack(answer: CodeSymbolOutput, read: _Read, budget: int, related: bool) -> 
         choices.append(
             (entry, read.facts[entry["id"]], focuses.get(entry["id"], entry["start_line"]))
         )
-    for radius in (0, 3, _MAX_SOURCE_CHARS):
+    # A body read spans at most _MAX_SOURCE_LINES lines, so that radius shows it whole.
+    for radius in (0, 3, _MAX_SOURCE_LINES):
         for entry, facts, focus in choices:
             saved = entry.copy()
             entry.update(_show(entry, facts, focus, radius))

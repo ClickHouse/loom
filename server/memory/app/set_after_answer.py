@@ -140,8 +140,12 @@ async def _first_write_tail(w: _SetWrite, ch: Any, cfg: Any) -> None:
     await after_write.await_followups(
         [
             supersede_same_key(w, ch, cfg),
-            *_entity_projection_tail(
-                input, memory_id=w.memory_id, content_sha256=w.new_sha, revised=False
+            *(
+                _entity_projection_tail(
+                    input, memory_id=w.memory_id, content_sha256=w.new_sha, revised=False
+                )
+                if w.projects_graph
+                else ()
             ),
         ]
     )

@@ -478,6 +478,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models:_SnapshotMemoryRow.locked_by": "id",
     "server.identity.api.models:_SnapshotMemoryRow.on_expire": "enum",
     "server.identity.api.models:_SnapshotMemoryRow.pinned_by": "enum",
+    "server.identity.api.models:_SnapshotMemoryRow.reach_removed": "id",
     "server.identity.api.models:_SnapshotMemoryRow.sensitivity": "enum",
     "server.identity.api.models:_SnapshotMemoryRow.superseded_by": "id",
     "server.identity.api.models:_SnapshotMemoryRow.verified_by": "id",

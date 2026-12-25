@@ -84,17 +84,10 @@ async def test_a_bridge_entity_is_logged_by_its_length(
         return [NS(memory_key="jane_roe_citizen_of", source="fact", source_class="asserted")]
 
     monkeypatch.setattr(pool, "bridge_rows_by_key", _by_key)
-    question = "What is the citizenship of the CEO of Acme Corp?"
-    run = pool._AskRun(
-        search_input=NS(query=question, namespace="n", org="o", observation_date=None),
-        question=question,
-        settings=settings,
-        target_k=10,
-        window=10,
-        recency_weight=0.0,
+    run = _ask_run(
+        "What is the citizenship of the CEO of Acme Corp?",
+        [NS(memory_key="acme_ceo", source="fact", entities=[_DRAWN])],
     )
-    run.ranked = [NS(memory_key="acme_ceo", source="fact", entities=[_DRAWN])]
-    run.query_text = question
     with caplog.at_level(logging.INFO, logger=pool.logger.name):
         await pool._widen_by_question(run, llm=None, llm_cheap=None, decompose=None)
     assert run.entity_followed == [_DRAWN]
@@ -258,7 +251,7 @@ def test_the_option_verifiers_log_letters_and_no_drawn_word(
         text = synthesis._reconciled_option("A) x", "q?", [], structured_mode=False)
     assert text == "B) the answer"
     logged = _words_logged(caplog)
-    assert ("named an offered option unoffered" in logged) is lettered
+    assert ("called an offered option unoffered" in logged) is lettered
     assert ("named it without a letter" in logged) is not lettered
     assert "comparison → B (older, 2 value(s))" in logged and "arithmetic → B" in logged
     assert "Roe" not in logged and "Ann" not in logged

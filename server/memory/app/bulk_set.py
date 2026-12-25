@@ -78,7 +78,7 @@ from server.memory.app.bulk_verdicts import (
 )
 from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_undeclared_drop
 from server.memory.app.edge_repair import EdgeClose, end_overtaken_edges, record_edges_closes
-from server.memory.app.graph_holders import edge_holders
+from server.memory.app.graph_holders import derives_graph, edge_holders
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.projection_errors import (
     bulk_projection_payload,
@@ -1504,21 +1504,19 @@ def _projected(
     """The entries and results the graph projections see: only entries that wrote a
     live row that may hold graph facts. An entry that wrote nothing (refused, pinned,
     locked, a byte-identical restatement, an identity duplicate, a merge, a pinned
-    reject), or whose row is 'high' projects nothing, and so records nothing for a
-    replay; a re-ingest of a fact already stored no longer re-counts its edges.
-    `declared_high` (the edges leg): a 'high' entry stays with only the entities its
-    writer declared and no facet nodes, as memory.set projects a high row."""
+    reject), whose row carries a label or removals (`graph_holders.derives_graph`: no
+    graph read applies them), or whose row is 'high' projects nothing, and so records
+    nothing for a replay; a re-ingest of a fact already stored no longer re-counts its
+    edges. `declared_high` (the edges leg): a 'high' entry stays with only the entities
+    its writer declared and no facet nodes, as memory.set projects a high row."""
     # A row is its id and version: two entries of one key share the id.
-    high = {
-        (str(r["memory_id"]), int(r["version"]))
-        for r in state.memory_rows
-        if r.get("sensitivity") == "high"
-    }
+    rows = {(str(r["memory_id"]), int(r["version"])): r for r in state.memory_rows}
     kept = []
     for entry, res in zip(input.entries, state.results, strict=True):
-        if not res.version:
+        row = rows.get((res.memory_id, res.version), {})
+        if not res.version or not derives_graph(row):
             continue
-        if (res.memory_id, res.version) not in high:
+        if row.get("sensitivity") != "high":
             kept.append((entry, res))
         elif declared_high:
             declared = {

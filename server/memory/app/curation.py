@@ -79,8 +79,8 @@ from server.memory.api.models_temporal import (
     _OutlineHub,
     _OutlineSession,
 )
+from server.memory.app import entity_communities, webhooks
 from server.memory.app import identity as identity_app
-from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
@@ -308,14 +308,8 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
         hubs = [_OutlineHub(entity=str(r["entity"]), degree=int(r.get("degree") or 0)) for r in deg]
     communities: list[_OutlineCommunity] = []
     if int(input.communities_limit) > 0:
-        comms = await ch.query_all(
-            "SELECT community_id, any(label) AS label, max(size) AS size, "
-            "toString(max(computed_at)) AS last_computed FROM loom.entity_communities "
-            "WHERE org = {o:String} AND namespace = {n:String} AND level = 0 "
-            "AND computed_at = (SELECT max(computed_at) FROM loom.entity_communities "
-            "WHERE org = {o:String} AND namespace = {n:String}) "
-            "GROUP BY community_id ORDER BY size DESC, community_id LIMIT {lim:UInt32}",
-            {**base, "lim": int(input.communities_limit)},
+        comms = await entity_communities.outline_communities(
+            ch, org=input.org, namespace=input.namespace, limit=int(input.communities_limit)
         )
         communities = [
             _OutlineCommunity(
@@ -391,13 +385,16 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     from server.memory.store import graph_reads
 
     # A memory is listed only while a live row under its key names the shared entity,
-    # once the relink pass has gone past the namespace.
-    related = await ch.query_all(
-        graph_reads.sharing_memories_sql(
-            supported=await graph_support.applies(input.org, input.namespace)
-        ),
-        {"org": input.org, "ns": input.namespace, "k": input.memory_key, "lim": lim},
-    )
+    # once the relink pass has gone past the namespace, and none to a request that reads
+    # none of the namespace's graph.
+    related: list[dict[str, Any]] = []
+    if not await graph_support.withheld(input.org, [input.namespace]):
+        related = await ch.query_all(
+            graph_reads.sharing_memories_sql(
+                supported=await graph_support.applies(input.org, input.namespace)
+            ),
+            {"org": input.org, "ns": input.namespace, "k": input.memory_key, "lim": lim},
+        )
     classes = await _key_classes(
         ch, input.org, input.namespace, [str(r.get("memory_key") or "") for r in related]
     )
