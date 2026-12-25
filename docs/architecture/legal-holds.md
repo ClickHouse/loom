@@ -229,8 +229,7 @@ stored.
 Ahead of this step a purge of every version of an address deletes the address's jobs created
 before its removal under the ClickHouse authority, unless the address was written since the
 purge's first read, and only the finished ones under the Postgres authority, where an open one
-stays until a later pass; a purge below a live head's revision or of named revisions deletes no
-job.
+stays until a later pass; a purge below a revision or of named revisions deletes no job.
 An open job a purge leaves at a purged address keeps its file, its transcript and its artifact
 until it ends or its row is dropped after its retention (at a merge under the ClickHouse
 authority, by the `knowledge_pg_retention_sweep` worker under the Postgres authority), and the
