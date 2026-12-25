@@ -8,12 +8,9 @@ from __future__ import annotations
 import pytest
 
 from server.knowledge.store.derived_share import DERIVED_TABLES, TableShare, table_share
-from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
-pytestmark = pytest.mark.skipif(
-    clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary"
-)
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 # Ten rows of distinct keys per table, three of them tombstones; other columns take their
 # defaults.
