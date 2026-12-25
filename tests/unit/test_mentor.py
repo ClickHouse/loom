@@ -20,14 +20,16 @@ import logging
 import re
 import textwrap
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import fail_closed, namespace_labels, reach, sharing
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core import label_scope, ttl_cache
@@ -1016,9 +1018,18 @@ def test_ttl_zero_turns_the_mentor_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # A removal entry the hidden readers do not hold, and the readers the scopes are for.
 _ENTRY = "finance#0:default_label"
-HIDDEN_A, HIDDEN_B, PLAIN = (
+HIDDEN_A, HIDDEN_B, PLAIN, BOT = (
     AuthInfo(subject=s, org="o", namespaces=("ns",), roles=(), is_service_account=False)
-    for s in ("hidden-a@o.test", "hidden-b@o.test", "plain@o.test")
+    for s in ("hidden-a@o.test", "hidden-b@o.test", "plain@o.test", "bot-of-p@o.test")
+)
+# A token bound by its claim to read for one group.
+CLAIMED = AuthInfo(
+    subject="claimed@o.test",
+    org="o",
+    namespaces=("ns",),
+    roles=(),
+    is_service_account=False,
+    aud_principal="group:x",
 )
 # The statements over labelled rows, and the facts they fill.
 _LABELLED_READS = (M_LATE_DUP, M_RELY, M_HOTCHARS, M_NSROWS, M_DOCS, M_RECS, M_SHAPES)
@@ -1080,7 +1091,9 @@ class _Labelled(_CH):
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         if any(marker in sql for marker in _LABELLED_READS):
             self.bound.append(current_auth_var.get())
-        if any(k.startswith("ls_u") and _ENTRY in v for k, v in (params or {}).items()):
+        unheld = any(k.startswith("ls_u") and _ENTRY in v for k, v in (params or {}).items())
+        # With the removals unread, a row is kept only when it carries none the scope holds.
+        if unheld or re.search(r"empty\((\w+\.)?reach_removed\)", sql):
             self.sqls.append(sql)
             self.params.append(params or {})
             return await self.admitted.query_one(sql, params)
@@ -1091,16 +1104,19 @@ class _Labelled(_CH):
         return sum(M_NSROWS in sql for sql in self.sqls)
 
 
-def _labels(monkeypatch: pytest.MonkeyPatch, load: Any = None) -> list[AuthInfo | None]:
-    """Installs a loader that leaves `_ENTRY` out for the hidden readers, and gives the
-    others a plain scope that still names what they hold; returns the principal bound at
-    each load. `load(scope)`, given, answers in its place."""
+def _labels(
+    monkeypatch: pytest.MonkeyPatch, load: Any = None, hides: Callable[[], bool] | None = None
+) -> list[AuthInfo | None]:
+    """Installs a loader that leaves `_ENTRY` out for the hidden readers, or wherever
+    `hides()`, given, says the request in hand does, and gives the others a plain scope
+    that still names what they hold; returns the principal bound at each load.
+    `load(scope)`, given, answers in its place."""
     seen: list[AuthInfo | None] = []
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         auth = current_auth_var.get()
         seen.append(auth)
-        if auth in (HIDDEN_A, HIDDEN_B):
+        if hides() if hides is not None else auth in (HIDDEN_A, HIDDEN_B):
             scope = LabelScope(targets=targets, unheld={"ns": (_ENTRY,)})
         else:
             scope = LabelScope(targets=targets, allowed=frozenset({"legal#0"}), org=org)
@@ -1121,11 +1137,36 @@ def _labelled_store(monkeypatch: pytest.MonkeyPatch) -> _Labelled:
     return ch
 
 
-def _profile_as(auth: AuthInfo | None) -> mentor_rules.MentorProfile:
-    with acting_as(auth):
+def _profile_as(
+    auth: AuthInfo | None, under: reach.Reach | None = None
+) -> mentor_rules.MentorProfile:
+    """The profile `auth` is told, in a request bound to the reach `under` when given."""
+    with acting_as(auth), reach.bound(under) if under is not None else nullcontext():
         profile = asyncio.run(m.mentor_profile("o", "ns", "a", auth=auth))
     assert profile is not None
     return profile
+
+
+def _cached_as(auth: AuthInfo, under: reach.Reach) -> mentor_rules.MentorProfile | None:
+    with acting_as(auth), reach.bound(under):
+        return m.cached_profile("o", "ns", "a", auth=auth)
+
+
+def _audience() -> str:
+    """The audience the request in hand reads for ('' for the caller alone)."""
+    bound = reach.current()
+    return bound.audience.wire() if bound is not None else ""
+
+
+def _for(auth: AuthInfo, audience: str) -> reach.Reach:
+    """The reach of a request of `auth` that reads for `audience`."""
+    kind, _, name = audience.partition(":")
+    sent = reach.Audience(kind, name=name, sent=audience)  # type: ignore[arg-type]
+    return dataclasses.replace(reach.for_token(auth, "o"), audience=sent)
+
+
+def _documents(profile: mentor_rules.MentorProfile) -> bool | None:
+    return {p.plane: p.available for p in handler._planes(profile)}["documents"]
 
 
 def test_a_caller_whose_labels_hide_rows_is_counted_as_in_a_namespace_without_them(
@@ -1199,7 +1240,9 @@ def test_an_unresolved_label_scope_counts_no_labelled_row_and_the_profile_answer
     or a grant that could not be read, is counted under the plain namespace filter or a
     narrower scope, is told a fact or a hint over labelled rows, or keeps that profile past
     `FAILURE_TTL_SECONDS`; or when its profile fails."""
-    from server.auth import fail_closed
+    if unread == "removals_unread":
+        # The org's removals failed to read, not past `label_removals_max`.
+        monkeypatch.setitem(namespace_labels._unread_at, "o", 0.0)
 
     async def failing(scope: LabelScope) -> LabelScope:
         if unread == "loader_raises":
@@ -1240,6 +1283,120 @@ def test_an_unresolved_label_scope_counts_no_labelled_row_and_the_profile_answer
     assert _profile_as(PLAIN) is told
     clock[0] += 2
     assert _profile_as(PLAIN).facts["documents"] == 1
+
+
+def test_a_scope_the_request_memo_answers_after_an_unverified_grant_counts_no_labelled_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the mentor counts labelled rows under a scope its request resolved
+    earlier on a grant it could not verify: the request's memo answers that scope again
+    with no note, and only the request's work bag remembers it."""
+    from server.core import request_work
+
+    _labels(monkeypatch)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    ch = _labelled_store(monkeypatch)
+
+    async def told() -> mentor_rules.MentorProfile | None:
+        with request_work.bind(request_work.begin()):
+            # Earlier in the request: the scope was resolved, and a grant was unverified.
+            key = ("o", ("ns",), label_scope.lets_in_per_item())
+            namespace_labels.scope_memo.set((PLAIN, {key: LabelScope(targets=("ns",))}))
+            fail_closed.note_answered_unverified()
+            with reach.bound(reach.for_token(PLAIN, "o")):
+                return await m.mentor_profile("o", "ns", "a", auth=PLAIN)
+
+    with acting_as(PLAIN):
+        profile = asyncio.run(told())
+
+    assert profile is not None
+    assert not any(marker in sql for sql in ch.sqls for marker in _LABELLED_READS)
+    assert "namespace_rows: LabelScopeUnresolved" in profile.skipped
+    assert _documents(profile) is None
+
+
+def test_an_org_past_the_removals_cap_is_counted_without_the_rows_carrying_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org past `label_removals_max`, whose every row carrying a removal is
+    hidden from every reader with no read failing, is told those rows' counts, is told no
+    labelled fact at all as for a read that failed, or keeps that profile past
+    `FAILURE_TTL_SECONDS`, so a namespace back under the cap is counted again soon."""
+
+    async def capped(scope: LabelScope) -> LabelScope:
+        return dataclasses.replace(scope, summary_unread=True)
+
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    _labels(monkeypatch, capped)
+    ch = _labelled_store(monkeypatch)
+    told = _profile_as(PLAIN)
+
+    assert ch.labelled_reads() == 1
+    assert not [s for s in told.skipped if s.endswith("LabelScopeUnresolved")]
+    assert _documents(told) is False and told.facts["credited_unresolvable"] == 6
+    _labels(monkeypatch)
+    clock[0] += m.FAILURE_TTL_SECONDS - 1
+    assert _profile_as(PLAIN) is told
+    clock[0] += 2
+    assert _profile_as(PLAIN).facts["documents"] == 1
+
+
+def test_one_token_is_told_each_audience_it_reads_for_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the profile one token was told for one audience is served to a request
+    of the same token for another: a group's scope leaves out rows the caller alone reads,
+    so the caller's counts would reach the group, or the reverse."""
+    _labels(monkeypatch, hides=lambda: _audience() == "group:x")
+    ch = _labelled_store(monkeypatch)
+    alone, team = reach.for_token(PLAIN, "o"), _for(PLAIN, "group:x")
+
+    for_alone = _profile_as(PLAIN, alone)
+    for_team = _profile_as(PLAIN, team)
+    assert _documents(for_alone) is True and _documents(for_team) is False
+    assert ch.labelled_reads() == 2
+    assert _cached_as(PLAIN, team) is for_team and _cached_as(PLAIN, alone) is for_alone
+    assert _profile_as(PLAIN, alone) is for_alone and _profile_as(PLAIN, team) is for_team
+    assert ch.labelled_reads() == 2
+
+
+def test_a_bot_reading_for_a_person_is_told_their_counts_only_for_that_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the profile a bot was told reading for a person (`user:p`), counted over
+    rows that person reads, is served to the bot's calls for no audience, or when a call
+    bound to no request (the handshake) is told other counts than the bot alone."""
+    _labels(monkeypatch, hides=lambda: _audience() != "user:p")
+    ch = _labelled_store(monkeypatch)
+
+    for_p = _profile_as(BOT, _for(BOT, "user:p"))
+    alone = _profile_as(BOT, reach.for_token(BOT, "o"))
+    assert _documents(for_p) is True and _documents(alone) is False
+    assert _profile_as(BOT) is alone
+    assert ch.labelled_reads() == 2
+
+
+def test_a_token_bound_to_an_audience_by_its_claim_is_counted_for_it_with_no_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a profile read with no request bound (a warm-up, the handshake) of a
+    token whose `aud_principal` claim names an audience is counted for the token alone,
+    which its content reads never are, or is not the entry its requests are told, for
+    content and for an op that reads for the caller alone."""
+    monkeypatch.setattr(
+        sharing, "groups_with_members", AsyncMock(return_value=frozenset({"group:x"}))
+    )
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch, hides=lambda: _audience() == "group:x")
+    ch = _labelled_store(monkeypatch)
+
+    warmed = _profile_as(CLAIMED)
+    assert _documents(warmed) is False
+    assert _profile_as(CLAIMED, _for(CLAIMED, "group:x")) is warmed
+    assert _profile_as(CLAIMED, reach.for_token(CLAIMED, "o")) is warmed
+    assert ch.labelled_reads() == 1
 
 
 # --- warm-ups in flight ---------------------------------------------------------
@@ -1360,7 +1517,9 @@ def test_a_warm_up_that_was_not_started_caches_nothing(monkeypatch: pytest.Monke
 
     asyncio.run(_scenario())
     assert len(started) == 8 and len(m._cache) == 8
-    assert all((*identity, m.WINDOW_SECONDS_DEFAULT, None, "") in m._cache for identity in started)
+    assert all(
+        (*identity, m.WINDOW_SECONDS_DEFAULT, None, "", "") in m._cache for identity in started
+    )
 
 
 @pytest.mark.parametrize(("pool", "limit"), [(64, 8), (8, 1), (4, 1), (0, 8)])

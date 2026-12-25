@@ -2970,14 +2970,21 @@ the rows that carry entities, its documents and records (the `available` of `con
 `graph`, `documents` and `records`), the rows this agent wrote that are documents or
 checkpoints, its writes marked duplicates after their answer, the credited keys no live row
 answers, and the length of the most read key's value. A reader from whom a teammate's
-private notes are hidden is told the counts of a namespace without them. A server process
-reads the agent once for each label scope its callers read the namespace under, and callers
-whose scopes leave out the same rows share that read. When the caller's scope cannot be
-worked out, or rests on label state or a grant that could not be read, no labelled row is
-counted: those counts are left out and `skipped` names each one
+private notes are hidden is told the counts of a namespace without them. The scope is the
+token's for the audience the request reads for (the `audience` it sends, the person a bot
+reads for, or the token's own audience claim), so one token is told each audience's counts
+apart. A server process reads the agent once for each label scope its callers read the
+namespace under, and callers share that read only when their scopes match whole
+(`LabelScope.cache_key`: the rows left out, the label holders let in, the org and the
+audience's admission); every scope that leaves out no row is one. When the caller's scope
+cannot be worked out, or rests on label state or a grant that could not be read, no
+labelled row is counted: those counts are left out and `skipped` names each one
 (`namespace_rows: LabelScopeUnresolved`), the four planes' `available` is `null`, no hint
-that rests on them is told, and the profile is read again within five minutes. A label or
-grant change shows in a token's profile within `LOOM_MENTOR_TTL_SECONDS`.
+that rests on them is told, and the profile is read again within five minutes. In an org
+past `LOOM_LABEL_REMOVALS_MAX`, where every row that carries a removal is hidden from every
+reader, the rows are counted without those rows, and that profile is read again within five
+minutes too. A label or grant change shows in a token's profile within
+`LOOM_MENTOR_TTL_SECONDS`.
 `tracker` is available only in an org that has a tracker source, and a hint names only that
 org's own sources. A tracker source added to or removed from the
 configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.

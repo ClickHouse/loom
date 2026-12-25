@@ -3424,9 +3424,10 @@ settings:
   # rest. [live]
   # session_brief_max_windows: 4
 
-  # Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile
-  # as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables
-  # the mentor everywhere (no pack section, no call hints, empty mentor.brief). [live]
+  # Seconds a per-process mentor profile of one (org, namespace, agent) under one label
+  # scope is cached; the profile as each token is told it for one audience is kept at
+  # most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
+  # section, no call hints, empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
   # At most this many hints per session, each code once, counted in each namespace the

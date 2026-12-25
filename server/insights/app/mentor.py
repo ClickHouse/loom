@@ -15,12 +15,13 @@ table: each rule is a hint code, a condition on those counts, a sentence of at
 most `HINT_CHARS` naming the situation and the op (as stored; MCP renders each op
 for the listing afterwards), and the ops it recommends. The namespace facts that
 count labelled rows count those the caller's label scope reads, resolved for the
-token before the agent's read (`_label_scope`): the agent's read is cached per
-(org, namespace, agent) and that scope, so callers whose scopes render one condition
-share it, and the profile as each token is told it under that token's claims and the
-host org of its request, both for `settings.mentor_ttl_seconds` at most. A scope that
-cannot be resolved counts no labelled row: those facts are left out and named in
-`skipped`. A failed read is None, held briefly, never raised.
+token and the audience it reads for before the agent's read (`_label_scope`). The
+agent's read is cached per (org, namespace, agent) and that scope's `cache_key`, every
+plain scope as one key, and the profile as each token is told it under that token's
+claims, the audience it reads for and the host org of its request, both for
+`settings.mentor_ttl_seconds` at most. A scope that cannot be resolved counts no
+labelled row: those facts are left out and named in `skipped`. A failed read is None,
+held briefly, never raised.
 
 Three channels read it: `context.pack` renders up to three hints as its
 `mentor` section; both transports attach one `hint` to a successful
@@ -62,7 +63,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
-from server.auth import fail_closed, org_host
+from server.auth import fail_closed, namespace_labels, org_host, reach
 from server.auth.context import current_auth, org_quota_key, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import ch, cut_deadline, label_scope, pg
@@ -73,7 +74,7 @@ from server.core.label_scope import LabelScope
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.identity.app.request_scope import request_narrowed
-from server.identity.domain.read_scope import honours_read_scope
+from server.identity.domain.read_scope import honours_read_scope, pinned_user
 from server.insights.app.mentor_rules import (
     CALL_HINT_OPS,
     CALL_RULES,
@@ -129,9 +130,10 @@ CODE_UNUSED = "code_index_unused"
 class _Kept:
     """A cached profile (None: the read failed) and the profile hint codes already shown
     to its agent while it is cached. A profile hint says something about the agent's
-    week, so it is said once per agent per profile TTL, not once per session: a bot that
-    opens forty short sessions an hour would otherwise read the same sentence forty
-    times. Per-call rules stay per session; the pack section stays per session."""
+    week, so it is said once per agent read (one agent under one label scope) per profile
+    TTL, not once per session: a bot that opens forty short sessions an hour would
+    otherwise read the same sentence forty times. Per-call rules stay per session; the
+    pack section stays per session."""
 
     profile: MentorProfile | None
     shown: set[str]
@@ -168,13 +170,15 @@ _reads: TtlCache[_ReadKey, _AgentRead] = TtlCache(
 # one read.
 _reading: SingleFlight[_ReadKey, _AgentRead] = SingleFlight()
 # A token's profile key (`_profile_key`): org, namespace, agent, window seconds, the token's
-# claims (None with no principal bound) and the host org of its request ('' off an org
+# claims (None with no principal bound), the audience the request reads for
+# (`_audience_of`, '' for the caller alone) and the host org of its request ('' off an org
 # host).
-type _ProfileKey = tuple[str, str, str, int, AuthInfo | None, str]
+type _ProfileKey = tuple[str, str, str, int, AuthInfo | None, str, str]
 # The token's profile key -> the profile as that token is told it there: the agent's read,
 # the repositories `code.repos` lists to the token as readable, the `code.*` calls made in
 # their namespaces and the hints those fire. The listing's gate reads the host org, so a
-# token is counted on each host apart. An entry ends with the read it was built from.
+# token is counted on each host apart, and its label scope reads the audience, so it is
+# counted for each audience apart. An entry ends with the read it was built from.
 _cache: TtlCache[_ProfileKey, _Kept] = TtlCache(
     lambda: settings.mentor_ttl_seconds, name="insights.mentor_profiles", maxsize=8192
 )
@@ -239,11 +243,23 @@ def _shown_codes(profile: MentorProfile | None) -> set[str]:
     return {str(c) for c in shown}
 
 
+def _audience_of(auth: AuthInfo | None) -> str:
+    """The audience the request in hand reads for, as a token's profile key holds it: the
+    bound reach's (`reach.current()`) when it names one, else the token's `aud_principal`
+    claim as `reach.parse_audience` spells it, which every content read of the token
+    answers for (an op that answers no content binds the caller alone); '' for the caller
+    alone. `_scope_as` resolves the label scope under the reach this names."""
+    bound = reach.current()
+    if bound is not None and bound.audience.kind != "self":
+        return bound.audience.wire()
+    return (auth.aud_principal if auth is not None else "").strip().lower()
+
+
 def _profile_key(
     identity: tuple[str, str, str], window_seconds: int, auth: AuthInfo | None
 ) -> _ProfileKey:
-    """The token's profile key on the host of the request in hand."""
-    return (*identity, window_seconds, auth, org_host.current())
+    """The token's profile key for the audience and on the host of the request in hand."""
+    return (*identity, window_seconds, auth, _audience_of(auth), org_host.current())
 
 
 def _cache_put(
@@ -256,9 +272,9 @@ def _cache_put(
     window_seconds: int = WINDOW_SECONDS_DEFAULT,
     started: float | None = None,
 ) -> None:
-    """Keep `value` as the profile `auth` is told on the host of the request in hand.
-    `read` is the agent's read it was built from, whose `shown` set every token's entry
-    of the agent shares."""
+    """Keep `value` as the profile `auth` is told for the audience and on the host of the
+    request in hand. `read` is the agent's read it was built from, whose `shown` set every
+    entry built from that read shares."""
     key = _profile_key(identity, window_seconds, auth)
     _cache.put(key, _Kept(value, read.shown, read), ttl_s=ttl_s, started=started)
 
@@ -270,11 +286,11 @@ def _kept(
     auth: AuthInfo | None,
     window_seconds: int = WINDOW_SECONDS_DEFAULT,
 ) -> _Kept | None:
-    """The token's entry for the host of the request in hand, while the agent's read it
-    was built from is the kept one. The two caches drop entries at their own caps, so an
-    entry whose read ended, was dropped or was replaced by a later read ends here: every
-    live entry built from one read shares its `shown` set. Asking marks the agent's read
-    as in use."""
+    """The token's entry for the audience and the host of the request in hand, while the
+    agent's read it was built from is the kept one. The two caches drop entries at their
+    own caps, so an entry whose read ended, was dropped or was replaced by a later read
+    ends here: every live entry built from one read shares its `shown` set. Asking marks
+    the agent's read as in use."""
     identity = (str(org), str(namespace), str(agent))
     kept = _cache.get(_profile_key(identity, window_seconds, auth))
     if kept is None or _reads.get(kept.read.key) is not kept.read:
@@ -526,9 +542,11 @@ async def _compute(
 
 
 async def _read_and_keep(key: _ReadKey, scope: LabelScope | None) -> _AgentRead:
-    """Read the agent under `scope` and keep the read; a failed one, and one made with no
-    scope, are remembered for `FAILURE_TTL_SECONDS` at most. Its statements carry their
-    own tag and the org's quota key. Never raises."""
+    """Read the agent under `scope` and keep the read; a failed one, one made with no
+    scope and one under a scope that left out every row carrying a removal it does not
+    hold (`summary_unread`: the org holds more than `label_removals_max`) are remembered
+    for `FAILURE_TTL_SECONDS` at most. Its statements carry their own tag and the org's
+    quota key. Never raises."""
     org, namespace, agent, window_seconds, _ = key
     ch.set_query_tag("insights.mentor_read")
     ch.set_quota_key(org_quota_key(org))
@@ -540,7 +558,7 @@ async def _read_and_keep(key: _ReadKey, scope: LabelScope | None) -> _AgentRead:
     except Exception as exc:  # noqa: BLE001 — advisory; the caller must not fail on it
         log.warning("mentor profile %s/%s/%s failed: %s", org, namespace, agent, exc)
         profile = None
-    whole = profile is not None and scope is not None
+    whole = profile is not None and scope is not None and not scope.summary_unread
     life = _ttl() if whole else min(_ttl(), FAILURE_TTL_SECONDS)
     read = _AgentRead(profile, _shown_codes(profile), key)
     _reads.put(key, read, ttl_s=life, started=started)
@@ -576,30 +594,53 @@ async def _agent_read(
 
 
 async def _scope_as(auth: AuthInfo | None, org: str, namespace: str) -> LabelScope:
-    """`label_scope.scope` of the namespace for `auth`: in the context in hand when `auth`
-    is its principal, so a request's own memo answers, and otherwise in a copy that binds
-    `auth`."""
-    if current_auth() is auth:
-        return await label_scope.scope(org, [namespace])
-    bound = contextvars.copy_context()
-    bound.run(set_current_auth, auth)
-    return await asyncio.create_task(label_scope.scope(org, [namespace]), context=bound)
+    """`label_scope.scope` of the namespace for `auth` under the reach its profile key
+    names (`_audience_of`): the bound request's when it names an audience, or when the
+    token holds no `aud_principal` claim; else the token's claim, resolved here; with no
+    request bound, the token alone. In the context in hand when that is the request's own
+    reach and `auth` its principal, so its memo answers; otherwise in a copy that binds
+    both, with memos of its own, since a memo is kept for one principal and reach."""
+    bound = reach.current()
+    claimed = bool(auth is not None and auth.aud_principal.strip())
+    if bound is not None and (bound.audience.kind != "self" or not claimed):
+        if current_auth() is auth:
+            return await label_scope.scope(org, [namespace])
+        under = bound
+    elif claimed:
+        under = await reach.resolve(
+            auth, org, field=None, header=None, content=True, pinned=bool(pinned_user(auth))
+        )
+    else:
+        under = reach.for_token(auth, org)
+
+    async def resolved() -> LabelScope:
+        set_current_auth(auth)
+        with reach.bound(under):
+            return await label_scope.scope(org, [namespace])
+
+    return await asyncio.create_task(resolved(), context=contextvars.copy_context())
 
 
 async def _label_scope(org: str, namespace: str, auth: AuthInfo | None) -> LabelScope | None:
-    """The label scope `auth` reads the namespace under, which the agent's read counts
-    labelled rows by. None when it cannot be resolved: the loader raised, it could not read
-    the org's removals (`summary_unread`) or a shadow's label sets (`shadows_unread`), or
-    it hid an entry because a grant could not be verified. A narrower scope would count
-    fewer rows than `auth` reads, kept for the TTL; with none, the read counts no labelled
-    row and is kept briefly. Never raises."""
+    """The label scope `auth` reads the namespace under for the audience of the request in
+    hand, which the agent's read counts labelled rows by. None when it cannot be resolved:
+    the loader raised, it could not read the org's removals (`summary_unread` after a
+    failed read) or a shadow's label sets (`shadows_unread`), or a grant or an item's list
+    it needed could not be verified, now or earlier in the request, whose scopes its memo
+    keeps. A narrower scope would count fewer rows than `auth` reads, kept for the TTL;
+    with none, the read counts no labelled row and is kept briefly. An org past
+    `label_removals_max` reads every row carrying a removal as unread whatever is read:
+    its scope is kept, and the read under it is kept briefly (`_read_and_keep`). Never
+    raises."""
     try:
         scope, unverified = await fail_closed.noting_unverified(_scope_as(auth, org, namespace))
     except Exception as exc:  # noqa: BLE001 — an unresolved scope counts no labelled row
         log.warning("mentor label scope of %s/%s unresolved: %s", org, namespace, exc)
         return None
-    if unverified or scope.summary_unread or scope.shadows_unread:
-        log.warning("mentor label scope of %s/%s rests on state it could not read", org, namespace)
+    removals_failed = scope.summary_unread and namespace_labels.removals_unread(org)
+    if unverified or fail_closed.answered_unverified() or removals_failed or scope.shadows_unread:
+        # The label plane logs the read that failed.
+        log.debug("mentor label scope of %s/%s rests on state it could not read", org, namespace)
         return None
     return scope
 
@@ -757,10 +798,12 @@ async def _tell_and_keep(
 def warm_up_limit() -> int:
     """Warm-ups in flight at once in this process: an eighth of the pool (8 of the
     default 64), at least one; 8 when the pool is unbounded. A warm-up's reads wait for a
-    pool slot as a request's do. The agent's reads run one after another; the listing's
+    pool slot as a request's do. The token's label scope is resolved first, and on cold
+    caches it may ask the gate about up to `namespace_labels._GATE_CHECKS_AT_ONCE`
+    namespaces at once. After it, the agent's reads run one after another; the listing's
     directory read for the token sends its policies and maintainers statements together,
     with an alias read on a cache miss, so warm-ups hold or wait for at most three slots
-    each."""
+    each from then on."""
     size = int(settings.ch_pool_maxsize)
     return max(1, size // 8) if size > 0 else 8
 
@@ -813,20 +856,25 @@ async def _loop_key(evidence: dict[str, Any], reads: ProfileReads) -> str:
     return key if fired_on_writes(evidence) or coordination_sized(chars) else ""
 
 
+async def _brief_reads(profile: MentorProfile) -> ProfileReads:
+    """The ledger reads of one brief, under its caller's label scope."""
+    scope = await label_scope.scope(profile.org, [profile.namespace])
+    return _profile_reads(
+        profile.org, profile.namespace, profile.agent, profile.window_seconds, scope
+    )
+
+
 async def named_keys(profile: MentorProfile) -> dict[str, dict[str, str]]:
     """What `mentor.brief` adds to the evidence of the two hints that are about one key
     or one key prefix, by hint code: read from the ledger for this brief, never kept, and
     named only while a live row the brief's caller reads holds the key, or a numbered key
-    under the prefix."""
-    scope = await label_scope.scope(profile.org, [profile.namespace])
-    reads = _profile_reads(
-        profile.org, profile.namespace, profile.agent, profile.window_seconds, scope
-    )
+    under the prefix. The caller's label scope is resolved only when one of them fired."""
     named: dict[str, dict[str, str]] = {}
     loop = profile.hint("coordination_loop")
-    if loop is not None and (key := await _loop_key(loop.evidence, reads)):
+    if loop is not None and (key := await _loop_key(loop.evidence, await _brief_reads(profile))):
         named["coordination_loop"] = {"key": key}
     if profile.hint("records_for_identities") is not None:
+        reads = await _brief_reads(profile)
         top = await reads.top_id_prefix()
         prefix = top["top_prefix"]
         if (
@@ -943,8 +991,9 @@ def call_hint(
     each code at most once per session, at most `mentor_max_hints_per_session`
     per session, a session's state held in the org and namespace of the call,
     for the actor of the subject the call acts as and for the user it is filed
-    under (`user_id`, "-" for a call that names none); a profile hint at most once per agent per
-    profile TTL, and only on a call about the agent's work. A call narrowed to
+    under (`user_id`, "-" for a call that names none); a profile hint at most once per
+    agent read (one agent under one label scope) per profile TTL, and only on a call
+    about the agent's work. A call narrowed to
     one user or session (`request_narrowed`) is handed no profile: no profile
     hint, no profile fact for a per-call rule, and no profile read is started
     for it. Such a call is told a per-call hint only when every op it points at
