@@ -39,7 +39,12 @@ from server.memory.domain import fact_scope, lock, memory_stage
 from server.memory.domain.conflicts import ConflictResult, WriteConfig, canonical, conflict_date
 from server.memory.domain.expire_reasons import MOVED_TO_TEAM
 from server.memory.domain.labels import refuse_labelled_copy
-from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES, VALUE_STATUSES
+from server.memory.domain.temporal_sql import (
+    LIVE_STATUSES,
+    SERVED_STATUSES,
+    VALUE_STATUSES,
+    past_end,
+)
 from server.memory.domain.webhook_events import EventType, memory_change
 from server.memory.store.conflict_candidates import pinned_key_holders
 from server.memory.store.lifecycle import finish_followups
@@ -367,14 +372,15 @@ async def _judged(
         cfg_task=config,
         op=OP,
         undecided=memory_stage.row_stage(row) == "undecided",
+        ended=past_end(row["expires_at"], row["valid_to"]),
         new_valid_at=conflict_date(row["valid_at"], row["valid_to"]),
     )
     if verdict.verdict == "merge":
         held = await _first_served(row["org"], row["namespace"], [str(verdict.existing_memory_id)])
         if held is not None and canonical(json.dumps(held.value)) == canonical(row["value"]):
             return verdict, None, held
-        # The check judges ended memories too, and this one may have changed since: the team
-        # is not served the text, so the note's becomes its memory.
+        # It ended or changed since the check read it: the team is not served the text, so the
+        # note's becomes its memory.
         verdict = ConflictResult(verdict="clear", peers=[])
     verdict = memory_stage.undisputed(
         verdict, row["memory_type"], row["tags"], source_trace=row["source_trace"]

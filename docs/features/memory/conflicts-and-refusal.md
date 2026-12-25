@@ -39,7 +39,10 @@ memories](../../architecture/memory-architecture.md#scoped-memories)): a write k
 one session is compared with that session's rows, one kept for a branch with that
 branch's rows, and a write that applies everywhere with the rows that apply everywhere,
 so an override for one session is never merged into, a duplicate of or retired behind
-the standing rule it sets aside, nor the other way round. Each write is judged:
+the standing rule it sets aside, nor the other way round. A row past its
+`valid_to` or `expires_at`, which no search serves, is compared with no write, pinned or not
+(past its `valid_to`, a pinned row still [guards its own key](#pinned-facts)), and a write
+that is itself past its end answers `clear`. Each write is judged:
 
 - A canonical-form match (the same words, with case and punctuation ignored, so "C++" and
   "C#" match) is a **merge**: nothing is written.

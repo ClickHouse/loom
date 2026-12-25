@@ -83,7 +83,7 @@ from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.sensitivity import receipt_hash
-from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory, protection_gate
 from server.memory.store.inserts import insert_memory_versions
@@ -760,12 +760,14 @@ async def row_verdict(
     cfg_task: Any,
     op: str,
     undecided: bool,
+    ended: bool,
     new_valid_at: datetime | None = None,
 ) -> Any:
     """The semantic conflict check memory.set runs, on the value a version of `row` will
     hold and against peers of the scope key its `tags` give it (an apply-everywhere is
     judged against everywhere rows); a pinned contradiction raises before the version is
-    written. `new_valid_at` dates the value against its peers' (`conflict_date`); without it
+    written. `ended`: that version is past its end (`past_end`), so it reads no peer and is
+    clear. `new_valid_at` dates the value against its peers' (`conflict_date`); without it
     the value is the newest statement.
 
     Under the Postgres authority no commit checks this verdict again, as memory.set's
@@ -786,11 +788,12 @@ async def row_verdict(
     # memory.set judges a write: never a shadow row it may not read.
     org, namespace = str(row_field(row, "org")), target_of(str(row_field(row, "namespace")))
     memory_type = str(row_field(row, "memory_type"))
-    # A row with no vector, of a type judged alone or in an append_only namespace reads no
-    # peer.
+    # A row with no vector, past its end, of a type judged alone or in an append_only
+    # namespace reads no peer.
     waits = (
         pg.enabled()
         and bool(embedding)
+        and not ended
         and not judged_alone(row)
         and cfg.policy != APPEND_ONLY_POLICY
     )
@@ -819,6 +822,7 @@ async def row_verdict(
             write_scope=fact_scope.scope_key(tags, row_field(row, "session_id")),
             write_tags=tags,
             undecided=undecided,
+            ended=ended,
             **cfg.check_kwargs(),
         )
     if conflict_result.verdict == "rejected":
@@ -1382,7 +1386,8 @@ async def _embed_and_check(
     verdict, the replaced value's vector) for a searchable row; empty ones and None for a
     row with no `embedder`. An undecided revision (by its new `tags`, and `attested`: a
     person's attestation binds its new text) disputes nothing: its conflict lands clear,
-    owing no judgement, and it probes no restatement; so does a distilled event's.
+    owing no judgement, and it probes no restatement; so does a distilled event's, and that
+    of a revision past its end.
     `probe`: the replaced value of a decided revision, when live and searchable, is
     embedded in the same request, for the restate probe (`restates`). `held`: the revision
     keeps the text of a row a person stands behind (`protection.undemoted`)."""
@@ -1397,8 +1402,12 @@ async def _embed_and_check(
     stage = memory_stage.stage_of(
         existing.memory_type, tags, person_attested=attested, pinned=existing.pinned
     )
+    # A revision keeps the row's `valid_to`, and one of an expired row clears the expiry
+    # (`_refuse_blind_revival`).
+    ended = past_end(None, existing.valid_to)
     embed_retired = (
         probe
+        and not ended
         and stage != "undecided"
         and not memory_stage.is_distilled_event(existing.source_trace)
         and existing.status in SERVED_STATUSES
@@ -1417,6 +1426,7 @@ async def _embed_and_check(
         cfg_task=cfg_task,
         op=op,
         undecided=stage == "undecided",
+        ended=ended,
     )
     conflict_result = memory_stage.undisputed(
         conflict_result,

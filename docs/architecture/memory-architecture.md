@@ -193,7 +193,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     inside the writer's scope (a promoted copy's vector has no memory row), from the
     namespace's serving vector method (codes first where the codes apply, full precision
     on `exact`), then those candidates' memory rows by key under `FINAL`, which decide
-    type, status and scope key. When every candidate is dead, of another type or of
+    type, status, scope key and whether the row is past its `valid_to` or `expires_at`
+    (`CURRENT_ROWS`, the reads' own rule: no search serves such a row, so it is no peer, and
+    a write past its own end reads none). When every candidate is dead, of another type or of
     another scope key, the write weighs fewer peers: the read never widens and never scans
     the scope. Pinned rows are the exception: when every candidate was inside the reach
     and left places empty, a third statement reads the writer's scope's pinned rows of

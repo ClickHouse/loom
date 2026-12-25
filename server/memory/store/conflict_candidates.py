@@ -20,6 +20,7 @@ from server.memory.domain.protection import HeldBy
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import pg_memory
+from server.memory.store.reads import CURRENT_ROWS
 from server.memory.store.rows import Identity
 
 # The most peers a conflict check weighs per fact.
@@ -94,7 +95,8 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
     )
 
 
-# Stage B: the candidates' rows, by sort key, with the row filters, whether each reads
+# Stage B: the candidates' rows, by sort key, with the row filters (`CURRENT_ROWS`: a row
+# search no longer serves cannot stand for a write), whether each reads
 # undecided (`memory_stage`): a decided write disputes no undecided peer, and the tags its
 # scope key reads (`fact_scope.peers_for` keeps the write's own). Sent through
 # `label_scope.fill`. A row is named with its namespace, as in the pinned peers' join: the
@@ -118,7 +120,8 @@ _PEER_ROWS_SQL = (
           AND memory_type = {mt:String}
           AND tombstoned_at IS NULL
           AND status IN ('active', 'conflicted')
-        """
+          AND """
+    + CURRENT_ROWS
 )
 
 
@@ -127,20 +130,25 @@ _PEER_ROWS_SQL = (
 # row is never undecided, so these rows carry no `undecided` column.
 # The pinned rows' keys come from `loom.memory` first, so the memory row decides type
 # and liveness (a vector row's own type is never read) and only those keys' vectors
-# are read. Every pinned row is weighed by distance, not only the nearest few vectors.
+# are read. Every pinned row is weighed by distance, not only the nearest few vectors. A pin
+# past its end refuses nothing: no search serves it, so the write it would refuse is the
+# only text a reader gets.
 # Only the write's scope key (`fact_scope.peer_sql`, bound by `peer_params`) takes one
 # of the `PEER_LIMIT` places: a pinned rule never refuses an override it cannot change.
 # `pinned_skip` prunes the granules that hold no pinned row under FINAL; the exact mode
 # keeps every granule that holds a newer version of a kept row, so an unpinned head
 # still hides its older pinned version.
-_PINNED_ROW_FILTER = """m.org = {org:String}
+_PINNED_ROW_FILTER = (
+    """m.org = {org:String}
           AND /*label:m*/
           AND m.memory_type = {mt:String}
           AND m.memory_key != {self_key:String}
           AND m.pinned = 1
           AND m.tombstoned_at IS NULL
           AND m.status IN ('active', 'conflicted')
-          AND """ + fact_scope.peer_sql("m.")
+          AND """
+    + f"{CURRENT_ROWS} AND {fact_scope.peer_sql('m.')}"
+)
 
 
 def pinned_peers_sql(row_clause: str = "") -> str:

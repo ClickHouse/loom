@@ -9,6 +9,7 @@ under a key variant reinforces it and is not written.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -442,8 +443,9 @@ async def test_the_same_key_in_two_sessions_picks_one_keeper_every_time() -> Non
 async def test_under_postgres_a_keeper_is_one_the_authority_still_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """ClickHouse may not hold a rewrite or a delete yet: a keeper whose head on the
-    authority holds other bytes, or none, is not one, and its entry is written."""
+    """ClickHouse may not hold a rewrite, a delete or an end yet: a keeper whose head on the
+    authority holds other bytes, or none, or is past its end, is not one, and its entry is
+    written."""
     from server.memory.app import bulk_set
     from server.memory.store import pg_memory
 
@@ -452,10 +454,15 @@ async def test_under_postgres_a_keeper_is_one_the_authority_still_holds(
         {"head_sha": sha, "session_id": "s1", "memory_key": "kept", "memory_id": "m1"},
         {"head_sha": sha, "session_id": "s1", "memory_key": "rewritten", "memory_id": "m2"},
         {"head_sha": sha, "session_id": "s1", "memory_key": "deleted", "memory_id": "m3"},
+        {"head_sha": sha, "session_id": "s1", "memory_key": "ended", "memory_id": "m4"},
     ]
 
     async def _heads(keys: Any) -> dict[Any, Any]:
-        held = {"kept": {"content_sha256": sha}, "rewritten": {"content_sha256": "b" * 64}}
+        held = {
+            "kept": {"content_sha256": sha},
+            "rewritten": {"content_sha256": "b" * 64},
+            "ended": {"content_sha256": sha, "valid_to": datetime(2026, 1, 1)},
+        }
         # the authority's id: a key re-set since keeps its bytes under a new one
         return {
             k: {
@@ -721,8 +728,6 @@ async def test_under_postgres_the_lookup_holds_a_deleted_head_apart_from_the_liv
 ) -> None:
     """One read, deleted heads included: a write over a deleted key goes above it, while
     the skip, pin and id state is built from the live rows alone."""
-    from datetime import datetime
-
     from server.memory.app import bulk_rows, bulk_set
     from server.memory.store import MemoryRow
 

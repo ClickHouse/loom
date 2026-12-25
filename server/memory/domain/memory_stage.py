@@ -24,6 +24,7 @@ from server.memory.domain import trust
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.search_types import is_shared_row
+from server.memory.domain.temporal_sql import past_end
 from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE, FROM_OBSERVATION_TAG
 
 SaidBy = Literal["", "user", "assistant", "mixed"]
@@ -140,10 +141,15 @@ def is_distilled_event(source_trace: Any) -> bool:
 
 
 def disputes_nothing(row: Any) -> bool:
-    """Whether a row (as `row_stage` takes it) disputes nothing: an undecided row or a
-    distilled event. Its conflict lands clear (`undisputed`), it retires no row, probes
-    no restatement and owes the conflict resolver no judgement."""
-    return is_distilled_event(_field(row, "source_trace")) or row_stage(row) == "undecided"
+    """Whether a row (as `row_stage` takes it) disputes nothing: an undecided row, a
+    distilled event, or one past its end (`past_end`), which no search serves. Its conflict
+    lands clear (`undisputed`; the check reads no peer for one past its end), it retires no
+    row, probes no restatement and owes the conflict resolver no judgement."""
+    return (
+        is_distilled_event(_field(row, "source_trace"))
+        or row_stage(row) == "undecided"
+        or past_end(_field(row, "expires_at"), _field(row, "valid_to"))
+    )
 
 
 # The hedge after an undecided option, to the end of the value: a separator (a spaced dash

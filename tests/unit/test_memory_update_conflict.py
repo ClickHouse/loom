@@ -282,6 +282,17 @@ async def test_a_distilled_event_revision_disputes_nothing(wired, monkeypatch) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("days", "ended"), [(-1, True), (1, False)])
+async def test_a_revision_keeps_the_rows_end_in_its_check(wired, days: int, ended: bool) -> None:
+    """A revision keeps `valid_to`, so one of a row whose validity ended is checked as a
+    version no search serves; one of a row that ends later is judged as any other."""
+    end = _NOW + timedelta(days=days)
+    _, calls = wired(ConflictResult(verdict="clear", peers=[]), row=_row(valid_to=end))
+    await update_mod.handle_memory_update(_input())
+    assert [kw["ended"] for kw in calls.check] == [ended]
+
+
+@pytest.mark.asyncio
 async def test_a_verified_idea_revised_in_its_tags_alone_still_disputes(wired, monkeypatch) -> None:
     """A person's attestation of the text the revision keeps still decides the row: its
     conflict stands, the peer is flagged and the resolver owes the pair a judgement."""
@@ -1098,5 +1109,6 @@ async def test_a_revision_of_a_shadow_row_is_judged_on_its_target(
         cfg_task=cfg_task,
         op="memory.update_by_id",
         undecided=False,
+        ended=False,
     )
     assert (configs, checks) == (["personal"], ["personal"])

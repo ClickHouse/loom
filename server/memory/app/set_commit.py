@@ -70,6 +70,7 @@ from server.memory.domain.request_repo import (
     repo_of_save,
 )
 from server.memory.domain.sensitivity import receipt_hash
+from server.memory.domain.temporal_sql import past_end
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_publish, refusals
 from server.memory.store.inserts import insert_memory_versions
@@ -1009,8 +1010,9 @@ async def _set_conflict_verdict(
     with traced("conflicts.check_on_commit", memory_type=input.memory_type):
         _cfg = await _cfg_task
         check_kwargs = _cfg.check_kwargs()
+        ended = past_end(w.memory_row.get("expires_at"), w.memory_row.get("valid_to"))
         if pg.enabled():
-            check_kwargs["resolved_policy"] = await _pg_peer_rows(w, _cfg)
+            check_kwargs["resolved_policy"] = await _pg_peer_rows(w, _cfg, ended=ended)
         conflict_result = await check_on_commit(
             candidate_rows=w.peer_rows if pg.enabled() else None,
             org=input.org,
@@ -1026,6 +1028,7 @@ async def _set_conflict_verdict(
             write_scope=_write_scope(input),
             write_tags=input.tags or (),
             undecided=memory_stage.row_stage(w.memory_row) == "undecided",
+            ended=ended,
             label_set_id=_label_set_id(input),
             **check_kwargs,
         )
@@ -1077,15 +1080,15 @@ async def _set_conflict_verdict(
     return _cfg, conflict_result, peers_out, None
 
 
-async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
+async def _pg_peer_rows(w: _SetWrite, cfg: Any, *, ended: bool = False) -> str:
     """The peer rows a Postgres-authority verdict is reached against, fetched here and
     passed in so a commit landing during the check can be added to them
     (`pg_admission.absorb`) instead of reading them all again; returns the namespace's
-    conflict policy, resolved first (an `append_only` namespace, or a row judged alone,
-    reads no peer). The vectors are scanned with sequential consistency: every row the captured
-    watermark counts as published is visible to the check, on any replica. The scoped
-    peers' rows are then read from their heads, which no projection trails; a head that
-    moved since the capture is in the gap the commit reads."""
+    conflict policy, resolved first (an `append_only` namespace, a row judged alone or one
+    `ended`, past its end, reads no peer). The vectors are scanned with sequential
+    consistency: every row the captured watermark counts as published is visible to the
+    check, on any replica. The scoped peers' rows are then read from their heads, which no
+    projection trails; a head that moved since the capture is in the gap the commit reads."""
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.conflicts import namespace_conflict_policy, peer_distance, peer_rows
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY
@@ -1095,8 +1098,8 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
         input.org, input.namespace, ch=get_client()
     )
     if w.peer_rows is None:
-        if judged_alone(input):
-            w.peer_rows = []  # a verdict judged alone reads no peer, and has no reach
+        if ended or judged_alone(input):
+            w.peer_rows = []  # its verdict reads no peer, and has no reach
         else:
             w.max_distance = await peer_distance(input.org, input.namespace, input.memory_type, cfg)
             if policy == APPEND_ONLY_POLICY:

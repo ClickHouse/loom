@@ -10,7 +10,7 @@ committed row."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -21,7 +21,7 @@ from server.core.label_scope import LabelScope
 from server.memory.app import conflicts as cf
 from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import ConflictResult
-from server.memory.domain.fact_scope import EVERYWHERE_KEY
+from server.memory.domain.fact_scope import EVERYWHERE_KEY, peer_params
 from server.memory.store import conflict_candidates
 from server.memory.store.conflict_resolver import OWED_MARK
 from server.settings import settings
@@ -353,3 +353,64 @@ def test_the_peer_statement_computes_the_stage() -> None:
     rows = clickhouse_local.run([clickhouse_local.ddl("memory"), insert], sql, params)
     assert {r["memory_key"]: bool(r["undecided"]) for r in rows} == {"idea": True, "rule": False}
     assert memory_stage.UNDECIDED_SQL in conflict_candidates._PEER_ROWS_SQL
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_row_past_its_end_is_no_peer_under_either_authority() -> None:
+    """The statements that read peers from ClickHouse and the test of a Postgres head agree:
+    a row past its expiry or its validity is no peer, pinned or not, and one that ends later
+    is."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    past, later = now - timedelta(days=1), now + timedelta(days=1)
+    ends = {
+        "open": (None, None),
+        "ends_later": (later, later),
+        "expired": (past, None),
+        "over": (None, past),
+    }
+    current = {"open", "ends_later"}
+    head = {"tombstoned_at": None, "sensitivity": "low", "status": "active"}
+    head |= {"memory_type": "preference"}
+    assert {
+        k
+        for k, (exp, to) in ends.items()
+        if cf._live_peer(head | {"expires_at": exp, "valid_to": to})
+    } == current
+
+    def stored(value: datetime | None) -> str:
+        return f"'{value}'" if value else "NULL"
+
+    rows = ", ".join(
+        f"('o', 'n', 'a', 'u', 's', '{k}', 'preference', 'v', 1, {stored(exp)}, {stored(to)})"
+        for k, (exp, to) in ends.items()
+    )
+    insert = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, pinned, expires_at, valid_to) VALUES {rows}"
+    )
+    vectors = (
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+        " memory_key, embedding_dim, embedding)"
+        " SELECT org, namespace, agent, user_id, session_id, memory_key, 2, [1., 0.]"
+        " FROM loom.memory"
+    )
+    params: dict[str, Any] = {
+        "org": "o",
+        "mt": "preference",
+        "ids": [("n", "a", "u", "s", k) for k in ends],
+        "self_key": "new_key",
+        "emb": [1.0, 0.0],
+        "dim": 2,
+        "max_dist": 0.5,
+        **peer_params(EVERYWHERE_KEY),
+    }
+    setup = [
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl_less_vector_codec("memory_embeddings"),
+        insert,
+        vectors,
+    ]
+    for sql in (conflict_candidates._PEER_ROWS_SQL, conflict_candidates.pinned_peers_sql()):
+        filled = label_scope.fill(sql, LabelScope(("n",)), params)
+        out = clickhouse_local.run(setup, filled, params)
+        assert {r["memory_key"] for r in out} == current

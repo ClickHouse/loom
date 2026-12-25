@@ -57,6 +57,7 @@ from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.sensitive_retention import sensitive_retention
+from server.memory.domain.temporal_sql import past_end
 from server.memory.store import protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.pg_memory import policy_part
@@ -584,6 +585,8 @@ def _bulk_skip_gate(
         # A row judged alone never folds into another row of its bytes: its key is its
         # identity, and another session's row of that key is that session's copy.
         and not judged_alone(entry)
+        # Nor does an entry that says the fact is over: the row it would reinforce still holds.
+        and not past_end(None, entry.valid_to)
         and entry.memory_key not in state.existing_sha
         and entry.memory_key not in state.built
         and (keeper is None or keeper.row["memory_id"] != dup.memory_id)

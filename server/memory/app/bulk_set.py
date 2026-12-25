@@ -113,7 +113,7 @@ from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.record_kinds import carry_state, is_reserved
 from server.memory.domain.sensitivity import receipt_hash
-from server.memory.domain.temporal_sql import LIVE_STATUSES
+from server.memory.domain.temporal_sql import LIVE_STATUSES, past_end
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import (
     conflict_candidates,
@@ -312,11 +312,12 @@ async def _bulk_identity_dupes(
     ch: Any, input: MemoryBulkSetInput, statuses: Sequence[str] = LIVE_STATUSES
 ) -> IdentityDupes:
     """Phase 2: (content hash, scope key) -> the keepers under this identity (any session,
-    any key) whose current version has one of `statuses` (live by default) and holds an
-    entry's exact bytes; a row judged alone (a definition, requirement, hypothesis or
-    experiment) is never a keeper, and a keeper holds the bytes under its own scope key
-    (`fact_scope.scope_key`), which an entry must share. Empty when the scope is not
-    `identity` or the read failed, which is noted (`memory: identity_dedup_unchecked`)."""
+    any key) whose current version has one of `statuses` (live by default), is not past its
+    end (`past_end`) and holds an entry's exact bytes; a row judged alone (a definition,
+    requirement, hypothesis or experiment) is never a keeper, and a keeper holds the bytes
+    under its own scope key (`fact_scope.scope_key`), which an entry must share. Empty when
+    the scope is not `identity` or the read failed, which is noted
+    (`memory: identity_dedup_unchecked`)."""
     # Identity-scoped exact dedup. The gate above is session-scoped, so the same fact
     # re-observed in a later session, or extracted under a key variant, would land as a new
     # active row (~9% of active rows in real namespaces were exact copies). A key in
@@ -374,7 +375,8 @@ async def _bulk_identity_dupes(
                 SELECT namespace, argMax(content_sha256, version) AS head_sha, session_id,
                        memory_key, toString(argMax(memory_id, version)) AS memory_id,
                        argMax(memory_type, version) AS memory_type,
-                       argMax(tags, version) AS head_tags/*newest_label*/
+                       argMax(tags, version) AS head_tags,
+                       argMax((expires_at, valid_to), version) AS ends/*newest_label*/
                 FROM loom.memory
                 WHERE {identity}
                   AND (session_id, memory_key) IN (
@@ -385,6 +387,7 @@ async def _bulk_identity_dupes(
                 HAVING head_sha IN {{shas:Array(String)}}
                    AND argMax(tombstoned_at IS NULL, version) = 1
                    AND argMax(status, version) IN {{live:Array(String)}}
+                   AND (ends.1 IS NULL OR ends.1 > now()) AND (ends.2 IS NULL OR ends.2 > now())
                    AND /*label*/
                 ORDER BY head_sha, memory_key, session_id
                 SETTINGS select_sequential_consistency = 1
@@ -429,10 +432,10 @@ async def _keepers_on_the_authority(
     statuses: Sequence[str] = LIVE_STATUSES,
 ) -> list[dict[str, Any]]:
     """The keepers found (by ClickHouse, or among the undelivered revisions) whose head
-    on the authority still has one of `statuses`, holds those bytes and is one the
-    caller's label scope (`label`) admits: an entry is never dropped as a copy of a value
-    rewritten or deleted since, which ClickHouse may not hold yet, nor of a row the
-    caller cannot read."""
+    on the authority still has one of `statuses`, is not past its end, holds those bytes and
+    is one the caller's label scope (`label`) admits: an entry is never dropped as a copy of
+    a value rewritten, deleted or ended since, which ClickHouse may not hold yet, nor of a
+    row the caller cannot read."""
     keys = [
         (
             input.org,
@@ -456,6 +459,7 @@ async def _keepers_on_the_authority(
         for k, r in zip(keys, rows, strict=True)
         if (h := heads.get(k)) is not None
         and str(h.get("status") or "active") in statuses
+        and not past_end(h.get("expires_at"), h.get("valid_to"))
         and str(h.get("content_sha256") or "") == hash_text(r["head_sha"])
         and label_scope.admits(h, label)
     ]
@@ -682,8 +686,8 @@ def _version_of(row: Mapping[str, Any]) -> tuple[str, int]:
 
 
 def _disputing_vectors(state: _BulkWriteState) -> list[dict[str, Any]]:
-    """The batch's vector rows whose memory row disputes something (not undecided, not a
-    distilled event: `memory_stage.disputes_nothing`). A vector row holds neither the pin,
+    """The batch's vector rows whose memory row disputes something (not undecided, past its
+    end or a distilled event: `memory_stage.disputes_nothing`). A vector row holds neither the pin,
     the attestation nor the trace that decides, so its memory row decides."""
     exempt = {_version_of(r) for r in state.memory_rows if memory_stage.disputes_nothing(r)}
     return [r for r in state.embedding_rows if _version_of(r) not in exempt]
@@ -695,8 +699,8 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
     never compare siblings), or when another session of the same subject holds its
     key live (outside `newest_wins`, which retires the older row itself after the
     insert; `keys_held_elsewhere`). Not under `append_only`, never for a row judged
-    alone, whose key is its identity, and never for or against an undecided row or a
-    distilled event, which disputes nothing and is no rule to contradict. Fail-open."""
+    alone, whose key is its identity, and never for or against a row that disputes nothing
+    (`memory_stage.disputes_nothing`), which is no rule to contradict. Fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.domain.conflict_resolution import later_close_siblings
     from server.memory.store.conflict_resolver import OWED_MARK
@@ -769,8 +773,7 @@ async def _bulk_intra_batch_pairs(
                     )
                     if id(rows[i]) in kept
                     and id(rows[j]) in kept
-                    # An undecided row or a distilled event disputes nothing: it retires
-                    # no sibling.
+                    # A row that disputes nothing retires no sibling.
                     and not memory_stage.disputes_nothing(rows[j])
                     # Nor does a row of another scope key.
                     and fact_scope.one_scope(rows[i], rows[j])
@@ -1211,8 +1214,8 @@ async def _bulk_post_insert_links(
 def _value_update_rows(memory_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The rows value-update linking may retire older neighbours behind: only those this
     batch actually wrote and left live (a row that landed superseded must not retire
-    anything behind itself), and not an undecided row, a distilled event or a scoped row:
-    none disputes a standing row."""
+    anything behind itself), and not a scoped row nor one that disputes nothing
+    (`memory_stage.disputes_nothing`)."""
     return [
         r
         for r in kept_versions(memory_rows).values()
@@ -2281,6 +2284,9 @@ async def _bulk_conflict_verdicts(
                     write_scope=fact_scope.scope_key(tags, input.session_id),
                     write_tags=tags,
                     undecided=memory_stage.row_stage(memory_rows[idx]) == "undecided",
+                    ended=past_end(
+                        memory_rows[idx].get("expires_at"), memory_rows[idx].get("valid_to")
+                    ),
                 )
             except customer.HOLDS:
                 raise  # held, as the batch's own embeds would be: the write answers it
