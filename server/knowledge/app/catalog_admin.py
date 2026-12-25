@@ -89,12 +89,13 @@ _TAG_REASONS = frozenset({"reserved_prefix", "tag_syntax"})
 class MailContext:
     """What a write of a mail source's fields decides on, under the sources lease: the mail
     fields before and after the call, the sent ones checked before any read, the sync
-    state's mailbox entries and the person stores' facts about the mailboxes kept."""
+    state's mailbox entries and each kept mailbox's verdict on them and on the person
+    stores' facts."""
 
     before: mail_rules.MailConfig | None
     after: mail_rules.MailConfig
     entries: Mapping[str, Mapping[str, Any]]
-    facts: mail_rules.Facts
+    verdicts: Mapping[str, mail_rules.Verdict]
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,12 +301,11 @@ def _lifecycle_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, A
 def _mail_changes(ctx: CardContext, _sent: Mapping[str, Any]) -> dict[str, Any]:
     """A mail source's fields as merged over the stored ones (`_mail_context`), decided:
     the 422 of a refused mailbox, else the `mail` column."""
-    src, mail = ctx.src, ctx.mail
+    mail = ctx.mail
     # A repository set writes its text fields alone, and `_context` reads the mail context
     # whenever a mail field is sent.
-    assert src is not None and mail is not None, "a source's card write with a mail field"
-    verdicts = mail_guard.decide_all(src.org, mail.after, mail.entries, mail.facts)
-    mail_guard.require_none_refused(mail.after, verdicts)
+    assert mail is not None, "a source's card write with a mail field"
+    mail_guard.require_none_refused(mail.after, mail.verdicts)
     return {"mail": mail.after.as_json()}
 
 
@@ -812,15 +812,12 @@ async def _mail_context(
     """The mail fields of `src` after a call that sends `sent`, merged and checked first,
     so BAD_CONFIG `mail_shape` or a 422 of the sent list reads no store; then the sync
     state's mailbox entries and the facts about the mailboxes kept, read past every
-    committed write (503 when a person store cannot be read)."""
+    committed write (503 when a person store cannot be read), and each one's verdict."""
     before = mail_guard.stored_config(stored["mail"] if stored else "")
     after = mail_guard.config_after(before, sent, at=utc_now())
-    return MailContext(
-        before,
-        after,
-        await mail_guard.stored_entries_of(src),
-        await mail_guard.require_facts(src.org, after.mailboxes),
-    )
+    entries = await mail_guard.stored_entries_of(src)
+    facts = await mail_guard.require_facts(src.org, after.mailboxes)
+    return MailContext(before, after, entries, mail_guard.decide_all(after, entries, facts))
 
 
 async def _context(
@@ -859,7 +856,7 @@ async def update_card(
 
     require_card_alone(input)
     sent = card_fields_sent(input)
-    mail = mail_guard.sent_fields(input)
+    mail = card_fields_sent(input, mail_guard.CARD_FIELDS)
     if mail_guard.person_acts(mail):
         # Before any read: an agent, or any call not over HTTP, attests nothing.
         document_rules.require_person("mailbox_attestation")
@@ -914,19 +911,14 @@ async def update_card(
         name=live.name,
         card=shown,
         contract=contract,
-        mailboxes=_mailboxes(live, ctx.mail),
+        mailboxes=_mailboxes(ctx.mail),
         **registration,
     )
 
 
-def _mailboxes(
-    src: KnowledgeSource, mail: MailContext | None
-) -> list[KnowledgeSourceMailbox] | None:
+def _mailboxes(mail: MailContext | None) -> list[KnowledgeSourceMailbox] | None:
     """The mailboxes a write of a mail source's fields answers; None for any other write."""
-    if mail is None:
-        return None
-    verdicts = mail_guard.decide_all(src.org, mail.after, mail.entries, mail.facts)
-    return mail_guard.shown(mail.after, mail.entries, verdicts)
+    return None if mail is None else mail_guard.shown(mail.after, mail.entries, mail.verdicts)
 
 
 def _after(src: KnowledgeSource, before: Mapping[str, Any], row: Mapping[str, Any]) -> None:

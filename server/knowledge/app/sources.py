@@ -2134,13 +2134,12 @@ async def _fill_mailboxes(
     for src, entry in zip(found, entries, strict=True):
         try:
             config = mail_rules.mail_config(cards.get((src.name, src.source_id), ""))
-        except ValueError:
+        except mail_rules.MailUnreadable:
             continue  # a later build's fields: that build shows them
         if config is None:
             continue
         stored = mail_guard.stored_entries(_state_detail(states.get(src.name)))
-        facts = mail_guard.last_facts(src.org, stored)
-        verdicts = mail_guard.decide_all(src.org, config, stored, facts)
+        verdicts = mail_guard.decide_all(config, stored, mail_guard.last_facts(stored))
         entry.mailboxes = mail_guard.shown(config, stored, verdicts)
 
 

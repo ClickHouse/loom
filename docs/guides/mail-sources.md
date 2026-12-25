@@ -7,7 +7,7 @@ that is or was a person's. Each mailbox is decided again at registration, at eve
 of the source's mail fields and at every pass. At a pass the claim names each mailbox the
 guard does not admit as withheld and counts each refused one, such as the mailbox of a
 person found after the source was registered. The worker's mapped reader reads no thread by
-mailbox yet, so withholding a mailbox does not change which threads a pass reads.
+mailbox, so withholding a mailbox does not change which threads a pass reads.
 
 ## Register a mail source
 
@@ -152,7 +152,8 @@ all, and one sent again with the same purpose and owner changes nothing. Each at
 added and the acknowledgement given are recorded in the governance journal as
 `mailbox_attestations` records (`widening`) after the card is written; each withdrawal is
 recorded (`restrictive`) before it. A record holds the address's org-salted hash, never
-the address.
+the address, and names the admin who acted only as its actor, which the journal seals. The
+card keeps each attestation's purpose, owner and time, never who gave it.
 
 ## What is kept
 

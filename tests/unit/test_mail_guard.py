@@ -9,6 +9,7 @@ import json
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ import pytest
 
 from server.auth import alias_rows, scim
 from server.core import governance_journal
+from server.core import governance_journal_store as journal_store
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
@@ -40,6 +42,7 @@ from server.knowledge.domain.mail_guard import (
     MailConfig,
 )
 from server.knowledge.domain.org_identity import address_hash
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import person_addresses
 from server.settings import settings
 from tests.unit.card_world import NS, ORG, CardWorld, update
@@ -60,11 +63,11 @@ def _evidence(type: str = "shared", scope: str = "mailboxes", **over: str) -> Ma
 
 
 def _attested(purpose: str = "support queue") -> Attestation:
-    return Attestation(purpose=purpose, owner="support team", by="human:" + ADMIN, at=AT)
+    return Attestation(purpose=purpose, owner="support team", at=AT)
 
 
-def _facts(*addresses: str, org: str = ORG) -> Facts:
-    return Facts(frozenset(address_hash(org, a) for a in addresses))
+def _facts(*addresses: str) -> Facts:
+    return Facts(frozenset(addresses))
 
 
 NO_PERSON = Facts()
@@ -79,9 +82,7 @@ def _decide(
     ack: bool = False,
     unmapped: bool = False,
 ) -> rules.Verdict:
-    return rules.decide(
-        address, evidence, attestation, facts, org=ORG, wide_ack=ack, unmapped=unmapped
-    )
+    return rules.decide(address, evidence, attestation, facts, wide_ack=ack, unmapped=unmapped)
 
 
 # ---- the texts ----
@@ -235,7 +236,7 @@ def _after(stored: MailConfig | None, **sent: Any) -> MailConfig:
         "attestations": None,
         "credential_ack": None,
     }
-    return rules.config_after(stored, **(fields | sent), by="human:" + ADMIN, at=AT, most=3)
+    return rules.config_after(stored, **(fields | sent), at=AT, most=3)
 
 
 def _attest(address: str) -> dict[str, Any]:
@@ -285,7 +286,6 @@ def test_an_attestation_sent_again_unchanged_keeps_the_stored_one() -> None:
             mailboxes=[A],
             attestations=[attestation],
             credential_ack=False,
-            by="human:lee@example.com",
             at="2026-02-03T04:05:06+00:00",
             most=3,
         )
@@ -294,7 +294,7 @@ def test_an_attestation_sent_again_unchanged_keeps_the_stored_one() -> None:
     assert same.as_json() == stored.as_json()
     assert rules.attestation_changes(stored, same) == rules.AttestationChanges()
     replaced = again(_attest(A) | {"owner": "billing team"})
-    assert replaced.attestations[A].by == "human:lee@example.com"
+    assert replaced.attestations[A].at == "2026-02-03T04:05:06+00:00"
     assert rules.attestation_changes(stored, replaced).added == (A,)
 
 
@@ -331,8 +331,9 @@ def test_the_list_is_lower_cased_once_each_and_the_acknowledgement_kept() -> Non
     assert _after(stored, mailboxes=[B]).credential_ack
     assert rules.mail_config(stored.as_json()) == stored
     assert rules.mail_config("") is None
-    with pytest.raises(ValueError):
-        rules.mail_config(json.dumps({"shape": "later_shape"}))
+    for later in (json.dumps({"shape": "later_shape"}), "not json"):
+        with pytest.raises(rules.MailUnreadable):
+            rules.mail_config(later)
 
 
 def test_a_mail_column_a_later_build_wrote_answers_a_retry() -> None:
@@ -592,7 +593,38 @@ async def test_a_persons_attestation_is_journaled_after_the_card_row(
     assert record.kind == "mailbox_attestations" and record.body["attested"] is True
     assert record.body["address_sha256"] == address_hash(registry.written[-1].org, SHARED)
     assert SHARED not in json.dumps(record.body)
+    # Who attested is the record's actor alone, which the journal seals.
+    assert ADMIN in record.actor and ADMIN not in json.dumps(record.body)
     assert [m.purpose for m in out.mailboxes or []] == ["queue"]
+
+
+def _sealed(change: governance_journal.Change) -> dict[str, Any]:
+    """`change` as the journal appends it: its outbox row's record, sealed."""
+    row = {**governance_journal._row(change), "committed_at": datetime(2026, 1, 2, tzinfo=UTC)}
+    record = journal_store.Pending.from_row(row).record
+    return journal_store.seal_record(record, key=bytes(range(32)), period="2026-01")
+
+
+def test_no_journal_record_of_a_mail_act_keeps_an_admins_subject_in_clear() -> None:
+    """Fails when a record of an attestation, a withdrawal or the acknowledgement names the
+    admin under a body key the journal does not seal: the signed journal keeps that copy
+    after the month key that seals the record's actor is destroyed."""
+    src = KnowledgeSource(org=ORG, namespace=NS, name="help", kind="mcp", source_id="s_1")
+    before = _after(None, shape=rules.SHAPE, mailboxes=[A, B], attestations=[_attest(A)])
+    after = _after(
+        before,
+        attestations=[{"address": A, "withdraw": True}, _attest(B)],
+        credential_ack=True,
+    )
+    with _caller(person=True):
+        restrictive, widening = mail_guard.journal_changes(src, before, after)
+    assert [c.effect for c in restrictive] == ["restrictive"]
+    assert [c.effect for c in widening] == ["widening", "widening"]
+    for change in (*restrictive, *widening):
+        assert ADMIN in change.actor
+        sealed = _sealed(change)
+        assert sealed["actor"].startswith("s1:2026-01:")
+        assert ADMIN not in json.dumps(sealed)
 
 
 async def test_assign_waits_for_every_process_to_read_mail_sources(

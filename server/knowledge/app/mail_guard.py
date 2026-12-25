@@ -116,7 +116,7 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
     recorded = history.result()
     found |= {by_hash[h] for o, h in recorded if o == org and h in by_hash}
     found |= {cell[h] for o, h in recorded if o == scim.CELL and h in cell}
-    return Facts(frozenset(address_hash(org, f) for f in found & set(forms)))
+    return Facts(frozenset(found & set(forms)))
 
 
 async def require_facts(org: str, addresses: Collection[str]) -> Facts:
@@ -154,7 +154,7 @@ def _unmapped(entry: Mapping[str, Any] | None) -> bool:
 
 
 def decide_all(
-    org: str, config: MailConfig, entries: Mapping[str, Mapping[str, Any]], facts: Facts
+    config: MailConfig, entries: Mapping[str, Mapping[str, Any]], facts: Facts
 ) -> dict[str, Verdict]:
     """The verdict of every mailbox `config` names, on its stored evidence and `facts`."""
     return {
@@ -163,7 +163,6 @@ def decide_all(
             _evidence(entries.get(address)),
             config.attestations.get(address),
             facts,
-            org=org,
             wide_ack=config.credential_ack,
             unmapped=_unmapped(entries.get(address)),
         )
@@ -171,7 +170,7 @@ def decide_all(
     }
 
 
-def last_facts(org: str, entries: Mapping[str, Mapping[str, Any]]) -> Facts:
+def last_facts(entries: Mapping[str, Mapping[str, Any]]) -> Facts:
     """The facts as the last check found them, from its stored verdicts: what a card shows
     between passes, a person found since shown at the next pass. `UNREADABLE` when that
     check could not read every person store, so the card shows every mailbox not checked
@@ -179,11 +178,7 @@ def last_facts(org: str, entries: Mapping[str, Mapping[str, Any]]) -> Facts:
     nobody read."""
     if any(e.get("facts_read") is False for e in entries.values()):
         return UNREADABLE
-    return Facts(
-        frozenset(
-            address_hash(org, a) for a, e in entries.items() if e.get("rule") == "person_address"
-        )
-    )
+    return Facts(frozenset(a for a, e in entries.items() if e.get("rule") == "person_address"))
 
 
 def shown(
@@ -238,11 +233,6 @@ def require_none_refused(config: MailConfig, verdicts: Mapping[str, Verdict]) ->
 # -- a write's mail fields ----------------------------------------------------------------------
 
 
-def sent_fields(input: Any) -> dict[str, Any]:
-    """The mail fields `input` sends, by name; {} for none."""
-    return {f: v for f in FIELDS if (v := getattr(input, f, None)) is not None}
-
-
 def person_acts(sent: Mapping[str, Any]) -> bool:
     """Whether `sent` takes a person admin's act: an attestation, a withdrawal or the
     acknowledgement."""
@@ -258,7 +248,6 @@ def config_after(stored: MailConfig | None, sent: Mapping[str, Any], *, at: date
         mailboxes=sent.get("mailboxes"),
         attestations=None if attestations is None else [a.model_dump() for a in attestations],
         credential_ack=sent.get("mailbox_credential_ack"),
-        by=writer_actor(),
         at=at.isoformat(),
         most=_most(),
     )
@@ -274,7 +263,7 @@ def stored_config(raw: str) -> MailConfig | None:
     every process to run that build does: never read as a source with no mailbox."""
     try:
         return rules.mail_config(raw)
-    except ValueError as e:
+    except rules.MailUnreadable as e:
         raise OverloadedError(
             "this source's mail fields were written by a later Loom build, which not every "
             f"Loom server runs yet; nothing was written. Retry in {ROLLOUT_RETRY_S} s.",
@@ -314,7 +303,8 @@ def journal_changes(
     """The journal records of what a call changed of the person admins' acts: (the
     restrictive ones, recorded before the card write: each withdrawal and a cleared
     acknowledgement; the widening ones, recorded after it: each attestation added or
-    replaced and a given acknowledgement)."""
+    replaced and a given acknowledgement). Who acted is each record's sealed `actor`,
+    never a key of its body, which the journal keeps in clear."""
     changes = rules.attestation_changes(before, after)
     old = before.attestations if before is not None else {}
     restrictive = [
@@ -324,7 +314,6 @@ def journal_changes(
             {
                 "address_sha256": address_hash(src.org, a),
                 "attested": False,
-                "by": writer_actor(),
                 **governance_journal.text_field("purpose", old[a].purpose),
                 **governance_journal.text_field("owner", old[a].owner),
             },
@@ -341,7 +330,6 @@ def journal_changes(
                 {
                     "address_sha256": address_hash(src.org, a),
                     "attested": True,
-                    "by": t.by,
                     "at": t.at,
                     **governance_journal.text_field("purpose", t.purpose),
                     **governance_journal.text_field("owner", t.owner),
@@ -352,7 +340,7 @@ def journal_changes(
         ack = _change(
             src,
             "widening" if changes.ack else "restrictive",
-            {"credential_ack": changes.ack, "by": writer_actor()},
+            {"credential_ack": changes.ack},
         )
         (widening if changes.ack else restrictive).append(ack)
     return restrictive, widening
@@ -363,7 +351,7 @@ def journal_changes(
 
 async def config_of(src: KnowledgeSource) -> MailConfig | None:
     """`src`'s mail fields from its card, None for a source that is no mail source; a
-    decision read. A column this build cannot read raises ValueError."""
+    decision read. A column this build cannot read raises MailUnreadable."""
     raw = await catalog_store.read_mail(src.org, src.namespace, [(src.name, src.source_id)])
     return rules.mail_config(raw.get((src.name, src.source_id), ""))
 
@@ -374,15 +362,16 @@ async def claim_mailboxes(
     """The mailboxes a claimed turn of `src` names, each with why it is withheld, decided on
     the evidence of the last commit and on fresh facts; None for a source that is no mail
     source, and with no card read before every live process reads mail sources, since no
-    source names a mailbox before then. A card this build cannot read withholds nothing it
-    does not name: it raises."""
+    source names a mailbox before then. A card this build cannot read raises
+    MailUnreadable, which blocks that source alone: its turn would withhold no mailbox the
+    card names."""
     if not await machines.fleet_at_cached(rules.MAIL_SOURCES_MIGRATION):
         return None
     config = await config_of(src)
     if config is None:
         return None
     entries = stored_entries(detail)
-    verdicts = decide_all(src.org, config, entries, await facts_for(src.org, config.mailboxes))
+    verdicts = decide_all(config, entries, await facts_for(src.org, config.mailboxes))
     out = []
     for address in config.mailboxes:
         verdict = verdicts[address]
@@ -435,7 +424,7 @@ async def reported(
             "mapped": True,
         }
     facts = await facts_for(src.org, config.mailboxes)
-    verdicts = decide_all(src.org, config, entries, facts)
+    verdicts = decide_all(config, entries, facts)
     for address, verdict in verdicts.items():
         entries[address] |= {
             "verdict": verdict.state,

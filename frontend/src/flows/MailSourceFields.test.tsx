@@ -17,7 +17,7 @@ import { axeViolations } from "../test/axe";
 import { repositoryText } from "../test/opNames";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
-import { mailboxesOf, mailFields, mailUnapplied, MAIL_WORDS, type MailDraft } from "./MailSourceDialog";
+import { mailboxesOf, mailFields, mailUnapplied, MAIL_WORDS, type MailDraft } from "./MailSourceFields";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
 vi.mock("../api", async (importOriginal) => ({

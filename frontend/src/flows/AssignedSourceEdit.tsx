@@ -75,7 +75,7 @@ import {
   MailSourceFields,
   mailUnapplied,
   type MailDraft,
-} from "./MailSourceDialog";
+} from "./MailSourceFields";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
 // The server's bounds on an assignment's items. The checks made here only save a round

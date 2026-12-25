@@ -1256,6 +1256,17 @@ def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
 
 # The mail fields only a person admin sends: `PERSON_ONLY_FIELDS` of `loom call`.
 _PERSON_ACTS = ("mailbox_attestations", "mailbox_credential_ack")
+# What `loom call` says before it sends a person's act (the SDK's `loom._person_only`),
+# word for word: the server package does not depend on the SDK.
+_NO_TERMINAL = "{cmd}: a person must run this in their own terminal; agents: tell the user"
+_LIMIT_TEXT = (
+    "Loom tells a person from an agent by token kind only: sign-in, loom login and "
+    "--user-token tokens are people; Standard and My coding agent tokens are agents. An "
+    "agent that can run commands as you (a shell holding your loom login session) acts as "
+    "you, and review does not stop it. Give agents their own tokens."
+)
+_PROMPT = "{cmd}: {reason}. Send it as you? [y/N] "
+_DECLINED = "nothing was changed"
 
 
 def _person_refusal(cmd: str, body: Mapping[str, Any]) -> int | None:
@@ -1268,19 +1279,16 @@ def _person_refusal(cmd: str, body: Mapping[str, Any]) -> int | None:
         return None
     reason = f"it sets {', '.join(sent)}"
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print(
-            f"{cmd} ({reason}): a person must run this in their own terminal; agents: tell "
-            "the user",
-            file=sys.stderr,
-        )
+        print(_NO_TERMINAL.format(cmd=f"{cmd} ({reason})"), file=sys.stderr)
         return 2
+    print(_LIMIT_TEXT, file=sys.stderr)
     try:
-        agreed = input(f"{cmd}: {reason}. Send it as you? [y/N] ").strip().lower() in {"y", "yes"}
+        agreed = input(_PROMPT.format(cmd=cmd, reason=reason)).strip().lower() in {"y", "yes"}
     except EOFError:
         agreed = False
     if agreed:
         return None
-    print("nothing was changed", file=sys.stderr)
+    print(_DECLINED, file=sys.stderr)
     return 1
 
 

@@ -25,7 +25,6 @@ from typing import Any, Final, Literal
 from server.core.errors import BadConfigError, ValidationError
 from server.core.hashing import sha256_value
 from server.core.keyed_hash import CONTACT_RE
-from server.knowledge.domain.org_identity import address_hash
 
 # The migration whose build reads mail sources: no mail field is taken until every live
 # process runs it, so an older build never holds a mail source it would sync unguarded.
@@ -108,6 +107,8 @@ CARD_TEXT: Final[Mapping[str, str]] = {
 }
 ATTESTATION_TEXT_MAX: Final = 200  # not a setting: the wire bound of purpose and owner
 ADDRESS_MAX: Final = 254  # not a setting: the longest address a mail path carries
+# The reason a claim names a mail source blocked whose card a later build wrote.
+MAIL_UNREADABLE: Final = "mail_unreadable"
 
 MailboxType = Literal["shared", "group", "list", "resource", "user", ""]
 CredentialScope = Literal["mailboxes", "wider", "unscoped", ""]
@@ -157,17 +158,21 @@ class MailboxEvidence:
         return sha256_value(body)
 
 
+class MailUnreadable(ValueError):
+    """A card's `mail` column this build does not read: a later build wrote it."""
+
+
 @dataclass(frozen=True, slots=True)
 class Attestation:
-    """A person admin's statement of a mailbox's purpose and owner."""
+    """A person admin's statement of a mailbox's purpose and owner. Who attested is the
+    actor of its journal record, which seals it; the card keeps no admin's subject."""
 
     purpose: str
     owner: str
-    by: str  # the attesting admin's subject
     at: str  # ISO UTC
 
     def as_json(self) -> dict[str, str]:
-        return {"purpose": self.purpose, "owner": self.owner, "by": self.by, "at": self.at}
+        return {"purpose": self.purpose, "owner": self.owner, "at": self.at}
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,11 +198,11 @@ class MailConfig:
 
 @dataclass(frozen=True, slots=True)
 class Facts:
-    """What the person stores hold of the forms of a set of mailboxes: `person_hash(org,
-    "email", form)` of every form found in any of them. `readable` False when a store could
-    not be read: then every mailbox is refused `person_stores_unread`."""
+    """What the person stores hold of the forms of a set of mailboxes: every form
+    (`address_forms`) found in any of them. `readable` False when a store could not be
+    read: then every mailbox is refused `person_stores_unread`."""
 
-    person_hashes: frozenset[str] = frozenset()
+    person_forms: frozenset[str] = frozenset()
     readable: bool = True
 
 
@@ -247,14 +252,13 @@ def decide(
     attestation: Attestation | None,
     facts: Facts,
     *,
-    org: str,
     wide_ack: bool,
     unmapped: bool,
 ) -> Verdict:
     """The verdict of one mailbox, by the first rule that holds:
     1. person_stores_unread: a person store could not be read (refused), so no mailbox is
        admitted on a partial read;
-    2. person_address: any form's hash is in `facts` (refused);
+    2. person_address: any form is in `facts` (refused);
     3. mailbox_unmapped: the last report listed the mailboxes the worker's mapping names
        and this one is not among them (pending);
     4. mailbox_pending: no evidence yet, attested or not, since only the worker reports the
@@ -268,7 +272,7 @@ def decide(
     Else ok. An attestation answers rule 9 alone."""
     if not facts.readable:
         return _refused("person_stores_unread")
-    if any(address_hash(org, f) in facts.person_hashes for f in address_forms(address)):
+    if any(f in facts.person_forms for f in address_forms(address)):
         return _refused("person_address")
     if unmapped:
         return Verdict("pending", "mailbox_unmapped", text="mailbox_unmapped")
@@ -314,18 +318,20 @@ def card_lines(
 
 def mail_config(raw: str) -> MailConfig | None:
     """The card's `mail` column parsed; None when it is '' (the source is no mail source).
-    A column this build cannot read raises ValueError: the caller refuses, never reading
-    the source as one with no mailbox."""
+    A column this build cannot read raises MailUnreadable: the caller refuses, never
+    reading the source as one with no mailbox."""
     if not raw:
         return None
-    body = json.loads(raw)
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        body = None
     if not isinstance(body, dict) or body.get("shape") != SHAPE:
-        raise ValueError("the card's mail column is not a mail source this build reads")
+        raise MailUnreadable("the card's mail column is not a mail source this build reads")
     attestations = {
         str(a): Attestation(
             purpose=str(t.get("purpose") or ""),
             owner=str(t.get("owner") or ""),
-            by=str(t.get("by") or ""),
             at=str(t.get("at") or ""),
         )
         for a, t in (body.get("attestations") or {}).items()
@@ -358,14 +364,12 @@ def merge_attestations(
     stored: Mapping[str, Attestation],
     sent: Sequence[Mapping[str, Any]] | None,
     *,
-    by: str,
     at: str,
 ) -> dict[str, Attestation]:
     """The attestations after a call, by address: None keeps `stored`; [] withdraws all; an
     entry adds or replaces its address's attestation, and one sent again with the same
-    purpose and owner keeps the stored one, its admin and time with it, so a retry changes
-    nothing; `{address, withdraw: true}` removes it; every address not sent keeps its
-    attestation."""
+    purpose and owner keeps the stored one, its time with it, so a retry changes nothing;
+    `{address, withdraw: true}` removes it; every address not sent keeps its attestation."""
     if sent is None:
         return dict(stored)
     if not sent:
@@ -379,7 +383,7 @@ def merge_attestations(
         purpose, owner = str(entry["purpose"]), str(entry["owner"])
         held = merged.get(address)
         if held is None or (held.purpose, held.owner) != (purpose, owner):
-            merged[address] = Attestation(purpose=purpose, owner=owner, by=by, at=at)
+            merged[address] = Attestation(purpose=purpose, owner=owner, at=at)
     return merged
 
 
@@ -390,7 +394,6 @@ def config_after(
     mailboxes: Sequence[str] | None,
     attestations: Sequence[Mapping[str, Any]] | None,
     credential_ack: bool | None,
-    by: str,
     at: str,
     most: int,
 ) -> MailConfig:
@@ -413,7 +416,7 @@ def config_after(
     else:
         boxes = stored.mailboxes if stored is not None else ()
     merged = merge_attestations(
-        stored.attestations if stored is not None else {}, attestations, by=by, at=at
+        stored.attestations if stored is not None else {}, attestations, at=at
     )
     given = {str(e["address"]).strip().lower() for e in attestations or () if not e.get("withdraw")}
     if strays := sorted(given - set(boxes)):

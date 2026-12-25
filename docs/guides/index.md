@@ -88,7 +88,7 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Migrate an agent framework to Loom](migrate-agent-framework.md). Replace its read
   tools with the `context` toolset, import its memory stores, publish its reports, and
   write under labels, with the surface each step uses.
-- [Read shared mailboxes and list archives](mail-sources.md). Name the mailboxes a mail
+- [Name and guard a mail source's mailboxes](mail-sources.md). Name the mailboxes a mail
   source reads, see each one's verdict, and attest a mailbox the directory reports no type
   for; a mailbox that is or was a person's is refused.
 - [Read Slack channels into a namespace](slack-channels.md). Create an internal app,

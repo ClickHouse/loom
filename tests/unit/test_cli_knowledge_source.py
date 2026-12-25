@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from loom import _person_only
 
 from server.cli import knowledge_source as cli
 from server.core.hashing import sha256_text
@@ -2786,6 +2787,37 @@ def test_a_person_who_says_no_sends_nothing(
             ]
         }
     ]
+
+
+@pytest.mark.parametrize(("terminal", "answer"), [(False, ""), (True, "n"), (True, "y")])
+def test_a_persons_mail_act_is_asked_about_in_the_words_of_loom_call(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    terminal: bool,
+    answer: str,
+) -> None:
+    """Fails when `assign` or `update` refuses or asks about a person's act in other words
+    than `loom call` (the SDK's `require_terminal`), whose texts they copy, or ends with
+    another exit code."""
+    asked: list[str] = []
+
+    def ask(prompt: str) -> str:
+        asked.append(prompt)
+        return answer
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: terminal)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: terminal)
+    monkeypatch.setattr("builtins.input", ask)
+    cmd = "loom knowledge source update"
+    code = cli._person_refusal(cmd, {"mailbox_credential_ack": True})
+    ours = (code, capsys.readouterr().err, list(asked))
+    asked.clear()
+    try:
+        _person_only.require_terminal(cmd, "it sets mailbox_credential_ack", tokenless=False)
+        sdk_code: Any = None
+    except SystemExit as e:
+        sdk_code = e.code
+    assert ours == (sdk_code, capsys.readouterr().err, asked)
 
 
 def test_the_attestation_flag_names_its_three_values(capsys: pytest.CaptureFixture[str]) -> None:

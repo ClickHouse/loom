@@ -24,7 +24,6 @@ from server.core import pg
 from server.erasure.domain.person_hash import person_hash
 from server.knowledge.app import mail_guard
 from server.knowledge.domain import mail_guard as rules
-from server.knowledge.domain.org_identity import address_hash
 from tests.integration import _in_process
 from tests.integration._resources import register_rows, seed_namespaces, unique_org
 from tests.integration.test_source_worker_turn_ch import DIGEST, HOME, HOST, POLL, WORKER, _post
@@ -428,5 +427,5 @@ async def test_under_the_postgres_authority_each_person_store_is_read_on_its_hea
         held = (user, entry, handle, verified, released, pending, removed)
         facts = await mail_guard.facts_for(org, [*held, free])
         assert facts.readable
-        found = {a for a in (*held, free) if address_hash(org, a) in facts.person_hashes}
+        found = {a for a in (*held, free) if a in facts.person_forms}
         assert found == set(held)

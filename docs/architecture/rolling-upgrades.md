@@ -20717,7 +20717,9 @@ in ClickHouse as before.
      a later write on N, which records only the addresses it drops itself, does not record
      it either. A rollback leaves the column, which N-1 never reads, so a mail source's
      turns are then claimed with no mailbox withheld: pause every mail source before
-     rolling back. `tests/unit/test_mail_guard.py` and
+     rolling back. A mail column a later build wrote, which N cannot read, blocks its
+     source alone: a claim names it in `attention` (`blocked`, reason `mail_unreadable`)
+     and goes on to the worker's other sources. `tests/unit/test_mail_guard.py` and
      `tests/unit/test_mail_guard_claim.py` check N's side; the mixed-version gate does not
      check this rule.
 

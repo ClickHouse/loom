@@ -220,7 +220,11 @@ from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.facets import UNDECLARED_COUNT
 from server.knowledge.domain.item_links import HELD_BACK, WriteCounts
 from server.knowledge.domain.legal_holds import source_names_of
-from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
+from server.knowledge.domain.mail_guard import (
+    MAIL_SOURCES_MIGRATION,
+    MAIL_UNREADABLE,
+    MailUnreadable,
+)
 from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
 from server.knowledge.domain.source_controls import (
     RETENTION_UNREADABLE,
@@ -776,8 +780,9 @@ async def _under_lease(
     mail source's mailboxes, the share of `want_rps` reserved for the turn after every
     read that can fail, the turn's item floor, and the qualification it runs and the
     spec it binds, which the worker's `features` and the digests it `held` decide; None
-    when that state is not `claimable`, for a source whose exclusion list or controls
-    cannot be read, which joins `waiting`, and once the claim no longer holds the lease.
+    when that state is not `claimable`, for a source whose exclusion list, controls or
+    mail fields cannot be read, which joins `waiting`, and once the claim no longer holds
+    the lease.
     The qualification is judged at the lease's taking, the instant the turn's last commit
     records as its claim, so a request made since waits for the next turn there too. A
     qualification with an access probe or bound to a revision is recorded in the sync
@@ -823,7 +828,11 @@ async def _under_lease(
         # Each pass decides a mail source's mailboxes again, on fresh facts: a person found
         # since the last pass withholds their mailbox from this one. Before the budget's
         # share, which a read that fails here would hold until its lease ends.
-        mailboxes = await mail_guard.claim_mailboxes(src, detail)
+        try:
+            mailboxes = await mail_guard.claim_mailboxes(src, detail)
+        except MailUnreadable:
+            waiting.append(_blocked(src, MAIL_UNREADABLE))
+            return None
         budget = None
         if want_rps is not None:
             budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)

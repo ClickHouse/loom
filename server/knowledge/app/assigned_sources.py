@@ -687,7 +687,7 @@ async def _mail(
     after = mail_guard.config_after(before, sent, at=utc_now())
     entries = {} if plan.created else await mail_guard.stored_entries_of(row)
     facts = await mail_guard.require_facts(row.org, after.mailboxes)
-    verdicts = mail_guard.decide_all(row.org, after, entries, facts)
+    verdicts = mail_guard.decide_all(after, entries, facts)
     shown = mail_guard.shown(after, entries, verdicts)
     if not write:
         return _Mail({"mail": after.as_json()}, [], [], shown)
@@ -709,7 +709,7 @@ async def handle_knowledge_source_worker_assign(
     input: KnowledgeSourceWorkerAssignInput,
 ) -> KnowledgeSourceWorkerAssignOutput:
     request = _request(input)
-    sent = mail_guard.sent_fields(input)
+    sent = catalog_admin.card_fields_sent(input, mail_guard.FIELDS)
     await _mail_gates(sent, person=True)
     owner = await source_push_turns.card_fields(input)
     async with source_ops.sources_lease(input.org, input.namespace):
@@ -833,7 +833,7 @@ async def handle_knowledge_source_worker_assign_preview(
     lease and writes nothing, so it describes the moment it read: a change made between
     a preview and the assignment is found by the assignment, under the lease."""
     request = _request(input)
-    sent = mail_guard.sent_fields(input)
+    sent = catalog_admin.card_fields_sent(input, mail_guard.FIELDS)
     # Any admin may preview attestations: the preview writes nothing.
     await _mail_gates(sent, person=False)
     owner = await source_push_turns.card_fields(input)

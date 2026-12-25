@@ -43,7 +43,7 @@ import { NameBadge } from "../../components/AgentBadge";
 import { ColumnValue } from "../../components/ColumnValue";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CardBlock } from "./CardBlock";
-import { MailboxList } from "../MailSourceDialog";
+import { MailboxList } from "../MailSourceFields";
 import { CutList } from "./CutList";
 import { UNVERIFIED, type DetailView } from "./view";
 

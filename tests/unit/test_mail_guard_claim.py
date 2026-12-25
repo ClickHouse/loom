@@ -18,7 +18,6 @@ from server.knowledge.app import mail_guard, source_draw
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.mail_guard import UNREADABLE, Facts, MailboxEvidence, MailConfig
-from server.knowledge.domain.org_identity import address_hash
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from tests.unit.test_source_worker_ops import _claim, _done, _World
@@ -53,7 +52,7 @@ class _Pass:
         async def facts_for(org: str, boxes: Any) -> Facts:
             if not self.readable:
                 return UNREADABLE
-            return Facts(frozenset(address_hash(org, a) for a in self.persons))
+            return Facts(frozenset(self.persons))
 
         monkeypatch.setattr(catalog_store, "read_mail", read_mail)
         monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
@@ -113,9 +112,9 @@ async def test_the_claim_withholds_each_mailbox_not_admitted_and_counts_each_ref
     assert mail_pass.refused == ["person_address"]
 
 
-async def test_a_card_this_build_cannot_read_fails_the_claim(mail_pass: _Pass) -> None:
+async def test_a_card_this_build_cannot_read_names_no_mailbox(mail_pass: _Pass) -> None:
     mail_pass.mail = '{"shape": "later_shape"}'
-    with pytest.raises(ValueError):
+    with pytest.raises(rules.MailUnreadable):
         await mail_guard.claim_mailboxes(SRC, {})
 
 
@@ -158,10 +157,9 @@ async def test_new_evidence_is_decided_as_it_lands(mail_pass: _Pass) -> None:
         rules.mail_config(mail_pass.mail),  # type: ignore[arg-type]
         entries,
         mail_guard.decide_all(
-            ORG,
             rules.mail_config(mail_pass.mail),  # type: ignore[arg-type]
             entries,
-            mail_guard.last_facts(ORG, entries),
+            mail_guard.last_facts(entries),
         ),
     )
     assert [(m.verdict, m.rule, m.text) for m in shown] == [
@@ -201,7 +199,7 @@ async def test_a_commit_that_could_not_read_every_person_store_shows_its_verdict
     assert entries[A]["rule"] == "person_stores_unread"
     config = rules.mail_config(mail_pass.mail)
     assert config is not None
-    verdicts = mail_guard.decide_all(ORG, config, entries, mail_guard.last_facts(ORG, entries))
+    verdicts = mail_guard.decide_all(config, entries, mail_guard.last_facts(entries))
     [shown] = mail_guard.shown(config, entries, verdicts)
     assert (shown.verdict, shown.rule, shown.text) == (
         "refused",
@@ -213,7 +211,7 @@ async def test_a_commit_that_could_not_read_every_person_store_shows_its_verdict
     mail_pass.readable = True
     entries = await mail_guard.reported(SRC, {mail_guard.STATE_KEY: entries}, report)
     assert entries is not None and entries[A]["facts_read"] is True
-    verdicts = mail_guard.decide_all(ORG, config, entries, mail_guard.last_facts(ORG, entries))
+    verdicts = mail_guard.decide_all(config, entries, mail_guard.last_facts(entries))
     assert verdicts[A].state == "ok"
 
 
@@ -229,13 +227,37 @@ def test_a_claim_whose_mailboxes_cannot_be_decided_holds_no_budget_share(
     world.assign()
 
     async def unreadable(src: Any, detail: Any) -> None:
-        raise ValueError("a card a later build wrote")
+        raise ConnectionError("the card could not be read")
 
     monkeypatch.setattr(mail_guard, "claim_mailboxes", unreadable)
-    with pytest.raises(ValueError):
+    with pytest.raises(ConnectionError):
         _claim(budget_want_rps=1.0)
     credential, upstream = source_draw.key_parts(world.rows["notes"])
     assert not upstream_budgets.holds(BudgetKey(ORG, credential, upstream))
+
+
+def test_a_card_a_later_build_wrote_blocks_its_source_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mail column this build cannot read fails the whole claim, which stops
+    every other source of the worker too, or starts a turn of its source, which would
+    withhold no mailbox its card names."""
+    later = world.assign()
+    world.assign(name="board")
+
+    async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
+        return {k: '{"shape": "later_shape"}' for k in keys if k[0] == later.name}
+
+    monkeypatch.setattr(catalog_store, "read_mail", read_mail)
+    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
+    machines._fleet.clear()
+    answer = _claim()
+    assert answer.status == "claimed" and answer.source.name == "board"
+    waiting = _claim()
+    assert waiting.status == "none"
+    assert [(a.name, a.status, a.reason) for a in waiting.attention] == [
+        (later.name, "blocked", rules.MAIL_UNREADABLE)
+    ]
 
 
 def test_a_turn_names_its_mailboxes_and_its_last_commit_stores_their_evidence(
