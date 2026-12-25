@@ -1228,7 +1228,8 @@ Source = tuple[str, str]  # (namespace, address): an item a derived row or decis
 
 class Runs:
     """One page's sources: which of them the request erases (a listed item of one of its
-    namespaces with a label it removes) and the keyed runs of the person's words in each
+    namespaces with a label it removes; never one of the person's items behind a mirror
+    line, which is left with its line) and the keyed runs of the person's words in each
     under the labels it removes, as the preview recorded them and as the item reads now:
     what a derived row or a decision is judged on (`speaker_derived`, `speaker_outside`).
     Dropped with the page."""

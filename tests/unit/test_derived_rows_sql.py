@@ -1,12 +1,14 @@
 """The reads a person erasure judges and counts derived rows by, run as real SQL on
 clickhouse-local: the unredacted versions of many memories and the revisions of many
 documents below their bounds, a page at a time (or their numbers alone), the census of an erased key bound to
-the version that ended its judged head, and the wait rows of held derived documents.
+the version that ended its judged head, the wait rows of held derived documents, and the
+rows whose label set carries one of the person's items.
 
 A defect these fail on: a redacted version judged again, a document revision read at or
 past its bound, an older copy of a revision read instead of its newest, a key's bound
 paired with another key, a later write counted as residue, a judged head that is still
-live passing the census, or a wait row read through a text alias of its erasure id."""
+live passing the census, a wait row read through a text alias of its erasure id, or a
+labelled row found by a label set id another shadow holds or found only by its head."""
 
 from __future__ import annotations
 
@@ -191,3 +193,42 @@ async def test_the_wait_rows_of_derived_documents_are_read_by_erasure(tmp_path: 
         (ERASURE, "wiki://acme/b", "speaker_derived", "done", ["kept", "revision:2"]),
         (ERASURE, "wiki://acme/c", "speaker_derived_scrub", "waiting", ["revision:1"]),
     ]
+
+
+def _labelled(org: str, key: MemoryKey, version: int, label_set_id: int) -> str:
+    ns, agent, user_id, session_id, memory_key = key
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, tags, version, label_set_id) VALUES"
+        f" ('{org}', '{ns}', '{agent}', '{user_id}', '{session_id}', '{memory_key}',"
+        f" 'semantic', '\"Decided: ship\"', [], {version}, {label_set_id})"
+    )
+
+
+async def test_the_rows_whose_label_carries_an_item_are_read_a_page_at_a_time(
+    tmp_path: Path,
+) -> None:
+    """A row is found by any stored version that carries an asked set in its own shadow,
+    once, past every page; the extractor's decisions, another shadow's row under the same
+    label set id and another org's are not."""
+    eng, ops = "eng~derived", "ops~derived"
+    relabelled: MemoryKey = (eng, "bot", "-", "-", "notes/a")  # its head carries no set
+    plain: MemoryKey = (eng, "bot", "-", "-", "notes/b")
+    decision: MemoryKey = (eng, "loom-decisions", "-", "-", "notes/c")
+    elsewhere: MemoryKey = (ops, "bot", "-", "-", "notes/d")  # 41, asked in eng only
+    other: MemoryKey = (ops, "bot", "-", "-", "notes/e")
+    ch = KeptCH(
+        tmp_path,
+        ddl("memory"),
+        "ALTER TABLE loom.memory MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1",
+        _labelled(ORG, relabelled, 1, 41),
+        _labelled(ORG, relabelled, 2, 0),
+        _labelled(ORG, plain, 1, 41),
+        _labelled(ORG, decision, 1, 41),
+        _labelled(ORG, elsewhere, 1, 41),
+        _labelled(ORG, other, 1, 42),
+        _labelled("globex", plain, 1, 41),
+    )
+    found = await derived_rows.labelled_keys(ORG, [(ops, 42), (eng, 41)], limit=2, ch=ch)  # type: ignore[arg-type]
+    assert found == [(relabelled, 41), (plain, 41), (other, 42)]
+    assert await derived_rows.labelled_keys(ORG, [(eng, 9)], ch=ch) == []  # type: ignore[arg-type]

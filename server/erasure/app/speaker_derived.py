@@ -3,7 +3,9 @@ the documents, memories and shadow rows built from the person's items, found onl
 the provenance they record (`derived_rows`), never by their text or a run's reads.
 
 **Preview.** Each page of a namespace block hands its listed items to the block's
-`PreviewFinder`, which finds the rows built from them and judges each one's current text
+`PreviewFinder`, and so does each page of the person's items behind one of the block's
+mirror lines (`PreviewFinder.mirrored_page`, which also finds the shadow rows whose label
+set carries one). It finds the rows built from them and judges each one's current text
 against the person's words in those of its sources the page read (`basis_of`): a memory's
 stored JSON decoded, and every stored version of a row its writer deleted, whose text is
 judged and never shown. Once every block has ended, `finish_blocks` drops the person's
@@ -20,16 +22,17 @@ row here.
 **Confirmation** (`speaker.derived`, after `speaker.decisions`). Each recorded row is
 judged against the person's words in those of its sources the confirmation erases, under
 the labels it erases there, as the preview recorded them and as they read now, never
-another item of the person's, a left-out one or a label the narrowing left. A row is
-erased with every version while its current text quotes them, or names them with
-`include_naming_decisions`, and a row its writer deleted while any stored version does;
-a kept row's earlier versions that meet the same test are scrubbed. Each decision is
-recorded (`derived` items) before any write, and the writes are applied from the record,
-so a resume or a replay repeats them. An erase names the head it was judged on and acts
-only on that head and the versions below it: a row a write superseded since is judged
-again. A row outside the erasure's reach that meets the test is counted and left,
-recorded with the hashes of the person's words it holds (`speaker_outside`); the rows
-earlier erasures left that this reach holds are judged the same way against the runs
+another item of the person's, a left-out one, a label the narrowing left or one behind a
+mirror line, whose copies a person erasure leaves: a row whose sources are only such
+items is kept. A row is erased with every version while its current text quotes them, or
+names them with `include_naming_decisions`, and a row its writer deleted while any stored
+version does; a kept row's earlier versions that meet the same test are scrubbed. Each
+decision is recorded (`derived` items) before any write, and the writes are applied from
+the record, so a resume or a replay repeats them. An erase names the head it was judged
+on and acts only on that head and the versions below it: a row a write superseded since
+is judged again. A row outside the erasure's reach that meets the test is counted and
+left, recorded with the hashes of the person's words it holds (`speaker_outside`); the
+rows earlier erasures left that this reach holds are judged the same way against the runs
 they recorded too, and marked once the step's writes are done. A held document is left
 for its hold: a wait row (`speaker_derived` with the judged revision, or
 `speaker_derived_scrub` with the revisions to delete) that the release leg runs here. A
@@ -70,6 +73,7 @@ from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.memory.app import derived_erasure, graph_holders
+from server.memory.app import labels as label_state
 from server.memory.domain.lineage import MemoryKey
 from server.memory.domain.sensitivity import reads_high
 
@@ -108,8 +112,10 @@ LINE_COUNT: Final = "mirror_derived:"
 
 
 def _path(sources: Collection[Source]) -> str:
-    """How a row links to the person's items: the relation and the first item it names."""
-    first = min(uri for _ns, uri in sources) if sources else ""
+    """How a row links to the person's items: the relation and the first item it names
+    outside a mirror. A mirrored item's address is no part of it: only a requester whom
+    the item's list admits may learn it exists."""
+    first = min((uri for ns, uri in sources if not is_mirror_name(ns)), default="")
     return f"derived_from {first}" if first else "derived_from"
 
 
@@ -201,14 +207,19 @@ class BlockRows:
 
 @dataclass
 class PreviewFinder:
-    """One namespace block's derived rows as its pages find them, and the decisions the
-    block found, which are no derived row."""
+    """One namespace block's derived rows as its pages find them, the decisions the block
+    found, which are no derived row, and the person's items behind its mirror lines, which
+    are no derived row either."""
 
     org: str
     namespace: str
     needles: Needles
     found: dict[str, _Found] = field(default_factory=dict)  # record key ->
     decisions: set[MemoryKey] = field(default_factory=set)
+    mirrored: set[Source] = field(default_factory=set)
+    # (shadow, label set id) -> the rows it labels, read once: a set that carries items on
+    # several pages is not read again for each.
+    labelled: dict[tuple[str, int], list[MemoryKey]] = field(default_factory=dict)
 
     async def page(self, runs: Mapping[str, set[tuple[str, ...]]], listed: Iterable[str]) -> None:
         """The rows built from the page's listed items (`listed`), each judged against
@@ -219,8 +230,41 @@ class PreviewFinder:
         hashes = {
             (self.namespace, u): sm.quote_run_hashes(self.org, runs.get(u, set())) for u in uris
         }
-        await self._documents(uris, hashes)
-        await self._memories(uris, hashes)
+        await self._documents(hashes)
+        edges = await derived_rows.memory_edges(self.org, uris)
+        sources: dict[tuple[str, str], set[Source]] = defaultdict(set)
+        for e in edges:
+            sources[(e.namespace, e.memory_key)].add((self.namespace, e.item_uri))
+        await self._memories(
+            await derived_rows.memory_heads(self.org, edges),
+            lambda h: sources[(target_of(h.namespace), h.memory_key)],
+            hashes,
+        )
+
+    async def mirrored_page(self, mirror: str, hashes: Mapping[str, frozenset[str]]) -> None:
+        """The rows built from a page of the person's items in `mirror`, behind one of the
+        block's mirror lines (address -> the keyed runs of their words there): documents
+        whose `derived_from` names one, and the shadow rows whose label set carries one
+        (`label_state.sets_carrying`), each judged against the person's words in those of the
+        page's items it names."""
+        items = {(mirror, u): h for u, h in hashes.items()}
+        if not items:
+            return
+        self.mirrored.update(items)
+        await self._documents(items)
+        carried = await label_state.sets_carrying(self.org, [ItemRef(*s) for s in items])
+        unread = sorted(c for c in carried if c not in self.labelled)
+        self.labelled.update((c, []) for c in unread)
+        for key, label_set_id in await derived_rows.labelled_keys(self.org, unread):
+            self.labelled[(key[0], label_set_id)].append(key)
+        sources: dict[MemoryKey, set[Source]] = defaultdict(set)
+        for c, carries in carried.items():
+            for key in self.labelled[c]:
+                sources[key].update((i.mirror, i.source_uri) for i in carries)
+        if not sources:
+            return
+        heads = await derived_rows.memory_heads_at(self.org, sorted(sources))
+        await self._memories(heads.values(), lambda h: sources[h.key], items)
 
     def _judge(self, row: _Found, texts: Sequence[str], runs: frozenset[str]) -> bool:
         """`row`'s basis widened by `texts`; whether it quotes the person now."""
@@ -229,11 +273,10 @@ class PreviewFinder:
         row.naming |= basis == "names"
         return row.quoting
 
-    async def _documents(self, uris: list[str], hashes: Mapping[Source, frozenset[str]]) -> None:
+    async def _documents(self, hashes: Mapping[Source, frozenset[str]]) -> None:
+        """The documents whose `derived_from` names one of the items of `hashes`."""
         by_doc: dict[tuple[str, str], set[Source]] = defaultdict(set)
-        for link in await derived_rows.documents_from(
-            self.org, [(self.namespace, u) for u in uris]
-        ):
+        for link in await derived_rows.documents_from(self.org, sorted(hashes)):
             by_doc[(link.namespace, link.source_uri)].add((link.item_namespace, link.item_uri))
         by_ns: dict[str, list[str]] = defaultdict(list)
         for ns, uri in by_doc:
@@ -266,12 +309,15 @@ class PreviewFinder:
             for uri, (row, _runs) in rows.items():
                 self._take(derived_rows.document_key(ns, uri), row)
 
-    async def _memories(self, uris: list[str], hashes: Mapping[Source, frozenset[str]]) -> None:
-        edges = await derived_rows.memory_edges(self.org, uris)
-        sources: dict[tuple[str, str], set[Source]] = defaultdict(set)
-        for e in edges:
-            sources[(e.namespace, e.memory_key)].add((self.namespace, e.item_uri))
-        heads = await _heads_now(self.org, await derived_rows.memory_heads(self.org, edges))
+    async def _memories(
+        self,
+        found: Iterable[MemoryHead],
+        sources_of: Callable[[MemoryHead], Iterable[Source]],
+        hashes: Mapping[Source, frozenset[str]],
+    ) -> None:
+        """The memory and shadow rows of `found` (their heads), each built from the items
+        `sources_of` names."""
+        heads = await _heads_now(self.org, found)
         rows: dict[MemoryKey, tuple[_Found, frozenset[str]]] = {}
         gone: set[MemoryKey] = set()  # judged on every stored version
         for h in heads:
@@ -290,15 +336,15 @@ class PreviewFinder:
                     or h.sensitivity == "high"
                     or reads_high(h.value[:HIGH_SCAN_CHARS]),
                 ),
-                sources=set(sources[(target_of(h.namespace), h.memory_key)]),
+                sources=set(sources_of(h)),
             )
             rows[h.key] = row, _runs_of(row.sources, hashes)
             if h.gone:
                 gone.add(h.key)
             else:
                 self._judge(row, [text], rows[h.key][1])
-        async for found in derived_rows.stored_versions(self.org, gone):
-            for key, v in found:
+        async for versions in derived_rows.stored_versions(self.org, gone):
+            for key, v in versions:
                 if self._judge(rows[key][0], [graph_holders.as_text(v.value)], rows[key][1]):
                     gone.discard(key)
         for key, (row, _runs) in rows.items():
@@ -408,8 +454,9 @@ async def finish_blocks(
 ) -> dict[str, BlockRows]:
     """Every block's derived rows, once every block has ended, by block namespace. A
     document that is one of the person's listed items in any block (`own`) is rewritten,
-    never erased as derived, and a decision any block found is left to the decision step:
-    both are dropped. A row several blocks found is judged on all their sources, listed and
+    never erased as derived, one of their items behind a mirror line (`mirrored`) goes
+    with its line, and a decision any block found is left to the decision step: all are
+    dropped. A row several blocks found is judged on all their sources, listed and
     counted in the first of them by namespace, and recorded in each, so a confirmation that
     leaves one of their namespaces out still judges it. A per-item row with a basis that
     the request's per-item check does not admit (`_per_item_admitted`, a page of rows at a
@@ -421,6 +468,7 @@ async def finish_blocks(
     in `more`) where the caller may not read it, and listed up to LISTED_MAX of each kind
     a block, the rest `past_cap`. Every per-item row is recorded with its line."""
     decisions = set().union(*(f.decisions for f in finders))
+    own = set(own).union(*(f.mirrored for f in finders))
     merged: dict[str, _Found] = {}
     blocks_of: dict[str, list[str]] = defaultdict(list)  # record key -> block namespaces
     for finder in sorted(finders, key=lambda f: f.namespace):

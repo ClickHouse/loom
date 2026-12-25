@@ -12,13 +12,23 @@ x's serves it once. r's confirmation erases it and its census finds nothing left
 receipt counts it in no derived figure for r, the org admin or the viewer, and on `P`'s
 mirror line for the platform admin, in `erasure.status` and `erasure.list` alike.
 
+A row can also be found through one of Ana's items behind the mirror line: a planning call
+a mirrored recording source of `eng` keeps in `P`'s mirror, its list naming x, which the
+row's label carries in place of `P` and no `derived_from` edge names. Previewing Ana, x
+sees the row listed with no address in its path, r's block reads as before, and the
+platform admin reads it on the line. r's confirmation leaves the mirror line, so the row
+and the copy are kept.
+
 A defect these fail on: a per-item row the requester's lists do not admit listed or
 counted in a preview block, an export or a receipt figure, a mirror line's figure
-answered to anyone but a platform admin, or a hidden row the confirmation leaves.
+answered to anyone but a platform admin, a hidden row the confirmation leaves, a row
+built from one of the person's mirrored items not found, its path naming the copy, or the
+row erased by a confirmation that leaves the copy.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -26,7 +36,10 @@ from typing import Any
 import pytest
 from loom.erasure import speaker_request_from_preview
 
+from server.core.label_scope import ItemRef
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.discussion import Participant
+from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.knowledge.store import sources as sources_store
 from tests.integration import _speakers
 from tests.integration._eventually import eventually
@@ -36,6 +49,7 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     R1,
     ROWS,
     PerItemWorld,
+    email,
     per_item,
     served,
 )
@@ -76,6 +90,26 @@ async def _planning(w: PerItemWorld) -> str:
     await sources_store.insert_source(weekly)
     lines = [("Ana Ruiz", ROWS[KEY]), ("Ben Ortiz", "Then the demo moves to Monday morning.")]
     return await _speakers.meeting(weekly, "Planning 2026-11-03", lines, [ANA, BEN])
+
+
+async def _mirrored_planning(w: PerItemWorld) -> ItemRef:
+    """A planning call in which Ana says the row's words, kept in `P`'s mirror by a
+    mirrored recording source of `eng` under a list naming x; the copy."""
+    weekly = dataclasses.replace(
+        _speakers.source(w.org, ENG, "Mirrored planning", "recording"),
+        access=MIRRORED_ACCESS,
+        mirror=w.p.mirror,
+    )
+    await sources_store.insert_source(weekly)
+    lines = [("Ana Ruiz", ROWS[KEY]), ("Ben Ortiz", "Then the demo moves to Monday morning.")]
+    uri = await _speakers.meeting(
+        weekly,
+        "Planning 2026-11-03",
+        lines,
+        [ANA, BEN],
+        permissions=AccessList(emails=(email("x"),)),
+    )
+    return ItemRef(w.p.mirror, uri)
 
 
 async def _preview(w: PerItemWorld, who: str) -> dict[str, Any]:
@@ -189,3 +223,39 @@ async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
             assert shown == lines, (who, answered)
             assert answered["derived_erased"] == NO_ROWS, (who, answered)
             assert answered["derived_outside_scope"] == 0, (who, answered)
+
+
+async def test_a_row_built_from_a_persons_mirrored_item_is_found_and_left_with_its_line(
+    per_item: PerItemWorld,  # noqa: F811
+    mint_test_token: Callable[..., str],
+) -> None:
+    w = per_item
+    _tokens(w, mint_test_token)
+    copy = await _mirrored_planning(w)
+    before = await _preview(w, "r-admin")
+    await w.carry([copy])
+
+    answers = {who: await _preview(w, who) for who in ("x-admin", *HIDDEN_FROM)}
+    listed = _block(answers["x-admin"])["derived_rows"]
+    assert [(r["kind"], r["namespace"], r["key"], r["basis"], r["path"]) for r in listed] == [
+        ("shadow", ENG, KEY, "quotes", "derived_from")
+    ]
+    assert _shown(answers["r-admin"]) == _shown(before)
+    for who in HIDDEN_FROM:
+        derived_rows, more, outside, mirrors = _shown(answers[who])
+        assert (derived_rows, more, outside) == ([], 0, 0), who
+        figure = 1 if who == "platform" else None
+        assert [(m["code"], m["derived"]) for m in mirrors] == [(w.p.mirror, figure)], who
+
+    # r's confirmation leaves the mirror line: the copy and the row built from it stay.
+    started = await w.ok("r-admin", "erasure.request", _request(answers["r-admin"]))
+    erasure_id = started["erasure_id"]
+
+    async def ended() -> dict[str, Any]:
+        status = await w.ok("r-admin", "erasure.status", {"erasure_id": erasure_id})
+        return status if status.get("status") in ("completed", "failed", "abandoned") else {}
+
+    status = await eventually(ended, max_wait=420, interval=1, description="the erasure's end")
+    assert status["status"] == "completed", status
+    body = {"agent": AGENT, "namespace": ENG, "memory_key": KEY}
+    assert (await w.ok("x", "memory.get", body))["found"]

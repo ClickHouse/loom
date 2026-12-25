@@ -3089,6 +3089,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]
     ),
+    # From a person's items behind a mirror line to the label sets that carry them and the
+    # rows those label: what a person erasure finds as built from the items.
+    "label item sets with the items they hold": lambda c: label_item_sets.items_held(
+        "acme", [_LABEL_ITEM]
+    ),
+    "label sets carrying an item set": lambda c: label_sets.carrying("acme", [7]),
+    "rows whose label carries an item set": lambda c: derived_rows.labelled_keys(
+        "acme",
+        [("docs~derived", 7)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Whether a purge retired a set, which decides the id a write stores its items under.
     "label item set retired": lambda c: label_item_sets.retired("acme", 7),
     # The sets a whole purge of a document retires, which no reader reads again.

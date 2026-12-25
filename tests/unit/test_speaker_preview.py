@@ -35,6 +35,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import paragraph_turn_map
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import entity_key, speaker_decisions
+from server.memory.app import labels as label_state
 from server.memory.app.speaker_decisions import FoundDecision
 from server.operations.base import Role
 from server.settings import settings
@@ -476,6 +477,12 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     for name in ("documents_from", "memory_edges", "memory_heads"):
         monkeypatch.setattr(derived_rows, name, no_derived)
 
+    async def no_sets(*_a: Any, **_kw: Any) -> dict[Any, Any]:
+        # No label set carries one of the person's mirrored items here.
+        return {}
+
+    monkeypatch.setattr(label_state, "sets_carrying", no_sets)
+
     async def outside_counts(org: str, nss: Any, person: Any, **_: Any) -> dict[str, int]:
         w.outside_asked.append((None if nss is None else list(nss), sorted(person)))
         return {
@@ -814,6 +821,46 @@ async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world
     world.admin_of = {"eng"}
     out = await _preview(world, caller=PLATFORM_ADMIN)
     assert (out.namespaces[0].mirrors[0].count, out.namespaces[0].mirrors[0].derived) == (37, 0)
+
+
+async def test_the_persons_items_behind_a_mirror_line_are_recorded_and_searched_from(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the person's copies behind a mirror line are not recorded under the
+    mirror with the words the preview read, a copy that does not name them is, the block's
+    derived rows are not looked for from them (here a block with no item of its own), or
+    the line or the block says anything of them to a namespace admin."""
+    asked: list[list[tuple[str, str]]] = []
+
+    async def documents_from(org: str, items: Any, **_: Any) -> list[Any]:
+        asked.append(list(items))
+        return []
+
+    monkeypatch.setattr(derived_rows, "documents_from", documents_from)
+    world.sources = docs.SpeakerSources(
+        ORG, (), {}, frozenset(), mirrors={"eng": {MIRROR: ("Team Drive",)}}
+    )
+    other = Doc(MIRROR, "zoom://m/other", "Standup", [("Ben", "ben@acme.com", "")], [])
+    world.docs = [_ana(ns=MIRROR, uri="zoom://m/1"), other]
+    before = await _preview(world)
+    rows = {
+        (kind, ns, key): json.loads(value)
+        for (_id, kind, ns, key), value in world.record.items()
+        if ns == MIRROR
+    }
+    said = [w for s, _r, w in _ana().turns if s.startswith("Ana")]
+    assert rows == {
+        ("preview_doc", MIRROR, "zoom://m/1"): {"state": "mirror", "rev": 1},
+        ("preview_runs", MIRROR, "zoom://m/1"): {
+            "runs": sorted(sm.quote_run_hashes(ORG, sm.quote_runs(said)))
+        },
+    }
+    assert asked == [[(MIRROR, "zoom://m/1")]]
+    [block] = before.namespaces
+    assert (block.documents, block.derived_rows, block.derived_more) == ([], [], 0)
+    world.docs = [other]
+    after = await _preview(world)
+    assert after.namespaces[0].mirrors == block.mirrors
 
 
 async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_checked(

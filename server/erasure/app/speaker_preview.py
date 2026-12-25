@@ -23,8 +23,9 @@ under the answer's `preview_id`, as addresses, revisions, name, turn and run has
 decision keys, never text, and the hash of each upstream id S10 found. A confirmation
 reads the record, so its request carries only the admin's edits. Once every block has
 ended, each also lists the documents, memories and shadow rows built from its listed
-documents that quote or name the person (`speaker_derived`), and the record holds every
-one found. The audit row holds hashed identifiers. One deadline bounds the whole call: the
+documents, or from the person's items behind its mirror lines (`_mirrored`), that quote
+or name the person (`speaker_derived`), and the record holds every one found and each of
+those items. The audit row holds hashed identifiers. One deadline bounds the whole call: the
 upstream lookups take at most LOOKUP_S of it, no namespace block starts after it, and a
 namespace not searched is answered in `unchecked_namespaces`, never dropped. Blocks run
 PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A block holds one page,
@@ -740,7 +741,8 @@ async def speaker_preview(
         counts_mirrors=caller is None or caller.has_role(Role.PLATFORM_ADMIN),
     )
 
-    finders: dict[str, speaker_derived.PreviewFinder] = {}  # a full block's derived rows
+    # a block's derived rows: a full block's, or one with a mirror line
+    finders: dict[str, speaker_derived.PreviewFinder] = {}
 
     async def one(ns: str) -> SpeakerPreviewNamespace | None:
         if clock() > deadline:
@@ -1065,6 +1067,7 @@ async def _recorded_block(
             raise HoldsUnreadableError(_HOLDS_UNREAD) from e
         except docs.OwedHeadsTooMany:
             return None
+    await _mirrored(ctx, ns, person_ns, block.mirrors, finders)
     found = ids.identified_rows(org, ns, matched)
     await ctx.record.add([*found, *rows, *_ids_rows(ns, block), ctx.record.marker(ns)])
     return block
@@ -1860,6 +1863,45 @@ async def _mirror_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Spea
             SpeakerMirrorLine(code=code, sources=list(names), retiring=retiring, count=count)
         )
     return out
+
+
+async def _mirrored(
+    ctx: _Ctx,
+    ns: str,
+    person: sm.ClearPerson,
+    lines: Sequence[SpeakerMirrorLine],
+    finders: dict[str, speaker_derived.PreviewFinder],
+) -> None:
+    """The person's items behind each mirror line of block `ns`: the live copies there
+    whose turn map names them (S1, at most MAX_PREVIEW_DOCUMENTS a mirror), a page at a
+    time, each recorded under the mirror (`preview_doc` with state `mirror`, and its run
+    hashes as a listed document's are) and handed to the block's finder, which finds the
+    rows built from them. Nothing of a copy is answered: a line reads the same whatever
+    its mirror holds."""
+    if not lines:
+        return
+    org, keys = ctx.input.org, person.speaker_keys()
+    finder = finders.setdefault(ns, speaker_derived.PreviewFinder(org, ns, ctx.needles))
+    for line in lines:
+        uris = await docs.candidate_uris(org, line.code, keys, limit=MAX_PREVIEW_DOCUMENTS)
+        for start in range(0, len(uris), PAGE):
+            loaded = await docs.load_current(org, line.code, uris[start : start + PAGE])
+            rows: list[Item] = []
+            hashes: dict[str, frozenset[str]] = {}
+            for uri, d in loaded.items():
+                m = sm.match_turn_map(person, d.turn_map, d.text, selected=None)
+                if not m.basis:
+                    continue
+                mine = set(m.turn_ids)
+                said = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
+                hashes[uri] = sm.quote_run_hashes(org, sm.quote_runs(said))
+                value = {"state": speaker_items.PREVIEW_MIRRORED, "rev": d.row.revision}
+                rows.append((speaker_items.PREVIEW_DOC, line.code, uri, dumps(value)))
+                if hashes[uri]:
+                    runs = dumps({"runs": sorted(hashes[uri])})
+                    rows.append((speaker_items.PREVIEW_RUNS, line.code, uri, runs))
+            await ctx.record.add(rows)
+            await finder.mirrored_page(line.code, hashes)
 
 
 # ============================================================
