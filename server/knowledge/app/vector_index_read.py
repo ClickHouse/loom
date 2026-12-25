@@ -42,7 +42,9 @@ The index proposes keys with exact distances, and `loom.chunks` decides what is
 returned: the keyed read applies the leg's own scope, its filters and label predicate
 included, so a wrong or stale index row can cost recall or a fallback and cannot add a
 row. A filter is never put on the graph's own statement, which would turn the index
-off.
+off. Any search the index cannot answer in full is answered by the scan
+(`search._scan`, `search._cut_scan`), which ranks a complete copy's rows, and the answer
+says so.
 
 **The read.** The candidate statement returns the nearest index rows of a group of
 graph namespaces with their exact distances, each flagged when its version is retired.
@@ -50,18 +52,20 @@ The process drops the flagged rows and a key's second row and reads the nearest 
 from `loom.chunks` under the leg's scope: the page and some spare keys, divided by the
 share of rows the plan expects the filters to keep, and once more the rest of the
 candidates when that leaves the page short. Each row takes its distance from the
-candidate statement. The page is whole when it is full, or when the index returned
-fewer rows than asked for and every unflagged key was read. When a full page of live
-rows is among the nearest candidates, every live chunk nearer than the last of them is
-among those candidates too: an index row whose chunk is gone costs a spare key or a
-fallback, never a miss. A filtered read whose page is short asks the graph once more at
-the ceiling, where the rows its group rescores there stay under the bound, and reads
-every key of that answer the first read did not, so no chunk the first read found is
-served ahead of a nearer one the refill returned; still short, or with no such refill,
-its namespaces take their scan, named `filtered` (`permission` when only label removals
-filter it). Fewer rows than asked for, and fewer than the builds counted when they
-vouched for the indexes, are no page: the index table loses rows only by a partition
-drop, so such an index is empty or being filled again, and the scan answers.
+candidate statement, and in the rewrite leg its distance from the query from its copy
+row, read beside, where the namespace's copy is complete (`_hit_rows`). The page is
+whole when it is full, or when the index returned fewer rows than asked for and every
+unflagged key was read. When a full page of live rows is among the nearest candidates,
+every live chunk nearer than the last of them is among those candidates too: an index
+row whose chunk is gone costs a spare key or a fallback, never a miss. A filtered read
+whose page is short asks the graph once more at the ceiling, where the rows its group
+rescores there stay under the bound, and reads every key of that answer the first read
+did not, so no chunk the first read found is served ahead of a nearer one the refill
+returned; still short, or with no such refill, its namespaces take their scan, named
+`filtered` (`permission` when only label removals filter it). Fewer rows than asked
+for, and fewer than the builds counted when they vouched for the indexes, are no page:
+the index table loses rows only by a partition drop, so such an index is empty or being
+filled again, and the scan answers.
 
 **A namespace is read through its clusters** when its `method` row says `ivf`, its coded
 copy is complete (its `copy/documents` row says `ready`) and the request carries no
@@ -122,15 +126,14 @@ import hashlib
 import json
 import logging
 import math
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final, NamedTuple
 
-from server.auth import machines
 from server.core import label_scope, leg_work
-from server.core.background import bounded_gather
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.read_envelope import Applied, VectorLeg
@@ -142,7 +145,6 @@ from server.core.vectors.index.classes import Method
 from server.core.vectors.index.methods import MethodState
 from server.core.vectors.search_settings import codes_first_applies
 from server.knowledge.app import copy_freshness, ivf_routers, search, vector_copy_fill
-from server.knowledge.domain.vector_copy import COPY_BACKFILL_MIGRATION
 from server.knowledge.domain.vector_index import (
     CANDIDATE_SPARE_KEYS,
     DOCUMENT_INDEX,
@@ -174,10 +176,6 @@ PROBES_FIELD = "probes"
 CANDIDATES_FIELD: Final = "candidates"
 # not a setting: one search's clustered reads at once; the ClickHouse pool bounds the total
 NAMESPACES_AT_ONCE: Final = 4
-# The keys one keyed read takes.
-# not a setting: the statements the read of the namespaces an audience cut sends at once
-# are counted from it (`page_reads`).
-_KEYED_BATCH = 64
 # The groups of graph legs label removals form beside the one nothing filters, one page
 # read each (`Plan.graph_groups`): one under removals that hide no row or were not read,
 # and one under removals counted to hide rows. A request's filters put every leg in one.
@@ -324,12 +322,19 @@ class Plan:
         )
 
     def by_method(self) -> dict[Method, tuple[str, ...]]:
-        """The namespaces each scan of `loom.chunks` ranks."""
+        """The namespaces each scan (`search._scan`) ranks."""
         out: dict[Method, list[str]] = {}
         for leg in self.legs:
             if leg.method not in ("hnsw", "ivf") and not leg.copy:
                 out.setdefault(leg.method, []).append(leg.namespace)
         return {method: tuple(names) for method, names in out.items()}
+
+    def scans_copies(self, namespaces: Iterable[str]) -> bool:
+        """Whether the scan of `namespaces` may rank their complete copies in place of the
+        chunks' vectors (`search._scan`): none of them is skipped for a read that failed,
+        which the copy may have caused."""
+        failed = {leg.namespace for leg in self.legs if leg.skipped == vi.SKIP_FAILED}
+        return failed.isdisjoint(namespaces)
 
     def graph_groups(self) -> list[tuple[LegPlan, ...]]:
         """The graph legs by the read they share, one page read each (`page`): those that
@@ -340,8 +345,8 @@ class Plan:
         return [tuple(legs) for legs in groups.values()]
 
     def routed(self) -> dict[Method, tuple[str, ...]]:
-        """The namespaces read other than by the scan of `loom.chunks`, by the scan of it
-        that ranks each when its read gives no page (`_scanned`)."""
+        """The namespaces read other than by a scan (`search._scan`), by the scan that
+        ranks each when its read gives no page (`_scanned`)."""
         scan = _scan_method()
         out: dict[Method, list[str]] = {}
         for leg in self.legs:
@@ -555,7 +560,7 @@ async def plan(
         else:
             graph.append(ns)
     copied = (
-        await _copy_ready(q, values or {}, list(scans))
+        await vector_copy_fill.read_copies(q.org, scans, model=q.embedding_model)
         if copies and scans and not _copy_refused(q)
         else {}
     )
@@ -779,30 +784,6 @@ def _clustered(
     return legs
 
 
-async def _copy_ready(
-    q: search.HybridSearchQuery, values: Mapping[tuple[str, str], str], asked: list[str]
-) -> dict[str, int]:
-    """Those of `asked` whose coded copy is complete for the request's model, each with
-    the `total` its `copy/documents` row records, by the org's cached state `values` and
-    what its rows say of their vectors: a copy of another model holds none of the vectors
-    a query of this one ranks. No namespace until every live replica runs
-    `COPY_BACKFILL_MIGRATION`: an earlier build publishes an embedding rebuild's emptied
-    copies as soon as it clears their rows, while a search's cached state still says
-    they are complete."""
-    ready = [ns for ns in asked if values.get((ns, methods.COPY_SLOT)) == vi.READY]
-    if not ready:
-        return {}
-    held = await index_state.slot_vectors(DOCUMENT_INDEX, q.org) or {}
-    copies = {
-        ns: row.total
-        for ns in ready
-        if (row := held.get((ns, methods.COPY_SLOT))) and row.model == q.embedding_model
-    }
-    if copies and not await machines.fleet_at_cached(COPY_BACKFILL_MIGRATION):
-        return {}
-    return copies
-
-
 def _through_copy(
     q: search.HybridSearchQuery,
     legs: Mapping[str, LegPlan],
@@ -920,41 +901,36 @@ class _Found:
     keys_only: bool = False
     hits: list[search.ChunkHit] = field(default_factory=list)
     keys: set[ChunkKey] = field(default_factory=set)
-    # The WHERE terms, their parameters and the columns of every read of the group.
-    scope: tuple[list[str], dict[str, Any], str] | None = None
+    # The WHERE terms and their parameters of every read of the group.
+    scope: tuple[list[str], dict[str, Any]] | None = None
 
-    async def read(self, nearest: Mapping[ChunkKey, float], ch: search._CHClient) -> None:
-        """Read the keys of `nearest` that no earlier read of the group read, each chunk
-        with its candidate's distance, `_KEYED_BATCH` keys a statement."""
+    async def read(
+        self, nearest: Mapping[ChunkKey, Mapping[str, Any]], ch: search._CHClient
+    ) -> None:
+        """Read the keys of `nearest` (`nearest_unretired`) that no earlier read of the
+        group read, each chunk with its candidate's distance: with `keys_only` its key
+        alone (`source_candidates.rows_at`), else its hit columns (`_hit_rows`),
+        `KEYED_BATCH` keys a statement, `_READS_AT_ONCE` statements at a time."""
         if self.scope is None:
             scoped = dataclasses.replace(self.q, namespaces=self.namespaces)
             where, params = await (
                 search.cut_where(scoped) if self.keys_only else search._where(scoped, ch)
             )
             # The keyed read ranks nothing: it takes no query vector and no limit of the
-            # leg. The rewrite leg's measures each chunk from the query.
-            measured, bound = source_candidates.query_distance_column(self.q.measured_from)
+            # leg.
             params = {name: v for name, v in params.items() if name not in ("q", "top_k")}
-            fields = "" if self.keys_only else source_candidates.HIT_FIELDS + measured
-            self.scope = (where, params | bound, fields)
-        where, params, fields = self.scope
-        hit = search.cut_hit if self.keys_only else search.vector_hit
+            self.scope = (where, params)
+        where, params = self.scope
         fresh = [key for key in nearest if key not in self.keys]
         self.keys.update(fresh)
-        batches = await bounded_gather(
-            _READS_AT_ONCE,
-            (
-                source_candidates.chunks_at(
-                    fresh[at : at + _KEYED_BATCH], fields, where, params, ch=ch
-                )
-                for at in range(0, len(fresh), _KEYED_BATCH)
-            ),
-        )
-        self.hits += [
-            hit(row, nearest[source_candidates.chunk_key(row)[:4]])
-            for batch in batches
-            for row in batch
-        ]
+        if self.keys_only:
+            rows = await source_candidates.rows_at(
+                fresh, "", where, params, ch=ch, at_once=_READS_AT_ONCE
+            )
+        else:
+            rows = await _hit_rows(self.q, fresh, where, params, ch)
+        hit = search.cut_hit if self.keys_only else search.vector_hit
+        self.hits += [hit(row, float(nearest[key]["distance"])) for key, row in rows.items()]
 
     def nearest_first(self) -> list[search.ChunkHit]:
         """The chunks found, sorted in place nearest first, then by key."""
@@ -1012,16 +988,58 @@ def page_reads(q: search.HybridSearchQuery, *, removals: bool) -> int:
     """The statements `page` sends at once at most for the request, before its plan, each
     group of graph legs its keyed reads: none when no graph may serve it; up to
     `_READS_AT_ONCE` for the one group its filters put every leg in, which a short page
-    sends to the rest of its candidates; with no filter, one for each `_KEYED_BATCH` of
-    the candidate keys of the group nothing filters and, when label removals narrow its
-    namespaces (`removals`), up to `_READS_AT_ONCE` for each group they form. More than a
-    plan's counts send at once."""
+    sends to the rest of its candidates; with no filter, one for each `KEYED_BATCH` of
+    the candidate keys of the group nothing filters (`source_candidates.keyed_reads`)
+    and, when label removals narrow its namespaces (`removals`), up to `_READS_AT_ONCE`
+    for each group they form. More than a plan's counts send at once."""
     if _request_reason(q) or _graph_count(q) is None:
         return 0
     if search.filtered(q):
         return _READS_AT_ONCE
-    plain = min(_READS_AT_ONCE, -(-(int(q.top_k) + CANDIDATE_SPARE_KEYS) // _KEYED_BATCH))
+    plain = min(_READS_AT_ONCE, source_candidates.keyed_reads(int(q.top_k)))
     return plain + (_REMOVAL_GROUPS * _READS_AT_ONCE if removals else 0)
+
+
+async def _hit_rows(
+    q: search.HybridSearchQuery,
+    keys: list[ChunkKey],
+    where: list[str],
+    params: dict[str, Any],
+    ch: search._CHClient,
+) -> dict[ChunkKey, dict[str, Any]]:
+    """The hit columns of each of `keys` the leg's scope holds (`source_candidates.rows_at`,
+    `_READS_AT_ONCE` statements at a time) and, in the rewrite leg, each one's distance
+    from the query (`q.measured_from`). That distance is read from the copy row of a key
+    whose namespace's complete copy a read takes (`vector_copy_fill.read_copies`), beside
+    the rows (`vector_copy.distances`), and a key the copy holds no row of is left out, as
+    the copy ranks none; any other key's is read with its row."""
+    fields = source_candidates.HIT_FIELDS
+    at_once = _READS_AT_ONCE
+    if not q.measured_from:
+        return await source_candidates.rows_at(keys, fields, where, params, ch=ch, at_once=at_once)
+    copied = await vector_copy_fill.read_copies(
+        q.org, {key[0] for key in keys}, model=q.embedding_model
+    )
+    measured = [key for key in keys if key[0] in copied]
+    rest = [key for key in keys if key[0] not in copied]
+    column, bound = source_candidates.query_distance_column(q.measured_from)
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    reads: tuple[Awaitable[Any], ...] = (
+        source_candidates.rows_at(measured, fields, where, params, ch=ch, at_once=at_once),
+        source_candidates.rows_at(
+            rest, fields + column, where, params | bound, ch=ch, at_once=at_once
+        ),
+        copy_repo.distances(q.org, q.embedding_model, q.measured_from, measured, ch=ch),
+    )
+    rows: dict[ChunkKey, dict[str, Any]]
+    beside: dict[ChunkKey, dict[str, Any]]
+    distances: dict[ChunkKey, float]
+    rows, beside, distances = await gather_or_cancel(*reads)
+    return beside | {
+        key: {**row, "query_distance": distances[key]}
+        for key, row in rows.items()
+        if key in distances
+    }
 
 
 async def page(
@@ -1165,9 +1183,7 @@ async def _keyed_page(
     limit = int(q.top_k)
     # A key is read twice while a build moves its row into its cluster, or a key was
     # written twice.
-    nearest, more = nearest_unretired(
-        ({**r, "retired": False} for r in rows), limit + CANDIDATE_SPARE_KEYS
-    )
+    nearest, more = nearest_unretired(rows, limit + CANDIDATE_SPARE_KEYS)
     found = _Found(q, namespaces)
     await found.read(nearest, ch)
     hits = found.nearest_first()

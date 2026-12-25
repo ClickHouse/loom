@@ -16917,7 +16917,7 @@ in ClickHouse as before.
      copies' `copy/documents` rows `vi.SEARCH_HOLD_SECONDS` before it swaps the emptied
      copy in, so no search whose cached state still says `ready` reads it; N-1 swaps
      at once. So N reads a namespace through its whole copy only behind the same gate
-     (`vector_index_read._copy_ready`); N's clustered reads, as N-1's, read the row
+     (`vector_copy_fill.read_copies`); N's clustered reads, as N-1's, read the row
      again when they come back short. A rollback to N-1 stops the back-fill and the
      whole-copy reads, and N-1's writers and erasure keep the copy whole, so its
      `ready` rows still hold when N serves again. A rollback below migration 361
@@ -21323,6 +21323,23 @@ in ClickHouse as before.
      N-1's source removal retracts only its rules' rows, and N-1 never reads the board
      state row. `tests/unit/test_knowledge_source_boards_wire.py` checks the gate; the
      mixed-version gate does not check this rule.
+
+878. **The reads of a chunk's vector take it from a complete coded copy** (no migration;
+     `vector_copy_fill.read_copies`): N's vector scans (at a past time, filtered,
+     brute-force, literal, the rewrite leg's and the audience count's), the rewrite leg's
+     distance from the query on the index, cluster and copy pages, the lexical leg's
+     distances and tie groups, a write's stored-vector lookup, the near-duplicate check and
+     the `hnsw` build's recall check read the vectors of a namespace whose `copy/documents`
+     row is `ready` for the model from `loom.chunk_ivf`, behind the gate of rule 722; N-1
+     reads them from `loom.chunks`. Both builds write each vector to both tables, the copy
+     row first, so each build's read finds every row the other wrote, and both hold the
+     same BFloat16 values, so the two builds rank, measure and reuse alike. A namespace
+     with no complete copy, a derived shadow among them, is read from `loom.chunks` by
+     both. A build may stop storing the vector in `loom.chunks` only behind a migration of
+     its own that `machines.fleet_at` says every live replica runs: a build that reads
+     `chunks.embedding`, N-1 here, would otherwise rank an empty vector or reuse it in a
+     write. `tests/unit/test_chunk_vector_reads.py` lists the statements that still read
+     `chunks.embedding`; the mixed-version gate does not check this rule.
 
 ## What checks them
 

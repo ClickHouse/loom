@@ -12997,7 +12997,10 @@ def test_a_namespace_read_through_its_copy_answers_no_other_principal(
     copy ready), while another org's namespace of the same name holds a row in the copy
     too; a caller with no role on it gets the answer a namespace that does not exist
     gives, from the search and the status alike, with no word of the copy; and the caller
-    of the other org gets its own row alone, by a search that read its own copy."""
+    of the other org gets its own row alone, by a search that read its own copy. The
+    searches that rank the copy rows by a scan, at a past time, under a filter the copy
+    rows do not carry and the lexical leg's, answer the reader with the canary and the
+    other two callers as a namespace that does not exist."""
     from server.core.vectors.index.domain import STATE_CACHE_SECONDS
     from tests.integration import _op_timing, _vector_index
 
@@ -13054,13 +13057,25 @@ def test_a_namespace_read_through_its_copy_answers_no_other_principal(
     found = from_the_copy(owner, at)
     assert found is not None
     assert [hit["content"] for hit in found.json()["results"]] == [text]
+    # The scans of the copy: at a past time, under a filter the copy rows do not carry,
+    # and the lexical leg's distances and tie groups.
+    scans = [
+        {**search, "known_as_of": datetime.now(UTC).isoformat()},
+        {**search, "since_seconds": 3600},
+        {**search, "search_mode": "lexical"},
+    ]
+    for scanned in scans:
+        mine = _post(control_plane_url, owner, "knowledge.search", {**at, **scanned})
+        assert mine.status_code == 200, (scanned, mine.text[:300])
+        assert [hit["content"] for hit in mine.json()["results"]] == [text], scanned
 
     # No role on the namespace: the answer of a namespace that does not exist.
     outsider = mint_test_token(
         org=org, namespaces=[f"{ns}-b"], roles=["admin", "writer"], subject="bob"
     )
     missing = {"org": org, "namespace": f"{ns}-none"}
-    for op, body in (("knowledge.search", {**at, **search}), (status, at)):
+    asked = [("knowledge.search", {**at, **body}) for body in (search, *scans)]
+    for op, body in (*asked, (status, at)):
         refused = _post(control_plane_url, outsider, op, body)
         absent = _post(control_plane_url, outsider, op, {**body, **missing})
         assert refused.status_code == absent.status_code == 403, (op, refused.text[:300])
@@ -13072,9 +13087,10 @@ def test_a_namespace_read_through_its_copy_answers_no_other_principal(
     theirs = from_the_copy(stranger, there)
     assert theirs is not None
     assert [hit["content"] for hit in theirs.json()["results"]] == [own]
-    crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
-    assert crossed.status_code == 403, crossed.text[:300]
-    assert nonce not in crossed.text.replace(text, "")
+    for _op, body in asked:
+        crossed = _post(control_plane_url, stranger, "knowledge.search", body)
+        assert crossed.status_code == 403, (body, crossed.text[:300])
+        assert nonce not in crossed.text.replace(text, ""), body
 
 
 def test_the_postings_leg_returns_no_row_of_another_scope(

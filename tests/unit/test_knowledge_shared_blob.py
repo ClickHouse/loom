@@ -57,12 +57,15 @@ class _NoCH:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     from server.core.vectors.index import state as index_state
-    from server.knowledge.app import screening
+    from server.knowledge.app import screening, vector_copy_fill
     from server.knowledge.store import blobs
-    from server.knowledge.store import chunks as chunks_repo
+    from server.knowledge.store import vector_copy as copy_repo
 
     async def _no_index(spec: object, org: str) -> frozenset[str]:
         return frozenset()
+
+    async def _no_copy(*args: object, **kwargs: object) -> bool:
+        return False
 
     async def _no_stored(*args: object, **kwargs: object) -> dict[str, list[float]]:
         return {}
@@ -77,7 +80,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     # A chunk insert asks which namespaces have a vector index: none here.
     monkeypatch.setattr(index_state, "indexed_namespaces", _no_index)
     # A write reads the stored vectors it can reuse: none here.
-    monkeypatch.setattr(chunks_repo, "vectors_by_input", _no_stored)
+    monkeypatch.setattr(copy_repo, "vectors_by_input", _no_stored)
+    # It reads them from the namespace's copy once that copy is complete: none is here.
+    monkeypatch.setattr(vector_copy_fill, "copies_serve", _no_copy)
     # Neither rollout gate is open, with no heartbeat read: both modules bound the real
     # client at import, which the get_client patch below does not reach.
     monkeypatch.setattr(screening, "screen_open", _behind)

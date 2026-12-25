@@ -12,7 +12,12 @@ from server.core import governance_journal
 from server.core.vectors.index import build
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
-from server.knowledge.app import vector_copy_backfill, vector_ivf_build, vector_ivf_maintenance
+from server.knowledge.app import (
+    vector_copy_backfill,
+    vector_copy_fill,
+    vector_ivf_build,
+    vector_ivf_maintenance,
+)
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.store import vector_index as repo
 from server.memory.domain.vector_index import INDEX_SPECS
@@ -39,6 +44,39 @@ async def _after_pass(after: build.AfterPass) -> dict[str, int]:
         return outcome | await vector_ivf_maintenance.run_once(after)
 
 
+class _Statements:
+    """The chunk statements the build sends (`vector_index`), but for the recall check's
+    exact neighbours, read from the namespace's coded copy once a read takes that copy
+    (`vector_copy_fill.copies_serve`)."""
+
+    batch_end = staticmethod(repo.batch_end)
+    missing = staticmethod(repo.missing)
+    fill = staticmethod(repo.fill)
+    counts = staticmethod(repo.counts)
+    parts = staticmethod(repo.parts)
+    sample = staticmethod(repo.sample)
+    held_keys = staticmethod(repo.held_keys)
+    nearest_keys = staticmethod(repo.nearest_keys)
+    candidates_of_stored = staticmethod(repo.candidates_of_stored)
+    orphans = staticmethod(repo.orphans)
+    load_probe = staticmethod(repo.load_probe)
+
+    @staticmethod
+    async def exact_neighbours(
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        dim: int,
+        of: tuple[str, int, int],
+        count: int,
+    ) -> dict[tuple[str, int, int], float]:
+        from_copy = await vector_copy_fill.copies_serve(org, [namespace], model=model)
+        return await repo.exact_neighbours(
+            org, namespace, model=model, dim=dim, of=of, count=count, from_copy=from_copy
+        )
+
+
 HOOKS = build.BuildHooks(
     drop=saga_steps.drop_chunk_vectors_of_build,
     delete_build_row=saga_steps.delete_chunk_vector_build_row,
@@ -50,7 +88,7 @@ HOOKS = build.BuildHooks(
 )
 DOCUMENTS = build.Plane(
     docs.DOCUMENT_INDEX,
-    repo,
+    _Statements(),
     HOOKS,
     batch_rows=docs.FILL_BATCH_ROWS,
     spare_keys=docs.CANDIDATE_SPARE_KEYS,

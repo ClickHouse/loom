@@ -6644,10 +6644,10 @@ is named in `applied` (`field` `candidates`, the candidates it wanted and the ce
 `setting` `vector_index_candidate_ceiling`); one that label removals alone widen is not,
 since the entry would say that a row of the namespace is hidden from the caller. Under the
 share the namespace is ranked by its scan, codes first or exact as its class reads, which
-filters before it ranks. A namespace whose method is `ivf` is scanned under any filter,
-and one read through its coded copy under any filter but `shared_only`, which the copy
-applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
-`sources`, `kinds`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
+returns the nearest rows its filters keep. A namespace whose method is `ivf` is scanned
+under any filter, and one read through its coded copy under any filter but `shared_only`,
+which the copy applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`,
+`until`, `sources`, `kinds`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
 `block_types`, `match: "all"`, `contains`, `facets`, `linked_to` and `not_linked`. The
 vector leg reads more rows than `top_k`: three times as many with `collapse_sections`,
 `dedupe`, `collapse_documents` or `exclude`, three times that again in hybrid mode, and at
@@ -6659,6 +6659,12 @@ the answer's `degraded` list: the answer is whole and exact, and slower than the
 would have made it. The other reasons are how the method works and add no note.
 [The search's read of the index](../architecture/clickhouse.md#a-search-through-the-index)
 has the statements and the rule for when an index is read.
+
+A scan of namespaces whose coded copies are complete ranks the copy rows and reads the
+chunk row of each hit. When the copy's nearest rows are of chunks the search no longer
+reads, such as those of an erasure stopped before it deleted their copy rows, the scan
+ranks the copy once more, 16 times as deep; a page still short then is served short,
+with `knowledge: copy_page_short` in `degraded`.
 
 ### Searching named live sources
 
