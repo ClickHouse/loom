@@ -403,7 +403,6 @@ async def handle_namespace_restore(
     await _restore_types(ch, input, now)
 
     # Grants. granted_by = caller so the restore is traceable; the
-    # Grants. granted_by = caller so the restore is traceable; the
     # original granted_by stays in the snapshot payload. Each keeps its expiry and reason.
     if grants:
         await grants_repo.insert_rows(
