@@ -20,6 +20,9 @@ from server.knowledge.domain.group_cap import CAP_GROUP
 from server.knowledge.domain.org_identity import DIRECT_SOURCE_ID
 
 GROUPS = "loom.knowledge_group_members"
+# The members as a mirror read compares them: the expression the table's bloom filter index
+# `members_spelled_bloom` holds, which a term must repeat to use it.
+MEMBER_SPELLINGS = "arrayMap(m -> lowerUTF8(trimBoth(m)), members)"
 # The longest the over-cap count may run: it scans every membership of the source.
 OVER_CAP_SECONDS = 60  # not a setting: bounds the last page of an identity turn
 
@@ -162,9 +165,11 @@ async def groups_naming(
     names one of `emails` (lower-cased), each member compared with its spaces trimmed and
     lower-cased as a mirror read compares it (`source_access.group_members`): the
     upstream groups a reader's principals carry, the org identity source's among them.
-    Read by member across the org's mirrors, past every committed write, and not capped:
-    a reader in more groups than `knowledge_identity_max_groups_per_reader` keeps them all.
-    The over-cap rows and the org identity source's direct rows are left out."""
+    Read by member across the org's mirrors through the members' bloom filter index on
+    that spelling, which skips the parts of the org's rows that name none of `emails`,
+    past every committed write, and not capped: a reader in more groups than
+    `knowledge_identity_max_groups_per_reader` keeps them all. The over-cap rows and the
+    org identity source's direct rows are left out."""
     wanted = sorted({e.lower() for e in emails})
     if not wanted:
         return []
@@ -172,8 +177,8 @@ async def groups_naming(
     with query_tag("knowledge.access.principals"), decision_reads(), own_write_reads():
         rows = await client.query_all(
             f"SELECT DISTINCT source_id, `group` FROM {GROUPS} FINAL WHERE org = {{org:String}} "
-            "AND NOT deleted AND `group` != {cap_group:String} AND source_id != {direct:String} "
-            "AND arrayExists(m -> lowerUTF8(trimBoth(m)) IN {emails:Array(String)}, members)",
+            f"AND hasAny({MEMBER_SPELLINGS}, {{emails:Array(String)}}) "
+            "AND NOT deleted AND `group` != {cap_group:String} AND source_id != {direct:String}",
             params={
                 "org": org,
                 "cap_group": CAP_GROUP,

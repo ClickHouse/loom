@@ -39,7 +39,7 @@ def _org(label: str) -> str:
     return f"fg-dir-{label}-{_RUN}"
 
 
-async def _shards(ports: Mapping[str, int]) -> dict[str, int]:
+async def register_shards(ports: Mapping[str, int]) -> dict[str, int]:
     """Each shard container's shard id: one warehouse each, registered once, its shard
     pooled but for the container named `dedicated`, with the content migrations applied."""
     ids: dict[str, int] = {}
@@ -243,7 +243,7 @@ async def run(payload: Mapping[str, Any]) -> dict[str, Any]:
     `payload["shards"]` names (container name -> port)."""
     invariant, case = CASES[str(payload["case"])]
     try:
-        shards = await _shards({str(k): int(v) for k, v in payload["shards"].items()})
+        shards = await register_shards({str(k): int(v) for k, v in payload["shards"].items()})
         return {"invariant": invariant, "problems": await case(shards)}
     finally:
         await ch.disconnect_content_shard_clients()
