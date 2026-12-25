@@ -88,13 +88,15 @@ vector search once the worker's walk over every memory reaches them, one slice o
    refusals under the shadow. A namespace whose shadow holds a live memory or document,
    or such a refusal, refuses the export before anything is written, and the refusal
    names each such namespace. Deleting the shadow's memories with `memory.delete` does
-   not lift the refusal, since each such deletion records one under the shadow. Nor
-   does a bundle carry label settings: a namespace to export whose settings differ from
-   the defaults refuses the export before anything is written, and so does such an
-   account that a named namespace brings as its owner or for a grant on it, whose
-   refusal names the namespaces that bring it. After any of these refusals, export the
-   other namespaces, each named with `--namespace`, and leave on the source the refused
-   one or those that bring the refused account.
+   not lift the refusal, since each such deletion records one under the shadow.
+
+   A bundle carries no label settings either: a namespace to export whose settings
+   differ from the defaults refuses the export before anything is written. So does such
+   an account that a namespace to export brings as its owner or for a grant on it, an
+   export of the whole org included, and the refusal names the namespaces that bring it.
+   After a refusal for anything a bundle does not carry, export the other namespaces,
+   each named with `--namespace`, and leave on the source the refused one and those that
+   bring the refused account.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. An export
