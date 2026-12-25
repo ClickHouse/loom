@@ -923,8 +923,8 @@ def _chunk_primary_hits(
 
     _parity = q.search_mode in ("lexical", "hybrid", "bm25_hybrid", "rrf")
     # Digit runs (PR/issue/test numbers) count as tokens for
-    # the parity score: the alpha-only tokenizer above drops them, so a chunk
-    # that cites "107585" would get no credit while the fact leg pins the number.
+    # the parity score: the alpha-only tokenizer `_chunk_query_tokens` drops them, so a
+    # chunk that cites "107585" would get no credit while the fact leg pins the number.
     q_tokens_all = q_tokens | set(re.findall(r"\d{4,}", q.query_text or ""))
     _alpha = float(q.alpha or 0.5)
 

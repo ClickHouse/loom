@@ -199,7 +199,7 @@ def add_search_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         help="the passages an answer cut to --reply-chars left out: the page it printed",
     )
     p.add_argument("--explain", action="store_true", help="print each passage's scores")
-    # `namespaces`: the names a comma-separated `--namespace` lists after the first
+    # `namespaces`: the names a comma-separated `--namespace` sends as `namespaces`
     # (`cli_docs.split_namespace`).
     p.set_defaults(tokens_op=SEARCH_OP, namespaces=[])
 
