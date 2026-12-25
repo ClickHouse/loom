@@ -5555,7 +5555,8 @@ caller knows whom to invite. A source that reads private channels
 `LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED` is on) takes the private scope set,
 answers `channel_public` for a channel that is public and `not_a_channel` for a group
 message, and keeps member access copies in the namespace's mirror, each readable by the
-channel's current members only
+channel's current members only; member access also needs
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`
 ([private channels](../guides/slack-channels.md#private-channels)).
 
 Before a channel is read its members are told. `add` without `dry_run`, and an update

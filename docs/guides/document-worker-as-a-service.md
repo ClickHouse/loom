@@ -1227,7 +1227,9 @@ the administrator who approves the profile approves them too.
   `acl_checked_at`. The profile maps all five and sets `permission_lag_s`. Such a source
   is assigned with `--access mirrored`, and its copies are kept in the namespace's
   mirror and shown to the readers each list admits
-  ([access lists on worker uploads](../architecture/access-lists.md)).
+  ([access lists on worker uploads](../architecture/access-lists.md)). A deployment
+  with `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off refuses a new mirrored assignment
+  with 422 `BAD_CONFIG`, `reason: mirrored_sources_off`.
   `loom-source-sync qualify` reads such a profile as a mirrored source too.
 
 A row is sent with its list while the list is no older than the lag: the bound the
@@ -1369,13 +1371,12 @@ bounds the relation registry takes: a relation of up to 64 characters, a target 
 2,048, and up to 64 attributes, each named in up to 64 characters with a value of up to
 2,048. An upload keeps at most 200 links and 32 facet fields of 50 values each, within
 64 KiB of links and 16 KiB of facets; the copy's document row holds them with its
-metadata. A link without a
-relation or a target, a link holding `NaN`, `Infinity` or an escaped half of a surrogate
-pair, a value that is no string, text past its bound, an entry past the copy's size and
-a `links` value that is not a JSON array are left out, and each is counted:
-`links_invalid` and `facets_invalid` in the turn's counts. The row is still uploaded
-with what was kept. A revision must change when a row's links or facets do, or the
-change is not read until the revision changes.
+metadata. A link without a relation or a target, a link holding `NaN`, `Infinity` or an
+escaped half of a surrogate pair, a value that is no string, text past its bound, an entry
+past the copy's size and a `links` value that is not a JSON array are left out, and each
+is counted: `links_invalid` and `facets_invalid` in the turn's counts. The row is still
+uploaded with what was kept. A revision must change when a row's links or facets do, or
+the change is not read until the revision changes.
 
 The copy's links and facets take effect under the source's
 [profile](source-profiles.md), which a namespace admin sets on an assigned source with
@@ -1546,10 +1547,12 @@ contract: until then the assignment answers `OVERLOADED` with
 turn as the source's whole set. The service account needs the writer role on the
 namespace: a claim offers a turn only in a namespace its token writes. Add
 `--access mirrored` when each document carries the list of people who may read it (its
-`access`): a document without one is then not stored and is counted `access_missing`. Search trusts a stored list for the source's
-`permission_lag_bound_s` after its `checked_at`, so a session sends a document again,
-with its current list, once the list its copy holds is older than half that bound, even
-at the same revision.
+`access`): a document without one is then not stored and is counted `access_missing`. A
+deployment with `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off refuses that assignment
+with 422 `BAD_CONFIG`, `reason: mirrored_sources_off`. Search trusts a stored list for
+the source's `permission_lag_bound_s` after its `checked_at`, so a session sends a
+document again, with its current list, once the list its copy holds is older than half
+that bound, even at the same revision.
 
 ### Run a session
 

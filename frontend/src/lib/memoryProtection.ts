@@ -32,8 +32,7 @@ export const PROTECTION_COVERS =
 export const TURNING_ON =
   "Turning on. Agents can still change these memories until every server runs this release. Keep this page open.";
 export const COUNTING = "Counting the memories this protects…";
-export const CREATED_UNPROTECTED =
-  "Created. Turn on protection in Namespace settings once every server runs this release.";
+export const PROTECT_LATER = "Turn on protection in Namespace settings once every server runs this release.";
 const ONLY_A_PERSON = "Only a person can change this. Sign in as a person.";
 const SIGN_IN_OFF = "Sign-in is off on this server, so memories cannot be protected.";
 const NOT_IN_FORCE = "Not in force while this server does not require sign-in.";
@@ -78,18 +77,24 @@ async function ruleStored(register: Promise<{ ignored_args?: string[] }>): Promi
   }
 }
 
-/** Creates a namespace, with the rule on when `protect`; false when it was created without
- *  the rule it asked for, since not every server keeps it yet. */
-export async function createNamespace(id: Place, fields: NamespaceRegisterFields, protect: boolean): Promise<boolean> {
+/** Registers the name, with the rule on when `protect`. `ruleKept` is false when the
+ *  namespace was written without the rule it asked for, since not every server keeps it yet.
+ *  `existed` is true when the server says the name was registered before the call, which
+ *  then wrote its settings instead of creating it. */
+export async function createNamespace(
+  id: Place,
+  fields: NamespaceRegisterFields,
+  protect: boolean,
+): Promise<{ ruleKept: boolean; existed: boolean }> {
   try {
     const answer = await registerNamespace(id, protect ? { ...fields, memory_protection: "people" } : fields);
-    return notApplied(answer, [FIELD]).length === 0;
+    return { ruleKept: notApplied(answer, [FIELD]).length === 0, existed: answer.created === false };
   } catch (e) {
-    if (isPublicationPending(e)) return true;
+    // The write landed and its answer did not: nothing says the name was registered before.
+    if (isPublicationPending(e)) return { ruleKept: true, existed: false };
     if (!protect || !isRolloutIncomplete(e)) throw e;
-    // The refusal comes before any write, so the namespace does not exist yet.
-    await createNamespace(id, fields, false);
-    return false;
+    // The refusal comes before any write: the second call's answer says what it did.
+    return { ...(await createNamespace(id, fields, false)), ruleKept: false };
   }
 }
 

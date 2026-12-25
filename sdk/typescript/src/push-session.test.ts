@@ -282,9 +282,36 @@ describe("PushSession", () => {
     const err = await run.catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PushError);
     expect(err).toMatchObject({ code: "PROVIDER_UNAVAILABLE", retryAfterS: 30, documents: 0, retryable: true });
+    expect((err as PushError).message).toMatch(/run the session again after 30 s$/);
     const commits = fake.ops("knowledge.source.worker.commit");
     expect(commits.at(-1)).toMatchObject({ done: true, error: "internal" });
   });
+
+  // Fails when an entry the server failed with a code and no wait, such as one whose
+  // embedding call it does not send for its endpoint, is counted and the session goes on, or
+  // the error names a wait.
+  it.each([
+    { entry: { error_code: "MODEL_ENDPOINT_INSECURE" }, code: "MODEL_ENDPOINT_INSECURE" },
+    { entry: { error_code: "MODEL_ENDPOINT_INSECURE", retry_after_s: 0 }, code: "MODEL_ENDPOINT_INSECURE" },
+    // An entry that names no code: the session names the server's own failure.
+    { entry: {}, code: "INTERNAL_ERROR" },
+  ])(
+    "ends the turn with the entry's code and no wait on a failed entry that asks none ($entry)",
+    async ({ entry, code }) => {
+      const { fake, bot } = harness();
+      fake.putBatch = () => [{ status: "failed", ...entry }];
+      const run = PushSession.run(bot, OPTS, async (push) => {
+        await push.put(doc("a"));
+        return push.finish();
+      });
+      const err = await run.catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PushError);
+      expect(err).toMatchObject({ code, retryAfterS: 0, documents: 0, retryable: false });
+      expect((err as PushError).message).toMatch(/run the session again$/);
+      const commits = fake.ops("knowledge.source.worker.commit");
+      expect(commits.at(-1)).toMatchObject({ done: true, error: "internal" });
+    },
+  );
 
   it("names kept documents without sending them, and a full session retires none of them", async () => {
     const { fake, bot } = harness();

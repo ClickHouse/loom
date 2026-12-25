@@ -2328,14 +2328,14 @@ class BackendUnavailableError(LoomServerError):
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
     60 s either way), a credit retraction's mutation check, a session-protection proof
-    that was not read or a source removal whose links could not be retracted (the source
-    is not removed) asks for 5 s, a brief save whose insert was not confirmed asks for
-    30 s, or a memory deletion met a write fence left to expire, when it is the seconds
-    until that fence expires (1 to 60). A knowledge report or a correction answers it
-    when the directory that names the token's person could not be read, or when its
-    write fence stayed contended: resend the same call. A list at
-    another time answers it when each of its three readings of a page met an erasure the
-    reading before it lacked: resend once the erasures have landed. `cost.summary` answers
+    that was not read, a mirror latch that could not be set or a source removal whose links
+    could not be retracted (the source is not removed) asks for 5 s, a brief save whose
+    insert was not confirmed asks for 30 s, or a memory deletion met a write fence left to
+    expire, when it is the seconds until that fence expires (1 to 60). A knowledge report or
+    a correction answers it when the directory that names the token's person could not be
+    read, or when its write fence stayed contended: resend the same call. A list at another
+    time answers it when each of its three readings of a page met an erasure the reading
+    before it lacked: resend once the erasures have landed. `cost.summary` answers
     it when the cost rollup refreshed between its two reads three times running: resend
     the call. `decision.record` answers it when the store did not answer, or did not
     confirm a retirement, while it retired the decisions `supersedes` names, once the
@@ -2395,6 +2395,11 @@ class BackendUnavailableError(LoomServerError):
     "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
     `knowledge.get` names a card whose look-up could not tell whether the probe's reader
     is shown it: nothing was written, so resend the call.
+    A write that makes or writes a namespace's mirror (`knowledge.source.add` of a
+    mirrored source, `knowledge.source.worker.put` and `.put_identities` of one) answers it
+    when the deployment's mirror latch could not be set first: nothing was written to the
+    mirror, so resend the call (a `.put_identities` page writes its users, which are not
+    kept in the mirror, before its groups).
     `erasure.request` answers it for a `speaker` scope with `reason: "grants_unread"` when
     a grant that decides whether the caller may read or erase a row added from the
     identifier search that the erasure changes could not be read: nothing was stored;
