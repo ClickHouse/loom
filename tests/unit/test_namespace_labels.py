@@ -446,7 +446,7 @@ async def test_the_label_step_is_the_gates_last(monkeypatch: pytest.MonkeyPatch)
     assert order == ["caller", "audience", "labels"]
 
 
-async def test_a_kept_authority_takes_no_label_step(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_claims_reach_takes_no_label_step(monkeypatch: pytest.MonkeyPatch) -> None:
     async def refuse(*args: Any, **kw: Any) -> None:
         raise AssertionError("claims_reach took the label step")
 

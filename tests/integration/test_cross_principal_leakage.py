@@ -9529,6 +9529,97 @@ def test_a_sources_exclusion_rules_are_shown_to_its_namespaces_admins_only(
     assert [x["rule_id"] for x in after.json()["rules"]] == ["r_1"], after.text[:300]
 
 
+async def test_knowledge_source_list_tier_shows_the_override_reason_to_its_admins_alone(
+    mint_test_token, ch_client, monkeypatch
+) -> None:
+    """On a staging deployment in this process, a production source a namespace admin
+    overrode: its admin is shown the override's reason; a viewer of the namespace is shown
+    the check's state, both tiers and who recorded the override when, and never the
+    reason, in `knowledge.source.list` and `knowledge.source.inspect` alike; an admin of
+    another org is answered as for a missing namespace, with nothing of the override."""
+    from server.core import environment_tier
+    from server.settings import settings
+    from tests.integration._sources import CONFIG, put_source
+
+    org, nonce = unique_org("leak-tier"), _canary()
+    home = f"decks-{nonce[-6:]}"
+    name, by = f"s{nonce[-12:]}", "human:ana@acme.com"
+    override = environment_tier.TierOverride(
+        reason=nonce,
+        by=by,
+        at=datetime(2026, 3, 2, 9, tzinfo=UTC),
+        tier="production",
+        deployment_tier="staging",
+    )
+    put_source(
+        ch_client,
+        {
+            "org": org,
+            "namespace": home,
+            "name": name,
+            "source_id": str(uuid.uuid4()),
+            "kind": "gdrive",
+            "config_json": json.dumps(CONFIG),
+            "credential_enc": "not-sealed",
+            "created_by": "ana",
+            "active": True,
+            "credential_mode": "shared",
+            "tier": "production",
+            "tier_override": environment_tier.override_json(override),
+        },
+    )
+    human = {"is_service_account": False}
+    admin = mint_test_token(org=org, namespaces=[home], roles=["admin"], subject="ana", **human)
+    reader = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject="rita", **human)
+    other_org = mint_test_token(
+        org=unique_org("leak-tier-other"), namespaces=["*"], roles=["admin"], **human
+    )
+    at = {"org": org, "namespace": home}
+    named = {**at, "name": name}
+    monkeypatch.setattr(settings, "environment_tier", "staging")
+
+    async def answered(client: httpx.AsyncClient, token: str, op: str, body: dict[str, Any]) -> Any:
+        return await past_rate_limit(
+            lambda: client.post(
+                f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=60.0
+            )
+        )
+
+    async def entries(client: httpx.AsyncClient, token: str) -> list[dict[str, Any]]:
+        listed = await answered(client, token, "knowledge.source.list", at)
+        assert listed.status_code == 200, listed.text[:300]
+        (entry,) = [s for s in listed.json()["sources"] if s["name"] == name]
+        inspected = await answered(client, token, "knowledge.source.inspect", named)
+        assert inspected.status_code == 200, inspected.text[:300]
+        return [entry, inspected.json()]
+
+    async with _in_process.served(monkeypatch) as client:
+        # Positive control: the namespace's admin is shown the reason.
+        for entry in await entries(client, admin):
+            assert entry["tier_check"]["override"]["reason"] == nonce, entry
+        for entry in await entries(client, reader):
+            check = entry["tier_check"]
+            assert (check["state"], check["tier"], check["deployment_tier"]) == (
+                "override",
+                "production",
+                "staging",
+            ), entry
+            shown = check["override"]
+            assert (shown["by"], bool(shown["at"]), shown.get("reason")) == (by, True, None)
+            assert nonce not in json.dumps(entry), entry
+        missing = await answered(
+            client, other_org, "knowledge.source.list", {"org": org, "namespace": f"{home}-gone"}
+        )
+        for op, body in (("knowledge.source.list", at), ("knowledge.source.inspect", named)):
+            r = await answered(client, other_org, op, body)
+            assert (r.status_code, r.json()["detail"]["code"]) == (
+                missing.status_code,
+                missing.json()["detail"]["code"],
+            ), f"{op}: {r.status_code} {r.text[:200]}"
+            assert r.status_code == 403, op
+            assert not any(s in r.text for s in (nonce, name, by)), f"{op}: {r.text[:200]}"
+
+
 async def _registered_sources(*found: Any) -> None:
     """Write each of `found` as a registry row, the way a registration leaves it: a
     connected one without a connection id gets one minted as an account's is, the only

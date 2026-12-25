@@ -13,11 +13,14 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Sequence
+from dataclasses import asdict
 from typing import Any
 
 import pytest
 
 from server.core.errors import ValidationError
+from server.identity.domain import relations
+from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectOutput,
     KnowledgeSourceUpdateInput,
@@ -31,10 +34,12 @@ from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.addresses import person_address
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.declared_links import ENTRY_LINKS_ASSERTER, entry_links
+from server.knowledge.domain.entry_links import clean_links
 from server.knowledge.domain.item_links import Contributor
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, WorkerSourceHistory
 from server.settings import settings
+from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.test_item_links_write import NS, SID, Store, doc, stored
 from tests.unit.test_item_links_write import links as links  # the fixture
@@ -165,6 +170,35 @@ async def test_a_declared_link_the_write_refuses_is_counted_and_not_stored(
     record = await _derive(links, _profile(), declared=[declared, _link()])
     assert list(links.live(COPY)) == [(ENTRY_LINKS_ASSERTER, "references", TARGET)]
     assert record["counts"][reason] == 1
+
+
+async def test_the_put_keeps_every_link_the_registry_takes(
+    links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the put drops a well-formed link the write would store: one of a
+    relation declaring as many attributes as an operator may let it, past 16, or one whose
+    address attribute is longer than 512 characters, up to an address's 2,048."""
+    keywords = [AttributeDef(f"k{n:02}", "keyword") for n in range(RELATION_ATTRIBUTES_CEILING - 1)]
+    wide = RelationDef("cites_widely", attributes=(*keywords, AttributeDef("origin", "address")))
+    registry = relations.index([wide])
+    assert (
+        relations.check_definition(wide, registry, attributes_max=RELATION_ATTRIBUTES_CEILING)
+        is None
+    )
+
+    async def load(org: str, namespace: str) -> Any:
+        return registry
+
+    monkeypatch.setattr(item_links_write, "load_relations", load)
+    origin = f"{TARGET}/{'p' * (relations.ADDRESS_CHARS - len(TARGET) - 1)}"
+    attributes = {a.name: "v" for a in keywords} | {"origin": origin}
+    assert len(attributes) > 16 and 512 < len(origin) <= relations.ADDRESS_CHARS
+    kept, invalid = clean_links([_link("cites_widely", **attributes)])
+    assert invalid == 0
+    record = await _derive(links, _profile(), declared=[asdict(link) for link in kept])
+    (row,) = links.live(COPY).values()
+    assert (row["relation"], row["attributes"]) == ("cites_widely", attributes)
+    assert record["links_refused"] == 0
 
 
 async def test_declared_facets_are_read_by_the_rule_of_their_id(links: Store) -> None:

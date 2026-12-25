@@ -176,7 +176,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
     # A server that stores a source's card answers it in `card`. A server a release behind
     # stores no `discover_org_wide` and names it in `ignored_args`, and so for `profile`,
-    # which a dry run answers no `profile` for.
+    # which a dry run answers no `profile` for. A server that checks a source's tier
+    # answers `tier_check`.
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -192,6 +193,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
         "profile": "",
+        "tier": "tier_check",
+        "tier_override_reason": "tier_check",
     },
     # A server a release behind answers the list without the unresolved-reference reports
     # and names `unresolved` in `ignored_args`; a current one answers a report on each
@@ -235,6 +238,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "reads_as": "reads_as",
         "profile": "",
         "dry_run": "",
+        "tier": "tier_check",
+        "tier_override_reason": "tier_check",
     },
     # A server a release behind answers the sources of every state and kind, with an
     # unfiltered `next`, and names `states` and `kinds` in `ignored_args`.

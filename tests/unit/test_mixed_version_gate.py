@@ -3251,6 +3251,69 @@ def test_a_card_write_is_checked_as_the_base_build_holds_the_card_table(
         assert inserted == []
 
 
+@pytest.mark.parametrize(
+    ("carried", "answers", "shown", "failures"),
+    [
+        # Refused beside N-1, and once more until the fleet read drops N-1.
+        pytest.param((), [_ROLLOUT, _ROLLOUT, (200, {})], "production", 0, id="waits"),
+        pytest.param((), [(200, {})], "production", 1, id="stored-beside-n-1"),
+        pytest.param((), [_ROLLOUT, (200, {})], "", 1, id="not-stored-once-n-1-stops"),
+        pytest.param(("424_knowledge_source_tier.sql",), [], "", 0, id="base-stores-one"),
+    ],
+)
+def test_n_stores_no_source_tier_until_every_process_runs_the_migration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    answers: list[tuple[int, dict[str, object]]],
+    shown: str,
+    failures: int,
+) -> None:
+    """Fails when N stores a source's tier beside a replica of a base build whose rewrite
+    of the row drops it, when its refusal is not 503 `OVERLOADED` `rollout_incomplete`
+    with a 30-second retry, when it stores none once that replica stops, or when the
+    source the check wrote is left active."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    queued, steps, inserted = list(answers), [], []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op, body["tier"]) == ("N", "knowledge.source.update", "production")
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        assert (build, op) == ("N", "knowledge.source.inspect")
+        return {"tier": shown} if "stop" in steps and shown else {}
+
+    def sql(_port: int, query: str) -> str:
+        inserted.append(json.loads(query.splitlines()[1]))
+        return ""
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(
+            tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+        )
+    }
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario.source_tier_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == [] and inserted == []
+        return
+    assert steps == ["stop", "start"]
+    assert [row["active"] for row in inserted] == [True, False]
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
 _CLAIM = "knowledge.source.worker.claim"
 _ASSIGN = "knowledge.source.worker_assign"
 

@@ -485,6 +485,16 @@ it in `superseded_by` and when in `superseded_at`; an entry of `memory.list` car
 status alone. In a search or an ask with a time field no hit names a successor, and
 `superseded_at` is when the key's next version was committed.
 
+With no time field, `memory.search` and `loom_search` also follow the stored link from the
+facts they found to the ones those replaced, one step back and for at most half of `top_k`:
+"what did we use before chDB?" returns the engine that chDB replaced
+([how they rank](../unified-search.md#replaced-facts)). One that moves up has a
+`rank_score` just below that of the fact that replaced it, and under `explain: true`
+`score_components.replaced_lift` is how far that is above its own. One under a
+`min_similarity` that the request or the namespace's `retrieval_defaults` set does not move
+up. `retrieval_confidence` compares the first hit with the next one that did not move up.
+`memory.ask` serves the replaced facts its own search finds.
+
 A value its writer rewrote under the same key leaves no such row:
 [`memory.history`](./history-and-provenance.md#versions-memoryhistory) lists each version
 of the key. For what held on a day, send `as_of`, with `include_superseded: true` when the
@@ -759,7 +769,9 @@ order, the row's own fused score (`rank_score_pre_rerank`). A row moved down bec
 linked code changed carries the places it moved (`code_changed_places`), and one moved down
 because it is undecided or applies elsewhere carries `not_here_places`. A key's newest
 row served in the place of a better-ranked row of that key carries `newest_of_key` and,
-in `newest_of_key_lift`, how far the place's score is above its own.
+in `newest_of_key_lift`, how far the place's score is above its own. A replaced fact served
+directly behind the fact that replaced it carries `replaced_lift`, how far that place's
+score is above its own.
 
 With `LOOM_SEARCH_TRACE_LOG_ENABLED=true`, every search appends a row to
 `loom.search_trace_log` (keys and scores returned, abstain, risk, latency, run id,

@@ -1076,8 +1076,14 @@ time field, `superseded_by`, the key that replaced it, and `superseded_at`; its 
 `[superseded <day>; replaced by <key>]`, or with `[superseded]` in a search at another time. A replaced fact counts
 toward `top_k`, but it is never taken as the answer that withholds other hits. In a search with no time field, a
 similarity floor or margin above that keeps the fact that replaced it keeps the replaced one too, after the hits that
-clear it, unless the namespace's `retrieval_defaults` set a `min_similarity` it is under: "what did we use before
-switching to chDB?" names only the new value, so the old one's similarity is low.
+clear it, unless the namespace's `retrieval_defaults` set a `min_similarity` it is under.
+
+"What did we use before switching to chDB?" names only the new value, so the old one's similarity is low and a search by
+text can miss it. In a search with no time field the stored link finds it: the first `top_k` facts found, current or
+replaced, also bring the facts they replaced, one step back. Each ranks directly behind the fact that replaced it, unless
+it already ranks higher, and at most half of `top_k` facts move up this way. A fact the search's own filters or the
+caller's access leave out is not brought, nor is one under a `min_similarity` the namespace's `retrieval_defaults` set,
+and one kept for one user comes only behind a fact of that user.
 
 A value its writer rewrote under the same key is read with `memory.history`. For what held on a day, send `as_of`, with
 `include_superseded: true` when the fact may have been replaced since; `known_as_of` answers what Loom served then
