@@ -493,6 +493,7 @@ async def _mid_verify(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, llm:
     if ans.tier == _policy.MID and ans.first_skipped and ans.reason != "budget_pressure":
         failed = _policy.cheap_answer_failed(ans.answer, ans.cited, tier=ans.tier)
         if failed:
+            # `stage=` by keyword: the form the stage registry's test reads.
             _esc_kwargs = dict(reader.first_kwargs(), stage="ask_synthesize_strong")
             if ans.deep_block_served:
                 _esc_kwargs["raw_evidence"] = ans.deep_block_served
