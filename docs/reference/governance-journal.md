@@ -277,7 +277,7 @@ admin sets. **Control** is the dashboard page, then its tab, that makes the chan
 | `delegation_consents.admin_group` | group consent to a bot given or widened | — | an org admin sets the group consent again (`delegation.admin_consent.set`) | no |
 | `knowledge_group_members` | source group member added | Document sources | the source's next sync lists the members again; a namespace admin can sync now (`knowledge.source.sync_now`) | no |
 | `knowledge_source_rules` | exclusion rule removed | Document sources | a namespace admin removes the rule again (`knowledge.source.set_rules`) | no |
-| `knowledge_sources` | source opened, resumed or kept | Document sources | a namespace admin sets the source's access again, or resumes it (`knowledge.source.update`); a source whose removal the restore made again is added again (`knowledge.source.add`) | no |
+| `knowledge_sources` | source opened, resumed, kept or designated the org's identity source | Document sources | a namespace admin sets the source's access again, or resumes it (`knowledge.source.update`); a source whose removal the restore made again is added again (`knowledge.source.add`); an org admin designates the org's identity source again (`org.set_identity_source`) | no |
 | `legal_holds` | legal hold released or narrowed | Holds and erasures → Legal holds | a namespace admin releases the hold again (`knowledge.legal_hold.release`), or takes its targets out again (`knowledge.legal_hold.update`) | no |
 | `machine_identities` | bot widened | — | a platform admin runs `loom bot create --replace` with the bot's settings (`/v1/admin/bots.create`) | no |
 | `namespace_grants` | access granted | — | a namespace admin grants it again from the namespace's members (`grants.create`) | no |

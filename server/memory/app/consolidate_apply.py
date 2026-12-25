@@ -36,7 +36,7 @@ from server.memory.api.models_admin import (
 )
 from server.memory.app import consolidate, suite_holds
 from server.memory.app.drops import record_drop
-from server.memory.domain import merge_guard
+from server.memory.domain import merge_guard, prompt_fence
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.delete_marks import trace_body
 
@@ -378,8 +378,14 @@ async def _apply(
     out: MemoryConsolidateApplyOutput,
 ) -> ConsolidateApplyResult:
     """One cluster: verified, its members read again, then written, finished or left. The
-    members only a person may change are counted in `out`."""
+    members only a person may change are counted in `out`. A summary sent back as a fenced
+    reply served it (a copied cluster's, over MCP) is read out of its fence."""
     started = time.monotonic()
+    sent = sent.model_copy(
+        update={
+            "canonical_value": prompt_fence.unfenced_exact(sent.canonical_value, "canonical_value")
+        }
+    )
     if not _verifies(input, sent):
         return _answer(sent, SKIPPED, CHANGED)
     # One time a cluster: on its summary, its tombstones and its run row.

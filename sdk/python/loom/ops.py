@@ -32255,6 +32255,7 @@ class MemoryAggregateOutput(TypedDict, total=False):
 class AggregateRow(TypedDict, total=False):
     group: NotRequired[dict[str, str]]
     metric: Required[float]
+    source_class: NotRequired[str]
 
 
 class MemoryAmendInput(TypedDict, total=False):
@@ -32752,6 +32753,7 @@ class MemoryAskBody(TypedDict, total=False):
 class MemoryAskOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     answer: NotRequired[str]
+    source_class: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     source: NotRequired[
         Literal["synthesized", "retrieval_only", "abstained", "record", "precedent"]
@@ -33137,6 +33139,7 @@ class MemoryBriefOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     query: NotRequired[str]
     answer: NotRequired[str]
+    source_class: NotRequired[str]
     abstained: NotRequired[bool]
     grounding: NotRequired[str]
     evidence: NotRequired[list["BriefEvidence"]]
@@ -33908,6 +33911,7 @@ class MemoryConsolidateOutput(TypedDict, total=False):
 class MemoryConsolidateResult(TypedDict, total=False):
     canonical_key: Required[str]
     canonical_value: Required[str]
+    source_class: NotRequired[str]
     merged_keys: Required[list[str]]
     cluster_size: Required[int]
     cluster_hash: NotRequired[str]
@@ -33922,6 +33926,7 @@ class ConsolidateMember(TypedDict, total=False):
     content_sha256: Required[str]
     value: Required[str]
     value_truncated: NotRequired[bool]
+    source_class: NotRequired[str]
 
 
 class MemoryConsolidateApplyInput(TypedDict, total=False):
