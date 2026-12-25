@@ -1242,10 +1242,10 @@ handler answers as for a name that does not exist. What this leaves:
 
 - A recorded check of a label namespace also takes that namespace's own default label,
   which the label step leaves out. While the caller does not hold it, each repeat of a
-  join runs the join, which changes nothing while the first call's request waits or its
-  grant stands and answers what the caller holds; once an admin rejected the request, the
-  run files another, which emails the admins. Each repeat of an org admin's erasure of a
-  collection so labelled starts another erasure.
+  join runs the join as the same call with no key would: what it answers, and whether it
+  files a request or grants a role, depends on the caller's grants and requests and on
+  the namespace's rule at the repeat (`namespace_membership._join`). Each repeat of an
+  org admin's erasure of a collection so labelled starts another erasure.
 - A recorded check also admits a bot's working namespace in its delegated or strict run
   (`working.working_admits`), which the label step does not, so a bot that reads a label
   namespace only that way is served the repeat.
