@@ -457,7 +457,9 @@ async def test_auth_off_a_reserved_namespace_and_an_answer_token_that_does_not_m
             session_id=str(uuid.uuid4()),
             consumer="loom-assistant",
             jti="assistant-answer-" + str(uuid.uuid4()),
-            session_protection=False,
+            # Its caller declared, as the suite's clients do: a deployment with a mirror
+            # refuses session content to an answer whose caller did not.
+            session_protection=True,
             answer_mirrors=False,
         )
         reads = {

@@ -10,8 +10,8 @@ import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, fieldError } from "../components/ui";
 import { humanizeError } from "../lib/errorWords";
-import { createNamespace, CREATED_UNPROTECTED, setsProtection } from "../lib/memoryProtection";
-import { NAMESPACE_NAME } from "../lib/namespace";
+import { createNamespace, PROTECT_LATER, setsProtection } from "../lib/memoryProtection";
+import { existedLine, NAMESPACE_NAME } from "../lib/namespace";
 
 interface Props {
   open: boolean;
@@ -29,8 +29,8 @@ interface Props {
  * registered, its owner completes the registration and gains no role). Visibility defaults
  * to private — public is the deliberate choice for team scratchpads.
  *
- * After creation the SPA switches identity to the new namespace so the
- * user lands in their fresh namespace.
+ * After the call the SPA switches identity to the namespace, created or not, so the
+ * user lands in it.
  */
 export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAutoFocus }: Props) {
   const identity = useStore((s) => s.identity);
@@ -80,9 +80,13 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
         visibility,
         requires_approval: visibility === "public" ? requiresApproval : false,
       };
-      if (await createNamespace(place, fields, person && protect)) toast(`Created ${trimmed}`, "ok");
-      else toast(CREATED_UNPROTECTED, "info", { stays: true });
-      // Switch to the freshly-created namespace, and read list_mine afresh wherever it is
+      const made = await createNamespace(place, fields, person && protect);
+      const did = made.existed ? existedLine(trimmed) : `Created ${trimmed}`;
+      if (!made.ruleKept) toast(`${did}. ${PROTECT_LATER}`, "info", { stays: true });
+      // A name that already existed had its settings written: that stays until read.
+      else if (made.existed) toast(did, "info", { stays: true });
+      else toast(did, "ok");
+      // Switch to the namespace, created or not, and read list_mine afresh wherever it is
       // shown next (the picker, Namespaces in your org): it holds a new name's admin grant.
       setIdentity({ ...identity, namespace: trimmed });
       setSavedNamespace(trimmed);

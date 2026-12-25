@@ -6888,9 +6888,14 @@ class Scenario:
             print(f"  {e}")
             self.check(False, "each build answers list and inspect of a source of private channels")
         finally:
-            # The later checks run with no source of private channels in the store.
+            # The later checks run with no source of private channels and no live mirror in
+            # the store: a build that boots while a mirror is live sets the session latch,
+            # which refuses this gate's undeclared session-content calls.
             retired = dataclasses.replace(src, active=False)
             asyncio.run(sources_store.insert_source(retired, ch=rows))
+            asyncio.run(
+                mirrors_store.forget_mirrors(self.org, {mirror: scope["namespace"]}, ch=rows)
+            )
 
     def assignment_preview_unknown_to_base(self) -> None:
         """A preview of an assignment sent to N-1. A base build that does not serve the

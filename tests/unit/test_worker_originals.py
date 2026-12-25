@@ -31,7 +31,14 @@ from fastapi.testclient import TestClient
 from server.core import admission, ttl_cache
 from server.core.ch import sequential_reads_active
 from server.core.document_formats import format_of
-from server.core.errors import ClaimLostError, LoomServerError, OverloadedError
+from server.core.errors import (
+    BackendUnavailableError,
+    ClaimLostError,
+    LoomServerError,
+    ModelCallRefused,
+    ModelEndpointInsecure,
+    OverloadedError,
+)
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutInput
 from server.knowledge.app import (
@@ -1521,17 +1528,13 @@ def test_a_recording_s_copy_another_writer_holds_is_refused_and_one_past_the_cap
     assert library.copies(table.source_id) == [assigned_uri(table.source_id, "page-2")]
 
 
-def test_a_recording_s_copy_is_written_as_its_source_s_work_for_its_org(
-    world: ops._World,
-    table: domain.KnowledgeSource,
-    library: ops._Library,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a namespace source's `table` job writes its copy with no org named for
-    its model calls: a metered gateway refuses the embedding as unattributed, after the
-    transcription was paid for, and with none the org's model-call switch is never read."""
+def _adapter_write(
+    world: ops._World, src: domain.KnowledgeSource, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """The `table` job's write through its adapter, as `write_job` hands a worker
+    original's job to it: the adapter takes the source's turn lease, and its guard reads
+    the registry."""
     from server.core import leases
-    from server.llm import customer
 
     class Lease:
         @contextlib.asynccontextmanager
@@ -1542,6 +1545,27 @@ def test_a_recording_s_copy_is_written_as_its_source_s_work_for_its_org(
         world.leases[name] = (holder, world.now, media_sources.MEDIA_WRITE_LEASE_S)
         return Lease()
 
+    monkeypatch.setattr(leases, "take", take)
+    monkeypatch.setattr(media_sources, "store", world)
+    ref = dataclasses.replace(_ref(), source_id=src.source_id, address=_address(src))
+    coverage = media.coverage_of(8.0, ())
+    write = media_sources.TableMedia().write(
+        src, ref, _diarized(), BY, coverage, job=_table_job(src)
+    )
+    return asyncio.run(write)
+
+
+def test_a_recording_s_copy_is_written_as_its_source_s_work_for_its_org(
+    world: ops._World,
+    table: domain.KnowledgeSource,
+    library: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace source's `table` job writes its copy with no org named for
+    its model calls: a metered gateway refuses the embedding as unattributed, after the
+    transcription was paid for, and with none the org's model-call switch is never read."""
+    from server.llm import customer
+
     billed: list[str] = []
     embed = library.embedder.embed_many
 
@@ -1550,16 +1574,42 @@ def test_a_recording_s_copy_is_written_as_its_source_s_work_for_its_org(
         return await embed(texts)
 
     monkeypatch.setattr(settings, "inference_customer_header", "X-Customer")
-    monkeypatch.setattr(leases, "take", take)
-    monkeypatch.setattr(media_sources, "store", world)  # the lease guard reads the registry
     monkeypatch.setattr(library.embedder, "embed_many", metered)
-    ref = dataclasses.replace(_ref(), source_id=table.source_id, address=_address(table))
-    coverage = media.coverage_of(8.0, ())
-    write = media_sources.TableMedia().write(
-        table, ref, _diarized(), BY, coverage, job=_table_job(table)
-    )
-    assert asyncio.run(write) == "written"
+    assert _adapter_write(world, table, monkeypatch) == "written"
     assert billed and set(billed) == {ops.ORG}
+
+
+@pytest.mark.parametrize(
+    ("refusal", "raised"),
+    [
+        (
+            ModelEndpointInsecure("the embedding endpoint is plain HTTP", hold_s=300.0),
+            ModelEndpointInsecure,
+        ),
+        (ModelCallRefused("the namespace's model calls are over budget"), media_sources.SourceBusy),
+    ],
+    ids=["endpoint", "gateway"],
+)
+def test_a_recording_s_copy_whose_embedding_is_refused_waits_unless_its_endpoint_is(
+    world: ops._World,
+    table: domain.KnowledgeSource,
+    library: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: ModelCallRefused,
+    raised: type[Exception],
+) -> None:
+    """Fails when a `table` job whose embedding call was not sent for its endpoint waits
+    as a busy source, so it is tried again with no end and never fails with the error
+    that names the setting, or when one whose embedding the model gateway refused fails
+    instead of waiting with its transcript. Nothing is written either way."""
+
+    async def refuse(texts: list[str]) -> list[list[float]]:
+        raise refusal
+
+    monkeypatch.setattr(library.embedder, "embed_many", refuse)
+    with pytest.raises(raised):
+        _adapter_write(world, table, monkeypatch)
+    assert _address(table) not in library.docs
 
 
 def test_a_recording_s_copy_is_stored_with_its_put_s_label_and_audited(
@@ -1633,6 +1683,32 @@ def test_a_mirrored_source_s_original_lives_beside_its_copy_in_the_mirror(
     [job] = queue["submitted"]
     assert domain.home(job["src"])[0] == MIRROR
     assert job["worker"].access_json and files.found_in == [MIRROR, MIRROR]
+
+
+def test_a_claim_upload_into_a_live_mirror_sets_the_latch_before_it_names_it(
+    world: ops._World, mirror: Any, mirror_latch_world: Any
+) -> None:
+    """Fails when a claim upload of a mirrored source's turn is stored in the mirror the
+    namespace already has (one a build that sets no latch made, or whose latch a restore
+    took back) without setting the deployment's mirror latch first, or when the latch
+    cannot be set, or answers that as a 500 rather than a 503 a resend may pass."""
+    mirror.live = MIRROR
+    _mirrored(world)
+    _open(world)
+    claim = ops._claim().claim
+
+    async def upload_home() -> str:
+        with acting_as(ops._worker()):
+            return (await upload_routes._claimed(ops.ORG, ops.HOME, "notes", claim)).home
+
+    mirror_latch_world.fault = "wrong_engine"
+    with pytest.raises(BackendUnavailableError) as refused:
+        asyncio.run(upload_home())
+    assert (refused.value.status_code, refused.value.extra["retry_after_s"]) == (503, 5)
+    assert not mirror_latch_world.enabled
+    mirror_latch_world.fault = ""
+    assert asyncio.run(upload_home()) == MIRROR
+    assert mirror_latch_world.enabled and mirror.made == 0
 
 
 # -- the claim upload route ---------------------------------------------------------------

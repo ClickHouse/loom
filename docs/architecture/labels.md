@@ -1777,33 +1777,33 @@ refuses the erasure with a retryable 503 `grants_unread` before any saga starts,
 does a reached shadow whose label scope is `shadows_unread`: its label sets, or the grant
 of a namespace one names, could not be read, so the scope may lack a set the requester
 reads. Every run and replay of the saga erases by the plan, so the plan never leaves out a
-target or a set because a read failed. Postgres's ledger
-row keeps the request row's `detail` as the saga registered it, so after a restore of
-either store `loom reconcile` runs the step again with the same plan, and the reached rows
-the restore brought back go again; the step marks nothing in the ledger row, since its
-Postgres and ClickHouse deletes are one step. The step `label_reached.erase`, right after
-`namespace_incarnations.bump`, first deletes the admitted Postgres heads under its
-authority, each with every revision (`steps_pg.delete_pg_reached`), whose delete waits out
-every publisher that may still land a copy in ClickHouse. It then deletes the admitted
-rows from every table that carries the label columns (`steps_labels.REACH_TABLES`), and a
-key whose latest version is admitted goes whole, every version in its head, history and
-dependent tables (`steps_labels.FAMILIES`), as the Postgres head does: deleting the
-reached version alone would serve an older one again. A skill, whose reads fold every act
-and hide the skill while one act is hidden, goes whole once the plan admits one of its acts
-and leaves none of those the erasure reaches. A key whose latest version the plan leaves
-keeps it: its admitted older versions go from ClickHouse, while a Postgres head keeps every
-revision, which the journal holds until its horizon drops them. Each such version carries
-an entry of the erased name's earlier incarnation, which no reader holds. A thread keeps
-its row: the row carries removals for its title alone, the one text it derives from its
-turns, while its metadata and run are the thread's own. So a reached thread's title is
-blanked with its removals (`steps_labels._untitle_threads`): under the ClickHouse
-authority a newer version with no title is written first, a page of threads at a time,
-then the reached versions go; under the Postgres authority the head is blanked in place,
-in pages, whose publication carries that version, and once every publication that may
-still send a titled version read before the blanking has passed its lease, the reached
-versions of the projection go. The titler titles the thread again from the turns left if
-one of them falls within its window (`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough of
-them are live (`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
+target or a set because a read failed. Postgres's ledger row keeps the request row's
+`detail` as the saga registered it, so after a restore of either store `loom reconcile`
+runs the step again with the same plan, and the reached rows the restore brought back go
+again; the step marks nothing in the ledger row, since its Postgres and ClickHouse deletes
+are one step. The step `label_reached.erase`, right after `namespace_incarnations.bump`,
+first deletes the admitted Postgres heads under its authority, each with every revision
+(`steps_pg.delete_pg_reached`), whose delete waits out every publisher that may still land
+a copy in ClickHouse. It then deletes the admitted rows from every table that carries the
+label columns (`steps_labels.REACH_TABLES`), and a key whose latest version is admitted
+goes whole, every version in its head, history and dependent tables
+(`steps_labels.FAMILIES`), as the Postgres head does: deleting the reached version alone
+would serve an older one again. A skill, whose reads fold every act and hide the skill
+while one act is hidden, goes whole once the plan admits one of its acts and leaves none
+of those the erasure reaches. A key whose latest version the plan leaves keeps it: its
+admitted older versions go from ClickHouse, while a Postgres head keeps every revision,
+which the journal holds until its horizon drops them. Each such version carries an entry
+of the erased name's earlier incarnation, which no reader holds. A thread keeps its row:
+the row carries removals for its title alone, the one text it derives from its turns,
+while its metadata and run are the thread's own. So a reached thread's title is blanked
+with its removals (`steps_labels._untitle_threads`): under the ClickHouse authority a
+newer version with no title is written first, a page of threads at a time, then the
+reached versions go; under the Postgres authority the head is blanked in place, in pages,
+whose publication carries that version, and once every publication that may still send a
+titled version read before the blanking has passed its lease, the reached versions of the
+projection go. The titler titles the thread again from the turns left if one of them falls
+within its window (`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough of them are live
+(`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
 
 Documents go last. A document whose latest version the plan admits goes through the
 document steps as a released hold's do (`hold_waits.run_page`), a page at a time, which

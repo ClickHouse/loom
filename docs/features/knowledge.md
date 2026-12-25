@@ -5555,7 +5555,8 @@ caller knows whom to invite. A source that reads private channels
 `LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED` is on) takes the private scope set,
 answers `channel_public` for a channel that is public and `not_a_channel` for a group
 message, and keeps member access copies in the namespace's mirror, each readable by the
-channel's current members only
+channel's current members only; member access also needs
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`
 ([private channels](../guides/slack-channels.md#private-channels)).
 
 Before a channel is read its members are told. `add` without `dry_run`, and an update
@@ -10270,8 +10271,9 @@ only the format, `original.` and the file's extension (`original.pdf`, `original
 upload row keeps that neutral name whatever the query sends. The upload is refused
 `409 CLAIM_LOST` unless the claim is the caller's current turn of that source,
 `503 OVERLOADED` (reason `rollout_incomplete`, `Retry-After: 30`) before every live
-process takes originals, and `413` past `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`
-(256 MiB by default). The file is stored where the source's copies live, the namespace or
+process takes originals, `503 BACKEND_UNAVAILABLE` (`Retry-After: 5`) for a mirrored
+source when the deployment's mirror latch, set before a mirror is written, cannot be set,
+and `413` past `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES` (256 MiB by default). The file is stored where the source's copies live, the namespace or
 a mirrored source's mirror, and the answer names the request's namespace. A source
 worker's put in that same place that names the upload's `upload_id` reads it, and the id
 is answered to the uploader alone. The upload expires as any other.

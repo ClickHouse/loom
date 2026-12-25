@@ -536,8 +536,9 @@ async def _write_original(
     same bytes); else the transcript, laid out with the participants the put named (no
     labelled speaker is tied to one), suppressed and relabelled as a transcript put's
     (`discussion_writes.suppressed_for_write`), written as the put's copy (`write_copy`)
-    with what transcribed it and the label the put computed. A copy over the source's cap
-    or refused an embedding waits: either can clear."""
+    with what transcribed it and the label the put computed. A copy over the source's cap,
+    or whose embedding the model gateway refused, waits: either can clear; an embedding
+    call not sent for its endpoint fails the job."""
     from server.knowledge.app import discussion_writes, screening, source_exclusions, suppression
     from server.knowledge.app import source_worker_turns as turns  # it reaches this module
 

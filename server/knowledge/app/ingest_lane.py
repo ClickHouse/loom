@@ -173,6 +173,9 @@ class _Lane:
             *(copy_uri(turn.src, e.moved_from) for e in entries if e.moved_from),
         ]
         self.home = ""  # where the copies live, once `enter` took it
+        # Whether an entry set the mirror latch, or made the mirror, for the call: the
+        # latch is checked once per call, before its first write to the mirror.
+        self.latched = False
         self.results: list[Result | None] = [None] * len(entries)
         self.stop = len(entries)  # the entry that ended the batch; their count for none
         self.now = utc_now()
@@ -342,10 +345,13 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     uri, src = lane.uris[i], lane.turn.src
     declared = write_labels.source_entry_declaration(entry, derived=lane.derived)
     try:
-        turn, permissions, _home = await turns.upload_home(lane.turn, entry, lane.now)
+        turn, permissions, _home = await turns.upload_home(
+            lane.turn, entry, lane.now, latched=lane.latched
+        )
     except AccessRefused as e:
         lane.withheld.append((i, e.reason))
         raise Answered("access_missing", reason=e.reason) from None
+    lane.latched = lane.latched or permissions is not None
     if turn.home != lane.home:
         await lane.enter(turn)
     upload = turns.checked_upload(entry)

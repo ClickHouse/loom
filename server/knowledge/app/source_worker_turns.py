@@ -2683,18 +2683,20 @@ async def upload_label(
 
 
 async def upload_home(
-    turn: Turn, upload: KnowledgeSourceWorkerDocument, now: datetime
+    turn: Turn, upload: KnowledgeSourceWorkerDocument, now: datetime, *, latched: bool = False
 ) -> tuple[Turn, access_list.AccessList | None, str]:
     """The turn an upload is stored under, the access list it stores (None for a
     namespace source's) and where its copy lands, before any payload is read. A list
     sent to a namespace source is invalid input. AccessRefused, whose reason the upload's
     `access_missing` answer names, for a mirrored source's upload whose list is absent,
     too long or read ahead of the server's clock. A mirrored source's first upload with a
-    list makes its namespace's mirror, under the turn proved again."""
+    list makes its namespace's mirror, under the turn proved again, and a later one sets
+    the mirror latch before it writes (`mirrors.latch_before_write`), unless the call
+    already did (`latched`, a put_batch's later entries)."""
     try:
         permissions = await _upload_permissions(turn, upload, now)
         if permissions is not None:
-            turn = await with_mirror(turn)
+            turn = await with_mirror(turn, latched=latched)
         home, _tag = domain.write_home(turn.src, permissions)
     except AccessRefused as e:
         if e.reason == "namespace_source":
@@ -2756,12 +2758,18 @@ async def _upload_permissions(
     return permissions
 
 
-async def with_mirror(turn: Turn) -> Turn:
+async def with_mirror(turn: Turn, *, latched: bool = False) -> Turn:
     """The turn its uploads with a list are stored under: for a mirrored source with no
     mirror yet, its namespace's mirror made, under the turn proved again, and named the
-    turn's home."""
+    turn's home; for one whose mirror the turn already found, the mirror latch set before
+    it is written (`mirrors.latch_before_write`), unless the call already set it
+    (`latched`, a put_batch's later entries)."""
     src = turn.src
-    if src.access != MIRRORED_ACCESS or turn.home:
+    if src.access != MIRRORED_ACCESS:
+        return turn
+    if turn.home:
+        if not latched:
+            await mirrors.latch_before_write()
         return turn
     mirror = await mirrors.ensure_mirror(src.org, src.namespace, still_current=turn.still_current)
     return turn._replace(src=dataclasses.replace(src, mirror=mirror), home=mirror)
@@ -3123,7 +3131,9 @@ async def write_copy(
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put
     except ModelEndpointInsecure:
-        raise  # not sent for its endpoint: the put answers the error, which names the setting
+        # not sent for its endpoint: an error to fix, never a count (a put answers it; a
+        # media job fails on it)
+        raise
     except ModelCallRefused:
         # Any other refusal is the model gateway's, of the embedding call for the
         # namespace's identity, over its budget or not allowed: nothing was written.

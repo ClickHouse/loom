@@ -31,7 +31,7 @@ import { Alert, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
 import { IconButton } from "../components/IconButton";
-import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
+import { existedLine, isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
 import { COARSE_POINTER, useMedia } from "../lib/useMedia";
 import {
   CLIENTS,
@@ -812,7 +812,7 @@ function TokenForm({
     if (!ns || !owner) return;
     setAddingNs(true);
     try {
-      await registerNamespace(
+      const answer = await registerNamespace(
         { org: identity.org, namespace: ns },
         { owner_email: owner, description: "Namespace for a token" },
       );
@@ -826,12 +826,15 @@ function TokenForm({
       setMoved("");
       setNsRole((m) => ({ ...m, [ns]: "admin" }));
       setNewNs("");
-      toast(
-        fresh.some((r) => r.namespace === ns && r.role === "admin")
-          ? `Created ${ns}; you are its admin`
-          : `Created ${ns}`,
-        "ok",
-      );
+      // A name that already existed had its settings written: that stays until read.
+      if (answer.created === false) toast(existedLine(ns), "info", { stays: true });
+      else
+        toast(
+          fresh.some((r) => r.namespace === ns && r.role === "admin")
+            ? `Created ${ns}; you are its admin`
+            : `Created ${ns}`,
+          "ok",
+        );
     } catch (e) {
       toastError("Failed to create namespace", e);
     } finally {

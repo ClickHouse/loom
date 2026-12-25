@@ -14646,6 +14646,7 @@ export interface KnowledgeSourceListOutput {
   accepts_sources?: boolean;
   self_service?: boolean;
   slack_private_channels?: boolean;
+  slack_private_channel_members?: boolean;
   linear_private_team_members?: boolean;
   /** The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconn */
   revoked_sources?: KnowledgeSourceRevoked[];
@@ -24620,6 +24621,7 @@ export interface OpsCapabilitiesOutput {
   hidden_text_unchecked?: string[];
   egress?: "off" | "report" | "pending" | "enforced";
   access_lists?: "pending" | "enforced";
+  mirrored_sources?: boolean | null;
   bot_flags?: "pending" | "enforced";
   audience?: "pending" | "enforced";
   assistant_audience?: "unsupported" | "enforced";

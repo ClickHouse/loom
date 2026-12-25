@@ -229,8 +229,8 @@ _BODIES: dict[str, dict[str, Any]] = {
         "worker_id": "00000000-0000-4000-8000-000000000003",
         "profile_digest": "a" * 64,
     },
-    # An upload of text sends the text, its hash and what the text is: the op takes the
-    # three with `payload_kind` `text` alone, so no field's default stands in for one.
+    # A text put sends its text, the text's hash and its type: each has a default, and the
+    # model requires the three with payload_kind text.
     "knowledge.source.worker.put": {
         "payload": "probe",
         "text_sha256": "a" * 64,
