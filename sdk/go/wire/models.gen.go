@@ -9541,6 +9541,12 @@ type ExportMatchedID struct {
 	Step     string `json:"step"`
 }
 
+// ExportPartial is a model used by Loom operations.
+type ExportPartial struct {
+	CodeRefsHidden *int64    `json:"code_refs_hidden,omitempty"`
+	Unreadable     *[]string `json:"unreadable,omitempty"`
+}
+
 // ExportPersonScope is a model used by Loom operations.
 type ExportPersonScope struct {
 	Namespaces []string  `json:"namespaces"`
@@ -14904,6 +14910,7 @@ type KnowledgeSourceWorkerCommitInput struct {
 	Observations     *[]KnowledgeSourceWorkerObservation             `json:"observations,omitempty"`
 	AbsenceCut       *bool                                           `json:"absence_cut,omitempty"`
 	AbsenceChecked   *bool                                           `json:"absence_checked,omitempty"`
+	AbsenceRetires   *bool                                           `json:"absence_retires,omitempty"`
 	FieldsDigest     Optional[string]                                `json:"fields_digest,omitempty"`
 	ReaderOptions    Optional[map[string]json.RawMessage]            `json:"reader_options,omitempty"`
 	ReaderStats      Optional[map[string]int64]                      `json:"reader_stats,omitempty"`
@@ -14944,6 +14951,7 @@ type KnowledgeSourceWorkerCounts struct {
 	OverBudget       *int64 `json:"over_budget,omitempty"`
 	Absent           *int64 `json:"absent,omitempty"`
 	AccessMissing    *int64 `json:"access_missing,omitempty"`
+	ACLStale         *int64 `json:"acl_stale,omitempty"`
 	WithheldN1       *int64 `json:"withheld_n1,omitempty"`
 	FieldsDropped    *int64 `json:"fields_dropped,omitempty"`
 	RedactionsDomain *int64 `json:"redactions_domain,omitempty"`
@@ -15589,15 +15597,19 @@ type LabelMapRule struct {
 
 // LabelPreview is a model used by Loom operations.
 type LabelPreview struct {
-	GrantHolders      int64     `json:"grant_holders"`
-	PersonsJudged     int64     `json:"persons_judged"`
-	PersonsLosing     int64     `json:"persons_losing"`
-	GroupsLosing      int64     `json:"groups_losing"`
-	RowsWithheld      *int64    `json:"rows_withheld,omitempty"`
-	AdminsLosing      *[]string `json:"admins_losing,omitempty"`
-	AdminsLosingTotal *int64    `json:"admins_losing_total,omitempty"`
-	CallerKeeps       *bool     `json:"caller_keeps,omitempty"`
-	PreviewSHA256     *string   `json:"preview_sha256,omitempty"`
+	GrantHolders                     int64           `json:"grant_holders"`
+	PersonsJudged                    int64           `json:"persons_judged"`
+	PersonsLosing                    int64           `json:"persons_losing"`
+	GroupsLosing                     int64           `json:"groups_losing"`
+	RowsWithheld                     *int64          `json:"rows_withheld,omitempty"`
+	AdminsLosing                     *[]string       `json:"admins_losing,omitempty"`
+	AdminsLosingTotal                *int64          `json:"admins_losing_total,omitempty"`
+	CallerKeeps                      *bool           `json:"caller_keeps,omitempty"`
+	WorkingForRows                   Optional[int64] `json:"working_for_rows,omitempty"`
+	WorkingForRowsNotByNamedBots     Optional[int64] `json:"working_for_rows_not_by_named_bots,omitempty"`
+	WorkingForDelegatorsWithoutGrant Optional[int64] `json:"working_for_delegators_without_grant,omitempty"`
+	WorkingForDelegatorsCapped       *bool           `json:"working_for_delegators_capped,omitempty"`
+	PreviewSHA256                    *string         `json:"preview_sha256,omitempty"`
 }
 
 // LabelSettingsOut is a model used by Loom operations.
@@ -21187,6 +21199,33 @@ type NamespaceEntry struct {
 	Classification       *string           `json:"classification,omitempty"`
 	CreatedAt            string            `json:"created_at"`
 	UpdatedAt            string            `json:"updated_at"`
+}
+
+// NamespaceExportOntologyInput is the request to namespace.export_ontology.
+type NamespaceExportOntologyInput struct {
+	Audience        Optional[string] `json:"audience,omitempty"`
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string] `json:"reply_set,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Format          *string          `json:"format,omitempty"`
+	WithMeta        *bool            `json:"with_meta,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// NamespaceExportOntologyOutput is the response from namespace.export_ontology.
+type NamespaceExportOntologyOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Audience    Optional[string]   `json:"audience,omitempty"`
+	Document    string             `json:"document"`
+	Format      string             `json:"format"`
+	Terms       int64              `json:"terms"`
+	Partial     ExportPartial      `json:"partial"`
 }
 
 // NamespaceFindingsHistoryInput is the request to namespace.findings_history.

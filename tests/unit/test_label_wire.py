@@ -184,7 +184,12 @@ def test_the_ops_that_take_label_fields_compute_the_label() -> None:
             "labels" in getattr(item, "model_fields", {}) for item in get_args(entries.annotation)
         )
     }
-    assert per_entry == {"memory.bulk_set", "memory.import", "knowledge.bulk_add"}
+    assert per_entry == {
+        "memory.bulk_set",
+        "memory.import",
+        "knowledge.bulk_add",
+        "knowledge.source.worker.put_batch",
+    }
     marked = {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content or op.ingest}
     assert set(labelled) | per_entry == marked
 

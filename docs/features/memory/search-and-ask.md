@@ -639,7 +639,8 @@ is fake; then re-bench after an embedder change.
 
 A namespace (`retrieval_defaults`) or request may set `min_similarity` and `floor_mode`:
 `readmit` keeps sub-floor hits labelled `below_threshold`, `ids_only` returns them
-without bodies, `drop` removes them.
+without bodies, `drop` removes them. Under `drop` with no `min_similarity` set, a
+[replaced fact](#replaced-facts) stays when the fact that replaced it clears the floor.
 
 When the best hit is not good enough, the response says `abstain=true`:
 
@@ -763,9 +764,12 @@ in `newest_of_key_lift`, how far the place's score is above its own.
 With `LOOM_SEARCH_TRACE_LOG_ENABLED=true`, every search appends a row to
 `loom.search_trace_log` (keys and scores returned, abstain, risk, latency, run id,
 calling op), kept 180 days and read with `memory.search_trace_log`. The query text is
-stored only when the namespace consents to text capture. A non-admin sees only its own
-rows, and an empty answer names its reason in `empty_reason` (`log_off`: the deployment
-does not record searches; `own_rows_only`: only the caller's own searches are listed).
+stored only when the namespace consents to text capture, and a query Loom composed from
+records only when its composer knows that none of them may be a rolling source's copy
+([rolling sources](../../architecture/source-governance.md#rolling-sources)). A non-admin
+sees only its own rows, and an empty answer names its reason in `empty_reason`
+(`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's
+own searches are listed).
 `run.get` uses this log to report which keys a run was served.
 
 ## `memory.ask`

@@ -4681,6 +4681,14 @@ export interface LabelPreview {
   admins_losing_total?: number;
   /** False when the caller is among the people losing it. A change names only namespaces the caller reads, so false means the caller's reach changed during the call. */
   caller_keeps?: boolean;
+  /** Live rows of the namespace and its shadow under the caller's label scope, counted whatever read scope serves them, which the bots in `working_for` read in their */
+  working_for_rows?: number | null;
+  /** Of them, those the named bots did not write themselves; every typed record counts, since a record keeps no writer. Null unless `working_for` changes to a non-em */
+  working_for_rows_not_by_named_bots?: number | null;
+  /** People whose live consent lets a named bot read as them and who hold no grant on the namespace under the name they consented with; null unless `working_for` cha */
+  working_for_delegators_without_grant?: number | null;
+  /** True when more people consented than one dry run reads: a lower bound. */
+  working_for_delegators_capped?: boolean;
   /** Send it back to confirm the change; '' on the answer that wrote it. */
   preview_sha256?: string;
 }
@@ -15361,8 +15369,10 @@ export interface KnowledgeSourceWorkerCounts {
   over_budget?: number;
   /** Copies the turn's complete listing no longer names, all of them: the total its `absent` observations add up to over the turn's commits; 0 until the listing comp */
   absent?: number;
-  /** Documents not stored: a mirrored source's upload had no usable access list. */
+  /** Documents of a mirrored source not stored for want of a usable access list: the worker read none, or the server refused the one uploaded. */
   access_missing?: number;
+  /** Documents the worker sent nothing of because their access list was read upstream longer ago than the source's permission lag. */
+  acl_stale?: number;
   /** Documents the worker kept back: they carry an access list and the server stores none. */
   withheld_n1?: number;
   /** Fields the reader's field profile left out of the records it read. */
@@ -15481,6 +15491,8 @@ export interface KnowledgeSourceWorkerCommitInput {
   absence_cut?: boolean;
   /** With `done`, where an `absent` observation is accepted: the turn's absence check ran to its end over a listing its reader read whole, so every copy the listing  */
   absence_checked?: boolean;
+  /** With `done`: false from a reader that retires no copy by absence, as a table whose upstream marks each row it removes, so a turn that reported no copy `absent`  */
+  absence_retires?: boolean;
   /** The digest of the field profile the turn's reader reads through, '' for a reader without one; a digest other than the one the source's last commit named marks i */
   fields_digest?: string | null;
   /** With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of  */
@@ -22635,6 +22647,33 @@ export interface NamespaceDeleteOutput {
   sources_retired?: string[];
 }
 
+export interface NamespaceExportOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
+  org: string;
+  namespace: string;
+  format?: "yaml" | "json";
+  with_meta?: boolean;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface ExportPartial {
+  code_refs_hidden?: number;
+  unreadable?: string[];
+}
+
+export interface NamespaceExportOntologyOutput {
+  audience?: string | null;
+  document: string;
+  format: "yaml" | "json";
+  terms: number;
+  partial: ExportPartial;
+}
+
 export interface NamespaceFindingsHistoryInput {
   reply_chars?: number | null;
   reply_offset?: number | null;
@@ -29426,6 +29465,7 @@ export type OpName =
   | "namespace.cancel_request"
   | "namespace.confirm_ontology"
   | "namespace.delete"
+  | "namespace.export_ontology"
   | "namespace.findings_history"
   | "namespace.get"
   | "namespace.guide_get"
@@ -30038,6 +30078,7 @@ export interface OpMap {
   "namespace.cancel_request": { input: NamespaceCancelRequestInput; output: NamespaceCancelRequestOutput };
   "namespace.confirm_ontology": { input: NamespaceConfirmOntologyInput; output: NamespaceConfirmOntologyOutput };
   "namespace.delete": { input: NamespaceDeleteInput; output: NamespaceDeleteOutput };
+  "namespace.export_ontology": { input: NamespaceExportOntologyInput; output: NamespaceExportOntologyOutput };
   "namespace.findings_history": { input: NamespaceFindingsHistoryInput; output: NamespaceFindingsHistoryOutput };
   "namespace.get": { input: NamespaceGetInput; output: NamespaceGetOutput };
   "namespace.guide_get": { input: NamespaceGuideGetInput; output: NamespaceGuideGetOutput };
@@ -30650,6 +30691,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.cancel_request", group: "namespace", method: "cancelRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.confirm_ontology", group: "namespace", method: "confirmOntology", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "namespace.delete", group: "namespace", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 60, audit: true, readOnly: false },
+  { name: "namespace.export_ontology", group: "namespace", method: "exportOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.findings_history", group: "namespace", method: "findingsHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "namespace.get", group: "namespace", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.guide_get", group: "namespace", method: "guideGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -31165,6 +31207,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_namespace_browse": "namespace.browse",
   "loom_namespace_cancel_request": "namespace.cancel_request",
   "loom_namespace_delete": "namespace.delete",
+  "loom_namespace_export_ontology": "namespace.export_ontology",
   "loom_namespace_findings_history": "namespace.findings_history",
   "loom_namespace_get": "namespace.get",
   "loom_namespace_guide_get": "namespace.guide_get",

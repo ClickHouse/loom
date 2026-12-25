@@ -2878,6 +2878,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Verbs stored in this namespace's facts that its vocabulary does not hold, with their "
         "counts."
     ),
+    "namespace.export_ontology": (
+        "Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs "
+        "you cannot read are counted, never named."
+    ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
         "token may call, compatibility notes."

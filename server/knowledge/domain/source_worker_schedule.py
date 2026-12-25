@@ -77,6 +77,7 @@ _UNSENT = (
     "over_cap_moved",
     "over_budget",
     "access_missing",
+    "acl_stale",
     "withheld_n1",
     "profile_refused",
 )

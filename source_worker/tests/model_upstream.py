@@ -307,6 +307,7 @@ class Stepped:
 
     def __init__(self, inner: SourceReader) -> None:
         self._inner = inner
+        self.absence_retires = inner.absence_retires
         self.pages: list[Page] = []
         self.unfetched: set[str] = set()
 

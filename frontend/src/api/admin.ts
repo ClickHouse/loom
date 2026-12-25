@@ -396,6 +396,14 @@ export interface LabelPreview {
   admins_losing: string[];
   admins_losing_total: number;
   caller_keeps: boolean;
+  /** What the bots a `working_for` change names read there in their runs for people:
+   *  the live rows under the caller's label scope, those the bots did not write, and their
+   *  delegators with no grant (a lower bound when capped); null unless `working_for`
+   *  changes to a non-empty list. */
+  working_for_rows?: number | null;
+  working_for_rows_not_by_named_bots?: number | null;
+  working_for_delegators_without_grant?: number | null;
+  working_for_delegators_capped?: boolean;
   preview_sha256: string;
 }
 

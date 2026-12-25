@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any, Literal, TypedDict
@@ -1319,6 +1320,15 @@ async def live_row_count(org: str, namespace: str, *, ch: Any | None = None) -> 
     import server.memory.store as memory_repo
 
     return await memory_repo.live_row_count(org, namespace, ch=ch)
+
+
+async def live_row_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str]
+) -> tuple[int, int]:
+    """`live_row_count`, and how many of those rows no actor in `not_by` wrote."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.live_row_counts_by_writer(org, namespace, not_by=not_by)
 
 
 async def shared_memory_count(org: str, namespace: str) -> int:

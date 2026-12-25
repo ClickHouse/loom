@@ -386,7 +386,9 @@ async def _widen_by_question(
         pooled = PooledRows(run.ranked, str(search_input.namespace))
         run.followed_from = list(run.ranked)
         # The names are drawn from the pool's hits: the trace row of a semantic follow
-        # stores their class, copied when any of them is (a chunk's '' is Loom's own text).
+        # stores their class, copied when any of them is (a chunk's '' is Loom's own text),
+        # and no query text, since no read tells whether a memory holds a rolling copy's
+        # words (`_query_storable` stays unset).
         query_class = hits_copied_class(run.followed_from) or "derived"
         for _bridge in bridge_entities(
             run.ranked,

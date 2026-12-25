@@ -1172,7 +1172,8 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
 
 def _label_lines(preview: Mapping[str, Any]) -> list[str]:
     """The counts of a default label or working_for change: who loses reach, the rows a
-    namespace taken out withholds, the admins who lose administration, and the caller."""
+    namespace taken out withholds, the admins who lose administration, what the bots a
+    working_for change names read in their runs for people, and the caller."""
 
     def n(key: str) -> int:
         return int(preview.get(key) or 0)
@@ -1194,6 +1195,14 @@ def _label_lines(preview: Mapping[str, Any]) -> list[str]:
         named = [str(a) for a in preview.get("admins_losing") or ()]
         more = f" (and {total - len(named)} more)" if total > len(named) else ""
         lines.append(f"Admins who lose its administration: {', '.join(named)}{more}")
+    if preview.get("working_for_rows") is not None:
+        capped = "+" if preview.get("working_for_delegators_capped") else ""
+        lines += [
+            f"Rows in this namespace: {n('working_for_rows')}",
+            f"Rows not written by these bots: {n('working_for_rows_not_by_named_bots')}",
+            "Delegators of these bots with no grant here: "
+            f"{n('working_for_delegators_without_grant')}{capped}",
+        ]
     if preview.get("caller_keeps") is False:
         lines.append("You lose reach to this namespace and its administration.")
     else:
