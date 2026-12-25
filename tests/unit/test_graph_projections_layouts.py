@@ -16,6 +16,8 @@ from server.core import pg
 from server.memory.store import graph_projections as gp
 
 NOW = datetime(2026, 10, 14, 12, 0, 0)
+# The store's own read, which the unit suite's fixture replaces in a `relink_cursor` test.
+_LINK_FORMAT = gp.link_format
 
 
 class _Keeper:
@@ -31,6 +33,7 @@ class _Keeper:
         # `loom.graph_link_formats`: (org, namespace) -> the formats kept, and its reads.
         self.kept: dict[tuple[str, str], list[int]] = {}
         self.kept_reads: list[tuple[str, str]] = []
+        self.sure_reads = 0
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
         assert table == gp.FORMATS and settings == {"async_insert": 0}  # stored when it returns
@@ -43,7 +46,7 @@ class _Keeper:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
         if gp.FORMATS in sql:  # the format kept beside the links, by its sort key
-            assert "select_sequential_consistency = 1" in sql
+            self.sure_reads += "select_sequential_consistency = 1" in sql
             at = ((params or {})["org"], (params or {})["ns"])
             self.kept_reads.append(at)
             return {"format": min(self.kept[at])} if at in self.kept else None
@@ -232,6 +235,10 @@ async def test_a_namespace_with_no_key_is_claimed_again_at_the_format_kept_besid
     assert await gp.link_format("o", "none", ch=ch) is None
     assert ch.kept_reads == [("o", "n"), ("o", "old"), ("o", "none")]
     assert await gp.claim_link_format("o", "n", gp.LEGACY, ch=ch) == gp.LINK_FORMAT
+    # A caller that records a format when it finds none reads the copy sequentially.
+    assert ch.sure_reads == 0
+    assert await gp.link_format("o", "none", ch=ch, sure=True) is None
+    assert ch.sure_reads == 1
 
 
 class _Postgres:
@@ -330,6 +337,8 @@ async def test_a_postgres_snapshot_reads_the_clock_the_generation_and_the_live_t
     )
     [(sql, args)] = postgres.calls
     assert "i.started_at > clock_timestamp() - make_interval(secs => $3)" in sql
+    # The row a format claim makes stands at generation 0: its time is no write's.
+    assert "CASE WHEN w.generation > 0 THEN w.written_at END AS written_at" in sql
     assert args == ("o", "n", 15.0)
     postgres.row = {"now": NOW, "generation": None, "written_at": None, "busy": []}
     snap = await gp.snapshot("o", "n", stale_s=15)
@@ -350,11 +359,67 @@ async def test_a_postgres_link_format_is_set_once_on_the_namespaces_write_row(
     assert "SET link_format = coalesce(w.link_format, EXCLUDED.link_format)" in sql
     assert "generation = " not in sql.split("ON CONFLICT")[1]
     postgres.row = {"link_format": None}
-    assert await gp.link_format("o", "n") is None
+    ch = _Keeper()
+    assert await gp.link_format("o", "n", ch=ch) is None
     assert postgres.calls[-1] == (
         "SELECT link_format FROM loom.graph_writes WHERE org = $1 AND namespace = $2",
         ("o", "n"),
     )
+    assert ch.kept_reads == [("o", "n")] and ch.keys == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor  # the gate and the claim run as they are
+async def test_a_namespace_with_no_postgres_format_is_claimed_at_the_one_kept_beside_its_links(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a deployment that switched its memory authority reads a namespace whose
+    # links are keyed from the first as having no format, so its reads follow every open
+    # fact and its next write, which finds the links, records it as legacy; or when a
+    # format recorded under the Postgres authority is not kept beside the links.
+    class _Switched(_Postgres):
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+            self.calls.append((" ".join(sql.split()), args))
+            if sql.lstrip().startswith("SELECT link_format"):
+                return {"link_format": None}  # the mover copies no `graph_writes` row
+            return {"link_format": args[2]}
+
+    switched = _Switched()
+    monkeypatch.setattr(pg, "fetchrow", switched.fetchrow)
+    monkeypatch.setattr(gp, "link_format", _LINK_FORMAT)
+    ch = _Keeper()
+    ch.kept[("o", "n")] = [gp.LINK_FORMAT]
+    assert await gp.link_format("o", "n", ch=ch) == gp.LINK_FORMAT
+    assert await gp.link_format("o", "none", ch=ch, sure=True) is None
+    claims = [args for sql, args in switched.calls if "INTO loom.graph_writes" in sql]
+    assert claims == [("o", "n", gp.LINK_FORMAT)]
+    assert ch.keys == {} and ch.sql == []  # no KeeperMap statement under this authority
+
+    await gp.keep_link_format("o", "m", gp.LEGACY, ch=ch)
+    assert ch.kept[("o", "m")] == [gp.LEGACY]
+
+    # Through the gate, with no sweep: a read of such a namespace is tested against its
+    # rows, and a write into one records the kept format without a probe for links,
+    # which would find the links ClickHouse still holds.
+    from server.memory.app import graph_support
+    from server.memory.store import graph_relink as relink_store
+
+    async def probed(*_: Any, **__: Any) -> bool:
+        raise AssertionError("a namespace with a kept format is probed for links")
+
+    monkeypatch.setattr(gp, "_default_client", lambda: ch)
+    monkeypatch.setattr(relink_store, "holds_links", probed)
+    ch.kept[("o", "read")] = [gp.LINK_FORMAT]
+    ch.kept[("o", "written")] = [gp.LINK_FORMAT]
+    graph_support.forget()
+    try:
+        assert await graph_support.born_keyed("o", "read")
+        await graph_support.claim("o", "written", ch=ch)
+        assert await graph_support.born_keyed("o", "written")
+    finally:
+        graph_support.forget()
+    assert ("o", "written", gp.LINK_FORMAT) in [a for sql, a in switched.calls if "INTO" in sql]
+    assert ch.kept[("o", "written")] == [gp.LINK_FORMAT, gp.LINK_FORMAT]
 
 
 @pytest.mark.asyncio

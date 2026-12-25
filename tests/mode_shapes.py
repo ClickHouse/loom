@@ -213,10 +213,13 @@ P_KEPT: tuple[Kept, ...] = (
     # A namespace's first graph link claims its link format, and a namespace with no
     # format recorded is probed for links (`graph_support.claim`). A process remembers a
     # recorded format, so the write that finds none sends the probe, whatever its op.
+    # Before the probe it reads the format kept beside the links, which ClickHouse holds
+    # under both authorities.
     *_kept(
         ANY,
         _seq(
             "memory.app.graph_support.claim",
+            "graph_link_formats",
             "entity_edge_memories",
             "entity_edge_rows",
             "entity_triple_memories",

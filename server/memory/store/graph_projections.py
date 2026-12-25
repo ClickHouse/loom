@@ -13,11 +13,14 @@ is stale or when a row goes stale. The table is a KeeperMap: a projection holds 
 `SLOTS` keys of its namespace, claimed by a strict INSERT and deleted at its end, or left
 to go stale when its begin is uncertain; one more key holds the namespace's last graph
 write, raised by a version-checked UPDATE, and one its link format, claimed once by a
-strict INSERT. No backup holds a KeeperMap, so the format is also kept in
-`loom.graph_link_formats`, beside the links it describes, and a namespace with no key is
-claimed again at the format kept there. A walk reads only its namespace's keys, by
+strict INSERT. A walk reads only its namespace's keys, by
 primary key, from the one Keeper every replica shares (read-after-write across replicas
 needs the Keeper's `quorum_reads`: docs/architecture/clickhouse.md).
+
+No backup holds a KeeperMap, and a switch of the memory authority copies no
+`loom.graph_writes` row, so under both authorities the link format is also kept in
+`loom.graph_link_formats`, beside the links it describes, and a namespace with no format
+recorded is claimed again at the format kept there.
 """
 
 from __future__ import annotations
@@ -126,28 +129,9 @@ class KeeperLayout:
     # flight, which the stale-slot sweep deletes (`leases`).
     _FORMAT = f"SELECT finished FROM {TABLE} WHERE token = {{token:String}}"
 
-    # The copy of a namespace's format beside its links, which a backup holds. Read
-    # sequentially: the replica that reads may be behind the one that kept it.
-    _KEPT = (
-        f"SELECT format FROM {FORMATS} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-        "ORDER BY format LIMIT 1 SETTINGS select_sequential_consistency = 1"
-    )
-
-    async def _key_format(self, ch: _CHClient, org: str, namespace: str) -> int | None:
+    async def link_format(self, ch: _CHClient, org: str, namespace: str) -> int | None:
         row = await ch.query_one(self._FORMAT, {"token": self._format_key(org, namespace)})
         return int(row["finished"]) - 1 if row else None
-
-    async def link_format(self, ch: _CHClient, org: str, namespace: str) -> int | None:
-        """The format the namespace's key holds. With no key, the format kept beside the
-        links, which a restore into an empty Keeper brings back: the key is then claimed
-        at it again, so the namespace keeps the format it had."""
-        found = await self._key_format(ch, org, namespace)
-        if found is not None:
-            return found
-        kept = await ch.query_one(self._KEPT, {"org": org, "ns": namespace})
-        if not kept:
-            return None
-        return await self.claim_link_format(ch, org, namespace, int(kept["format"]))
 
     async def claim_link_format(self, ch: _CHClient, org: str, namespace: str, value: int) -> int:
         """A strict insert: of two claims the first wins, and the other reads its value.
@@ -156,20 +140,10 @@ class KeeperLayout:
         key = self._format_key(org, namespace)
         if await self._insert(ch, org, namespace, key, finished=value + 1):
             return value
-        found = await self._key_format(ch, org, namespace)
+        found = await self.link_format(ch, org, namespace)
         if found is None:
             raise LookupError(f"the link format claimed for {org}/{namespace} is not readable")
         return found
-
-    async def keep_link_format(self, ch: _CHClient, org: str, namespace: str, value: int) -> None:
-        """Store the namespace's recorded format beside its links. Waited: the row is
-        stored before the caller's first link, so a backup that holds a link of this
-        build holds the format it was written under."""
-        await ch.insert(
-            FORMATS,
-            [{"org": org, "namespace": namespace, "format": value}],
-            settings={"async_insert": 0},
-        )
 
     async def _read(self, ch: _CHClient, org: str, namespace: str) -> tuple[datetime, list[Any]]:
         keys = [self._slot(org, namespace, i) for i in range(SLOTS)]
@@ -338,7 +312,8 @@ class PostgresLayout:
             written_at = greatest(w.written_at, clock_timestamp())
     """
     _SNAPSHOT = """
-        SELECT clock_timestamp() AS now, w.generation, w.written_at,
+        SELECT clock_timestamp() AS now, w.generation,
+               CASE WHEN w.generation > 0 THEN w.written_at END AS written_at,
                ARRAY(
                    SELECT i.token::text FROM loom.graph_inflight i
                    WHERE i.org = $1 AND i.namespace = $2
@@ -445,11 +420,36 @@ async def snapshot(
     return await _layout.snapshot(ch or _default_client(), org, namespace, stale_s=stale_s)
 
 
-async def link_format(org: str, namespace: str, *, ch: _CHClient | None = None) -> int | None:
-    """The namespace's recorded link format (`LINK_FORMAT`, `LEGACY`), None for none."""
+# The copy of a namespace's format beside its links, in ClickHouse under both authorities.
+_KEPT = (
+    f"SELECT format FROM {FORMATS} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+    "ORDER BY format LIMIT 1"
+)
+# For a claim: the replica that reads may be behind the one that kept the format.
+_KEPT_SURE = f"{_KEPT} SETTINGS select_sequential_consistency = 1"
+
+
+async def link_format(
+    org: str, namespace: str, *, ch: _CHClient | None = None, sure: bool = False
+) -> int | None:
+    """The namespace's recorded link format (`LINK_FORMAT`, `LEGACY`), None for none.
+
+    With none recorded under the serving authority, the format kept beside the links:
+    a restore into an empty Keeper and a switch of the memory authority leave the links
+    and that copy, and not the authority's record. The record is then claimed again at
+    the kept format, so the namespace keeps the format it had. `sure` reads the copy
+    sequentially, for a caller that records a format when it finds none."""
+    client = ch or _default_client()
     if pg.enabled():
-        return await _pg_layout.link_format(org, namespace)
-    return await _layout.link_format(ch or _default_client(), org, namespace)
+        found = await _pg_layout.link_format(org, namespace)
+    else:
+        found = await _layout.link_format(client, org, namespace)
+    if found is not None:
+        return found
+    kept = await client.query_one(_KEPT_SURE if sure else _KEPT, {"org": org, "ns": namespace})
+    if not kept:
+        return None
+    return await claim_link_format(org, namespace, int(kept["format"]), ch=client)
 
 
 async def claim_link_format(
@@ -465,10 +465,15 @@ async def claim_link_format(
 async def keep_link_format(
     org: str, namespace: str, value: int, *, ch: _CHClient | None = None
 ) -> None:
-    """Keep the namespace's recorded format where a restore of its links brings it back.
-    Under the Postgres authority the recorded format is a Postgres row already."""
-    if not pg.enabled():
-        await _layout.keep_link_format(ch or _default_client(), org, namespace, value)
+    """Store the namespace's recorded format beside its links, under both authorities.
+    Waited: the row is stored before the caller's first link, so a backup that holds a
+    link of this build, and a deployment that switches its memory authority, hold the
+    format the link was written under."""
+    await (ch or _default_client()).insert(
+        FORMATS,
+        [{"org": org, "namespace": namespace, "format": value}],
+        settings={"async_insert": 0},
+    )
 
 
 def _reset_for_tests() -> None:
