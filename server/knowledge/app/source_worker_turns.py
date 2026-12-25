@@ -174,7 +174,6 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.source_contract import WORDS
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
-from server.knowledge.domain.source_notices import Notice
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -811,13 +810,16 @@ async def _commit(
     input: KnowledgeSourceWorkerCommitInput,
 ) -> tuple[Turn, KnowledgeSourceWorkerCommitOutput]:
     """Record the commit `input`: the turn it proved and the answer. A commit that moved
-    the source into or out of a failing state sends its notice once the state is written
-    (`source_notices`)."""
+    the source into or out of a failing state sends its notice once the state is written,
+    whatever ends the call after it (`source_notices`)."""
     _check_commit(input)
     report = _reader_report(input)
     name = domain.normalize_name(input.name)
     revoked = input.done and input.error == "access_revoked"
-    async with source_ops.sources_lease(input.org, input.namespace):
+    async with (
+        source_notices.sent_on_exit() as notices,
+        source_ops.sources_lease(input.org, input.namespace),
+    ):
         turn = await current(input.org, input.namespace, name, input.claim, ended_ok=True)
         src = turn.src
         lease_name = domain.turn_lease_name(src.org, src.namespace, src.name)
@@ -912,15 +914,15 @@ async def _commit(
                 done=input.done,
                 now=now,
             )
-        notice = source_notices.record(src, after)
-        await store.write_state(
-            src.org,
-            src.namespace,
-            src.name,
-            source_id=src.source_id,
-            state_value=turn.stored.get("state_value", ""),
-            detail=after,
-        )
+        with notices.recorded(src, after):
+            await store.write_state(
+                src.org,
+                src.namespace,
+                src.name,
+                source_id=src.source_id,
+                state_value=turn.stored.get("state_value", ""),
+                detail=after,
+            )
         if answer.qualification == "stored":
             _qualified(src, after[conformance.REPORT_KEY])
         _count_field_profile(after["counts"], state.counts if same_turn else {})
@@ -929,9 +931,7 @@ async def _commit(
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)
-    answer.retired += await _past_lease(
-        turn, input, notice, held=held, revoked=revoked, whole=whole
-    )
+    answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return turn, answer
 
 
@@ -982,21 +982,13 @@ def _qualified(src: KnowledgeSource, stored: dict[str, Any]) -> None:
 
 
 async def _past_lease(
-    turn: Turn,
-    input: KnowledgeSourceWorkerCommitInput,
-    notice: Notice | None,
-    *,
-    held: int,
-    revoked: bool,
-    whole: bool,
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, held: int, revoked: bool, whole: bool
 ) -> int:
     """What a commit does outside the sources lease, which every write of the namespace's
-    sources waits for: the state notice its write recorded (`source_notices`); a revoked
-    turn's retirement, whose entry is queued and state written, so the retirement worker
-    finishes whatever this request's bound leaves; and after the last commit of a whole
-    listing, the fields of the copies it left, read beside the request
-    (`catalog_probe.record_fields`). The copies it retired."""
-    await source_notices.send(turn.src, notice)
+    sources waits for: a revoked turn's retirement, whose entry is queued and state
+    written, so the retirement worker finishes whatever this request's bound leaves; and
+    after the last commit of a whole listing, the fields of the copies it left, read
+    beside the request (`catalog_probe.record_fields`). The copies it retired."""
     retired = await _retire_revoked(turn, held) if revoked else 0
     if input.done and whole:
         catalog_probe.record_fields(turn.src, read=input.counts.listed)

@@ -3681,9 +3681,9 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
     every write of it, keeping its stamp and every other key, and write it when `edit`
     returns True. False when nothing was written: the source is gone, replaced or a
     worker source, or `edit` declined. A failed write raises. An edit that moved the
-    source into or out of a failing state sends its notice once it is written
-    (`source_notices`)."""
-    async with sources_lease(src.org, src.namespace):
+    source into or out of a failing state sends its notice once it is written, whatever
+    ends the call after it (`source_notices`)."""
+    async with source_notices.sent_on_exit() as notices, sources_lease(src.org, src.namespace):
         with sequential_reads():
             fresh = await current_native_source(src)
         if fresh is None:
@@ -3692,9 +3692,15 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
         detail = domain.json_object(state.get("detail", ""))
         if not edit(detail):
             return False
-        notice = source_notices.record(fresh, detail)
-        await _write_detail(fresh, state, detail)
-    await source_notices.send(fresh, notice)
+        with notices.recorded(fresh, detail):
+            await store.write_state(
+                fresh.org,
+                fresh.namespace,
+                fresh.name,
+                source_id=fresh.source_id,
+                state_value=state.get("state_value", ""),
+                detail=detail,
+            )
     return True
 
 
@@ -3762,14 +3768,6 @@ async def _update_state(
     stamp."""
     detail = domain.json_object(state.get("detail", ""))
     detail.update(changes)
-    await _write_detail(src, state, detail)
-
-
-async def _write_detail(
-    src: KnowledgeSource, state: dict[str, str], detail: dict[str, Any]
-) -> None:
-    """Write `detail`, decoded from the sync state `state` read under the lease and
-    changed, back over that state, keeping its stamp."""
     await store.write_state(
         src.org,
         src.namespace,

@@ -162,8 +162,8 @@ def event_id(webhook_id: str, event: str, change: Mapping[str, Any]) -> str:
     (a delete_version check that runs twice) repeats the id, and the receiver drops
     the repeat."""
     if event in SOURCE_EVENT_TYPES:
-        parts = (change["source_id"], change["previous_state"], change["source_state"])
-        seed = "|".join((webhook_id, event, *map(str, parts), str(change["at"])))
+        source = (change["source_id"], change["previous_state"], change["source_state"])
+        seed = "|".join(map(str, (webhook_id, event, *source, change["at"])))
     else:
         what = change.get("erasure_id") or change.get("memory_id")
         seed = "|".join((webhook_id, event, str(what), str(change.get("version", 0))))

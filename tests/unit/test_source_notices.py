@@ -34,6 +34,27 @@ def test_a_governance_block_reads_blocked_whatever_the_turn_left() -> None:
     assert notice_state({"status": "ok", "blocked": ["governance_unread"]}) == "blocked"
 
 
+def test_a_worker_sources_rate_limited_turn_reads_ok() -> None:
+    """A worker source's turn its upstream rate-limited ends `failed` with the reason; it
+    waits out the limit as a native `rate_limited` turn does. Another reason fails."""
+    assert notice_state({"status": "failed", "reason": "rate_limited"}) == "ok"
+    assert notice_state({"status": "failed", "reason": "upstream_unavailable"}) == "failed"
+
+
+def test_a_status_this_build_does_not_know_sends_nothing_and_keeps_the_record() -> None:
+    """A newer build's status during a rolling upgrade is neither failing nor ok here:
+    reading it as ok would send a false recovery, and the newer build's next write the
+    failure again."""
+    assert notice_state({"status": "later_word"}) is None
+    detail: dict[str, Any] = {}
+    _write(detail, "failed", T0)
+    kept = dict(detail[NOTIFIED])
+    assert _write(detail, "later_word", T0 + timedelta(seconds=SPACING_S + 1)) is None
+    assert detail[NOTIFIED] == kept
+    back = _write(detail, "ok", T0 + timedelta(seconds=SPACING_S + 2))
+    assert back is not None and (back.previous, back.state) == ("failed", "ok")
+
+
 def _write(detail: dict[str, Any], status: str, at: datetime) -> Notice | None:
     """The state write of `status` at `at`, as its writer records its notice."""
     detail["status"] = status

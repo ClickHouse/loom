@@ -1824,14 +1824,17 @@ id from it.
 
 `source.state_changed` is sent when a source's sync state moves between `ok` and a failing
 status (`failed`, `credential_invalid`, `needs_reconnect`, `blocked` and the others) or
-from one failing status to another: by a sync turn, a worker source's commit or any other
-write of its sync state. A rate-limited turn, a first import and a turn that never
-ran read as `ok`. The event names the source by `source_id`, which `knowledge.source.list`
-answers beside its name, and carries the state it left and the one it entered; no name,
-error text, memory or identity. A source that flaps sends at most one event of each
-transition within `LOOM_SOURCE_PROBE_INTERVAL_SECONDS` (300 by default); its next move
-after that sends. A mirrored source, which not every reader of the namespace sees, sends
-none.
+from one failing status to another, as a sync turn or a worker source's commit writes it;
+a status set by another write, such as a governance block, is sent when a turn next
+writes the source's state. A rate-limited turn, a first import and a turn that never ran
+read as `ok`. The event names the source by `source_id`, which `knowledge.source.list`
+answers beside its name, and carries the state it left, the one it entered and the
+`actor` of the write that moved it; no name, error text, memory or identity tuple. A
+source that flaps sends at most one event of each transition within
+`LOOM_SOURCE_PROBE_INTERVAL_SECONDS` (300 by default); its next move after that sends.
+Each move is announced at most once: when its outbox row cannot be written, that event is
+lost, and the source's next move sends the next one. A mirrored source, which not every
+reader of the namespace sees, sends none.
 
 ```json
 {

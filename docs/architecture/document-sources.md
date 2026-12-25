@@ -3918,14 +3918,24 @@ sends none: a namespace's webhook must not learn of a source its readers do not 
 
 - **States.** A source's notice state is its shown status (`sync_of_state`, so a
   governance block reads `blocked`) when that status is in `sync_health.FAILING`, and `ok`
-  for any other: never run, ok, importing, rate-limited, budget unavailable. A move
-  between two failing statuses is a transition too.
-- **Where.** Every write of a source's sync state that can move it records the notice in
-  the detail it writes (`source_notices.record`): a native turn's `_write_state`, a worker
+  for any other: never run, ok, importing, rate-limited (a worker source's `failed` turn
+  with reason `rate_limited` too), budget unavailable. A move between two failing
+  statuses is a transition too. A status outside `sync_health.KNOWN`, which a newer build
+  wrote during a rolling upgrade, sends nothing and leaves the record as it is, so an
+  older replica never reads a newer failing status as a recovery.
+- **Where.** The writes that end a turn or edit a status record the notice in the detail
+  they write (`source_notices.Notices.recorded`): a native turn's `_write_state`, a worker
   source's commit and `edit_sync_detail`. The record is made inside the sources lease,
   against the detail read under it, and the event is announced once the write returned
-  and the lease is released: a write that fails sends nothing, and two writers never both
-  send one move.
+  and the lease is released (`source_notices.sent_on_exit`): a write that fails sends
+  nothing, and two writers never both send one move. Once the write returned, the event
+  is announced whatever ends the call after it (a lease release, a later step, a
+  cancellation), since the stored record holds the move back from every later write. A
+  status another write sets, such as a governance pass's block, is sent by the next of
+  these writes.
+- **At most once.** The record is written before the event is announced, so an
+  announcement whose outbox insert fails, or a write that landed although its call
+  raised, loses that event; the source's next move sends the next one.
 - **The record.** The detail keeps `notified: {state, at, sent}`, the state the last
   notice was sent for, written in the same version as the status it describes. Each
   write compares its notice state with `notified.state` (`ok` when there is none), not

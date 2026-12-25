@@ -2911,10 +2911,13 @@ async def _write_state(
     A complete turn that served a request settles it (`_settle_request`). A source that
     holds no follow item as registered now keeps its follow keys cleared, whatever the
     turn resolved (`slack_follow.clear_follow_state`). A turn that moved the source into
-    or out of a failing state sends its notice once the state is written
-    (`source_notices`)."""
+    or out of a failing state sends its notice once the state is written, whatever ends
+    the call after it (`source_notices`)."""
     asked = json_object(read.get("detail", "")).get("requested_at")
-    async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
+    async with (
+        source_notices.sent_on_exit() as notices,
+        source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s),
+    ):
         with sequential_reads():
             fresh = await _registered(src)
             if fresh is None:
@@ -2953,16 +2956,15 @@ async def _write_state(
                 detail.pop("full", None)
                 if asked:
                     _settle_request(detail, turn, now, again=again)
-        notice = source_notices.record(fresh, detail)
-        await store.write_state(
-            src.org,
-            src.namespace,
-            src.name,
-            source_id=src.source_id,
-            state_value=stamp,
-            detail=detail,
-        )
-    await source_notices.send(fresh, notice)
+        with notices.recorded(fresh, detail):
+            await store.write_state(
+                src.org,
+                src.namespace,
+                src.name,
+                source_id=src.source_id,
+                state_value=stamp,
+                detail=detail,
+            )
 
 
 def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again: bool) -> None:

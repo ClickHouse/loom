@@ -1,17 +1,21 @@
-"""Each write of a source's status sends its state notice once that write landed: a turn's
-end, a worker's commit and an edit of the sync detail (`edit_sync_detail`). A source not
-shared with its namespace sends none."""
+"""The writes that end a turn or edit a source's status send its state notice once that
+write returned, whatever ends the call after it: a turn's end, a worker's commit and an
+edit of the sync detail (`edit_sync_detail`). A write that raises sends nothing. A source
+not shared with its namespace sends none."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 
 from server.knowledge.app import source_notices, source_sync
+from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as app
 from server.knowledge.domain.source_notices import NOTIFIED
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
@@ -83,6 +87,39 @@ def test_a_turn_that_fails_an_ok_source_sends_one_notice_after_its_write(
     assert _states(announced) == [("ok", "failed"), ("failed", "ok")]
 
 
+def test_a_turn_whose_lease_release_fails_after_its_write_still_sends(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced
+) -> None:
+    """The stored record holds the move back from every later write, so a failure after
+    the write returned must not lose the notice."""
+    src = _added(fake, monkeypatch, announced)
+
+    @contextlib.asynccontextmanager
+    async def unreleased(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        yield
+        raise RuntimeError("lease not released")
+
+    monkeypatch.setattr(app, "sources_lease", unreleased)
+    with pytest.raises(RuntimeError):
+        asyncio.run(source_sync._write_state(src, {}, _turn("failed")))
+    assert _states(announced) == [("ok", "failed")]
+    assert announced[0][1]["stored"]["state"] == "failed"
+
+
+def test_a_turn_whose_write_raises_sends_nothing(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced
+) -> None:
+    src = _added(fake, monkeypatch, announced)
+
+    async def refused(*_: Any, **__: Any) -> None:
+        raise RuntimeError("write refused")
+
+    monkeypatch.setattr(fake, "write_state", refused)
+    with pytest.raises(RuntimeError):
+        asyncio.run(source_sync._write_state(src, {}, _turn("failed")))
+    assert announced == []
+
+
 def test_a_mirrored_sources_turn_sends_none(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced
 ) -> None:
@@ -117,12 +154,35 @@ def test_a_commit_to_needs_reconnect_sends_one_notice(world: _World, announced: 
     assert change["stored"]["state"] == "needs_reconnect"
 
 
+def test_a_commit_whose_step_after_its_write_fails_still_sends(
+    world: _World, announced: _Announced, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.assign()
+
+    def unverified(src: Any) -> None:
+        raise RuntimeError("cache not cleared")
+
+    monkeypatch.setattr(turns, "_verified", unverified)
+    with pytest.raises(RuntimeError):
+        _done(_claim().claim, listing="partial", error="reconnect_required")
+    assert _states(announced) == [("ok", "needs_reconnect")]
+
+
+def test_a_rate_limited_commit_sends_nothing(world: _World, announced: _Announced) -> None:
+    """A worker source's rate-limited turn ends `failed` with the reason and waits out the
+    limit: no notice, as for a native turn that reads `rate_limited`."""
+    world.assign()
+    _done(_claim().claim, listing="partial", error="rate_limited")
+    assert world.detail()["status"] == "failed" and announced == []
+
+
 @pytest.mark.parametrize("status", sorted(FAILING))
 def test_an_edit_that_clears_a_failing_status_sends_one_notice(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced, status: str
 ) -> None:
-    """A writer that sets or clears a status outside a turn does it through the one edit
-    path, which sends the notice."""
+    """An edit of the sync detail outside a turn that sets or clears a status sends the
+    notice: `save_sync_detail` is its caller here, and the status writers outside a turn
+    take the same path."""
     src = _added(fake, monkeypatch, announced)
 
     def set_to(value: str) -> Any:
