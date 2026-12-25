@@ -30,13 +30,12 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutIdentitiesInput,
     KnowledgeSourceWorkerPutIdentitiesOutput,
 )
-from server.knowledge.app import identity_stream, mirrors, org_identity
+from server.knowledge.app import identity_stream, org_identity
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.source_worker_turns import IDENTITIES, Turn, current
+from server.knowledge.app.source_worker_turns import IDENTITIES, Turn, current, with_mirror
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_bound_s
-from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.knowledge.store import sources as store
 from server.observability import metrics
 from server.observability.budget_shape import note_budget_shape
@@ -63,16 +62,6 @@ def _next_due(turn: Turn, detail: dict[str, Any], now: datetime) -> int:
     )
     identities = max(0, math.ceil((at - now).total_seconds()))
     return min(turn.documents_due_s(detail, now), identities)
-
-
-async def _with_mirror(turn: Turn) -> Turn:
-    """`turn` with its source's mirror, made now under the turn proved again when its
-    namespace has none: a mirrored source's groups are stored there."""
-    src = turn.src
-    if src.access != MIRRORED_ACCESS or turn.home:
-        return turn
-    mirror = await mirrors.ensure_mirror(src.org, src.namespace, still_current=turn.still_current)
-    return turn._replace(src=dataclasses.replace(src, mirror=mirror), home=mirror)
 
 
 async def handle_knowledge_source_worker_put_identities(
@@ -203,7 +192,7 @@ async def _groups(
         fit = page.fit
     else:
         if input.groups:
-            turn = await _with_mirror(turn)
+            turn = await with_mirror(turn)  # a mirrored source's groups are stored there
         fit = await identity_stream.write_groups(
             turn.src, input.groups, claimed_at, written, room=room
         )

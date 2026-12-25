@@ -2897,9 +2897,12 @@ in ClickHouse as before.
      295's does. Apart from any move, N-1's `loom cell` scan refuses a Postgres N migrated,
      whose `loom.authority_mover_scopes` has an `org` column its classification lacks, so
      `loom cell` runs from N from then on; the ClickHouse marker has no `org` column, which
-     the scan does not list. N-1 reads neither table. A document head the mover copies
-     records no chunks (`chunks_revision` and `chunks_version` NULL) until its next write
-     that inserts chunks, a state that lasts: every later build serves such a head by its
+     the scan does not list. N-1 reads neither table. `--abort` records `aborting` in
+     `loom.authority` from emptying the copy until it ends, which N-1 never meets, as no
+     replica runs N-1 from the first pass: N's removals from the copy refuse on it, naming
+     the abort, until `--abort`, run again, ends. A document head the mover copies records
+     no chunks (`chunks_revision` and `chunks_version` NULL) until its next write that
+     inserts chunks, a state that lasts: every later build serves such a head by its
      revision alone (`server/knowledge/domain/serving.py`).
      `tests/unit/test_authority_copy.py` checks the erasure step and the org's removal,
      `tests/unit/test_document_purge_store.py` the purge's,
@@ -20747,6 +20750,129 @@ in ClickHouse as before.
      `tests/unit/test_source_worker_ops.py`, `tests/unit/test_source_worker_mirrored.py`
      and `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version
      gate does not check this rule.
+
+857. **The mirror latch is set when a mirror is made or written, and at boot while the
+     registry names one** (no migration; the latch's row and table are N-1's). N
+     registers a new mirror 5 seconds after a fresh proof set the knowledge mirror
+     latch, once every process's kept absence has expired, and sets the latch before a
+     turn writes a live mirror, reusing a kept answer for 5 seconds
+     (`mirrors.ensure_mirror`, `mirrors.latch_before_write`). A process of N with
+     `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off also sets it at boot while the
+     registry names a live mirror (`session_admission.latch_at_boot`), reading no
+     document; after a Postgres restore, `loom reconcile --restored postgres --apply`
+     sets it for a mirror's documents the registry lost, as it does on N-1. N-1 sets it
+     only while its own switch is on. Both builds read the same latch and refuse an
+     undeclared client's session content once it is set, so from the first N boot on a
+     deployment that holds a mirror every replica, N-1 included, answers that client 409
+     `SESSION_PROTECTION_REQUIRED`. An undeclared session-content read admitted before
+     the mirror was registered, on an absence from a proof begun before the latch was
+     set, and still running when the mirror is written can return that mirror's copies,
+     which gives that client nothing a `knowledge.get` would not (it answers them with
+     `mirrored: true`); every later session-content op from that client is refused. With
+     the switch off N refuses a Slack add with `access: members` and a new mirrored
+     assignment with `mirrored_sources_off`, which N-1 takes; a mirror N-1 makes for one
+     of them during the rollout, with no latch and no wait, is latched by the next turn
+     of N that writes it, or the next boot of a replica of N, with no operator step. N's
+     `knowledge.source.list` answers `slack_private_channel_members` and
+     `ops.capabilities` answers `mirrored_sources`, which N-1 omits: an N dashboard
+     reading N-1 offers no member access and keeps the mirrored choice by `access_lists`
+     alone. A rollback leaves the latch set: no build clears it, and the design's
+     mirror-erase command has no code yet.
+     `tests/unit/test_knowledge_source_sync_mirror.py`,
+     `tests/unit/test_mirror_latch.py`, `tests/unit/test_source_worker_mirrored.py`,
+     `tests/unit/test_source_worker_put_batch.py`,
+     `tests/unit/test_source_worker_identities.py`,
+     `tests/unit/test_session_protection_admission.py`,
+     `tests/unit/test_assigned_source.py`, `tests/unit/test_slack_private_options.py`
+     and `tests/unit/test_slack_private_listing.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+858. **A privacy purge of every version of an address deletes the address's open ingestion
+     jobs created before its removal under the Postgres authority, as under the ClickHouse
+     authority** (`pg_documents._PURGE_STEPS`; no migration, no stored form, no step
+     name). N's purge deletes in its Postgres transaction every job of such an address
+     created before the removal, whatever its state, and its originals step then keeps no
+     original for such a job. A purge run by N-1 deletes the finished ones and keeps an
+     open one with the originals it names; its record stays `removed`, both builds count
+     that job as residue, and a later pass of N that still purges the address whole
+     deletes it, after which the original-blob GC deletes what nothing names once the
+     namespace has no active hold. A worker of either build whose job a purge of N deleted
+     reads no row at its next read or save and stops, as both do for a job an erasure
+     deleted. Under the ClickHouse authority both builds delete those jobs. A rollback
+     needs no step of its own. `tests/integration/test_document_purge_pg.py` and
+     `tests/integration/test_document_purge.py` check N's side; the mixed-version gate
+     runs no purge by N-1.
+
+859. **A source worker puts originals** (`425_worker_originals_gate.sql`, no statement;
+     `worker_originals.WORKER_ORIGINALS_MIGRATION`; the claim mode of
+     `POST /v1/knowledge.upload`, `payload_kind` `original` and `transcript` on
+     `knowledge.source.worker.put`, and the source media jobs of kind `table` they
+     queue). N lists `originals` among a claim answer's `server_features`, and takes a
+     claim upload and a put of an original or a transcript, only once `machines.fleet_at`
+     says every live process runs the marker (503 `OVERLOADED`, reason
+     `rollout_incomplete`, `retry_after_s` 30 until then), so no N-1 process stores an
+     original's put as text, refuses its fields, or runs a `table` job, which N-1 fails
+     `unsupported_source`. The put's new fields are optional and its new statuses are
+     answered only to a put that sent an original; a worker that sees no `originals`
+     sends text, which both builds take. A claim upload holds its own admission pool,
+     `claim_upload_bytes`, five times `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`
+     (1.25 GiB at the default) a process, taken only while a worker's body is read or a
+     put reads a transcript original back.
+
+     Rolled back to N-1, an open `table` job ends `unsupported_source` with nothing
+     written, the claim upload it held expires, and the worker, whose claims no longer
+     list `originals`, sends text again. The copies N wrote stay as the source's copies.
+     `tests/unit/test_worker_originals.py` and `tests/unit/test_schema_baseline.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+860. **A code answer's lessons are fitted after its rows** (no migration; no stored form or
+     wire field changes). N fits a `code.grep`, `code.callers`, `code.callees`,
+     `code.impact`, `code.enclosing` or `code.outline` reply by its largest top-level list
+     other than `lessons`, then puts back the lessons the budget has room for and counts the
+     others in `lessons_left_out`; N-1 fits it by its largest top-level list, which can be
+     `lessons`. A `cut.next` names a position in the list its reply was cut in and the
+     digest of that list (`reply_set`), so a continuation of a reply that one build cut in
+     its lessons and the other in its rows is served from that position in the other list,
+     with `set_changed: true`: its pages can serve rows again or skip some. N-1 cuts a
+     `code.read` reply, which names no continuation, in its largest list too, where N cuts
+     its rows and puts back the lessons that fit. N serves a reply of any of these ops, or
+     of `code.search`, whose lessons alone overran the budget, which N-1 refuses with
+     `reply_budget_too_small` unless it cut that reply in its lessons, and on N a
+     `code.search` page or MCP places reply under a `token_budget` carries only the lessons
+     that budget leaves room for, where N-1 carries every one. Nothing is stored, so a
+     rollback needs no step. `tests/unit/test_reply_budget.py`,
+     `tests/unit/test_code_result_lessons.py` and `tests/unit/test_code_search_places.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+861. **Every ingestion pass leaves a record once every replica runs the table**
+     (`loom.knowledge_source_passes`, migration `426_knowledge_source_passes.sql`): N
+     writes one row per sync turn, and per worker turn that ends or lapses, only once
+     every live replica runs migration 426 (`source_passes.record`,
+     `machines.fleet_at_cached`): N-1's namespace erasure has no statement for the
+     table, so a row written beside it could outlive the namespace's erasure. Reads wait
+     for the same mark, so before it `knowledge.source.list` and
+     `knowledge.source.inspect` answer with an empty `last_good_pass`, and their
+     `progress` and the catalogue's carry no rate. The listing progress lives in the
+     sync state (`listing`, `turn_started_at`, `turn_estimate`, `listed_items`, and a
+     Slack channel entry's `walk_documents`); N-1 copies keys it does not know when it
+     rewrites a state and never advances them, so while both builds run the progress
+     counts the turns N runs, and a worker turn N-1 claimed that lapses is dated by the
+     last turn N claimed. A source synced before N keeps no listing, and shows none
+     until a turn on N lists it from its start: a turn that lists only what changed
+     since begins none. A Slack channel walk N-1 starts keeps the count of the walk
+     before it, which N's turns of that walk add to until the channel's next walk starts
+     on N. A native turn on N dates the end of a complete full listing in the sync
+     state's `last_full_at`, which N-1 keeps and never moves: while both builds run, a
+     source shows the last complete listing a turn on N ended, and none before one has.
+     N-1 rewrites a mirrored source's namespace row without `last_full_at` and
+     `first_full_at`, which N's next turn copies back from the mirror row. A source
+     worker sends `counts.pages`, `counts.passed` and the commit's `total_estimate`;
+     N-1 drops the two counts and names `total_estimate` in `ignored_args`, and N reads
+     a commit without them, from an older worker, as pages and an estimate unknown and
+     the documents it listed as the ones it passed. A rollback leaves rows nothing
+     reads, which the table's 90-day TTL removes; erasing a namespace on N-1 leaves its
+     rows until then. `tests/unit/test_source_passes.py` checks the gate; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

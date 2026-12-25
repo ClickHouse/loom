@@ -991,13 +991,14 @@ every request by `server/transport/body_limit.py`). A request over a cap gets 42
 TypeScript, Go, Rust and Ruby SDKs resend it for any op, as any 429; the Java and .NET SDKs
 raise it with `retry_after`. Health checks take nothing.
 
-| Pool         | Setting (default)                                                                             | Counts                                                                                                                                                                                                                               |
-| ------------ | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Requests     | `LOOM_MAX_IN_FLIGHT_REQUESTS` (512)                                                           | Every request that is not held, an upload or a `POST /mcp`, until its last byte is sent; on `/mcp`, each JSON-RPC entry of a batch for its own run                                                                                   |
-| Held calls   | `LOOM_MAX_IN_FLIGHT_HELD` (1024)                                                              | `task.watch`, assistant answers and `knowledge.download` for as long as they stream; `task.pull` and `task.updates` with `wait_seconds` above 0, once their input validates; an MCP call while it waits out its namespace rate limit |
-| Body bytes   | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` (192 MiB)                                                     | A JSON body's bytes as they arrive (a chunked one in 1 MiB steps until its last chunk, then its size), then its parsed size before it is parsed                                                                                      |
-| Upload bytes | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` (0: one `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` file at its peak) | `knowledge.upload` bodies at 5x their size, their measured peak with headroom                                                                                                                                                        |
-| Uploads      | `LOOM_MAX_IN_FLIGHT_UPLOADS` (4; 1 on Loom Lite)                                              | `knowledge.upload` calls reading or storing a body                                                                                                                                                                                   |
+| Pool               | Setting (default)                                                                             | Counts                                                                                                                                                                                                                               |
+| ------------------ | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Requests           | `LOOM_MAX_IN_FLIGHT_REQUESTS` (512)                                                           | Every request that is not held, an upload or a `POST /mcp`, until its last byte is sent; on `/mcp`, each JSON-RPC entry of a batch for its own run                                                                                   |
+| Held calls         | `LOOM_MAX_IN_FLIGHT_HELD` (1024)                                                              | `task.watch`, assistant answers and `knowledge.download` for as long as they stream; `task.pull` and `task.updates` with `wait_seconds` above 0, once their input validates; an MCP call while it waits out its namespace rate limit |
+| Body bytes         | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` (192 MiB)                                                     | A JSON body's bytes as they arrive (a chunked one in 1 MiB steps until its last chunk, then its size), then its parsed size before it is parsed                                                                                      |
+| Upload bytes       | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` (0: one `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` file at its peak) | `knowledge.upload` bodies at 5x their size, their measured peak with headroom                                                                                                                                                        |
+| Claim upload bytes | 5x `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES` (one 256 MiB original at its peak)       | `knowledge.upload` bodies a source worker sends under its turn's claim (`X-Loom-Source-Claim`), and a transcript original its put reads back whole, at 5x their size                                                                 |
+| Uploads            | `LOOM_MAX_IN_FLIGHT_UPLOADS` (4; 1 on Loom Lite)                                              | `knowledge.upload` calls reading or storing a body                                                                                                                                                                                   |
 
 - **Held calls have their own pool** because they last: a long-poll waits up to 30 s and
   a stream up to 10 minutes, re-reading ClickHouse every few seconds. In the request pool,
@@ -1021,7 +1022,14 @@ raise it with `retry_after`. Health checks take nothing.
   The peak factor is measured on the process's resident high-water mark against a ClickHouse
   server by `tests/integration/test_upload_peak_memory.py`, which holds chDB to the same
   factor where chdb is installed. A file larger than the pool allows gets 413; at the
-  default the pool admits one full-size file per process, or several smaller.
+  default the pool admits one full-size file per process, or several smaller. A source
+  worker's original, uploaded under its turn's claim, reserves from a claim pool of its own,
+  sized by its own cap: a deployment whose workers upload no original holds no more upload
+  memory than the plain pool, and one that does may hold up to 1.25 GiB more per process
+  while a worker uploads one at the default cap. The route proves the claim before it reads
+  a byte, so a header that does not verify, an empty one included, reserves nothing. A put
+  that reads a transcript original back whole to convert it holds the same pool, as an
+  upload of its size does, so puts and uploads at once stay within it.
 - **Bytes are reserved when the route first reads the body**, which an op route and an
   upload do after verifying the bearer; `POST /mcp` reads its body first, to know whether
   its methods need a token. A body that stalls keeps its reservation; the bundled proxy

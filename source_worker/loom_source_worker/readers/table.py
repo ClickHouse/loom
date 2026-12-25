@@ -14,10 +14,11 @@ the rules below hold for every statement; no claim, setting or variable relaxes 
   and any value but 2 ends it. The turn then checks the table contract before its first
   read (`table_kit`): a user that holds any grant but a reader's, itself or through a
   role, ends it `tool_not_allowed`, and so does an access column on a namespace
-  profile's table; a mapped column that is missing or of a type the contract does not
-  admit, or a column the field profile keeps that is missing, ends it `mapping_changed`,
-  and a row whose `updated_at` is ahead of the table server's clock `protocol`. A full
-  listing that starts a walk first checks that no two rows share an id.
+  profile's table; a mapped column that is missing, not granted to the user or of a
+  type the contract does not admit, or a column the field profile keeps that is missing
+  or not granted to the user, ends it `mapping_changed`, and a row whose `updated_at` is
+  ahead of the table server's clock `protocol`. A full listing that starts a walk first
+  checks that no two rows share an id.
 - After that read, the session sends `SHOW GRANTS` and `SHOW GRANTS FINAL` and fixed
   reads of `system.enabled_roles` and `system.columns`; every other statement is a
   `SELECT` built from the profile's names alone. Each has a time limit and bounds on its
@@ -383,8 +384,9 @@ class _Statements:
         # The walk: the rows before the cursor and from 1970 on, newest first.
         walk = ("<", f"{at} DESC, {key} DESC", since_1970)
         self.walk = page(*walk)
-        # A snapshot listing reads the scope's count with its walk's first page, as a
-        # scalar of that statement, and again after its last page.
+        # The scope's count, the listing's estimate: a snapshot listing reads it with its
+        # walk's first page, as a scalar of that statement, and again after its last page;
+        # a column listing reads it alone, before its first page.
         self.first_page = page(*walk, counted=True)
         self.end_count = f"SELECT count() AS total {scope} FORMAT JSON"
         # The newest row of the item of each id the absence check asks about, with its
@@ -1099,7 +1101,9 @@ class TableReader:
         walk's cursor to a time no later than the walk's first row, so the absence check
         asks the table about each copy it did not name (`still_held`). One call lists
         PAGES_PER_CALL pages at most and leaves `more` true on its last page when rows
-        are left."""
+        are left. A call that starts a walk counts the scope's rows before or with its
+        first page (`_estimate`), and each of its pages carries that count as the
+        listing's estimate."""
         cursor = _decode(checkpoint)
         legs: tuple[_Leg, ...]
         if cursor is None or (full and cursor.down is None and not cursor.walked):
@@ -1116,8 +1120,8 @@ class TableReader:
         # moved. Like the engine's record of the ids a turn listed, it holds no more
         # than the rows one call reads.
         named: set[tuple[int, str]] = set()
-        # A snapshot table's call that starts a walk counts the scope's rows with the
-        # walk's first page, and the rows it names.
+        # A call that starts a walk counts the scope's rows: a snapshot table's with the
+        # walk's first page, and the rows it names; a column table's on its own before it.
         counted = started and self._config.deletion_mode == "snapshot"
         total: int | None = None
         seen = 0
@@ -1126,6 +1130,8 @@ class TableReader:
             # A full listing that starts a walk alone: the count reads every row of the
             # scope.
             await self._refuse_repeated_ids(deadline)
+        if started and not counted:
+            total = await self._estimate(deadline)
         leg = 0
         for _ in range(self._pages_per_call):
             if legs[leg] == "walk":
@@ -1140,7 +1146,8 @@ class TableReader:
                 up = cursor.up
                 if first:
                     up, first = (read.passed[0] if read.passed else (0, "")), False
-                    total = read.total
+                    if counted:
+                        total = read.total
                 down = None if read.ended else read.last
                 cursor = _Cursor(up, down, walked=started and read.ended)
             else:
@@ -1158,7 +1165,14 @@ class TableReader:
             complete = started and final
             if complete and counted:
                 complete = await self._snapshot_held(total, seen, deadline)
-            yield Page(read.items, read.gone, _encode(cursor), complete, more=not final)
+            yield Page(
+                read.items,
+                read.gone,
+                _encode(cursor),
+                complete,
+                more=not final,
+                total_estimate=total,
+            )
             if final:
                 return
             if read.ended:
@@ -1227,17 +1241,33 @@ class TableReader:
             raise ReaderError("protocol")
         return _Read(items, gone, passed, last, ended, total)
 
+    async def _scope_rows(self, deadline: float) -> int | None:
+        """The rows of the scope now; None for an answer that names no count."""
+        values = {"id_bytes": str(MAX_ID_BYTES), **self._item}
+        found = await self._session.rows(
+            self._statements.end_count, values, most=1, deadline=deadline
+        )
+        return answered_count(found[0].get("total")) if len(found) == 1 else None
+
+    async def _estimate(self, deadline: float) -> int | None:
+        """A column listing's estimate, the scope's rows read before its first page: a
+        progress figure, so a count the table's ClickHouse does not answer in time, or
+        at all, leaves it None and the listing goes on without it."""
+        try:
+            return await self._scope_rows(deadline)
+        except ReaderError as error:
+            if error.code not in ("timeout", "upstream_unavailable"):
+                raise
+            log.warning("table row count failed: source=%r code=%s", self._source, error.code)
+            return None
+
     async def _snapshot_held(self, total: int | None, seen: int, deadline: float) -> bool:
         """Whether the scope still holds the rows the walk's first page counted after
         the call's last page, and the call named that many: a row added or removed while
         it was read would make its absence say nothing about the table. A row added
         above the walk's first row and another removed below its cursor change neither,
         and the call then named the table as it ended."""
-        values = {"id_bytes": str(MAX_ID_BYTES), **self._item}
-        found = await self._session.rows(
-            self._statements.end_count, values, most=1, deadline=deadline
-        )
-        ended = answered_count(found[0].get("total")) if len(found) == 1 else None
+        ended = await self._scope_rows(deadline)
         if total is not None and ended == total == seen:
             return True
         log.warning(

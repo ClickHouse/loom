@@ -37,7 +37,12 @@ from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 
 from tests.integration._eventually import until_searchable, wait_until
-from tests.integration._resources import auth_on_sync, seed_namespaces, unique_org
+from tests.integration._resources import (
+    auth_on_sync,
+    require_mirrored_sources,
+    seed_namespaces,
+    unique_org,
+)
 from tests.integration.fixtures.access import READER, Principal, session
 from tests.integration.test_service_worker_turn import (
     _WORDS,
@@ -57,6 +62,8 @@ OTHER = Principal("ben")
 
 
 def _assign(base: str, administrator: str, org: str, profile: Profile, **access: Any) -> None:
+    if access.get("access") == "mirrored":
+        require_mirrored_sources(base, administrator)
     made = _post(
         base,
         administrator,

@@ -742,6 +742,15 @@ def _before(text: str, floor: float | None) -> bool:
     return floor is not None and at is not None and at < floor
 
 
+def _log_claim_failed(code: str, at: float) -> None:
+    """Log a claim that got no turn, once every _CLAIM_LOG_EVERY_S for each code. The code
+    is the client's or the server's fixed one: no server text."""
+    logged_at = _claim_failed_logged_at.get(code)
+    if logged_at is None or at - logged_at >= _CLAIM_LOG_EVERY_S:
+        _claim_failed_logged_at[code] = at
+        log.warning("source claim failed: code=%s", code)
+
+
 async def run_turn(
     loom: LoomOps,
     backend: SyncBackend,
@@ -773,11 +782,7 @@ async def run_turn(
         return TurnReport("unavailable", retry_after_s=POLL_INTERVAL_S)
     except LoomError as e:
         # A worker whose claims all fail syncs nothing, and no status in Loom says so.
-        # The code is the client's or the server's fixed one: no server text.
-        at, logged_at = now(), _claim_failed_logged_at.get(e.code)
-        if logged_at is None or at - logged_at >= _CLAIM_LOG_EVERY_S:
-            _claim_failed_logged_at[e.code] = at
-            log.warning("source claim failed: code=%s", e.code)
+        _log_claim_failed(e.code, now())
         return TurnReport("none", retry_after_s=POLL_INTERVAL_S)
     if claimed.get("status") != "claimed":
         retry, attention = claimed.get("retry_after_s"), claimed.get("attention")
@@ -798,7 +803,8 @@ async def run_turn(
     try:
         pacer = Pacer(now=now, sleep=sleep, rand=rand)
         turn = _Turn(loom, backend, claimed, limits, now, pacer, wall=wall, sleep=sleep)
-    except LoomError:
+    except LoomError as e:
+        _log_claim_failed(e.code, now())  # a claim answer this build does not read
         return TurnReport("stopped")
     report = await turn.run()
     log.info(
@@ -957,6 +963,15 @@ class _Turn(_Paced):
         self._proven = frozenset(
             one for one in (proven if isinstance(proven, list) else []) if isinstance(one, str)
         )
+        # The listing's pages whose checkpoint a commit that landed carried, and the rows
+        # they named, excluded and removed ones too, as the reader's estimate counts them:
+        # how far the source's listing has come, which every commit carries. A page a
+        # deadline cut, whose cursor the turn held, or whose commit failed is listed again
+        # by the next turn, so it counts in neither.
+        self._pages = self._passed = 0
+        # The upstream's estimate of the documents the listing names, from its last page
+        # that gave one; every commit carries it.
+        self._estimate: int | None = None
         self._puts = 0
         self._retired = 0
         # After the first `over_cap` no new address is sent; after the first
@@ -1191,7 +1206,10 @@ class _Turn(_Paced):
             # The server paces the source: the next turn goes on from the checkpoint,
             # after the wait the answer asked.
             paced = e.retry_after_s or POLL_INTERVAL_S
-        except LoomError:
+        except LoomError as e:
+            # The source's status never names this code: the log does. It is the client's
+            # or the server's fixed one: no server text.
+            log.warning("source turn failed: source=%r code=%s", self.source, e.code)
             error = error or "internal"
         try:
             await self._commit(
@@ -1203,7 +1221,9 @@ class _Turn(_Paced):
             )
         except ClaimLost:
             return self._report("lost")
-        except LoomError:
+        except LoomError as e:
+            # No status in Loom records a last commit that failed: the log names its code.
+            log.warning("source turn not committed: source=%r code=%s", self.source, e.code)
             return self._report("stopped")
         return self._report("done", listing, error, paced)
 
@@ -1334,12 +1354,15 @@ class _Turn(_Paced):
         error: str = "",
         observations: list[tuple[str, str]] | None = None,
         checkpoint: str | None = None,
+        passed: int | None = None,
         disabled_action: str = "",
         observed_api_version: str | None = None,
     ) -> None:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
-        never carries one that a failed commit asked for. The last commit carries the
+        never carries one that a failed commit asked for. A commit that carries a page's
+        checkpoint counts the page and the `passed` rows it named, and the turn keeps
+        them only when it landed too, as it keeps the cursor. The last commit carries the
         reader's options and counts, from a reader that reports them, its table contract
         and what the contract checks found, from a reader that reads under one,
         `absence_cut` when the deadline cut the absence check, `absence_checked` when that
@@ -1347,20 +1370,25 @@ class _Turn(_Paced):
         absence (`_absence_retires`), and `held` when the turn kept its cursor on a page
         with a document that may read at the next pass. Each commit once the reader is
         bound names the digest of its field profile, '' for none (`fields_digest`), each
-        once a document failed says why the turn's failed so far (`failed_reasons`), and
-        each once a conversion left an element out carries the turn's `dropped_elements`
-        so far. A server that does not read these names them ignored and records the rest.
-        `disabled_action`, sent only when set, says what an upstream admin does to turn
-        the API on again after `upstream_disabled`; `observed_api_version`, sent unless
-        None, the version the upstream reported with `api_version_changed`."""
+        once a document failed says why the turn's failed so far (`failed_reasons`), each
+        once a conversion left an element out carries the turn's `dropped_elements` so
+        far, and each once the reader estimated the listing's documents the estimate
+        (`total_estimate`). A server that does not read these names them ignored and
+        records the rest. `disabled_action`, sent only when set, says what an upstream
+        admin does to turn the API on again after `upstream_disabled`;
+        `observed_api_version`, sent unless None, the version the upstream reported with
+        `api_version_changed`."""
         if checkpoint is None:
             checkpoint = self._checkpoint
+        pages, rows = self._pages, self._passed
+        if passed is not None:
+            pages, rows = pages + 1, rows + passed
         self._seq += 1
         arguments: dict[str, Any] = {
             **self._scope(),
             "seq": self._seq,
             "checkpoint": checkpoint,
-            "counts": self._counted(),
+            "counts": {**self._counted(), "pages": pages, "passed": rows},
             "done": done,
             "listing": listing,
             "error": error,
@@ -1404,6 +1432,8 @@ class _Turn(_Paced):
             arguments["fields_digest"] = self._fields_digest
         if self._dropped:
             arguments["dropped_elements"] = dict(self._dropped)
+        if self._estimate is not None:
+            arguments["total_estimate"] = self._estimate
         # The last commit releases the share: it asks for none.
         answer = await self._exchange(self._loom.commit, arguments, renewal=not done, answers=True)
         if answer.get("status") != "ok":
@@ -1417,19 +1447,25 @@ class _Turn(_Paced):
                 status if isinstance(status, str) and status else "ignored",
             )
         self._checkpoint = checkpoint
+        self._pages, self._passed = pages, rows
         retired = answer.get("retired")
         if type(retired) is int:
             self._retired += retired
         held = answer.get("absent_held")
         self._absent_held = self._absent_held or (type(held) is int and held > 0)
 
-    async def _page(self, observations: list[tuple[str, str]], checkpoint: str) -> None:
+    async def _page(
+        self, observations: list[tuple[str, str]], checkpoint: str, *, passed: int | None = None
+    ) -> None:
         """Commit `observations`, OBSERVATIONS_PER_COMMIT a commit, and `checkpoint` with
-        the last of them: the cursor never passes a removal that was not reported."""
+        the last of them: the cursor never passes a removal that was not reported. A page
+        the listing passed counts, with the `passed` rows it named, once that last commit
+        landed; a page a deadline cut, or whose cursor the turn held (None), counts in
+        neither."""
         while len(observations) > OBSERVATIONS_PER_COMMIT:
             await self._commit(observations=observations[:OBSERVATIONS_PER_COMMIT])
             observations = observations[OBSERVATIONS_PER_COMMIT:]
-        await self._commit(observations=observations, checkpoint=checkpoint)
+        await self._commit(observations=observations, checkpoint=checkpoint, passed=passed)
 
     async def _stored(self, ids: list[str] | None = None) -> dict[str, _Copy]:
         """The source's copies by document id: those of the documents `ids`, at most
@@ -1524,6 +1560,8 @@ class _Turn(_Paced):
                     if not gone_counts:
                         page = dataclasses.replace(page, gone=[])
                     self._counts["listed"] += len(page.items)
+                    if listed.total_estimate is not None:
+                        self._estimate = listed.total_estimate
                     complete, more = page.complete, page.more
                     stored = await self._held(page)
                     self._observed = [(gone, "gone") for gone in page.gone if gone in stored]
@@ -1545,7 +1583,11 @@ class _Turn(_Paced):
                             await self._page(self._observed, self._checkpoint)
                         self._cursor_held = True
                         return "partial"
-                    await self._page(self._observed, page.checkpoint)
+                    await self._page(
+                        self._observed,
+                        page.checkpoint,
+                        passed=len(listed.items) + len(listed.gone),
+                    )
                     self._observed = []
                     self._moved_on = True
                     if more:
@@ -2173,7 +2215,8 @@ async def _identity_turn(
 ) -> TurnReport:
     try:
         turn = _IdentityTurn(loom, backend, claimed, limits, now, pacer)
-    except LoomError:
+    except LoomError as e:
+        _log_claim_failed(e.code, now())  # a claim answer this build does not read
         return TurnReport("stopped")
     report = await turn.run()
     log.info(
@@ -2319,13 +2362,16 @@ class _IdentityTurn(_Paced):
             error = e.code if e.code in _TURN_ERRORS else "protocol"
             if e.observation is not None:
                 self.pacer.report(e.observation)
-        except LoomError:
+        except LoomError as e:
+            # The identity status says only `failed`: the log names the code, a fixed one.
+            log.warning("identity turn failed: source=%r code=%s", self.source, e.code)
             error = "internal"
         try:
             await self._put(done=True, complete=complete and not error, error=error)
         except ClaimLost:
             return TurnReport("lost", counts=dict(self._counts))
-        except LoomError:
+        except LoomError as e:
+            log.warning("identity turn not committed: source=%r code=%s", self.source, e.code)
             return TurnReport("stopped", counts=dict(self._counts))
         return TurnReport("done", error=error, counts=dict(self._counts))
 

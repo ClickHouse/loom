@@ -203,6 +203,7 @@ async def lessons_for_symbol(
         org,
         [row for _, row, _ in ranked],
         local_code_changes=local_code_changes,
+        verified_at=(code_namespace, fresh_at_commit) if fresh_at_commit else None,
         unchecked=trunk_only,  # the branch's files were not read: trunk's check is not theirs
         # A definition comparison applies only to the namespace the whole read addresses.
         namespace=namespaces[0] if fresh_at_commit and len(namespaces) == 1 else "",
@@ -259,7 +260,12 @@ def lesson_tokens(lesson: Mapping[str, Any]) -> int:
 def fit_symbol_lessons(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep whole lesson rows within the configured aggregate budget, the changed code they
     name last (`fit_dependencies`)."""
-    budget = settings.code_result_lessons_tokens
+    return fit_lessons(rows, settings.code_result_lessons_tokens)
+
+
+def fit_lessons(rows: list[dict[str, Any]], budget: int) -> list[dict[str, Any]]:
+    """The lesson rows that fit `budget` estimated tokens (0: no cap), in order, each whole,
+    the changed code they name last (`fit_dependencies`)."""
     if not budget:
         return rows
     kept: list[dict[str, Any]] = []

@@ -92,8 +92,8 @@ async def test_a_cleared_entry_is_unheld_and_a_held_or_standing_one_is_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the scope leaves out the rows of an entry the caller holds or whose rule
-    still holds, or holds a cleared entry, one a count found on no row, that the caller
-    does not hold: a row carrying it is still left out."""
+    still holds, or treats as held a cleared entry (one a count found on no row) the
+    caller does not hold: a row carrying it must still be left out."""
     held = Removal("t", "h", 0, "default_label")
     cleared = Removal("t", "c", 0, "default_label", cleared=True)
     _removals(monkeypatch, LAPSED, held, cleared, STANDING)

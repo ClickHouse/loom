@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import ModelEndpointInsecure
+from server.core.errors import BackendUnavailableError, ModelEndpointInsecure
 from server.knowledge.app import mirrors
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain import access_list
@@ -138,6 +138,64 @@ def test_an_upload_without_a_usable_list_stores_nothing(
     ahead = ops._put(claim, ops._upload(access=_list(age=-timedelta(minutes=10))))
     assert (ahead.status, ahead.reason) == ("access_missing", "checked_at")
     assert library.writes == writes and mirror.made == 0
+
+
+def test_a_first_upload_whose_mirror_latch_cannot_be_set_answers_503(
+    world: ops._World,
+    library: ops._Library,
+    claims: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    mirror_latch_world: Any,
+) -> None:
+    """Fails when a mirrored source's first upload makes the namespace's mirror, or stores
+    a copy, while the deployment's mirror latch cannot be set, or answers that as a 500
+    rather than a 503 a resend may pass."""
+    from server.core import leases
+
+    made: list[str] = []
+
+    async def no_mirror(*a: Any, **kw: Any) -> dict[str, str]:
+        return {}
+
+    async def add_mirror(org: str, namespace: str, mirror: str, **kw: Any) -> None:
+        made.append(mirror)
+
+    @contextlib.asynccontextmanager
+    async def holding(name: str, **kw: Any) -> AsyncIterator[bool]:
+        yield True
+
+    monkeypatch.setattr(mirrors, "mirrors_of", no_mirror)
+    monkeypatch.setattr(mirrors, "add_mirror", add_mirror)
+    monkeypatch.setattr(leases, "holding", holding)
+    world.fleet.add(ACCESS_LISTS_MIGRATION)
+    mirror_latch_world.fault = "wrong_engine"
+    _mirrored(world)
+    claim = ops._claim().claim
+    writes = library.writes
+    with pytest.raises(BackendUnavailableError) as refused:
+        ops._put(claim, ops._upload(access=_list()))
+    assert (refused.value.status_code, refused.value.extra["retry_after_s"]) == (503, 5)
+    assert library.writes == writes and made == [] and not mirror_latch_world.enabled
+
+
+def test_an_upload_into_a_live_mirror_sets_the_latch_before_it_writes(
+    world: ops._World, library: ops._Library, mirror: _Mirrors, mirror_latch_world: Any
+) -> None:
+    """Fails when an upload into a mirror the namespace already has (one a build that sets
+    no latch made, or whose latch a restore took back) stores its copy without setting the
+    deployment's mirror latch first, or stores it when the latch cannot be set."""
+    mirror.live = MIRROR
+    _mirrored(world)
+    claim = ops._claim().claim
+    writes = library.writes
+    mirror_latch_world.fault = "wrong_engine"
+    with pytest.raises(BackendUnavailableError) as refused:
+        ops._put(claim, ops._upload(access=_list()))
+    assert (refused.value.status_code, refused.value.extra["retry_after_s"]) == (503, 5)
+    assert library.writes == writes and not mirror_latch_world.enabled
+    mirror_latch_world.fault = ""
+    assert ops._put(claim, ops._upload(access=_list())).status == "stored"
+    assert mirror_latch_world.enabled and mirror.made == 0
 
 
 def test_a_whole_upload_with_a_list_past_the_bound_is_counted_and_a_refused_one_is_not(
@@ -403,12 +461,17 @@ def test_the_fleet_is_read_once_for_the_claims_and_capabilities_of_a_period(
         return True
 
     monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     _mirrored(world)
     assert ops._claim().status == "claimed"
     assert ops._claim().status == "none"
     caps = asyncio.run(handle_ops_capabilities(OpsCapabilitiesInput()))
-    assert caps.access_lists == "enforced"
+    assert (caps.access_lists, caps.mirrored_sources) == ("enforced", True)
     assert reads.count(ACCESS_LISTS_MIGRATION) == 1
+    # With mirrored sources off a new mirrored assignment is refused, whatever the fleet.
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    caps = asyncio.run(handle_ops_capabilities(OpsCapabilitiesInput()))
+    assert (caps.access_lists, caps.mirrored_sources) == ("enforced", False)
 
 
 def test_the_namespaces_keep_out_holds_a_mirrored_upload(

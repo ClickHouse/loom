@@ -410,6 +410,30 @@ PYTHONPATH=$PWD .venv/bin/python bench/trace_decompose.py --selftest
 
 These prove the scorers, not Loom. They exit non-zero when a self-check fails.
 
+### Replay automatic edit lessons
+
+`PYTHONPATH=$PWD .venv/bin/python bench/replay_edit_lessons.py pairs.json` checks a
+`Study` of paired edits offline. See `bench/test_replay_edit_lessons.py` for a fixture.
+Set `source` to `fixture` for scripted grades or `recorded` for independent verifier results.
+The collector supplies the authorized observations, the grades and the receipts.
+
+- Keep the task, target, model, instructions, grader and tool access fixed. The
+  baseline receives no automatic lessons. Count each task once.
+- Record one reply before the first edit in each arm. An empty `receipts` list
+  confirms no delivery. Set `delivery` to `null` when the client observation is missing.
+- Use opaque IDs for the scope, repository, path, symbol, memory identity and
+  revision. Keep the guidance observed at each change, including withdrawals.
+  A later correction cannot change an earlier read. Label the relevant revision
+  IDs independently of the grades.
+
+`paired.correct_then_wrong` counts graded regressions. `with_delivery` counts
+the subset of grade transitions with a lesson received. A timestamp tie that
+leaves the history uncertain increments `history_unknown` and keeps the pair
+out of the lesson counts. A tie still leaves the grades intact. Eligibility
+uses the compact edit filter before ranking and budgeting. A delivered lesson
+can be ineligible, irrelevant or both. These counts alone cannot establish
+what caused a grade to change.
+
 ### Names a replaced decision was about
 
 `bench/names_replaced.py` scores which notes
