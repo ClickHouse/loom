@@ -30,15 +30,19 @@ def _row(
     role: str = "user",
     source_class: str = "extracted",
     user_id: str = "-",
+    written: int = 0,
 ) -> dict[str, Any]:
+    """A row as the evidence read returns it; `written` is the second of the evidence
+    write that stored it, one per request."""
     return {
-        "eid": f"{sid}/{user_id}/{idx}",
+        "eid": f"{sid}/{user_id}/{written}/{idx}",
         "session_id": sid,
         "agent": "kcurve",
         "user_id": user_id,
         "role": role,
         "content": content,
         "observed_at": at,
+        "created_at": datetime(2026, 1, 1, 0, 0, written),
         "source_class": source_class,
         "idx": idx,
     }
@@ -146,7 +150,8 @@ def test_replay_posts_every_session_and_a_failure_fails_only_that_session() -> N
     assert rep.errors == ["b: HTTP 500 boom"]
     out = render_report(rep, source="src", into="dst", dry_run=False)
     assert out.startswith(
-        "replayed 3 session(s), 3 message(s), 3 call(s) from src into dst; failed 1"
+        "replayed 3 session(s), 3 message(s), 3 call(s) from src into dst; "
+        "failed 1 call(s) in 1 session(s)"
     )
 
 
@@ -617,21 +622,35 @@ def test_a_session_whose_calls_all_fail_beside_one_replayed_exits_0(
         dry_run=False,
     )
     assert m._cmd_reextract(args) == 0
-    assert "replayed 2 session(s), 402 message(s), 3 call(s)" in capsys.readouterr().out
+    assert (
+        "replayed 2 session(s), 402 message(s), 3 call(s) from a into b; "
+        "failed 2 call(s) in 1 session(s)"
+    ) in capsys.readouterr().out
 
 
 def _id(n: int) -> str:
     return f"00000000-0000-0000-0000-{n:012d}"
 
 
-def _turn(evidence_id: str, session: str, stored: str = "", index: int = 0) -> str:
+def _turn(
+    evidence_id: str,
+    session: str,
+    stored: str = "",
+    index: int | None = 0,
+    written: int = 0,
+    content: str = "",
+) -> str:
+    """A turn of `session` the evidence write stored at second `written` (one second per
+    request), with no `index` in its metadata when `index` is None."""
+    meta = '"operation": "memory.set_from_messages"' + (
+        "" if index is None else f', "index": {index}'
+    )
     return (
         "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, session_id,"
-        " role, content, content_sha256, observed_at, metadata, source_class) VALUES"
-        f" ('{evidence_id}', 'o', 'src', 'a', '{session}', 'user', 'said in {session}', '',"
-        " '2023-05-07 00:00:00',"
-        f""" '{{"operation": "memory.set_from_messages", "index": {index}}}',"""
-        f" '{stored}')"
+        " role, content, content_sha256, observed_at, created_at, metadata, source_class)"
+        f" VALUES ('{evidence_id}', 'o', 'src', 'a', '{session}', 'user',"
+        f" '{content or f'said in {session}'}', '', '2023-05-07 00:00:00',"
+        f" '2026-01-01 00:00:{written:02d}', '{{{meta}}}', '{stored}')"
     )
 
 
@@ -653,19 +672,25 @@ def _link(memory_id: str, evidence_id: str, ns: str = "src") -> str:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary (clickhouse-local)")
-async def test_each_turn_stored_with_no_class_declares_the_class_of_its_own_facts() -> None:
-    """Fails when a turn stored with no class does not declare the strictest class of the
-    facts linked to it (`imported` over `extracted`), declares one when those facts are
-    `extracted`, or declares other than `imported` when no fact is linked to it, even
-    beside a turn of the same session whose facts are `extracted`. Fails too when the read
-    counts a fact adopted from another session, a link of another namespace to a fact of
-    the source, or a link of the source to a fact of another namespace."""
+async def test_each_request_stored_with_no_class_declares_the_class_of_its_own_facts() -> None:
+    """Fails when the turns one request stored with no class do not declare the strictest
+    class of the facts linked to any of them (`imported` over `extracted`), declare one
+    when those facts are `extracted`, or declare other than `imported` when no fact is
+    linked to any of them, even beside a request of the same session whose facts are
+    `extracted`. Fails when a turn that yielded no fact does not take its request's
+    class, and when the turns of one second that repeats a turn index, or holds a turn
+    with none, are not judged one by one. Fails too when the read counts a fact adopted
+    from another session, a link of another namespace to a fact of the source, or a link
+    of the source to a fact of another namespace, or counts a turn as unlinked whose
+    request has a fact linked."""
     from server.memory.app.reextract import load_sessions
     from tests.unit.clickhouse_local import LocalCH
 
     t_imp, t_own, t_none, t_classed = _id(1), _id(2), _id(3), _id(4)
     t_said, t_copied, t_link_elsewhere, t_fact_elsewhere = _id(5), _id(6), _id(7), _id(8)
+    t_asked, t_mine, t_no_index = _id(10), _id(20), _id(30)
     f_imp, f_ext, f_own, f_adopted, f_said, f_shared, f_elsewhere = (_id(n) for n in range(11, 18))
+    f_asked, f_mine, f_no_index = _id(18), _id(21), _id(31)
     ch = LocalCH(
         ddl("memory_evidence"),
         ddl("memory_belief_sources"),
@@ -685,14 +710,32 @@ async def test_each_turn_stored_with_no_class_declares_the_class_of_its_own_fact
         _turn(t_classed, "classed", stored="external"),
         # One session, two requests of an older build: an undeclared one whose turn has
         # an `extracted` fact, and one that declared `external`, whose turn has none.
-        _turn(t_said, "mix", index=0),
+        _turn(t_said, "mix", written=1, content="said"),
         _fact(f_said, "mix", "extracted"),
         _link(f_said, t_said),
-        _turn(t_copied, "mix", index=1),
+        _turn(t_copied, "mix", written=2, content="copied"),
+        # One request: only its first turn yielded a fact.
+        _turn(t_asked, "batch", written=3, content="asked"),
+        _turn(_id(41), "batch", index=1, written=3, content="ok"),
+        _turn(_id(42), "batch", index=2, written=3, content="thanks"),
+        _fact(f_asked, "batch", "extracted"),
+        _link(f_asked, t_asked),
+        # Two requests in one second, each numbering its turns from 0.
+        _turn(t_mine, "second", written=4, content="mine"),
+        _fact(f_mine, "second", "extracted"),
+        _link(f_mine, t_mine),
+        _turn(_id(43), "second", written=4, content="theirs"),
+        _turn(_id(44), "second", index=1, written=4, content="theirs again"),
+        # One second whose turn with a fact has no index.
+        _turn(t_no_index, "noindex", index=None, written=5, content="unnumbered"),
+        _fact(f_no_index, "noindex", "extracted"),
+        _link(f_no_index, t_no_index),
+        _turn(_id(45), "noindex", index=1, written=5, content="numbered"),
         # A fact of the source linked to a turn of `ns2` by a link of `ns2` (and, so the
-        # fact's id passes the versions' own filter, to another turn by a link of `src`).
-        _turn(t_link_elsewhere, "ns2"),
-        _turn(_id(9), "ns2", index=1),
+        # fact's id passes the versions' own filter, to another request's turn by a link
+        # of `src`).
+        _turn(t_link_elsewhere, "ns2", written=6, content="linked elsewhere"),
+        _turn(_id(9), "ns2", written=7, content="linked here"),
         _fact(f_shared, "ns2", "extracted"),
         _link(f_shared, t_link_elsewhere, ns="elsewhere"),
         _link(f_shared, _id(9)),
@@ -703,18 +746,46 @@ async def test_each_turn_stored_with_no_class_declares_the_class_of_its_own_fact
     )
     sessions = await load_sessions(ch, org="o", namespace="src")
     declared = {
-        s.session_id: [(p.declared_class, [m["content"] for m in p.messages]) for p in s.parts]
+        s.session_id: (
+            sorted(
+                ((m["content"], p.declared_class) for p in s.parts for m in p.messages),
+                key=lambda t: t[0],
+            ),
+            sum(p.unlinked for p in s.parts),
+        )
         for s in sessions
     }
     assert declared == {
-        "imp": [("imported", ["said in imp"])],
-        "own": [(None, ["said in own"])],
-        "none": [("imported", ["said in none"])],
-        "classed": [("external", ["said in classed"])],
-        "mix": [(None, ["said in mix"]), ("imported", ["said in mix"])],
-        "ns2": [("imported", ["said in ns2"]), (None, ["said in ns2"])],
-        "ns3": [("imported", ["said in ns3"])],
+        "imp": ([("said in imp", "imported")], 0),
+        "own": ([("said in own", None)], 0),
+        "none": ([("said in none", "imported")], 1),
+        "classed": ([("said in classed", "external")], 0),
+        "mix": ([("copied", "imported"), ("said", None)], 1),
+        "batch": ([("asked", None), ("ok", None), ("thanks", None)], 0),
+        "second": ([("mine", None), ("theirs", "imported"), ("theirs again", "imported")], 2),
+        "noindex": ([("numbered", "imported"), ("unnumbered", None)], 1),
+        "ns2": ([("linked elsewhere", "imported"), ("linked here", None)], 1),
+        "ns3": ([("said in ns3", "imported")], 1),
     }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary (clickhouse-local)")
+async def test_a_session_replays_its_requests_in_write_order() -> None:
+    """Fails when the turns of a session's requests are read interleaved by turn index
+    (each request numbers its own from 0) rather than request by request, in the order
+    they were written."""
+    from server.memory.app.reextract import load_sessions
+    from tests.unit.clickhouse_local import LocalCH
+
+    ch = LocalCH(
+        ddl("memory_evidence"),
+        _turn(_id(1), "s", "extracted", index=0, written=2, content="later a"),
+        _turn(_id(2), "s", "extracted", index=1, written=2, content="later b"),
+        _turn(_id(3), "s", "extracted", index=0, written=1, content="earlier a"),
+        _turn(_id(4), "s", "extracted", index=1, written=1, content="earlier b"),
+    )
+    (s,) = await load_sessions(ch, org="o", namespace="src")
+    assert [m["content"] for m in s.messages] == ["earlier a", "earlier b", "later a", "later b"]
 
 
 async def test_unread_fact_classes_replay_turns_stored_with_no_class_as_imported(capsys) -> None:
@@ -739,22 +810,57 @@ async def test_unread_fact_classes_replay_turns_stored_with_no_class_as_imported
     assert "made-up failure text" not in err
 
 
-def test_consecutive_turns_stored_with_no_class_and_one_fact_class_form_a_part() -> None:
-    """Fails when turns stored with no class are grouped other than in runs of consecutive
-    turns that share a fact class, kept in turn order."""
+def test_turns_stored_with_no_class_take_the_class_of_their_request() -> None:
+    """Fails when a turn stored with no class that yielded no fact (an acknowledgement)
+    does not take the class of the facts its request's other turns yielded, when the
+    turns of one second that repeats a turn index are not judged one by one, when a fact
+    of another session counts, or when consecutive requests of one class are not sent as
+    one part. Fails too when the report does not count, apart from turns stored or judged
+    `imported`, the turns that declare it because no fact was linked to them."""
+    from server.memory.app.reextract import judge_classless
+
     day = datetime(2023, 5, 7)
-    classes = ["extracted", "extracted", "imported", "extracted"]
+    turns = [
+        (1, 0, "said"),
+        (1, 1, "ok"),
+        (1, 2, "noted"),
+        (2, 0, "pasted"),
+        (2, 1, "pasted more"),
+        (3, 0, "copied, an adopted fact"),
+        (4, 0, "said later"),
+        # Two requests in one second, each numbering its turns from 0.
+        (5, 0, "mine"),
+        (5, 0, "theirs"),
+        (5, 1, "theirs again"),
+    ]
     rows = [
-        _row("s", i, f"turn {i}", day, source_class="") | {"fact_class": c}
-        for i, c in enumerate(classes)
+        _row("s", i, text, day, source_class="", written=w) | {"eid": text} for w, i, text in turns
+    ] + [_row("t", 0, "stored as copied", day, source_class="imported")]
+    own = ("s", "kcurve", "-")
+    classes = {
+        ("said", *own): ["extracted"],
+        ("pasted more", *own): ["imported", "extracted"],
+        ("copied, an adopted fact", "other", "kcurve", "-"): ["extracted"],
+        ("said later", *own): ["extracted"],
+        ("mine", *own): ["extracted"],
+    }
+    rep, posts = _replayed(judge_classless(rows, classes))
+    parts = [
+        (p["session_id"], p.get("source_class"), [m["content"] for m in p["messages"]])
+        for p in posts
     ]
-    (s,) = sessions_from_rows(rows)
-    parts = [(p.declared_class, [m["content"] for m in p.messages]) for p in s.parts]
-    assert parts == [
-        (None, ["turn 0", "turn 1"]),
-        ("imported", ["turn 2"]),
-        (None, ["turn 3"]),
+    assert [part for part in parts if part[0] == "s"] == [
+        ("s", None, ["said", "ok", "noted"]),
+        ("s", "imported", ["pasted", "pasted more", "copied, an adopted fact"]),
+        ("s", None, ["said later", "mine"]),
+        ("s", "imported", ["theirs", "theirs again"]),
     ]
+    assert [part for part in parts if part[0] == "t"] == [("t", "imported", ["stored as copied"])]
+    assert rep.unlinked == 3 and rep.unclassed == 1
+    assert (
+        "  3 turn(s) stored with no class declare imported because no fact was found linked "
+        "to their request (or to the turn, where one second holds two requests)"
+    ) in render_report(rep, source="s", into="d", dry_run=False).splitlines()
 
 
 def test_each_part_is_dated_by_its_own_turns_once_the_session_is_dated() -> None:

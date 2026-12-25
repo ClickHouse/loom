@@ -509,6 +509,8 @@ _REEXTRACT_ROWS = rows_by_substring(
                 "agent": "a",
                 "user_id": "-",
                 "content": "x",
+                "created_at": "2026-01-01 00:00:00",
+                "idx": 0,
                 "source_class": "",
             }
         ],

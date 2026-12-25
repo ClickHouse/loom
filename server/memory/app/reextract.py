@@ -1,19 +1,19 @@
 """Re-extract a namespace's memories from its raw evidence.
 
 `loom reextract` reads the message rows `memory.set_from_messages` left in
-`loom.memory_evidence` (one row per turn, session-grouped, ordered by the
-turn index, dated by `observed_at`), rebuilds each session's
-requests, and replays them through the live write path of a running server into
-a TARGET namespace. The source namespace is never written. The target is a
-fresh store built by the current extractor — a new writer model, a sweep
-revision, a prompt fix — that `bench/k_curve.py --reuse` can compare with the
-source before an operator swaps them. Raw histories are the only source such a
-rebuild can start from.
+`loom.memory_evidence` (one row per turn, session-grouped, ordered by write time and
+turn index, dated by `observed_at`), rebuilds each session's requests, and replays
+them through the live write path of a running server into a TARGET namespace. The
+source namespace is never written. The target is a fresh store built by the current
+extractor — a new writer model, a sweep revision, a prompt fix — that
+`bench/k_curve.py --reuse` can compare with the source before an operator swaps them.
+Raw histories are the only source such a rebuild can start from.
 
 Each turn is replayed with the class it was stored with (`Turns.replay_class`), so
-copied text is never replayed as Loom's own. A turn an older build stored with no class
-is judged alone: the rows keep no id of the request that wrote them, so it takes the
-strictest class of the facts linked to that turn, and `imported` when none is.
+copied text is never replayed as Loom's own. Turns an older build stored with no class
+are judged by the request that wrote them, which the rows name by no id: the evidence
+write stamps one `created_at` on all of a request's turns, so the turns of a session,
+agent and user that share it are one request's (`judge_classless`).
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ from typing import Any
 
 from server.clients._http import new_client
 from server.core.http_redirects import REDIRECTS, drop_location
-from server.core.repo_base import query_all_sliced
 from server.memory.domain.provenance import fenced_class, is_declarable, strictest_of
 
 # What the report says of a call answered with a redirect, after its status.
@@ -39,58 +38,99 @@ _REDIRECT_NOT_FOLLOWED = (
 
 _EVIDENCE_SQL = """
     SELECT toString(evidence_id) AS eid, session_id, agent, user_id, role, content,
-           observed_at, source_class,
+           observed_at, created_at, source_class,
            toInt32OrNull(JSONExtractString(metadata, 'index')) AS idx
     FROM loom.memory_evidence
     WHERE org = {org:String} AND namespace = {ns:String}
       AND source_type = 'message' AND tombstoned_at IS NULL
       AND JSONExtractString(metadata, 'operation') = 'memory.set_from_messages'
-    ORDER BY session_id, idx, observed_at
+    ORDER BY session_id, agent, user_id, created_at, idx
 """
 
-# For each of the turns `ids`, the identity of each fact linked to it
-# (`loom.memory_belief_sources`) and every class that fact's versions held. Tombstoned
-# links and versions count too: a class once held is a class the text had.
+# For each turn `_EVIDENCE_SQL` reads that was stored with no class, the identity of
+# each fact linked to it (`loom.memory_belief_sources`) and every class that fact's
+# versions held. Tombstoned links and versions count too: a class once held is a class
+# the text had. The turns are a subquery: one statement, whatever their number.
 _FACT_CLASSES_SQL = """
-    SELECT toString(b.evidence_id) AS eid, v.session_id AS fact_session,
-           v.agent AS fact_agent, v.user_id AS fact_user,
-           groupUniqArray(v.source_class) AS classes
-    FROM (
+    WITH links AS (
         SELECT evidence_id, memory_id
         FROM loom.memory_belief_sources
         WHERE org = {org:String} AND namespace = {ns:String}
-          AND evidence_id IN {ids:Array(UUID)}
-    ) AS b
+          AND evidence_id IN (
+              SELECT evidence_id FROM loom.memory_evidence
+              WHERE org = {org:String} AND namespace = {ns:String} AND source_class = ''
+                AND source_type = 'message' AND tombstoned_at IS NULL
+                AND JSONExtractString(metadata, 'operation') = 'memory.set_from_messages'
+          )
+    )
+    SELECT toString(l.evidence_id) AS eid, v.session_id AS fact_session,
+           v.agent AS fact_agent, v.user_id AS fact_user,
+           groupUniqArray(v.source_class) AS classes
+    FROM links AS l
     INNER JOIN (
         SELECT memory_id, session_id, agent, user_id, source_class
         FROM loom.memory_versions
         WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_id IN (
-              SELECT memory_id FROM loom.memory_belief_sources
-              WHERE org = {org:String} AND namespace = {ns:String}
-                AND evidence_id IN {ids:Array(UUID)}
-          )
-    ) AS v ON v.memory_id = b.memory_id
-    GROUP BY b.evidence_id, v.session_id, v.agent, v.user_id
+          AND memory_id IN (SELECT memory_id FROM links)
+    ) AS v ON v.memory_id = l.memory_id
+    GROUP BY l.evidence_id, v.session_id, v.agent, v.user_id
 """
 
 
 def fact_class(classes: list[str]) -> str:
-    """The class a turn stored with no class is replayed with: the strictest of the
-    `classes` its linked facts held (`strictest_of`, a value outside `SOURCE_CLASSES` read
-    as `imported`), and `imported` when no fact is linked."""
+    """The class turns stored with no class are replayed with: the strictest of the
+    `classes` their linked facts held (`strictest_of`, a value outside `SOURCE_CLASSES`
+    read as `imported`), and `imported` when no fact is linked."""
     return strictest_of(*classes) if classes else "imported"
+
+
+def judge_classless(
+    rows: list[dict[str, Any]], classes: dict[tuple[str, str, str, str], list[str]]
+) -> list[dict[str, Any]]:
+    """`rows`, each turn stored with no class given the `fact_class` it replays with and
+    whether a fact was found linked to it (`linked`). `classes` holds the classes of the
+    facts linked to a turn, by the turn's id and the facts' session, agent and user. The
+    turns of a session, agent and user stamped with one `created_at` are one batch: the
+    evidence write stamps one per request. A batch is judged whole, by the strictest class
+    of the facts of its own identity linked to any of its turns, so a turn that yielded no
+    fact takes its request's class; a fact another session's request adopted does not
+    count. A batch that repeats a turn index, or holds a turn without one, may be two
+    requests written in one second, and each of its turns is judged alone. Pure."""
+    batches: dict[tuple[str, str, str, Any], list[dict[str, Any]]] = {}
+    for r in rows:
+        if not r["source_class"]:
+            key = (r["session_id"], r["agent"], r["user_id"], r["created_at"])
+            batches.setdefault(key, []).append(r)
+    found: dict[str, list[str]] = {}
+    for batch in batches.values():
+        own = {
+            r["eid"]: classes.get((r["eid"], r["session_id"], r["agent"], r["user_id"]), [])
+            for r in batch
+        }
+        idx = [r["idx"] for r in batch]
+        if None not in idx and len(set(idx)) == len(idx):
+            linked = [c for cs in own.values() for c in cs]
+            own = dict.fromkeys(own, linked)
+        found |= own
+    return [
+        r
+        if r["source_class"]
+        else r | {"fact_class": fact_class(found[r["eid"]]), "linked": bool(found[r["eid"]])}
+        for r in rows
+    ]
 
 
 @dataclass
 class Turns:
-    """Turns of one session replayed in one request (cut at the op's ceiling): all of the
-    session's turns stored with one class, which came only from requests that declared
-    it, or a run of consecutive turns stored with no class that share one `fact_class`."""
+    """A part of one session, replayed in requests cut at the op's ceiling: all of the
+    session's turns stored with one class, or a run of consecutive turns stored with no
+    class that share one `fact_class`."""
 
     stored_class: str = ""
-    # For turns stored with no class: the `fact_class` each of them has.
+    # For turns stored with no class: the `fact_class` each of them has, and how many of
+    # them take `imported` because no fact was found linked to their batch.
     fact_class: str = "imported"
+    unlinked: int = 0
     messages: list[dict[str, Any]] = field(default_factory=list)
     observed: list[datetime] = field(default_factory=list)
 
@@ -151,9 +191,9 @@ def sessions_from_rows(rows: list[dict[str, Any]]) -> list[Session]:
     """Group evidence rows into sessions by session id, agent and user, and each
     session's turns into parts: one per stored class, and one per run of consecutive
     turns stored with no class that share the `fact_class` the row carries (`imported`
-    when it carries none). Turns keep their order. A row without an index keeps its
-    query order. A turn's own timestamp is carried when it is not the session-day
-    midnight. Pure."""
+    when it carries none). Within a part, turns keep the query's order; parts are ordered
+    by their earliest turn. A turn's own timestamp is carried when it is not the
+    session-day midnight. Pure."""
     by_id: dict[tuple[str, str, str], Session] = {}
     last: dict[tuple[str, str, str], Turns] = {}
     for r in rows:
@@ -179,6 +219,8 @@ def sessions_from_rows(rows: list[dict[str, Any]]) -> list[Session]:
             part = Turns(stored, "imported" if stored else judged)
             s.parts.append(part)
         last[key] = part
+        if not stored and not r.get("linked"):
+            part.unlinked += 1
         msg: dict[str, Any] = {"role": str(r.get("role") or "user"), "content": content}
         at = r.get("observed_at")
         if isinstance(at, datetime):
@@ -238,39 +280,33 @@ class Report:
     undated: int = 0
     # Sessions per class their requests declare.
     declared: Counter[str] = field(default_factory=Counter)
-    # Sessions holding turns stored with no class.
+    # Sessions holding turns stored with no class, and of those turns the ones that take
+    # `imported` because no fact was found linked to their batch.
     unclassed: int = 0
+    unlinked: int = 0
     errors: list[str] = field(default_factory=list)
 
 
 async def _fact_classes(
-    ch: Any, rows: list[dict[str, Any]], *, org: str, namespace: str
-) -> dict[str, list[str]]:
-    """For each turn of `rows` stored with no class, the classes of the facts linked to
-    it that belong to its own session, agent and user, which leaves out a fact its
-    request adopted from another session. Read in slices of turn ids."""
-    turns = {str(r["eid"]): r for r in rows if not r.get("source_class")}
-    linked = await query_all_sliced(
-        ch, _FACT_CLASSES_SQL, {"org": org, "ns": namespace, "ids": list(turns)}, "ids"
-    )
-    out: dict[str, list[str]] = {}
-    for f in linked:
-        eid = str(f["eid"])
-        turn = turns.get(eid) or {}
-        fact = (f["fact_session"], f["fact_agent"], f["fact_user"])
-        if fact == (turn.get("session_id"), turn.get("agent"), turn.get("user_id")):
-            out.setdefault(eid, []).extend(str(c) for c in f["classes"])
+    ch: Any, *, org: str, namespace: str
+) -> dict[tuple[str, str, str, str], list[str]]:
+    """The classes of the facts linked to each turn stored with no class, by the turn's
+    id and the facts' session, agent and user (`judge_classless`)."""
+    out: dict[tuple[str, str, str, str], list[str]] = {}
+    for f in await ch.query_all(_FACT_CLASSES_SQL, params={"org": org, "ns": namespace}) or []:
+        key = (str(f["eid"]), str(f["fact_session"]), str(f["fact_agent"]), str(f["fact_user"]))
+        out.setdefault(key, []).extend(str(c) for c in f["classes"])
     return out
 
 
 async def load_sessions(ch: Any, *, org: str, namespace: str) -> list[Session]:
     """The namespace's sessions. Each turn stored with no class carries the `fact_class`
-    of the facts linked to it; a read of those classes that fails gives none, so such
-    turns replay as `imported`."""
+    of its batch (`judge_classless`); a read of the facts' classes that fails gives none,
+    so such turns replay as `imported`."""
     rows = list(await ch.query_all(_EVIDENCE_SQL, params={"org": org, "ns": namespace}) or [])
-    if any(not r.get("source_class") for r in rows):
+    if any(not r["source_class"] for r in rows):
         try:
-            classes = await _fact_classes(ch, rows, org=org, namespace=namespace)
+            classes = await _fact_classes(ch, org=org, namespace=namespace)
         except Exception as e:  # noqa: BLE001 — the turns replay as `imported`, the strictest class
             print(
                 "  the classes of the facts linked to turns stored with no class could not "
@@ -278,12 +314,7 @@ async def load_sessions(ch: Any, *, org: str, namespace: str) -> list[Session]:
                 file=sys.stderr,
             )
             classes = {}
-        rows = [
-            r
-            if r.get("source_class")
-            else r | {"fact_class": fact_class(classes.get(str(r["eid"]), []))}
-            for r in rows
-        ]
+        rows = judge_classless(rows, classes)
     return sessions_from_rows(rows)
 
 
@@ -338,6 +369,7 @@ async def replay(
             rep.undated += 1
         rep.declared.update({c for p in s.parts if (c := p.declared_class)})
         rep.unclassed += any(not p.stored_class for p in s.parts)
+        rep.unlinked += sum(p.unlinked for p in s.parts)
         failed = False
         for body in bodies:
             rep.calls += 1
@@ -383,7 +415,8 @@ def render_report(rep: Report, *, source: str, into: str, dry_run: bool) -> str:
     head = "would replay" if dry_run else "replayed"
     lines = [
         f"{head} {rep.sessions} session(s), {rep.messages} message(s), {rep.calls} call(s) "
-        f"from {source} into {into}; failed {rep.failed}; undated {rep.undated}"
+        f"from {source} into {into}; failed {rep.failed} call(s) in "
+        f"{rep.failed_sessions} session(s); undated {rep.undated}"
     ]
     if rep.undated:
         lines.append(
@@ -396,8 +429,14 @@ def render_report(rep: Report, *, source: str, into: str, dry_run: bool) -> str:
     if rep.unclassed:
         lines.append(
             f"  {rep.unclassed} session(s) hold turns stored with no class (an older build "
-            "wrote them): each such turn declares the strictest class of the facts linked "
-            "to it, and imported when none is"
+            "wrote them): the turns of each request declare the strictest class of the "
+            "facts linked to any of them, and imported when none is"
+        )
+    if rep.unlinked:
+        lines.append(
+            f"  {rep.unlinked} turn(s) stored with no class declare imported because no "
+            "fact was found linked to their request (or to the turn, where one second "
+            "holds two requests)"
         )
     lines += [f"  ✗ {e}" for e in rep.errors[:20]]
     return "\n".join(lines)
