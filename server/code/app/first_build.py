@@ -151,6 +151,9 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
         return
     try:
         out = await gitrepo.run(git_dir, "log", "-1", "--format=%H %ct", sub.sha)
+    except gitrepo.GitTimedOut as e:  # no answer, which is not a sha the mirror lacks
+        degradations.partial("git_mirror", "commit_unread", e)
+        return
     except gitrepo.GitError:
         return
     parts = out.split()
@@ -169,9 +172,10 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     try:
         sub.branches = await gitrepo.branches_containing(git_dir, sub.sha)
     except gitrepo.GitError as e:
-        # With nothing indexed, no branch read is a commit no branch is known to contain.
+        # With nothing indexed an unread branch list leaves the commit unmerged
+        # (`Subject.merged`), so the answer says the read failed.
         degradations.partial("git_mirror", "containing_branches_unread", e)
-        logger.debug("first_build: branch --contains failed: %s", e)
+        logger.info("first_build: branch --contains failed (%s)", e)
 
 
 async def _resolve(
@@ -202,6 +206,7 @@ async def _first_carrier(
         try:
             ok = c.base_sha == sha or await gitrepo.is_ancestor(git_dir, sha, c.base_sha)
         except gitrepo.GitError as e:
+            degradations.partial("git_mirror", "ancestry_unread", e)
             logger.info("first_build: is-ancestor failed (%s)", e)
             ok = None
         if ok is None:

@@ -1661,9 +1661,10 @@ head answer, with the cause `pr_not_merged` unless the commit is known to be mer
 ledger holds its merge, or an indexed head contains it. In a namespace with nothing
 indexed, the commit is known to be merged when the branch of a namespace of the
 repository contains it. A base counts as checked when git answers for it against a commit
-the mirror holds. When no run names the commit, the PR has no builds of its own and a
-base of the window stays unchecked (the mirror lacks the commit or the base, or more than
-ten bases remain), the answer is `unknown` with the cause `candidates_exhausted`.
+the mirror holds. When no run names the commit, no base git answered for descends from
+it, the PR has no builds of its own and a base of the window stays unchecked (the mirror
+lacks the commit or the base, git gives no answer, or the window holds more than ten
+bases), the answer is `unknown` with the cause `candidates_exhausted`.
 
 ## PR and tracker planes
 
