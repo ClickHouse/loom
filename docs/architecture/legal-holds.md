@@ -166,9 +166,12 @@ would take can't be read: that document stays, and the call keeps the other docu
 moved (`detail.moved`). A source worker's commit is the other exception: it also answers
 the code when a hold placed since its read kept a copy it reports gone, and for either
 cause the copies past retention it already removed for good stay removed
-([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). The funnel
-refuses the tombstone the same way; the internal callers keep the document. A namespace
-with more than 200 active holds, which the server never writes, also reads as unreadable.
+([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). A last commit
+that reports revoked access is recorded while the holds are unread: the copies it
+reports gone are retired with the source's other copies, a retirement that keeps every
+copy the holds might cover. The funnel refuses the tombstone the same way; the internal
+callers keep the document. A namespace with more than 200 active holds, which the server
+never writes, also reads as unreadable.
 
 ## What a hold defers
 
