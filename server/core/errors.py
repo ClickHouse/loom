@@ -2382,7 +2382,10 @@ class BackendUnavailableError(LoomServerError):
     `erasure.request` answers it for a `speaker` scope with `reason: "grants_unread"` when
     a grant that decides whether the caller may read or erase a row added from the
     identifier search that the erasure changes could not be read: nothing was stored;
-    resend the call.
+    resend the call. It answers it with the same reason for a `namespace` or
+    `namespace_list` scope, and `collection.delete` does too, when the admin check of a
+    namespace that holds rows labelled with an erased name could not be read: no
+    erasure was started; resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's

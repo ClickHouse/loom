@@ -7948,6 +7948,11 @@ fn knowledge_source_set_retention() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.set_retention:store_check"
     );
+    assert_eq!(
+        encoded["backfill_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.set_retention:backfill_days"
+    );
 }
 #[test]
 fn knowledge_source_set_rules() {

@@ -29421,6 +29421,8 @@ class KnowledgeSourceSetRetentionInput(TypedDict, total=False):
     preview_sha256: NotRequired[str]
     follow_store: NotRequired[Optional[bool]]
     start_store_check: NotRequired[bool]
+    backfill_days: NotRequired[Optional[int]]
+    backfill_all: NotRequired[bool]
 
 
 class KnowledgeSourceSetRetentionBody(TypedDict, total=False):
@@ -29437,6 +29439,8 @@ class KnowledgeSourceSetRetentionBody(TypedDict, total=False):
     preview_sha256: NotRequired[str]
     follow_store: NotRequired[Optional[bool]]
     start_store_check: NotRequired[bool]
+    backfill_days: NotRequired[Optional[int]]
+    backfill_all: NotRequired[bool]
 
 
 class KnowledgeSourceSetRetentionOutput(TypedDict, total=False):
@@ -29452,6 +29456,7 @@ class KnowledgeSourceSetRetentionOutput(TypedDict, total=False):
     retention_unreadable: NotRequired[bool]
     follow_store: NotRequired[bool]
     store_check: NotRequired[Optional["StoreCheck"]]
+    backfill_days: NotRequired[Optional[int]]
 
 
 class WouldDelete(TypedDict, total=False):
@@ -29477,6 +29482,7 @@ class RetentionValues(TypedDict, total=False):
     retention_days: Required[int]
     retention_scope: Required[str]
     follow_store: NotRequired[bool]
+    backfill_days: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceSetRulesInput(TypedDict, total=False):
@@ -29992,6 +29998,7 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
         ]
     ]
     cursor_hold_left: NotRequired[int]
+    item_floor: NotRequired[str]
 
 
 class KnowledgeSourceWorkerItem(TypedDict, total=False):
@@ -30245,6 +30252,7 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     access: NotRequired[Optional["AccessListIn"]]
     labels: NotRequired[Optional[list[str]]]
     derived_from_run: NotRequired[str]
+    moved_from: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -30271,6 +30279,7 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     access: NotRequired[Optional["AccessListIn"]]
     labels: NotRequired[Optional[list[str]]]
     derived_from_run: NotRequired[str]
+    moved_from: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -30310,6 +30319,7 @@ class KnowledgeSourceWorkerBatchEntry(TypedDict, total=False):
     access: NotRequired[Optional["AccessListIn"]]
     labels: NotRequired[Optional[list[str]]]
     derived_from_run: NotRequired[str]
+    moved_from: NotRequired[str]
 
 
 class KnowledgeSourceWorkerPutBatchBody(TypedDict, total=False):

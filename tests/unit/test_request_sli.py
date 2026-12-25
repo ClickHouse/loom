@@ -1472,6 +1472,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A write's `derived_from` item or declared namespace whose reach cannot be read
         # refuses the write 503 `derivation_pending`, which is the server's on its own.
         ("server/memory/app/labels.py", "_reaches", never),
+        # A namespace erasure whose reach plan meets an admin check of a reached target that
+        # cannot be read refuses 503 `grants_unread` before any saga starts, the server's on
+        # its own: the saga keeps the plan, so no target is left out on an unread grant.
+        ("server/memory/app/labels.py", "reach_plan", never),
         # A default label naming a namespace whose reach cannot be read refuses the change
         # 503 `label_reach_unread`, the server's on its own.
         ("server/identity/app/label_settings.py", "_validated", never),

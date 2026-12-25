@@ -74,7 +74,7 @@ import {
   rateLimitLine,
   retentionLine,
   retentionSummary,
-  takesControls,
+  takesRetention,
   typedCounts,
   revocationLine,
   revokedSourceLines,
@@ -877,7 +877,7 @@ function ScopedSourcesList({
       label: PRIVACY_AND_RETENTION,
       icon: "lock",
       onSelect: act("privacy"),
-      reason: takesControls(s) ? null : NO_CONTROLS_REASON,
+      reason: takesRetention(s) ? null : NO_CONTROLS_REASON,
     };
     // A namespace admin's, on a source Loom reads with its own client, and on a connected
     // source its owner's alone; an assigned source's rate is in Edit assignment.

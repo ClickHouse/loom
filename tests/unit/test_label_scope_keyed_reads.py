@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_citations import MAX_DOCUMENT_BYTES, CitationRef
 from server.knowledge.app import copy_freshness, source_access
@@ -521,7 +521,8 @@ def _hashed_heads(monkeypatch: pytest.MonkeyPatch, *, user_id: str = "-") -> Rec
         "deleted": 0,
     }
     labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [ENTRY]}
-    ch = RecordingCH().on("content_sha256, user_id", [head]).on("reach_removed", [labels])
+    ch = RecordingCH().on("content_sha256, user_id", [head])
+    ch.on("reach_removed", lambda _sql, params: [labels] if params["ns"] == NS else [])
     ch.install(monkeypatch)
 
     async def served(org: str, ns: str, uris: Any, **_k: Any) -> list[str]:
@@ -534,24 +535,29 @@ def _hashed_heads(monkeypatch: pytest.MonkeyPatch, *, user_id: str = "-") -> Rec
 async def test_a_hidden_head_is_missing_from_stewardship_and_proposal_sources(
     unheld: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The heads with their stored hash that stewardship, schema checks, suite pins and a
-    proposal's sources read (`document_reads.document_heads`): a hidden head reads as no
-    live document, and stewardship leaves its target out, as one it holds no item for,
-    rather than reading it `missing`. The label columns are read only while the condition
-    leaves rows of the namespace out."""
+    """The heads with their stored hash that schema checks, suite pins and a proposal's
+    sources read (`document_reads.document_heads`), and those stewardship reads
+    (`document_reads.document_heads_split`), which shares only the served-head read
+    (`_served_heads`) with it: a hidden head reads as no live document, and stewardship
+    leaves its target out, as one it holds no item for, rather than reading it `missing`. A
+    proposal's sources read the label columns only while the condition leaves rows of the
+    namespace out; stewardship judges an address under the namespace and its derived shadow,
+    whose rows any scope may leave out, so it reads them under each name."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.knowledge.app import document_reads
     from server.memory.app import proposal_sources, stewardship
 
     ch = _hashed_heads(monkeypatch)
-    heads = await stewardship._document_heads(ORG, NS, [URI])
     found = await proposal_sources._documents(ORG, NS, [URI], WHOLE_NAMESPACE)
     assert set(await document_reads.document_heads(ORG, NS, [URI])) == found
+    assert len(ch.statements("reach_removed")) == (2 if unheld else 0)
+    heads = await stewardship._document_heads(ORG, NS, [URI])
     if unheld:
         assert heads == {} and found == set()
     else:
         assert heads[URI].revision == 1 and found == {URI}
-    assert bool(ch.statements("reach_removed")) is unheld
+    names = [s.params["ns"] for s in ch.statements("reach_removed")]
+    assert names[-2:] == [NS, naming.shadow_of(NS)]
 
 
 async def test_a_deleted_hidden_document_stays_hidden_from_stewardship(
@@ -564,8 +570,15 @@ async def test_a_deleted_hidden_document_stays_hidden_from_stewardship(
     from server.memory.app import stewardship
     from server.memory.domain import stewardship as rules
 
-    deleted = {"source_uri": URI, "version": 4, "label_set_id": 0, "reach_removed": [ENTRY]}
-    ch = RecordingCH().on("content_sha256, user_id", []).on("reach_removed", [deleted])
+    deleted = {
+        "source_uri": URI,
+        "version": 4,
+        "superseded_at": "2026-01-02 00:00:00",
+        "label_set_id": 0,
+        "reach_removed": [ENTRY],
+    }
+    ch = RecordingCH().on("content_sha256, user_id", [])
+    ch.on("reach_removed", lambda _sql, params: [deleted] if params["ns"] == NS else [])
     ch.install(monkeypatch)
 
     async def served(org: str, ns: str, uris: Any, **_k: Any) -> list[str]:

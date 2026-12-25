@@ -102,6 +102,7 @@ import {
   retentionSentence,
   retentionSummary,
   retireRetentionLines,
+  takesRetention,
   waitingLine,
   DEPENDENCY_WORDS,
   cadenceRefusal,
@@ -113,6 +114,10 @@ import {
   unshareSeconds,
   transcriptionLines,
   type KnowledgeSourceTranscription,
+  windowDaysProblem,
+  windowLine,
+  windowSavedToast,
+  windowWords,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
 
@@ -2505,6 +2510,47 @@ describe("a source's retention in words", () => {
     expect(retentionSummary({ ...served, retention_days: 7, pending_changes: [pending] })).toBe(
       "Retention: 7 days after each document's last change",
     );
+  });
+
+  // Fails when a source assigned to a worker whose copies live in the namespace takes no
+  // retention, a mirrored one or a registration takes some, or its window is worded
+  // otherwise than the SDK's `loom sources show`.
+  it("gives an assigned source retention and words its first-run window", () => {
+    const assigned = {
+      kind: "mcp",
+      credential_mode: "worker",
+      access: "namespace",
+      worker_subject: "sa:fleet:scout",
+      managed_by: "alice",
+      retention_scope: "all",
+    };
+    expect(takesRetention(assigned)).toBe(true);
+    expect(takesRetention({ ...assigned, access: "mirrored" })).toBe(false);
+    expect(takesRetention({ ...assigned, worker_subject: undefined })).toBe(false);
+    expect(takesRetention({ kind: "gdrive", credential_mode: "shared", access: "namespace" })).toBe(true);
+    expect(retentionSummary({ ...assigned, retention_days: 0 })).toBe(
+      "No retention: kept until its worker reports them gone",
+    );
+    expect(retentionSummary({ ...assigned, retention_days: 90 })).toBe(
+      "Retention: 90 days after each document's last change",
+    );
+    expect(windowWords(730)).toBe("back 730 days");
+    expect(windowWords(1)).toBe("back 1 day");
+    expect(windowWords(0)).toBe("only items from after the source was added");
+    expect(windowWords(null)).toBe("every item");
+    expect(windowLine({ ...assigned, retention_days: 0, backfill_days: 730 })).toBe("First run reads back 730 days.");
+    expect(windowLine({ ...assigned, retention_days: 0, backfill_days: null })).toBe("First run reads every item.");
+    expect(windowLine({ ...assigned, retention_days: 0, retention_unreadable: true, backfill_days: 7 })).toBe("");
+    expect(windowLine({ ...assigned, access: "mirrored", retention_days: 0, backfill_days: 7 })).toBe("");
+    expect(windowLine({ kind: "slack", access: "namespace", retention_days: 0, backfill_days: 30 })).toBe("");
+    expect(windowSavedToast("tickets", 0)).toBe(
+      "The first run of tickets reads only items from after the source was added.",
+    );
+    expect(windowDaysProblem("")).toBe("");
+    expect(windowDaysProblem("0")).toBe("");
+    expect(windowDaysProblem("36500")).toBe("");
+    expect(windowDaysProblem("36501")).toMatch(/^First run: empty, or a whole number/);
+    expect(windowDaysProblem("1.5")).toMatch(/^First run:/);
   });
 
   it("names the retention that deletes first when it is not the source's", () => {

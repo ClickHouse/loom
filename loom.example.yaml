@@ -1105,7 +1105,8 @@ settings:
   # failing) every bearer is refused with a retryable 503 and, with auth required,
   # /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly
   # reminder pass holds. A subject's cached grants, and an org's namespace
-  # classifications, are trusted as long when a re-read fails. [restart]
+  # classifications, are trusted as long when a re-read fails, the classifications also
+  # while one runs past 5 s. [restart]
   # jwt_revocation_max_stale_seconds: 600.0
 
   # Seconds a subject's grant rows are cached for the namespace gate, which caps a
