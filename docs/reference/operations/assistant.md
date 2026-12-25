@@ -53,8 +53,8 @@ Store the caller's label on the run, in place of their earlier one.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `label` | `Literal['correct', 'partly_correct', 'wrong', 'unsure', 'retracted']` |  |
+| `run_id` | `str` | The answer's run id, as sent. |
+| `label` | `Literal['correct', 'partly_correct', 'wrong', 'unsure', 'retracted']` | The label stored. |
 | `labeler_kind` | `Literal['person', 'automation']` | person or automation, from the credential. |
 | `recorded_at` | `datetime` | When the server stored the label. |
 

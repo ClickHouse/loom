@@ -164,7 +164,7 @@ export interface AssistantFeedbackSubmitInput {
   run_id: string;
   /** correct, partly_correct, wrong, unsure, or retracted to withdraw your label. */
   label: "correct" | "partly_correct" | "wrong" | "unsure" | "retracted";
-  /** What the answer should have said, in your words; empty by default. At most answer_feedback_note_chars characters (2,000 by default). Shown only to admins of the */
+  /** What the answer should have said, in your words; empty by default. At most answer_feedback_note_chars characters (2,000 by default). No operation returns it, an */
   note?: string;
 }
 

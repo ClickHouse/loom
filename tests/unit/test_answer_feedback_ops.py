@@ -24,8 +24,10 @@ from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
+from server.operations import toolsets
 from server.operations.base import Role
 from server.settings import settings
+from server.transport import mcp_op
 from tests.unit.ch_fake import RecordingCH
 
 ORG, HOME, READ = "acme", "support", "policies"
@@ -136,6 +138,16 @@ def test_the_op_is_a_viewers_idempotent_row_scoped_write() -> None:
         True,
         False,
     )
+    assert op.maturity == "experimental"
+
+
+def test_mcp_does_not_serve_the_op_and_sends_a_person_elsewhere() -> None:
+    """An agent's own label would count as a person's verdict."""
+    assert assistant_feedback_submit.name in toolsets._MCP_HIDDEN_OPS
+    refusal = mcp_op._INSTEAD[assistant_feedback_submit.name]
+    assert refusal.startswith(f"{mcp_op.PERSON_DECISION}: ")
+    assert refusal.endswith(f". Tell the user. {mcp_op._NO_WORKAROUND}")
+    assert ", or the CLI's `loom call` with this operation" in refusal
 
 
 @pytest.mark.parametrize(
@@ -235,6 +247,53 @@ async def test_an_unread_audience_admits_nobody_and_marks_the_request(world: Wor
         await world.submit(_auth("bo@example.com"), label="correct")
     assert fail_closed.answered_unverified()
     assert world.labels() == []
+
+
+async def test_an_unread_audience_leaves_a_reader_of_every_namespace_unmarked(
+    world: World,
+) -> None:
+    """The namespaces admit the caller, so the label is stored and the request is not the
+    server's failure, although the audience could not be read."""
+    world.answers(_answer_row(audience="group:support-leads"))
+    world.held = RuntimeError("the grant store")
+    await world.submit(_auth("bo@example.com"), label="correct")
+    assert world.checked == [HOME, READ] and len(world.labels()) == 1
+    assert not fail_closed.answered_unverified()
+
+
+async def test_a_user_audience_admits_its_user_while_the_grants_are_unread(
+    world: World,
+) -> None:
+    world.answers(_answer_row(audience="user:bo@example.com"))
+    world.readable, world.held = set(), RuntimeError("the grant store")
+    await world.submit(_auth("bo@example.com"), label="correct")
+    assert world.checked == [] and len(world.labels()) == 1
+    assert not fail_closed.answered_unverified()
+
+
+async def test_a_delegation_tokens_label_is_the_persons_assertion(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat client reading as a person through their consent labels as that person."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
+    world.answers(_answer_row())
+    delegated = _auth(
+        "Bo@example.com",
+        creator="Bo@example.com",
+        reads_as_creator=True,
+        ceiling_bound=True,
+        act="sa:help-desk",
+        delegation_id="consent-1",
+    )
+    out = await world.submit(delegated, label="wrong")
+    (row,) = world.labels()
+    assert out.labeler_kind == "person"
+    assert (row["labeler"], row["user_id"], row["actor"], row["source_class"]) == (
+        "bo@example.com",
+        "bo@example.com",
+        "human:Bo@example.com",
+        "asserted",
+    )
 
 
 async def test_a_viewer_of_every_namespace_read_labels(world: World) -> None:

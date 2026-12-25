@@ -40,13 +40,20 @@ def finished_answer(
     )
 
 
-def seed_answer(ch_client: Any, answer: FinishedAnswer, *, asker: str) -> dict[str, Any]:
-    """Insert `answer`'s row as person `asker` (an email) asked it; the row as built."""
+def seed_answer(
+    ch_client: Any,
+    answer: FinishedAnswer,
+    *,
+    asker: str,
+    answered_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Insert `answer`'s row as person `asker` (an email) asked it, at `answered_at` (now
+    by default); the row as built."""
     row = feedback_store.answer_row(
         answer,
         user_id=asker,
         actor=actor_for(asker, is_service_account=False),
-        answered_at=datetime.now(UTC).replace(tzinfo=None),
+        answered_at=answered_at or datetime.now(UTC).replace(tzinfo=None),
         retention_days=RETENTION_DAYS,
     )
     ch_client.insert(feedback_store.TABLE, [list(row.values())], column_names=list(row))
@@ -60,12 +67,17 @@ async def submit_label(
     run_id: str,
     label: str,
     note: str | None = None,
+    *,
+    on_behalf_of: str = "",
 ) -> httpx.Response:
-    """`assistant.feedback.submit` of `label` on `run_id`, as `token`."""
+    """`assistant.feedback.submit` of `label` on `run_id`, as `token`, acting for
+    `on_behalf_of` when one is named."""
     body: dict[str, Any] = {"org": org, "run_id": run_id, "label": label}
     if note is not None:
         body["note"] = note
     headers = {"Authorization": f"Bearer {token}"}
+    if on_behalf_of:
+        headers["X-Loom-On-Behalf-Of"] = on_behalf_of
     return await past_rate_limit(
         lambda: client.post("/v1/assistant.feedback.submit", json=body, headers=headers)
     )

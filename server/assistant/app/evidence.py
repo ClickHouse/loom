@@ -73,6 +73,11 @@ def _nodes(value: Any) -> Iterator[dict[str, Any]]:
             yield from _nodes(item)
 
 
+def _cited_version(citation: Citation) -> str:
+    """The version a memory citation names, as written after its `@v`."""
+    return citation.text.rsplit("@v", 1)[-1][:-1]
+
+
 def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | None:
     """The item of `receipt`'s result that `citation` names, or None when it names none:
     the `memory.history` row of its version, the statement's result, the document a
@@ -90,8 +95,7 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
                 if isinstance(row, dict)
                 and "value" in row
                 and row.get("redacted_at") is None
-                and str(row.get("version_text") or row.get("version"))
-                == citation.text.rsplit("@v", 1)[-1][:-1]
+                and str(row.get("version_text") or row.get("version")) == _cited_version(citation)
             ),
             None,
         )
@@ -112,7 +116,7 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
             if op == "memory.get" and node is result and result.get("found"):
                 key = key or result.get("canonical_key") or receipt.arguments.get("memory_key")
             version = node.get("version_text") or node.get("version")
-            if key == citation.key and str(version) == citation.text.rsplit("@v", 1)[-1][:-1]:
+            if key == citation.key and str(version) == _cited_version(citation):
                 return node
         if citation.kind == "doc" and op in ("knowledge.search", "knowledge.get"):
             if op == "knowledge.get" and result.get("found") is not True:
@@ -169,7 +173,7 @@ def _matched(citation: Citation, receipts: list[Receipt]) -> dict[str, Any] | No
 
 
 def _whole(value: Any, default: int) -> int:
-    """`value` as an integer; `default` when it is none."""
+    """`value` as an integer; `default` when it is none or not an integer."""
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -192,7 +196,7 @@ def cited_items(text: str, receipts: list[Receipt], *, home: str) -> tuple[Cited
                 continue
             ns = str(node.get("namespace") or receipt.arguments.get("namespace") or home)
             if citation.kind == "memory":
-                version = _whole(citation.text.rsplit("@v", 1)[-1][:-1], 0)
+                version = _whole(_cited_version(citation), 0)
                 item = CitedItem("memory", ns, citation.key, version, -1, True)
             else:
                 revision = _whole(citation.revision or node.get("revision"), 0)

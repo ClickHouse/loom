@@ -1,7 +1,9 @@
 """Who labels an answer: the folded person a credential stands for, else the token's own
-principal as automation, from the credential alone. A directory that ties the token to
-two accounts refuses with 403, one that cannot be read with 503, and the answer path
-records no asker for either."""
+principal as automation, from the credential alone. A sign-in, a personal token, a
+delegation token, a token acting for someone, an end-user token and the auth-off single
+user each label as their person. A directory that ties the token to two accounts refuses
+with 403, one that cannot be read with 503, and the answer path records no asker for
+either."""
 
 from __future__ import annotations
 
@@ -12,12 +14,13 @@ from typing import Any
 
 import pytest
 
-from server.assistant.app import feedback
+from server.assistant.app import feedback, runtime
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.knowledge.app.people import PersonUnresolved
 from server.operations.base import Role
+from server.settings import settings
 
 ORG = "acme"
 
@@ -42,6 +45,12 @@ def _as(auth: AuthInfo) -> Iterator[None]:
         yield
     finally:
         current_auth_var.reset(token)
+
+
+@pytest.fixture
+def signed_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server that requires a token, where a personal token reads as its creator."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
 
 
 @pytest.fixture
@@ -78,6 +87,66 @@ async def test_a_token_acting_for_a_person_labels_as_that_person(folds: list[str
         "bo@example.com",
         "person",
         "bo@example.com",
+    )
+
+
+@pytest.mark.usefixtures("signed_in")
+@pytest.mark.parametrize(
+    ("auth", "person", "actor"),
+    [
+        (
+            _auth(
+                "sa:ada-laptop",
+                is_service_account=True,
+                creator="Ada@Example.com",
+                reads_as_creator=True,
+            ),
+            "ada@example.com",
+            "process:sa:ada-laptop",
+        ),
+        (
+            _auth(
+                "Ada@Example.com",
+                creator="Ada@Example.com",
+                reads_as_creator=True,
+                ceiling_bound=True,
+                act="sa:help-desk",
+                delegation_id="consent-1",
+            ),
+            "ada@example.com",
+            "human:Ada@Example.com",
+        ),
+        (
+            _auth(
+                "user:u7",
+                impersonated_by="https://chat.example.com",
+                read_scope="own_user",
+                read_user_id="u7",
+            ),
+            "u7",
+            "human:user:u7",
+        ),
+    ],
+    ids=["personal-token", "delegation-token", "end-user-token"],
+)
+async def test_a_token_that_stands_for_a_person_labels_as_that_person(
+    folds: list[str], auth: AuthInfo, person: str, actor: str
+) -> None:
+    with _as(auth):
+        labeler = await feedback.labeler_of(auth, ORG)
+    assert labeler == feedback.Labeler(key=person, kind="person", user_id=person, actor=actor)
+
+
+async def test_with_auth_off_the_single_user_labels_as_a_person_with_its_own_actor(
+    folds: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The actor comes from the caller `runtime.caller` stands in for, not the request's
+    token, which an auth-off call has none of."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: False)
+    auth = runtime.caller(None, ORG)
+    labeler = await feedback.labeler_of(auth, ORG)
+    assert labeler == feedback.Labeler(
+        key=auth.subject, kind="person", user_id=auth.subject, actor=f"human:{auth.subject}"
     )
 
 

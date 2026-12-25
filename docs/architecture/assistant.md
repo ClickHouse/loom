@@ -813,8 +813,8 @@ of its reads verified (at most 64, each with its version or revision and, for a 
 `knowledge.get` served, the copy's id), its audience, and its asker. It keeps no text of
 the question or the answer. The answer's last event, its whole chat response and
 `assistant.ask` carry `feedback_recorded`, true once the record is stored, and
-`feedback_note_chars`, the characters a note may hold then; a client shows a label
-control only on `true`. A mirrored answer, an answer whose asker the directory could not
+`feedback_note_chars`, the characters a note may hold then. A run that reads `false` has
+no record, so a label on it answers as missing. A mirrored answer, an answer whose asker the directory could not
 fold to one person and an answer whose write failed or did not finish within two seconds
 leave no record and read `false`; each but a mirrored answer counts in
 `loom.answer.record_failures`. An answer that failed or was refused is never recorded.

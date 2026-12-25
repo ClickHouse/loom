@@ -1,23 +1,33 @@
 """The record a finished answer leaves: its hash, the namespaces it read, the items its
 reads verified and its audience; written only once every live replica runs the table's
-migration, and never failing the answer. CH-free (`tests/unit/ch_fake.py`)."""
+migration, and never failing the answer. The answer's last event, the whole chat
+response and `assistant.ask` say whether it was written. CH-free
+(`tests/unit/ch_fake.py`)."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+import time
+from collections.abc import AsyncIterator
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.assistant.app import agent, answer_record, runtime
+from server.assistant.api.models import AssistantAskInput
+from server.assistant.app import agent, answer_record, ask, routes, runtime
 from server.assistant.app.feedback import Labeler
 from server.assistant.app.tools import Receipt
 from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.feedback import EPOCH, MAX_CITED_ITEMS, CitedItem, answer_digest
 from server.assistant.store import feedback as feedback_store
+from server.auth.context import current_auth_var
+from server.auth.jwt import AuthInfo
 from server.core import instances
 from server.observability import metrics
+from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
@@ -238,3 +248,83 @@ async def test_an_unrecorded_answer_is_counted_and_still_answers(
     answers = (unfolded, gated, broken, late)
     assert [(a.feedback_recorded, a.feedback_note_chars) for a in answers] == [(False, 0)] * 4
     assert len(lost) == 4
+
+
+@pytest.mark.parametrize(
+    ("ready", "recorded", "note_chars"),
+    [(True, True, settings.answer_feedback_note_chars), (False, False, 0)],
+    ids=["recorded", "gated"],
+)
+async def test_the_last_event_says_whether_the_run_takes_a_label(
+    ch: RecordingCH,
+    fleet: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+    ready: bool,
+    recorded: bool,
+    note_chars: int,
+) -> None:
+    """The record is written before `loom.citations` goes out, so a client that labels
+    the run once the event arrives finds it."""
+
+    async def filled(*_: Any) -> None:
+        return None
+
+    async def known(_text: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(runtime.citation_rows, "fill", filled)
+    monkeypatch.setattr(runtime.citations, "unknown_names", known)
+    fleet[0] = ready
+    answer = _answer()
+    event = json.loads((await runtime._checked(_ticket(), answer)).decode().removeprefix("data: "))
+    assert (event["object"], event["id"]) == ("loom.citations", answer.run_id)
+    assert (event["feedback_recorded"], event["feedback_note_chars"]) == (recorded, note_chars)
+    assert len(ch.inserted(feedback_store.TABLE)) == int(recorded)
+
+
+def _recorded_answer() -> runtime.Answer:
+    return runtime.Answer(
+        run_id="assistant-" + "d" * 32,
+        text=["The window is 30 days."],
+        feedback_recorded=True,
+        feedback_note_chars=1200,
+    )
+
+
+async def test_the_whole_chat_response_says_whether_the_run_takes_a_label() -> None:
+    async def streamed() -> AsyncIterator[bytes]:
+        yield b"data: [DONE]\n\n"
+
+    held = SimpleNamespace(
+        answer=_recorded_answer(),
+        row=SimpleNamespace(request_id="req-1"),
+        close=lambda error: None,
+    )
+    body = json.loads((await routes._whole(streamed(), held)).body)
+    assert (body["feedback_recorded"], body["feedback_note_chars"]) == (True, 1200)
+
+
+async def test_assistant_ask_says_whether_the_run_takes_a_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def answered(*_: Any, **__: Any) -> runtime.Answer:
+        return _recorded_answer()
+
+    monkeypatch.setattr(runtime, "ask", answered)
+    caller = AuthInfo(
+        subject="ada@example.com",
+        org=ORG,
+        namespaces=(HOME,),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+        token_id="t-1",
+        issued_at=int(time.time()),
+    )
+    token = current_auth_var.set(caller)
+    try:
+        out = await ask.handle_assistant_ask(
+            AssistantAskInput(org=ORG, namespace=HOME, question="How long is the window?")
+        )
+    finally:
+        current_auth_var.reset(token)
+    assert (out.feedback_recorded, out.feedback_note_chars) == (True, 1200)

@@ -1,15 +1,21 @@
 """loom.answer_feedback as the store writes it: every column a row builder sets is in the
 table, no builder sets the stamps the column defaults give, each required column is set,
-and the sort key replaces one labeler's label per run."""
+the sort key replaces one labeler's label per run, and the run's answer row is read as a
+sequential decision read."""
 
 from __future__ import annotations
 
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from server.assistant.domain.feedback import AnswerRecord, CitedItem, FinishedAnswer
 from server.assistant.store import feedback as feedback_store
+from server.core import ch
+from tests.unit.ch_fake import RecordingCH
 
 ROOT = Path(__file__).resolve().parents[2]
 DDL = (ROOT / "schemas/migrations/408_answer_feedback.sql").read_text()
@@ -75,6 +81,18 @@ def test_the_table_replaces_one_label_per_labeler_and_run_and_expires_by_the_row
     assert "TTL toDateTime(answered_at) + toIntervalDay(retention_days)" in DDL
 
 
+def test_the_table_indexes_its_lookups_and_refuses_a_mirror_namespace() -> None:
+    for column in ("run_id", "labeler", "user_id"):
+        index = f"INDEX {column}_bloom_idx {column} TYPE bloom_filter(0.01) GRANULARITY 1"
+        assert index in DDL, column
+    assert (
+        "CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')"
+    ) in DDL
+    assert "non_replicated_deduplication_window = 1000" in DDL
+    assert "closed_by" not in COLUMNS
+    assert re.search(r"verified UInt8,\s+doc_id String\)\)", DDL)
+
+
 def test_a_label_keeps_neither_the_citations_nor_the_audience_of_its_answer() -> None:
     _, label = _rows()
     assert (label["citations"], label["audience"]) == ([], "")
@@ -86,3 +104,19 @@ def test_every_read_keeps_a_row_within_both_retention_bounds() -> None:
     assert feedback_store.LIVE_ROWS_SQL in sql and "FINAL" in sql
     assert "toIntervalDay({retention:UInt16})" in feedback_store.LIVE_ROWS_SQL
     assert "toIntervalDay(retention_days) > now()" in feedback_store.LIVE_ROWS_SQL
+
+
+async def test_the_answer_lookup_is_a_sequential_decision_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A label sent right after the answer finished finds its row on any replica, and the
+    lookup decides who may act on the run, whoever calls it."""
+    scopes: list[tuple[bool, bool]] = []
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        scopes.append((ch.sequential_reads_active(), ch.decision_reads_var.get()))
+        return []
+
+    RecordingCH().on("FROM loom.answer_feedback", answer).install(monkeypatch)
+    assert await feedback_store.answer_by_run("acme", ANSWER.run_id, retention=365) is None
+    assert scopes == [(True, True)]

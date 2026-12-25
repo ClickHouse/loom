@@ -33,8 +33,8 @@ from server.core.errors import (
 )
 from server.core.principals import USER, principal_id
 from server.knowledge.app.people import PersonUnresolved, folded_person
-from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import source_class_for
+from server.memory.domain.trust import actor_for
 from server.operations.base import Role
 from server.settings import settings
 
@@ -48,30 +48,30 @@ class Labeler:
     key: str
     kind: LabelerKind
     user_id: str  # the folded person; '-' for automation
-    actor: str  # the request's writer principal, kind:subject from the token
+    actor: str  # the credential's principal, kind:subject from the token
 
 
 def _person_of(auth: AuthInfo) -> str:
     """The person the credential labels for, unfolded; '' for none. A sign-in, a personal
-    token and a delegation token read as their person (`person_behind`); a token acting
-    for someone names them as its subject; then an end user, then the user the token
-    reads as."""
+    token and a delegation token read as their person (`person_behind`); an end-user
+    token as its user, whom its issuer acts for; a token acting for someone as its
+    subject; then the user the token reads as."""
     if runtime.single_user(auth):
         return auth.subject
-    person = person_behind(auth)
+    person = person_behind(auth) or principal_id(auth.subject, USER)
     if person:
         return person
-    if auth.impersonated_by:
-        return auth.subject
-    return principal_id(auth.subject, USER) or auth.read_user_id or ""
+    return auth.subject if auth.impersonated_by else auth.read_user_id or ""
 
 
 async def labeler_of(auth: AuthInfo, org: str) -> Labeler:
     """Who labels, from the credential alone (never the body). A directory that ties the
     token to two accounts refuses the subject (403 `subject_refused`), and one that cannot
     be read refuses (503), as a knowledge report's reporter does: a label is never stored
-    under a spelling that stops matching once it folds."""
-    actor = writer_actor()
+    under a spelling that stops matching once it folds. The actor is `auth`'s principal,
+    not the ambient token's, so the auth-off single user's answers and labels name the
+    same actor on every route."""
+    actor = actor_for(auth.subject, is_service_account=auth.is_service_account)
     person = _person_of(auth)
     if person:
         try:
@@ -130,20 +130,18 @@ def _filed(record: AnswerRecord) -> AnswerRecord:
     return record
 
 
-async def _in_audience(record: AnswerRecord, auth: AuthInfo, labeler: Labeler) -> bool:
-    """Whether the caller is in the run's audience. A grant subject that cannot be read
-    admits nobody and marks the request the server's, as an unverified gate does."""
+async def _in_audience(record: AnswerRecord, auth: AuthInfo, labeler: Labeler) -> bool | None:
+    """Whether the caller is in the run's audience; None when the grant subjects it holds
+    could not be read and its own names do not admit it."""
     if not record.audience:
         return False
+    own = frozenset((f"{USER}{labeler.key}", f"{USER}{auth.subject}"))
     try:
-        held = frozenset(await sharing.principals(auth, record.org))
+        held = own | frozenset(await sharing.principals(auth, record.org))
     except Exception as e:  # noqa: BLE001 — an unread audience admits nobody, never fails open
         log.warning("answer audience not read: %s", type(e).__name__)
-        fail_closed.note_answered_unverified()
-        held = frozenset()
-    return audience_admits(
-        record.audience, held | {f"{USER}{labeler.key}", f"{USER}{auth.subject}"}
-    )
+        return audience_admits(record.audience, own) or None
+    return audience_admits(record.audience, held)
 
 
 async def readable_answer(
@@ -152,8 +150,9 @@ async def readable_answer(
     """The run's answer record when the caller may label it: they asked it (by the token's
     principal, or as the same person with any token), they are in its audience, or they
     read its home namespace and every namespace it read as a viewer now. None otherwise,
-    and for a missing run, alike; a gate that cannot verify the caller answers None and
-    marks the request the server's (`authz.row_in_scope`)."""
+    and for a missing run, alike. A refusal that an unread audience or a gate that cannot
+    verify the caller may have caused marks the request the server's
+    (`authz.row_in_scope`)."""
     row = await feedback_store.answer_by_run(
         org, run_id, retention=settings.answer_feedback_retention_days
     )
@@ -164,10 +163,13 @@ async def readable_answer(
         return _filed(record)
     if labeler.kind == "person" and labeler.user_id == record.user_id:
         return _filed(record)
-    if await _in_audience(record, auth, labeler):
+    admitted = await _in_audience(record, auth, labeler)
+    if admitted:
         return _filed(record)
     for namespace in dict.fromkeys((record.home, *record.namespaces_read)):
         if not await authz.row_in_scope(org, namespace, Role.VIEWER):
+            if admitted is None:
+                fail_closed.note_answered_unverified()
             return None
     return _filed(record)
 

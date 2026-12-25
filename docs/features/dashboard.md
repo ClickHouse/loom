@@ -3912,8 +3912,8 @@ everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serv
 operation.
 
 - `assistant.feedback.submit` ([reference](../reference/operations/assistant.md#assistantfeedbacksubmit)):
-  the dashboard's Ask AI client can send a label, and no control under an answer calls it
-  yet; `loom call assistant.feedback.submit`. Not served over MCP: only a person labels an
+  the dashboard's Ask AI client can send a label, and no control under an answer calls
+  it; `loom call assistant.feedback.submit`. Not served over MCP: only a person labels an
   answer ([answer feedback](../architecture/assistant.md#answer-feedback)).
 
 ## Operations the dashboard uses

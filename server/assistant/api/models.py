@@ -200,14 +200,16 @@ class AssistantFeedbackSubmitInput(BaseModel):
         max_length=MAX_NOTE_CHARS,
         description=(
             "What the answer should have said, in your words; empty by default. At most "
-            "answer_feedback_note_chars characters (2,000 by default). Shown only to admins "
-            "of the answer's namespace who read every namespace the answer read."
+            "answer_feedback_note_chars characters (2,000 by default). No operation returns "
+            "it, and it is erased with its labeler."
         ),
     )
 
 
 class AssistantFeedbackSubmitOutput(BaseModel):
+    # The answer's run id, as sent.
     run_id: str
+    # The label stored.
     label: AnswerLabel
     # person or automation, from the credential.
     labeler_kind: LabelerKind
