@@ -161,8 +161,18 @@ async def test_no_copy_rewrites_nothing(
     assert calls["scrubbed"] == [] and calls["bumps"] == []
 
 
-# The tables a scrub writes, and the memory index state its purge request writes.
-TABLES = (*SHARED, *EMBEDDINGS, ddl("memory_vector_state"))
+# The tables a scrub writes, and the memory index state its purge request writes. No merge
+# folds a key's search rows into the newest before a test's scrub finds them: a setting, as
+# `SYSTEM STOP MERGES` ends with its local process.
+TABLES = (
+    *SHARED,
+    *EMBEDDINGS,
+    ddl("memory_vector_state"),
+    *(
+        f"ALTER TABLE loom.{t} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
+        for t in ("shared", "memory_embeddings")
+    ),
+)
 
 
 def _shared(key: str, version: int, value: str, source: str = SOURCE, demoted: bool = False) -> str:
