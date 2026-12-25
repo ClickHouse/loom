@@ -433,7 +433,7 @@ export function readNamespaceChoices(
         n.status !== "pending" &&
         n.kind !== "qa" &&
         n.kind !== "tracker" &&
-        (everywhere || (whoami !== null && mine !== null && rowRole(whoami, n, mine) === "admin")),
+        (everywhere || (whoami !== null && rowRole(whoami, n) === "admin")),
     )
     .map((n) => n.namespace);
   return [...new Set([...read, ...admin])].sort((a, b) => a.localeCompare(b));

@@ -69,7 +69,7 @@ export function canSeeReads(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | nu
   if (hasOrgAdminClaim(whoami) || adminEverywhere(whoami)) return true;
   if (!whoami) return false;
   if (mine === null || tokenRolesUnread(whoami, mine)) return true;
-  return mine.some((row) => rowRole(whoami, row, mine) === "admin");
+  return mine.some((row) => rowRole(whoami, row) === "admin");
 }
 
 const WRITER_CLAIMS = new Set(["writer", "admin", "org_admin", "platform_admin"]);

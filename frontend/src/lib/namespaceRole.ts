@@ -24,13 +24,14 @@ import { repoRoleWord } from "./namespace";
  * - an active grant row from `namespace.list_mine`: its role. On a namespace the token
  *   names, the gate caps the claim at that grant (`server/auth/authz.py::claim_cap`); on
  *   one a claim over named namespaces does not name, the grant alone decides;
- * - a claim-only row (`role: "jwt"`, no grant to join through) whose role the gate could
- *   not answer, or that a server which does not ask it listed: the token's flat VIEWER /
- *   WRITER / ADMIN claim, which the server honours there
- *   (`server/auth/authz.py::check_authorized`). list_mine answers a `jwt` row for each
- *   namespace the token names whose claim still reaches it (`live_claims`), never for `*`.
- *   One the gate answered with no role (`token_roles_read`) is a namespace it admits the
- *   token at none, as a restricted one its claim names: `null`;
+ * - a claim-only row (`role: "jwt"`, no grant to join through) without `token_role`: the
+ *   token's flat VIEWER / WRITER / ADMIN claim, which the server honours on a namespace
+ *   the claim reaches (`server/auth/authz.py::check_authorized`). list_mine answers a
+ *   `jwt` row for each namespace the token names whose claim still reaches it
+ *   (`live_claims`), never for `*`; the tab adds one for a namespace the token's org reach
+ *   opens (`lib/ownReach.ts`). A `jwt` row the gate answered with no role, as on a
+ *   restricted namespace the claim names, is not told apart from those and reads the
+ *   claim too: the server refuses there;
  * - anything else (list_mine not loaded yet, failed, a pending request, or no row):
  *   `null`, so no gated request is sent and no write is locked. A pending row is unknown
  *   on purpose, whatever the token claims. No row on a named namespace means a revoked
@@ -81,7 +82,7 @@ export function roleOnNamespace(
   if (adminEverywhere(whoami)) return "admin";
   if (mine === null) return null;
   const row = mine.find((m) => m.namespace === namespace);
-  return row ? rowRole(whoami, row, mine) : null;
+  return row ? rowRole(whoami, row) : null;
 }
 
 /** True unless the role is known to be viewer: an unknown role never locks a button. */

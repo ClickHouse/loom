@@ -269,14 +269,6 @@ describe("isNamespaceAdmin (the Admin drawer)", () => {
       true,
     );
     expect(isNamespaceAdmin(adminJwt, [row("team-a", "jwt")], "team-a")).toBe(true);
-    const unanswered = Object.assign([row("team-a", "jwt")], { token_roles_read: false });
-    expect(isNamespaceAdmin(adminJwt, unanswered, "team-a")).toBe(true);
-    // The gate answered and gave the token no role there, as on a restricted namespace its
-    // claim names: the claim is not read in its place.
-    const answered = Object.assign([row("team-a", "jwt")], { token_roles_read: true });
-    expect(isNamespaceAdmin(adminJwt, answered, "team-a")).toBe(false);
-    expect(canSeeReads(adminJwt, answered)).toBe(false);
-    expect(isNamespaceAdmin(viewerJwt, answered, "team-a")).toBe(false);
     // No row there: not known to be admin.
     expect(isNamespaceAdmin(adminJwt, [row("team-a", "jwt")], "team-b")).toBe(false);
     expect(canSeeReads(adminJwt, [row("team-a", "jwt")])).toBe(true);

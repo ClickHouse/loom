@@ -84,7 +84,7 @@ function administered(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null): s
   if (!whoami || !mine) return [];
   const everywhere = adminEverywhere(whoami) || hasOrgAdminClaim(whoami) || tokenRolesUnread(whoami, mine);
   const names = mine
-    .filter((row) => row.status !== "pending" && (everywhere || rowRole(whoami, row, mine) === "admin"))
+    .filter((row) => row.status !== "pending" && (everywhere || rowRole(whoami, row) === "admin"))
     .map((row) => row.namespace);
   return [...new Set(names)].sort();
 }
