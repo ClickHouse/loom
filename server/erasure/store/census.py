@@ -1642,7 +1642,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.scim_users": (
         "auth plane: the people the identity provider provisions (email, the emails "
-        "list it sent, userName, active) and the subjects a deactivation revoked; no memory."
+        "list it sent, userName, active) and the subjects a deactivation revoked; no memory. "
+        "A deleted user's row keeps its email and emails list in clear, which a mail "
+        "source's personal-mailbox guard reads."
     ),
     "loom.oauth_signin_state": (
         "auth plane: sign-in state (codes, devices, sessions) in Keeper, or in Postgres "
@@ -1769,11 +1771,12 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.person_address_history": (
         "org-scoped: each address a provisioning write dropped from a user row, and the "
-        "address of each alias row a user erasure deleted (`person_aliases.delete`), only as "
-        "its org-salted hash, with when it was first and last seen. A refusal record that "
-        "outlives the person on purpose: a user erasure leaves it, as it leaves the keep-out "
-        "entries, so a mail source's personal-mailbox guard still refuses a mailbox at an "
-        "address that was the person's; deleted with the org."
+        "address of each alias row a user erasure deleted (its alias step, "
+        "`pg_person_aliases.delete` or `person_aliases.delete`), only as its org-salted "
+        "hash, with when it was first and last seen. A refusal record that outlives the "
+        "person on purpose: a user erasure leaves it, as it leaves the keep-out entries, so "
+        "a mail source's personal-mailbox guard still refuses a mailbox at an address that "
+        "was the person's; deleted with the org."
     ),
     "loom.org_identity_groups": (
         "org-scoped: the org identity source's directory groups, their ids, display names, "

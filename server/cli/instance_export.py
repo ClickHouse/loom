@@ -1156,6 +1156,14 @@ _LEFT_BEHIND = (
         "WHERE org IN {orgs:Array(String)})",
         f"state = '{org_identity.ERASED}'",
     ),
+    # The addresses that were the org's people's, which a mail source's guard refuses,
+    # hashed under the org's name: the target's guard reads none of them.
+    (
+        "address_history",
+        "(SELECT DISTINCT org, '' AS namespace, address_sha256 "
+        "FROM loom.person_address_history WHERE org IN {orgs:Array(String)})",
+        "true",
+    ),
     (
         "task_inboxes",  # an inbox is the org's, kept under its owner's namespace
         "(SELECT org, owner_namespace AS namespace, is_deleted FROM loom.task_inboxes FINAL "

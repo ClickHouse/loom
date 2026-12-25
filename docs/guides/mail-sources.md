@@ -163,13 +163,18 @@ purpose, owner and time, never who gave it.
 `loom.person_address_history` keeps the org-salted hash
 (`person_hash(org, "email", address)`) of each address a provisioning write dropped from a
 user row (a changed or removed entry), with when it was first and last seen, so a mailbox
-stays refused after its address left the row. The user row keeps its email and the
-addresses it still holds in any state, a deleted user's entries included, and the guard
-reads them there. A user erasure records the address of each alias row of the person's it
-deletes, in any state, before the delete, and writes the person's sign-in spellings
-`erased` in the org identity source, so an erased person's addresses stay refused. The
-table holds no address, but anyone who can read it can confirm a guessed address. A user
-erasure leaves it, as it leaves the keep-out entries; the org's deletion removes it. The
-metric `loom.knowledge.mail_mailboxes_refused` counts, at each claim, each mailbox the
+stays refused after its address left the row. A user erasure records there the address
+of each alias row of the person's it deletes, in any state, before the delete, and writes
+the person's sign-in spellings `erased` in the org identity source, so an erased person's
+addresses stay refused. The history holds no address, but anyone who can read it can
+confirm a guessed address. A user erasure leaves it, as it leaves the keep-out entries;
+the org's deletion removes it. An instance export leaves it behind and counts each org's
+addresses ([consolidation](../operations/consolidation.md#what-moves)).
+
+The provisioning user row in `loom.scim_users` keeps its email and every address it still
+holds, in clear and in any state: a deleted user's row keeps its email and its whole
+`emails` list, and the guard reads them there.
+
+The metric `loom.knowledge.mail_mailboxes_refused` counts, at each claim, each mailbox the
 claim withholds as refused, by `rule`: a mailbox refused for several passes counts once a
 pass.
