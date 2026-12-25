@@ -423,16 +423,16 @@ _REDACTIONS = (
 # The audit row of a `memory.redact` call names its version, and its transport writes it
 # once the handler returned. A call marks its version and the copies on the key it
 # scrubs with one time and text (`reason|actor`, cut and joined), so a row from that time
-# on naming a version of the key that holds the mark ended one of them. Calls of one key in
-# one second share the time, so each marked version takes, of those rows, the first that
-# comes nearest its own call: whose actor the version's text ends with, then one naming
-# the version itself, then one whose version holds the same text, then the same hash, as
-# the copies a call scrubs do. The actor goes first: a call in the same second may mark
-# again, as a copy, a version an earlier one named. A row names its memory id as its
-# caller spelled it. A profile version a redaction of another memory marked has no row of
-# its own. An apply's row names when the record's last redaction of the key ended
-# (`_redacted`), the bound of the change requests it deleted; the store's names none. Each
-# names its actor, which the mark holds cut and joined (`_attribution`).
+# on ended the mark of the version it names, and of those that hold the same time and text.
+# Calls of one key in one second share the time: a version takes no row of a call with
+# another text that names another version, as one whose own call stopped before its row
+# would. Of the rows left it takes the first whose actor its text ends with, as a second
+# call naming it in that second marks it again, then the first naming it, then the first
+# whose version holds the same hash, as the copies a call scrubs do. A row names its
+# memory id as its caller spelled it. A profile version a redaction of another memory
+# marked has no row of its own. An apply's row names when the record's last redaction of
+# the key ended (`_redacted`), the bound of the change requests it deleted; the store's
+# names none. Each names its actor, which the mark holds cut and joined (`_attribution`).
 _MARKED_VERSIONS = (
     "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "toStringCutToZero(content_sha256) AS sha, redacted_at AS mark, redaction_reason AS text "
@@ -443,7 +443,7 @@ _REDACTION_ENDS = (
     "w.session_id AS session_id, w.memory_key AS memory_key, w.memory_id AS memory_id, "
     "w.version AS version, w.mark AS mark, 1 AS ended, "
     "argMin((c.ts, c.asked, c.by), (NOT endsWith(w.text, concat('|', "
-    "substringUTF8(c.by, 1, {by_max:UInt32}))), c.version != w.version, c.text != w.text, "
+    "substringUTF8(c.by, 1, {by_max:UInt32}))), c.version != w.version, "
     "c.sha != w.sha, c.ts)) AS call, call.1 AS ended_at, call.2 AS asked_through, "
     f"call.3 AS redacted_by FROM ({_MARKED_VERSIONS}) AS w INNER JOIN ("
     "SELECT n.namespace AS namespace, n.agent AS agent, n.user_id AS user_id, "
@@ -459,6 +459,7 @@ _REDACTION_ENDS = (
     "WHERE a.ts >= n.mark) AS c ON w.namespace = c.namespace AND w.agent = c.agent "
     "AND w.user_id = c.user_id AND w.session_id = c.session_id "
     "AND w.memory_key = c.memory_key AND w.memory_id = c.memory_id AND w.mark = c.mark "
+    "WHERE c.version = w.version OR c.text = w.text "
     "GROUP BY w.namespace, w.agent, w.user_id, w.session_id, w.memory_key, w.memory_id, "
     "w.version, w.mark"
 )
@@ -3688,8 +3689,8 @@ def _newest_deletes(
             str(e["memory_id"]),
             str(e["memory_type"]),
             str(e["swept"]),
-            str(e.get("actor") or ""),
-            str(e.get("source_class") or ""),
+            str(e["actor"]),
+            str(e["source_class"]),
             e.get("label") or {},
         )
         for k, e in newest.items()
@@ -4825,8 +4826,8 @@ async def _keep_redaction(run: _Apply, e: dict[str, Any]) -> None:
         at=_naive(e["at"]),
         reason=str(e["redaction_reason"]),
         trace=restore_carry_redaction_trace(run.record, carried),
-        actor=str(e.get("actor") or ""),
-        source_class=str(e.get("source_class") or ""),
+        actor=str(e["actor"]),
+        source_class=str(e["source_class"]),
         label=e.get("label"),
         ch=run.ch,
     )
@@ -5267,8 +5268,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     if any(gaps := await _spelling_gaps(e)):
         run.not_carried.add(erasure_id)
         return (
-            _scope_not_carried(e, _spellings_differ(gaps))
-            + _tie_first(gaps)
+            f"not carried: {_spellings_differ(gaps)}: no step runs{_tie_first(gaps)}"
             + await _resumed(run, erasure_id)
             + await _repinned(e)
         )
@@ -5414,8 +5414,8 @@ async def _spelling_gaps(e: dict[str, Any]) -> _Gaps:
     """How the spellings the saga of user erasure `e` pinned (the record's
     `spelling_hashes`), every one the store's directory tied to the user when it first ran,
     differ from those the copy's directory ties: an email linked to the user's handle after
-    the backup is missing here, and one unlinked from it since, whose rows the store kept,
-    is extra. Each of the copy's spellings is hashed as the saga hashed its own
+    the backup is missing here, and one that stopped being the account's since, whose rows
+    the store kept, is extra. Each of the copy's spellings is hashed as the saga hashed its own
     (`saga_steps.folded_spelling_hashes`), which needs no key. None for another scope, and
     for a line that pins none (an older build's saga), whose run reads the copy's directory
     as it is."""
@@ -5439,30 +5439,37 @@ def _spellings_differ(gaps: _Gaps) -> str:
         )
     if gaps.extra:
         why.append(
-            f"the copy's directory ties to the user {gaps.extra} spellings the store's did not "
-            "when its saga ran (none of the record's `spelling_hashes`), so its run here would "
-            "delete the rows under them too, which the store kept"
+            "the copy's directory ties to the user spellings the store's did not when its saga "
+            f"ran ({gaps.extra}, not among the record's `spelling_hashes`), so its run here "
+            "would delete the rows under them too, which the store kept"
         )
     return ", and ".join(why)
 
 
 def _to_tie(gaps: _Gaps) -> str:
-    """What makes the copy's directory tie the spellings the erasure's saga pinned."""
+    """What makes the copy's directory tie the spellings the erasure's saga pinned. An
+    account's email ties it as long as the account holds it, verified or not
+    (`aliases.spellings`), so ending its sign-ins leaves the tie."""
     steps = []
     if gaps.missing:
         steps.append("tie the missing ones to the user again")
     if gaps.extra:
-        steps.append("untie the extra ones from the user, unless their rows are to go too")
+        steps.append(
+            "untie the extra ones from the user as the store did (`loom sso unlink` does not: "
+            "the account keeps the email)"
+        )
     return " and ".join(steps)
 
 
 def _tie_first(gaps: _Gaps) -> str:
-    """What a line not carried for `gaps` adds: the copy's directory is put right before the
-    request is sent again, on a server whose recovery worker is off."""
+    """What a line not carried for `gaps` adds: the copy's directory is put right, on a
+    server whose recovery worker is off, and the apply run again, whose check holds until
+    the spellings are the same. A request sent instead has no such check."""
     return (
-        f"; first {_to_tie(gaps)}, on a server started with "
-        "`LOOM_ERASURE_RECOVERY_ENABLED=false` until then, so its recovery worker resumes no "
-        "saga before"
+        f"; {_to_tie(gaps)}, on a server started with `LOOM_ERASURE_RECOVERY_ENABLED=false`, so "
+        "its recovery worker resumes no saga before, then run the apply again, which carries "
+        "the erasure once both tie the same spellings; an `erasure.request` sent again "
+        "instead deletes by the spellings the copy's directory ties when it runs"
     )
 
 

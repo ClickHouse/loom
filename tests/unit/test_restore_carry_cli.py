@@ -243,6 +243,8 @@ def _store(
         "memory_type": "semantic",  # no typed record
         "tags": [],
         "source_trace": "",
+        "actor": "human:alice",
+        "source_class": "asserted",
         "redaction_reason": "leak|human:erin",
         "redacted_at": "2000-01-01T00:00:00Z",
         "sha": "c" * 64,
@@ -287,6 +289,8 @@ def _store(
                 "source_trace": "",
                 "memory_type": "semantic",
                 "sha": "a" * 64,
+                "actor": "human:alice",
+                "source_class": "asserted",
             }
             | (tombstone or {})
         ],
@@ -562,6 +566,8 @@ def _delete(at: datetime, key: str = "k1", version: int = 10) -> dict[str, Any]:
         "swept": "",
         "checked": None,
         "memory_type": "semantic",
+        "actor": "human:alice",
+        "source_class": "asserted",
     }
 
 
@@ -627,6 +633,8 @@ def _redaction(at: datetime) -> dict[str, Any]:
         "user_id": "u1",
         "session_id": "-",
         "memory_key": "k",
+        "actor": "human:alice",
+        "source_class": "asserted",
         "redaction_reason": "leak|human:erin",
         "sha": "c" * 64,
         "head_keeps": 0,
@@ -2002,7 +2010,8 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     The copy's directory may also tie one the store's no longer did when the saga ran, an
     email unlinked from the user since the backup: a run in the copy would delete the rows
     under it, which the store kept. That entry is not carried either, and its line counts
-    the extra spellings and says to untie them first."""
+    the extra spellings. Each such line says to put the copy's directory right and run the
+    apply again, which carries the erasure once both tie the same."""
     from server.erasure.app.saga_steps import pinned_spelling_hashes
 
     first = (POINT - timedelta(minutes=2)).replace(tzinfo=None)
@@ -2025,6 +2034,7 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
         for apply in (False, True):
             out = applied(entry | {"spelling_hashes": pinned}, apply=apply, rc=3)
             assert untied in out and "`LOOM_ERASURE_RECOVERY_ENABLED=false`" in out, out
+            assert "then run the apply again" in out and "sso unlink" not in out, out
             assert "u1@acme.com" not in out
             assert (copy.issued, copy.census_spellings) == ([], [])
     # The copy's directory ties the email, in another case: carried, its row keeping the pin.
@@ -2034,14 +2044,19 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     assert name == "erasure" and pinned_spelling_hashes(kwargs["row"]) == pinned
     # Only the user id was pinned: the email, unlinked in the store since, is extra here.
     own, moved = [person_hash("o", "form", "u1")], "u1@other.example"
-    extra = "the copy's directory ties to the user 1 spellings the store's did not"
+    extra = "the copy's directory ties to the user spellings the store's did not when its saga ran"
+    again = "then run the apply again, which carries the erasure once both tie the same"
     for entry in (after, _erasure(POINT + timedelta(seconds=70))):
         for apply in (False, True):
             out = applied(entry | {"spelling_hashes": own}, apply=apply, rc=3)
-            assert f"not carried: {extra}" in out and "untie the extra ones" in out, out
+            assert f"not carried: {extra} (1, " in out and "untie the extra ones" in out, out
             assert "`LOOM_ERASURE_RECOVERY_ENABLED=false`" in out and "tie the missing" not in out
+            assert again in out and "`loom sso unlink` does not" in out, out
             assert "acme.com" not in out.lower()
             assert (copy.issued, copy.census_spellings) == ([], [])
+    # Untied here as in the store, the apply run again carries it.
+    copy.tied.clear()
+    assert ": issued, residue 0" in applied(after | {"spelling_hashes": own})
     # Another email in its place: one missing and one extra.
     copy.tied["u1"] = [moved]
     out = applied(after | {"spelling_hashes": pinned}, rc=3)
@@ -6015,9 +6030,10 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
     own call, whichever wrote its audit row first, and a copy a call scrubbed takes those
     of the call whose text it holds, its hash's when two calls hold the same. Calls whose
     actors both end the text are told apart so too, and an actor cut to the mark's length
-    is matched as cut. A version one call named and a later call in the second marked again
-    as its copy takes the later one's. A version whose call's row is gone takes no other
-    key's, and one whose only row came before its mark is not ended."""
+    is matched as cut. A version two calls named in the second holds the later one's mark
+    and takes its row. A version whose own call stopped before its row takes none: not
+    another key's, nor another version's of its own key though that call's actor ends its
+    text too, nor one from before its mark."""
     from server.memory.domain.expire_reasons import (
         ANONYMIZED_REASON,
         ANONYMIZED_SHA,
@@ -6041,7 +6057,7 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
         row = {"org": "o", "namespace": "ns1", "event_type": "memory.redact"}
         calls.append(json.dumps(row | {"ts": ts, "actor": "x", "subject": json.dumps(subject)}))
 
-    ids = [str(uuid.UUID(int=n)) for n in range(1, 8)]
+    ids = [str(uuid.UUID(int=n)) for n in range(1, 9)]
     # k1: the later call's row lands first, and each call scrubbed a copy.
     version("k1", ids[0], 1, "first|alice", "a")
     version("k1", ids[0], 2, "second|team|bob", "b")
@@ -6061,10 +6077,10 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
     version("k3", ids[2], 3, "leak|alice", "b")
     call(ids[2], 1, "alice", f"{second}.100")
     call(ids[2], 2, "alice", f"{second}.600")
-    # k4: version 2, named first, then marked again as a copy of version 1.
+    # k4: version 1, named by two calls, the later of which marked it again.
     version("k4", ids[3], 1, "late|team|bob")
     version("k4", ids[3], 2, "late|team|bob")
-    call(ids[3], 2, "alice", f"{second}.100")
+    call(ids[3], 1, "alice", f"{second}.100")
     call(ids[3], 1, "team|bob", f"{second}.700")
     # k5: an actor longer than the mark keeps.
     version("k5", ids[4], 1, "a|alice")
@@ -6076,6 +6092,10 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
     version("k6", ids[5], 1, "gone|alice")
     version("k7", ids[6], 1, "again|alice")
     call(ids[6], 1, "alice", "2026-01-01 23:59:59.900")
+    # k8: version 1's call stopped before its row, version 2's did not.
+    version("k8", ids[7], 1, "first|team|bob", "a")
+    version("k8", ids[7], 2, "second|bob", "b")
+    call(ids[7], 2, "bob", f"{second}.300")
 
     sql = restore_carry._REDACTIONS.format(
         served=SERVED_VALUE,
@@ -6118,6 +6138,8 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
         ("k5", 3): ("00.2", "b", long),
         ("k6", 1): ("", "gone", "alice"),
         ("k7", 1): ("", "again", "alice"),
+        ("k8", 1): ("", "first|team|bob", ""),
+        ("k8", 2): ("00.3", "second", "bob"),
     }
 
 

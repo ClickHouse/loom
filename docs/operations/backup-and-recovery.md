@@ -1945,15 +1945,21 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   email linked to the user's login handle after the backup, a run in the copy would leave
   what the saga deleted under it, a search miss filed under the email, and its census
   would count none of it. When the copy's directory ties one the file does not name, such
-  as an email unlinked from the user after the backup, a run in the copy would delete the
-  rows filed under it, which the store kept. Either way the entry is not carried, dry run
+  as the email the user's account held before the store replaced it after the backup, a run
+  in the copy would delete the rows filed under it, which the store kept. Either way the entry is not carried, dry run
   included, whatever the copy holds under those spellings: the apply runs no step, writes
   nothing for it and exits 3, and its line says how many spellings the copy's directory
   does not tie and how many only it ties, naming none. The file holds only their hashes:
-  find the missing ones in the store's directory or ask the user. On a server started
-  with `LOOM_ERASURE_RECOVERY_ENABLED=false`, tie those to the user again in the copy,
-  and untie the extra ones from the user, unless their rows are to go too, then send
-  `erasure.request` again for the scope the line names. A line not carried for another
+  find the missing ones in the store's directory or ask the user. Then, with
+  `LOOM_ERASURE_RECOVERY_ENABLED=false` on any server started on the copy, make there the
+  change the store's directory took since the backup: `loom sso link --email <address>`
+  puts that address in place of the account's email, `person.alias_add` and
+  `person.alias_remove` change an alias, and `loom claim-release` releases the account.
+  `loom sso unlink` unties nothing: it ends the address's sign-ins, and the account keeps
+  the email. Stop the server and run the apply again: it carries the erasure once the copy
+  ties the same spellings as the file, and refuses it until then. An `erasure.request` sent
+  instead has no such check and deletes by the spellings the copy's directory ties when it
+  runs, so send it only where those are the ones to delete by. A line not carried for another
   reason says how many spellings of each kind a run in the copy misses or deletes by. A
   line that names none, from a saga of an older build that pinned none, or one an older
   build began and this build resumed after its `personal.retire` ran, when the directory
@@ -2170,7 +2176,8 @@ store does, the label entries and removals that row carries, which its `memory.r
 takes too, the redaction's time and the store's mark as it is (its `memory.redact` row names
 the reason and the actor, split by the actor the store's row names, the row of the same
 call for a profile version the call marked; two calls that redacted versions of one memory
-in one second mark them with one time, and each version takes the row of its own call; a mark whose call the audit log no longer holds
+in one second mark them with one time, and each version takes the row of its own call, or
+none when that call stopped before it wrote one; a mark whose call the audit log no longer holds
 is split at its one separator, or kept whole as the reason when it
 holds more, with no actor), naming in its trace the record schemas of the
 version's typed records and the shared copies of its key the file names, with the store's
@@ -2195,9 +2202,9 @@ again on its source, if that still holds the text. A scrubbed shared copy holds 
 and so does a promotion of that text as its key's own. No version or time tells them apart
 within the clocks' skew, so the file names both and their search rows decide: where the
 copy's `loom.shared` holds that version or a later one, a row that holds the marker alone is
-the promotion's and stays, and every other goes. A search row ends with its source's key
-within 1,200 characters, so from a key of 1,185 characters on it holds the start of the
-marker alone, which stays too. The corrections and drafts made from the version are not
+the promotion's and stays, and every other goes. A search row's text ends with its source's
+key, and is cut before it to fit 1,200 characters: from a key of 1,185 characters on it
+holds only the start of the marker, and from 1,196 on none of it. Such a row stays too. The corrections and drafts made from the version are not
 reached: the store's redaction finds them through the version's own row,
 which the copy lacks (its source trace; a definition's drafts by its text's hash too). A
 redaction may have stopped when its call ended after the backup started, by the store's audit row of the version or

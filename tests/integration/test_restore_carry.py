@@ -693,7 +693,13 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
 
 @pytest.mark.parametrize(
-    "tied", ["after the backup", "before the backup", "before the backup, untied since"]
+    "tied",
+    [
+        "after the backup",
+        "before the backup",
+        "before the backup, untied since",
+        "before the backup, replaced since",
+    ],
 )
 async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_saga_keyed(
     control_plane_url: str,
@@ -715,8 +721,12 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     for the operator. Tied before it, the copy's directory ties both, and the apply's rerun
     deletes the miss. Tied before it and untied before the erasure, the store's saga leaves
     the miss, which the copy's directory would have a run there delete: the entry is not
-    carried, and the miss stays. The email is one the account's owner typed, which no link vouches
+    carried, and the miss stays. So too where another email took its place in the account
+    since. An unlink of the email there changes nothing, as the account keeps it; once the
+    copy's directory takes the store's change, the apply run again carries the erasure and
+    leaves the miss. The email is one the account's owner typed, which no link vouches
     for: a revocation reaches it, and no person hash is pinned for it."""
+    from server.auth import sso_links
     from server.cli import restore_carry
     from server.core import instances
     from server.erasure.domain.person_hash import person_hash
@@ -736,9 +746,10 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
 
     o = _Org(control_plane_url, mint_test_token)
     tag = uuid.uuid4().hex[:8]
-    handle, email = f"ana-{tag}", f"ana-{tag}@acme.test"
+    handle, email, other = f"ana-{tag}", f"ana-{tag}@acme.test", f"ana-{tag}@new.test"
     written = datetime.now(UTC).replace(microsecond=0)
-    late, untied = tied == "after the backup", tied.endswith("untied since")
+    late, replaced = tied == "after the backup", tied.endswith("replaced since")
+    untied = replaced or tied.endswith("untied since")
     # A password account under the handle, with the email or with none yet.
     account = {
         "org": o.org,
@@ -765,12 +776,17 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     }
     ended = datetime.now(UTC)
 
-    # After the backup: the email tied to the handle where it was not, or untied where it
-    # was, then the erasure by the handle, past the backup's end and the clocks' skew after it.
-    if late or untied:
-        email_now = {"contact_email": email if late else ""}
-        since = {"updated_at": written + timedelta(seconds=1)}
+    def changed(after: int) -> None:
+        """The account's email set, cleared or replaced, by a row `after` seconds after
+        its first."""
+        email_now = {"contact_email": email if late else other if replaced else ""}
+        since = {"updated_at": written + timedelta(seconds=after)}
         seed_namespaces(ch_client, [account | email_now | since])
+
+    # After the backup: the email's change, then the erasure by the handle, past the
+    # backup's end and the clocks' skew after it.
+    if late or untied:
+        changed(1)
     past_skew = ended.replace(microsecond=0) + timedelta(seconds=_SKEW_S + 1.1)
     await asyncio.sleep(max(0.0, (past_skew - datetime.now(UTC)).total_seconds()))
     erased = {"scope_type": "user_id", "scope_value": handle, "purge": True, "requester": "drill"}
@@ -783,7 +799,7 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
     entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
     (line,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure["erasure_id"]]
-    found = (handle,) if untied else (email, handle)
+    found = (handle, other) if replaced else (handle,) if untied else (email, handle)
     spelled = sorted(person_hash(o.org, "form", s) for s in found)
     assert (line["spelling_hashes"], line["person_hashes"]) == (spelled, []), line
     assert email not in record.read_text()
@@ -792,22 +808,36 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     for t, rows in backup.items():
         _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
     assert _count(ch_client, misses, o.org, a=email) == 1
-    with pipeline_actor(cli_actor("restore-carry")):
-        rc = await restore_carry.apply_record(
-            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
-        )
-    out = capsys.readouterr().out
-    (rerun,) = [x for x in out.splitlines() if f" erasure {erasure['erasure_id']} " in x]
-    left = _count(ch_client, misses, o.org, a=email)
+
+    async def applied() -> tuple[int, str, str, int]:
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        (line,) = [x for x in out.splitlines() if f" erasure {erasure['erasure_id']} " in x]
+        return rc, out, line, _count(ch_client, misses, o.org, a=email)
+
+    rc, out, rerun, left = await applied()
     held = "SELECT count() FROM loom.erasure_requests WHERE org = {o:String} AND id = {id:UUID}"
     rows_of_it = _count(ch_client, held, o.org, id=erasure["erasure_id"])
     if late or untied:
         # No step ran and nothing of it was written: the miss stays for the operator.
         assert (rc, left, rows_of_it) == (3, 1, 0), out
-        why = "does not tie to the user 1 of the " if late else "ties to the user 1 spellings "
-        assert f": not carried: the copy's directory {why}" in rerun, rerun
+        missing = "the copy's directory does not tie to the user 1 of the "
+        extra = "the copy's directory ties to the user spellings the store's did not when "
+        assert (missing in rerun, extra in rerun) == (late or replaced, untied), rerun
+        assert ": not carried: the copy's directory " in rerun, rerun
         assert "`LOOM_ERASURE_RECOVERY_ENABLED=false`" in rerun, rerun
         assert email not in out and handle not in out, out
+        if untied:
+            # An unlink ends the email's sign-ins alone: the account still ties it.
+            home = str(account["namespace"])
+            await sso_links.unlink(email, [(o.org, home)], "operator:drill")
+            assert (await applied())[0] == 3 and _count(ch_client, misses, o.org, a=email) == 1
+            changed(2)
+            rc, out, rerun, left = await applied()
+            assert (rc, rerun.endswith(": issued, residue 0"), left) == (0, True, 1), out
         return
     assert (rc, rerun.endswith(": issued, residue 0"), left) == (0, True, 0), out
     status = await o.call("erasure.status", {"erasure_id": erasure["erasure_id"]})
