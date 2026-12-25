@@ -1496,7 +1496,9 @@ that answer asked, `poll_seconds` at most and up to a tenth longer, so workers
 started together spread out. A server that does not serve the turn ops is asked
 again every `poll_seconds` and logged about once a day. A claim that fails is
 sent again after `poll_seconds` at most and logged as
-`source claim failed: code=<CODE>`, once a day for each code. With no profile
+`source claim failed: code=<CODE>`, once a day for each code. A turn that an
+error from Loom ended is logged as
+`source turn failed: source='<namespace>/<name>' code=<CODE>`. With no profile
 the worker sends no claim. A document whose upload is over the request cap of
 Loom, or of a proxy in front of it, is counted `too_large` and the turn goes on.
 
