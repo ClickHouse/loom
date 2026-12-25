@@ -6317,6 +6317,7 @@ export interface RestingDocumentOut {
   namespace: string;
   source_uri: string;
   title: string;
+  source_class?: string;
 }
 
 export interface DecisionOutcomeOutput {
@@ -17280,6 +17281,7 @@ export interface MemorySetPeer {
   excerpt?: string;
   valid_at?: string | null;
   similarity?: number;
+  source_class?: string;
 }
 
 export interface OntologyNote {
@@ -17810,6 +17812,7 @@ export interface BacklinkEdge {
 export interface BacklinkRelated {
   memory_key: string;
   shared_entities?: string[];
+  source_class?: string;
 }
 
 export interface MemoryBacklinksOutput {
@@ -18973,6 +18976,7 @@ export interface DigestRow {
   valid_at?: string | null;
   created_at?: string | null;
   version?: number;
+  source_class?: string;
 }
 
 export interface MemoryDigestsOutput {
@@ -20087,6 +20091,7 @@ export interface MemoryLineageOutput {
   rationale?: string;
   source_trace?: string;
   source_resource_id?: string;
+  source_class?: string;
   mechanism?: "auto" | "review" | "import" | "unknown";
   supporters?: LineageSupporter[];
   candidate?: LineageCandidate | null;
@@ -20422,6 +20427,7 @@ export interface OutlineSession {
   headline?: string;
   key_facts?: number;
   rows?: number;
+  source_class?: string;
 }
 
 export interface OutlineHub {
@@ -21086,12 +21092,14 @@ export interface MemoryRelatedHit {
   content_excerpt: string;
   overlap_count: number;
   shared_entities: string[];
+  source_class?: string;
 }
 
 export interface MemoryRelatedOutput {
   audience?: string | null;
   results: MemoryRelatedHit[];
   source_entities: string[];
+  source_class?: string;
   reason?: string;
   identity?: IdentityEntry[] | null;
 }
@@ -21395,6 +21403,7 @@ export interface SearchTraceHit {
   rank: number;
   source?: string;
   parent_memory_key?: string;
+  source_class?: string;
 }
 
 export interface MemorySearchTraceOutput {
@@ -21427,6 +21436,7 @@ export interface SearchTraceLogRow {
   ts: string; // date-time
   agent: string;
   query: string;
+  source_class?: string;
   returned_keys: string[];
   returned_scores: number[];
   top_k: number;
@@ -21802,6 +21812,7 @@ export interface MemoryTimelineEntry {
   valid_at?: string | null;
   created_at: string; // date-time
   namespace?: string;
+  source_class?: string;
 }
 
 export interface MemoryTimelineOutput {

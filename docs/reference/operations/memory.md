@@ -1930,6 +1930,7 @@ Assemble the provenance chain for a SHARED memory.
 | `rationale` | `str` | The promotion's rationale; for a memory-only import, `Imported via <source kind>`. |
 | `source_trace` | `str` | Direct source pointers when the row came from a conversation/document/import resource rather than a shared-memory promotion. |
 | `source_resource_id` | `str` | The source resource id stored on the memory row; empty for a shared-row walk. |
+| `source_class` | `str` | The memory row's class when it was copied from outside Loom (`imported` or `external`), so over MCP its trace, source and import note are fenced as data; '' otherwise, and for a shared-row walk, whose rationale its promoter wrote in Loom. |
 | `mechanism` | `Literal['auto', 'review', 'import', 'unknown']` | auto = auto-promote worker; review = learnings.review; unknown = unmatched. |
 | `supporters` | `list[_LineageSupporter]` | The identities the shared row was promoted from; empty for a memory-only row. |
 | `candidate` | `_LineageCandidate \| None` | None for mechanism='auto' (bypasses the queue), GC'd queue rows, or a missed timing window. |
@@ -2725,6 +2726,7 @@ Find memories sharing entities with the source memory.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `results` | `list[_MemoryRelatedHit]` | Memories sharing entities with the source, by overlap, that a search serves by default for status and time: active or conflicted, and past neither expires_at nor valid_to. |
 | `source_entities` | `list[str]` | The entities on the source row; empty when it is missing or has none. |
+| `source_class` | `str` | The source row's class when it was copied from outside Loom (`imported` or `external`), so over MCP its entities are fenced as data; '' otherwise. |
 | `reason` | `str` | Reason code when results=[] for a precondition (not an empty result set): "source_not_found" \| "source_has_no_entities". |
 | `identity` | `list[IdentityEntry] \| None` | The source entities the namespace's identity widened to more stored names, or that a person hides (they share nothing); omitted otherwise. |
 

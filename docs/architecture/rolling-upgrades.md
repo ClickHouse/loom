@@ -19430,7 +19430,38 @@ in ClickHouse as before.
      `tests/unit/test_clean_up_cache.py` check N's side; the mixed-version gate does not
      check this rule.
 
-810. **The copied text of rendered blocks, evidence bundles and instruction plans** (no
+810. **The class of the text the graph, digest, trace and write answers serve** (migration
+     `407_search_trace_query_class.sql`). N adds `loom.search_trace_log.source_class`
+     (`LowCardinality(String) DEFAULT ''`) and writes there the class of each search's
+     query: `asserted` for a caller's query, and for a query Loom composed from memories
+     their class, copied when any of them is. N-1 names the columns it inserts, so its
+     rows, and every row logged before the migration, hold `''`, which N's
+     `memory.search_trace_log` names `imported`: once N serves, their queries are fenced
+     over MCP, whichever build logged them. N's answers name a copied `source_class` on
+     `memory.related` (the answer and each hit), on the hits of `memory.timeline` and
+     `memory.search_trace`, on `memory.lineage` of a memory never promoted, on the rows of
+     `memory.digests` and `memory.search_trace_log`, on the sessions of `memory.outline`,
+     on the related memories of `memory.backlinks` (read from every version of their keys
+     in `loom.memory_versions`), on the `peers` of `memory.set`, `memory.pin`,
+     `memory.bulk_set`, `memory.append_batch` and `memory.set_from_messages`, and on the
+     `resting_documents` of `decision.record`, `decision.outcome` and `memory.backlinks`;
+     N-1's carry none, which a client reads as `""`. On a record that names `imported` or
+     `external`, and on a related hit that names none under a source that names one, N
+     fences that record's excerpt, type, entity names, digest text, key facts, headline,
+     trace, source pointer, import note, peer excerpt, document title or query, and it
+     fences whatever their class the hub names and community labels of `memory.outline`,
+     the community labels, community members and most frequent entities of
+     `namespace.taxonomy`, and the top entities of `namespace.summary`
+     ([provenance](../features/provenance.md)): in an MCP answer's text block, in its
+     `structuredContent` for a client whose model reads it, and in the assistant's tool
+     results. N-1 serves them unfenced, so while both builds serve, the same call reads
+     them fenced from N and unfenced from N-1; over HTTP both serve them as stored. N's
+     reply budget counts the markers for a client whose model reads `structuredContent`,
+     so a reply near its budget can be cut sooner on N than on N-1. A rollback leaves the
+     column, which N-1 neither reads nor writes. `tests/unit/test_untrusted_fence.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+811. **The copied text of rendered blocks, evidence bundles and instruction plans** (no
      migration). On every transport, N's `memory.for_file` fences, in its
      `rendered`, `documents_rendered` and `printed` lines, the words a check line quotes
      and the term it suggests on a row of any class, and the decision text a mark's note

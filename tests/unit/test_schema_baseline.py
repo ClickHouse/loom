@@ -503,6 +503,7 @@ def test_the_journal_files() -> None:
         "404_source_media_gate.sql",
         "405_suggestion_source_class.sql",
         "406_person_added_rows_gate.sql",
+        "407_search_trace_query_class.sql",
     ]
 
 

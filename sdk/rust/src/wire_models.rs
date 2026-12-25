@@ -14192,6 +14192,8 @@ pub struct MemorySetPeer {
     pub valid_at: Option<String>,
     #[serde(default = "default_memory_set_peer_similarity")]
     pub similarity: f64,
+    #[serde(default = "default_memory_set_peer_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44970,6 +44972,8 @@ pub struct RestingDocumentOut {
     pub namespace: String,
     pub source_uri: String,
     pub title: String,
+    #[serde(default = "default_resting_document_out_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92846,6 +92850,8 @@ pub struct BacklinkRelated {
     pub memory_key: String,
     #[serde(default = "default_backlink_related_shared_entities")]
     pub shared_entities: Vec<String>,
+    #[serde(default = "default_backlink_related_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98430,6 +98436,8 @@ pub struct DigestRow {
     pub created_at: Option<String>,
     #[serde(default = "default_digest_row_version")]
     pub version: Integer,
+    #[serde(default = "default_digest_row_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103500,6 +103508,8 @@ pub struct MemoryLineageOutput {
     pub source_trace: String,
     #[serde(default = "default_memory_lineage_output_source_resource_id")]
     pub source_resource_id: String,
+    #[serde(default = "default_memory_lineage_output_source_class")]
+    pub source_class: String,
     #[serde(default = "default_memory_lineage_output_mechanism")]
     pub mechanism: MemoryLineageOutputMechanism,
     #[serde(default = "default_memory_lineage_output_supporters")]
@@ -105840,6 +105850,8 @@ pub struct OutlineSession {
     pub key_facts: Integer,
     #[serde(default = "default_outline_session_rows")]
     pub rows: Integer,
+    #[serde(default = "default_outline_session_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109721,6 +109733,8 @@ pub struct MemoryRelatedHit {
     pub content_excerpt: String,
     pub overlap_count: Integer,
     pub shared_entities: Vec<String>,
+    #[serde(default = "default_memory_related_hit_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109730,6 +109744,8 @@ pub struct MemoryRelatedOutput {
     pub audience: Option<String>,
     pub results: Vec<MemoryRelatedHit>,
     pub source_entities: Vec<String>,
+    #[serde(default = "default_memory_related_output_source_class")]
+    pub source_class: String,
     #[serde(default = "default_memory_related_output_reason")]
     pub reason: String,
     #[serde(default = "default_memory_related_output_identity")]
@@ -110156,6 +110172,8 @@ pub struct SearchTraceHit {
     pub source: String,
     #[serde(default = "default_search_trace_hit_parent_memory_key")]
     pub parent_memory_key: String,
+    #[serde(default = "default_search_trace_hit_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111552,6 +111570,8 @@ pub struct SearchTraceLogRow {
     pub ts: String,
     pub agent: String,
     pub query: String,
+    #[serde(default = "default_search_trace_log_row_source_class")]
+    pub source_class: String,
     pub returned_keys: Vec<String>,
     pub returned_scores: Vec<f64>,
     pub top_k: Integer,
@@ -113733,6 +113753,8 @@ pub struct MemoryTimelineEntry {
     pub created_at: String,
     #[serde(default = "default_memory_timeline_entry_namespace")]
     pub namespace: String,
+    #[serde(default = "default_memory_timeline_entry_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -155199,6 +155221,9 @@ fn default_memory_set_peer_valid_at() -> Option<String> {
 fn default_memory_set_peer_similarity() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
+fn default_memory_set_peer_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_set_output_peers() -> Vec<MemorySetPeer> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -160279,6 +160304,9 @@ fn default_decision_outcome_output_audience() -> Option<String> {
 }
 fn default_decision_outcome_output_memories_credited() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_resting_document_out_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_decision_outcome_output_resting_documents() -> Vec<RestingDocumentOut> {
     serde_json::from_str("[]").expect("schema default")
@@ -168227,6 +168255,9 @@ fn default_memory_backlinks_output_evidence_count() -> Integer {
 fn default_backlink_related_shared_entities() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_backlink_related_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_backlinks_output_related() -> Vec<BacklinkRelated> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -168807,6 +168838,9 @@ fn default_digest_row_created_at() -> Option<String> {
 }
 fn default_digest_row_version() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_digest_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_digests_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -169994,6 +170028,9 @@ fn default_memory_lineage_output_source_trace() -> String {
 fn default_memory_lineage_output_source_resource_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_lineage_output_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_lineage_output_mechanism() -> MemoryLineageOutputMechanism {
     serde_json::from_str("\"unknown\"").expect("schema default")
 }
@@ -170182,6 +170219,9 @@ fn default_outline_session_key_facts() -> Integer {
 }
 fn default_outline_session_rows() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_outline_session_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_outline_output_sessions() -> Vec<OutlineSession> {
     serde_json::from_str("[]").expect("schema default")
@@ -170690,6 +170730,12 @@ fn default_memory_related_hit_confirmation() -> Option<Confirmation> {
 fn default_memory_related_hit_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_related_hit_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_related_output_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_related_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -170735,6 +170781,9 @@ fn default_search_trace_hit_source() -> String {
 fn default_search_trace_hit_parent_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_search_trace_hit_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_search_trace_output_query_spellings() -> std::collections::HashMap<String, String>
 {
     serde_json::from_str("{}").expect("schema default")
@@ -170747,6 +170796,9 @@ fn default_memory_search_trace_output_stale_dropped() -> Integer {
 }
 fn default_search_trace_log_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_search_trace_log_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_search_trace_log_row_operation() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -171070,6 +171122,9 @@ fn default_memory_timeline_entry_valid_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_timeline_entry_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_timeline_entry_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_timeline_output_total_matching() -> Integer {

@@ -799,6 +799,11 @@ fn memory_related() {
         "memory.related:audience"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.related:source_class"
+    );
+    assert_eq!(
         encoded["reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.related:reason"
@@ -3639,6 +3644,11 @@ fn memory_lineage() {
         encoded["source_resource_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.lineage:source_resource_id"
+    );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.lineage:source_class"
     );
     assert_eq!(
         encoded["mechanism"],

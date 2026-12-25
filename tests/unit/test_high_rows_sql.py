@@ -447,7 +447,7 @@ async def test_related_never_serves_a_high_sources_entities() -> None:
         "'', 1, ['acme-prod'])",
     )
     ident = Identity(org="o", namespace="n", agent="a", user_id="-", session_id="-")
-    ents, rows = await find_related_by_entities(ident, "door", scope=WHOLE_NAMESPACE, ch=ch)
+    ents, rows, _ = await find_related_by_entities(ident, "door", scope=WHOLE_NAMESPACE, ch=ch)
     assert ents == [] and rows == []
 
 
