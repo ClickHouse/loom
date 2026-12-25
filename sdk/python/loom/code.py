@@ -67,6 +67,7 @@ class CodeClient:
         langs: list[str] | None = None,
         namespaces: list[str] | None = None,
         repo_group: str | None = None,
+        connectivity: Literal["off", "support", "pagerank", "weighted"] = "off",
         include_lessons: bool = True,
     ) -> dict[str, Any]:
         """Hybrid code search (symbol-shaped queries answer exactly from
@@ -112,6 +113,8 @@ class CodeClient:
             body["namespaces"] = list(namespaces)
         if repo_group:
             body["repo_group"] = repo_group
+        if connectivity != "off":
+            body["connectivity"] = connectivity
         if not include_lessons:
             body["include_lessons"] = False
         return await self._agent.transport.post("/v1/code.search", body)

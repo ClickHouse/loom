@@ -4686,6 +4686,7 @@ type CodeSearchInput struct {
 	PathGlobs        *[]string        `json:"path_globs,omitempty"`
 	ExcludeGlobs     *[]string        `json:"exclude_globs,omitempty"`
 	Langs            *[]string        `json:"langs,omitempty"`
+	Connectivity     *string          `json:"connectivity,omitempty"`
 	Legs             Optional[string] `json:"legs,omitempty"`
 	TrackPath        *string          `json:"track_path,omitempty"`
 	VectorModel      *string          `json:"vector_model,omitempty"`
@@ -10111,6 +10112,8 @@ type GrantEntry struct {
 	PendingSince Optional[string] `json:"pending_since,omitempty"`
 	GrantedAt    *string          `json:"granted_at,omitempty"`
 	GrantedBy    *string          `json:"granted_by,omitempty"`
+	ExpiresAt    Optional[string] `json:"expires_at,omitempty"`
+	Reason       *string          `json:"reason,omitempty"`
 	Also         *[]string        `json:"also,omitempty"`
 	FieldClasses *[]string        `json:"field_classes,omitempty"`
 }
@@ -10180,6 +10183,8 @@ type GrantsCreateInput struct {
 	GrantedBy    *string            `json:"granted_by,omitempty"`
 	Replace      *bool              `json:"replace,omitempty"`
 	FieldClasses Optional[[]string] `json:"field_classes,omitempty"`
+	ExpiresAt    Optional[string]   `json:"expires_at,omitempty"`
+	Reason       *string            `json:"reason,omitempty"`
 }
 
 // GrantsCreateOutput is the response from grants.create.
@@ -10194,14 +10199,17 @@ type GrantsCreateOutput struct {
 	Role         string             `json:"role"`
 	GrantedAt    string             `json:"granted_at"`
 	FieldClasses *[]string          `json:"field_classes,omitempty"`
+	ExpiresAt    Optional[string]   `json:"expires_at,omitempty"`
 }
 
 // GrantsInviteInput is the request to grants.invite.
 type GrantsInviteInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	To        string `json:"to"`
-	Role      string `json:"role"`
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	To        string           `json:"to"`
+	Role      string           `json:"role"`
+	ExpiresAt Optional[string] `json:"expires_at,omitempty"`
+	Reason    *string          `json:"reason,omitempty"`
 }
 
 // GrantsInviteOutput is the response from grants.invite.
@@ -27917,10 +27925,12 @@ type SnapshotAuditRow struct {
 
 // SnapshotGrantRow is a model used by Loom operations.
 type SnapshotGrantRow struct {
-	Subject      string    `json:"subject"`
-	Role         string    `json:"role"`
-	GrantedBy    string    `json:"granted_by"`
-	FieldClasses *[]string `json:"field_classes,omitempty"`
+	Subject      string           `json:"subject"`
+	Role         string           `json:"role"`
+	GrantedBy    string           `json:"granted_by"`
+	FieldClasses *[]string        `json:"field_classes,omitempty"`
+	ExpiresAt    Optional[string] `json:"expires_at,omitempty"`
+	Reason       *string          `json:"reason,omitempty"`
 }
 
 // SnapshotMemoryRow is a model used by Loom operations.

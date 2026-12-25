@@ -3878,6 +3878,7 @@ export interface CodeSearchInput {
   path_globs?: string[];
   exclude_globs?: string[];
   langs?: string[];
+  connectivity?: "off" | "support" | "pagerank" | "weighted";
   legs?: "hybrid" | "lexical" | "vector" | null;
   track_path?: string;
   vector_model?: string;
@@ -8095,6 +8096,8 @@ export interface GrantsCreateInput {
   granted_by?: string;
   replace?: boolean;
   field_classes?: string[] | null;
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface GrantsCreateOutput {
@@ -8104,6 +8107,7 @@ export interface GrantsCreateOutput {
   role: "viewer" | "writer" | "admin";
   granted_at: string; // date-time
   field_classes?: string[];
+  expires_at?: string | null;
 }
 
 export interface GrantsInviteInput {
@@ -8111,6 +8115,8 @@ export interface GrantsInviteInput {
   namespace: string;
   to: string;
   role: "viewer" | "writer" | "admin";
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface GrantsInviteOutput {
@@ -8144,6 +8150,8 @@ export interface GrantEntry {
   pending_since?: string | null;
   granted_at: string; // date-time
   granted_by: string;
+  expires_at?: string | null;
+  reason?: string;
   also?: string[];
   field_classes?: string[];
 }
@@ -23640,6 +23648,8 @@ export interface SnapshotGrantRow {
   role: string;
   granted_by: string;
   field_classes?: string[];
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface SnapshotAuditRow {
