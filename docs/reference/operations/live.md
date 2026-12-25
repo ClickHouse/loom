@@ -8,6 +8,33 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `live.catalogue.confirm`
+
+Confirm a held partition of a live source's entity catalogue.
+
+`POST /v1/live.catalogue.confirm` · not served over MCP · role `admin` · write · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `source_name` | `str` | required | The live source whose spec declares the catalogue. |
+| `operation` | `str` | required | The catalogue's operation in that spec. |
+| `partition` | `str` | `''` | The held partition; '' for a catalogue that declares no partition column. |
+| `preview_sha256` | `str` | `''` | The preview_sha256 a dry run of this confirmation answered; without it the call is that dry run and confirms nothing. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `source_name` | `str` | The live source whose spec declares the catalogue. |
+| `operation` | `str` | The catalogue's operation in that spec. |
+| `partition` | `str` | The confirmed partition, a value of the catalogue's partition column. |
+| `accepted_rows` | `int` | The partition's last accepted count, before the confirmation. |
+| `proposed_rows` | `int` | The held count the confirmation accepts. |
+| `would_retire` | `int` | An estimate of the records the next refresh retires; that refresh decides. |
+| `preview_sha256` | `str` | Send this back as `preview_sha256` to confirm; it changes with the proposal or the accepted count. |
+| `confirmed` | `bool` | False for the dry run, which changed nothing. |
+| `refresh_requested` | `bool` | True once confirmed: the catalogue refreshes at the worker's next check. |
+
 ## `live.query`
 
 Run approved live operations and get current rows from a namespace's live sources.

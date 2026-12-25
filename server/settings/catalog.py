@@ -4196,6 +4196,15 @@ class KnowledgeSettings(BaseModel):
     knowledge_entity_catalog_refresh_s: Annotated[int, LIVE] = Field(
         default=3600, ge=300, le=86_400
     )
+    # A catalogue partition whose refreshed row count falls below this share of its last
+    # accepted count is held: its previous records stay current until a namespace admin
+    # confirms the new count (`live.catalogue.confirm`) or agreeing runs do. 0 never holds.
+    knowledge_entity_catalog_partition_keep_ratio: Annotated[float, LIVE] = Field(
+        default=0.5, ge=0.0, le=1.0
+    )
+    # Later refreshes that agree with a held partition's proposed count (within 1% or one
+    # row) and confirm it without an admin, 0 to 10. 0: only a namespace admin confirms.
+    knowledge_entity_catalog_auto_confirm_runs: Annotated[int, LIVE] = Field(default=0, ge=0, le=10)
     # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
     # open suggestion is dropped and counted.
     knowledge_entity_suggestions_max: Annotated[int, LIVE] = Field(
@@ -10323,6 +10332,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 60 s bound, then the namespace's claim, a second head, the approved spec's read,
     # the erasure ledger and two waited inserts.
     "live.source.approve": 65000,
+    # The registration's head and its approved spec, the catalogue's state lease (waiting
+    # up to 15 s for a refresh's commit), its state read, then for a confirmation one
+    # waited audit row and one insert.
+    "live.catalogue.confirm": 300,
     "memory.agents_list": 80,
     # One JSONExtract query over loom.memory FINAL; budget covers large group-by
     # cardinality.

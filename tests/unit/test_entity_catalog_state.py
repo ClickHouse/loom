@@ -71,9 +71,9 @@ def _extracted(detail: str) -> dict[str, Any]:
     except ValueError:
         doc = {}
     doc = doc if isinstance(doc, dict) else {}
-    texts = ("spec_digest", "state", "last_attempt_at", "missing_since")
+    texts = ("spec_digest", "state", "last_attempt_at", "missing_since", "entity_kind", "removed_at")
     out: dict[str, Any] = {f: doc[f] if isinstance(doc.get(f), str) else "" for f in texts}
-    return {**out, "requested": int(doc.get("requested") is True)}
+    return out | {f: int(doc.get(f) is True) for f in ("requested", "purged")}
 
 
 async def test_a_written_state_reads_back_whole_by_key_namespace_and_deployment() -> None:
@@ -103,7 +103,12 @@ async def test_a_written_state_reads_back_whole_by_key_namespace_and_deployment(
     assert await store.read_namespace("acme", "ops", ch=ch) == {}
     # A pass reads only the fields it decides on, never the partitions or drop counts.
     decided = CatalogState(
-        spec_digest="d1", state="stale", last_attempt_at=AT, requested=True, missing_since=AT
+        spec_digest="d1",
+        entity_kind="service",
+        state="stale",
+        last_attempt_at=AT,
+        requested=True,
+        missing_since=AT,
     )
     assert await store.read_all(ch=ch) == ({("acme", "eng", "inventory:services"): decided}, True)
 

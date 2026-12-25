@@ -5,7 +5,8 @@ from giving a bound operation an audience, and each catalogue's state as a
 `live.source.list` row shows it.
 
 A catalogue is part of its spec, so it runs only once `live.source.approve` approved the
-spec's digest; a pending spec's catalogues never run.
+spec's digest; a pending spec's catalogues never run. A namespace admin confirms a
+partition the removal guard holds through `live.catalogue.confirm`.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ from collections.abc import Mapping, Sequence
 from typing import Final
 
 from server.core import ch
+from server.core.errors import NotFoundError
 from server.core.listed_names import quoted_name
+from server.core.logging_config import request_id_var
 from server.knowledge.domain.catalogue_declaration import CatalogueDeclaration, readable
 from server.knowledge.domain.entity_catalog import (
     ERROR_TEXT,
@@ -25,11 +28,18 @@ from server.knowledge.domain.entity_catalog import (
     Problem,
     validate_declaration,
 )
-from server.live.api.models_catalogues import LiveCataloguePartition, LiveCatalogueState
+from server.live.api.models_catalogues import (
+    HeldView,
+    LiveCatalogueConfirmInput,
+    LiveCatalogueConfirmOutput,
+    LiveCataloguePartition,
+    LiveCatalogueState,
+)
 from server.live.app import registrations
 from server.live.domain import spec
 from server.live.domain.model import SourceRow, Spec, op_mode
 from server.live.store import specs as spec_store
+from server.memory.app.provenance import writer_actor
 from server.memory.domain.entity_kinds import EntitySpec, LiveBinding
 
 
@@ -174,7 +184,12 @@ def _card(
     return card.model_copy(
         update={
             "partitions": [
-                LiveCataloguePartition(name=name, rows=p.rows, accepted_at=p.accepted_at)
+                LiveCataloguePartition(
+                    name=name,
+                    rows=p.rows,
+                    accepted_at=p.accepted_at,
+                    held=_held_view(state, name),
+                )
                 for name, p in sorted(state.partitions.items())
             ],
             "last_error": state.last_error,
@@ -183,6 +198,15 @@ def _card(
             "columns": decl.columns if decl is not None else None,
             "partition_column": (decl.partition_column or "") if decl is not None else "",
         }
+    )
+
+
+def _held_view(state: CatalogState, partition: str) -> HeldView | None:
+    h = state.held.get(partition)
+    if h is None:
+        return None
+    return HeldView(
+        proposed=h.proposed, first_held_at=h.first_held_at, agreeing_runs=h.agreeing_runs
     )
 
 
@@ -203,17 +227,17 @@ def card_states(
         by_source[source][operation] = state
     out: dict[str, list[LiveCatalogueState]] = {}
     for source, (decls, approved) in declared.items():
-        held = by_source.get(source, {})
+        kept = by_source.get(source, {})
         cards = [
             _card(
-                d.operation, d.entity_kind, held.get(d.operation), d, approved=approved, admin=admin
+                d.operation, d.entity_kind, kept.get(d.operation), d, approved=approved, admin=admin
             )
             for d in decls
         ]
         named = {d.operation for d in decls}
         cards += [
             _card(operation, "", state, None, approved=approved, admin=admin)
-            for operation, state in sorted(held.items())
+            for operation, state in sorted(kept.items())
             if operation not in named
         ]
         out[source] = cards
@@ -226,3 +250,45 @@ async def namespace_states(org: str, namespace: str) -> dict[str, CatalogState]:
     from server.knowledge.app import entity_catalog
 
     return await entity_catalog.namespace_states(org, namespace)
+
+
+async def handle_live_catalogue_confirm(
+    input: LiveCatalogueConfirmInput,
+) -> LiveCatalogueConfirmOutput:
+    """A namespace admin's dry run, or confirmation, of a held catalogue partition: the
+    live source must hold an approved spec that declares the catalogue
+    (`entity_catalog.confirm` says the rest)."""
+    # Imported here: the live plane loads no knowledge app module at import time.
+    from server.knowledge.app import entity_catalog
+
+    org, ns, name, operation = input.org, input.namespace, input.source_name, input.operation
+    reg = await registrations.head(org, ns, name, fresh=True)
+    if reg is None:
+        raise NotFoundError(f"no live source named {quoted_name(name)} in {quoted_name(ns)}")
+    active = await registrations.active_spec(reg)
+    if active is None or all(d.operation != operation for d in spec.declarations(active)):
+        raise NotFoundError(
+            f"live source {quoted_name(name)} declares no catalogue {quoted_name(operation)}"
+        )
+    answer = await entity_catalog.confirm(
+        org,
+        ns,
+        name,
+        operation,
+        input.partition,
+        preview_sha256=input.preview_sha256,
+        actor=writer_actor(),
+        request_id=request_id_var.get() or "",
+    )
+    plan = answer.plan
+    return LiveCatalogueConfirmOutput(
+        source_name=name,
+        operation=operation,
+        partition=input.partition,
+        accepted_rows=plan.accepted_rows,
+        proposed_rows=plan.proposed_rows,
+        would_retire=plan.would_retire,
+        preview_sha256=plan.preview_sha256,
+        confirmed=answer.confirmed,
+        refresh_requested=answer.confirmed,
+    )

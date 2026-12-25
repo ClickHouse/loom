@@ -15,10 +15,16 @@ record; a commit that failed part way may leave some of its records written, whi
 next accepted run completes. When the failure cannot be recorded because another holder
 keeps the state lease, this process holds the catalogue back for `refresh_s` instead.
 
+After a run applied, its records retired before the history window are removed
+(`entity_catalog.expire`), outside the state lease and bounded by `REMOVE_S`; a removal
+that fails or runs out of time is logged, and the run stays a success.
+
 Removals run first in a pass: a catalogue two complete reads of the declarations missed,
-`refresh_s` or more apart, is marked removed (`entity_catalog.mark_removed`). The log
-names the namespace, the live source and the operation, the outcome and the counts, never
-a key, a name, an attribute value or a partition.
+`refresh_s` or more apart, is marked removed and its records retired
+(`entity_catalog.mark_removed`), then the records of removed catalogues past the history
+window are removed (`entity_catalog.purge_removed`), within their own `REMOVE_S` bound.
+The log names the namespace, the live source and the operation, the outcome and the
+counts, never a key, a name, an attribute value or a partition.
 """
 
 from __future__ import annotations
@@ -61,12 +67,15 @@ APPLY_RETRY_S: Final = 2.0  # not a setting: the pause before that retry
 # not a setting: the state, registration and kind reads, the rows' projection, a closing
 # record of the outcome and the lease round trips
 RUN_MARGIN_S: Final = 30.0
-# The run lease's block holds the live call and every commit attempt, each a state lease
-# wait and its block, so it ends inside a run only when a statement stalls.
+REMOVE_S: Final = entity_catalog.REMOVE_S
+# The run lease's block holds the live call, every commit attempt, each a state lease wait
+# and its block, and the removal past the history window, so it ends inside a run only
+# when a statement stalls.
 RUN_WORK_S: Final = (
     RUN_DEADLINE_S
     + APPLY_ATTEMPTS * (entity_catalog.STATE_WAIT_S + entity_catalog.STATE_WORK_S)
     + APPLY_RETRY_S
+    + REMOVE_S
     + RUN_MARGIN_S
 )
 RUN_LEASE_TTL_S: Final = math.ceil(leases.claim_ttl_s(RUN_WORK_S))
@@ -131,6 +140,9 @@ async def run_pass() -> None:
     now = utc_now()
     # Removals first: runs that fill the pass must not starve them.
     await entity_catalog.mark_removed(decls, states, refused, now=now, refresh_s=refresh_s)
+    await entity_catalog.purge_removed(
+        decls, states, refused, now=now, stop_at=time.monotonic() + REMOVE_S
+    )
     clock = time.monotonic()
     for key in [k for k, until in _BACKOFF.items() if until <= clock]:
         del _BACKOFF[key]
@@ -238,3 +250,6 @@ async def _run(ref: CatalogueRef) -> None:
         state.rows,
         state.dropped,
     )
+    # Outside the state lease and after the run is recorded, so a retry of the apply never
+    # repeats a removal and a failed removal never fails the run.
+    await entity_catalog.expire(ref)

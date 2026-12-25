@@ -1,0 +1,214 @@
+"""The removal guard of an entity catalogue (`server/knowledge/domain/entity_catalog.py`):
+which partitions a run applies and which it holds, agreeing runs, a namespace admin's
+confirmation and its preview, and when a removed catalogue's records are past the history
+window."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from server.core.datetimes import iso_utc_ms
+from server.knowledge.domain import entity_catalog as ec
+from server.knowledge.domain.catalogue_declaration import CatalogueDeclaration
+from server.knowledge.domain.entity_catalog import CatalogState, HeldPartition, PartitionState
+
+NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+LATER = NOW + timedelta(hours=1)
+DECL = CatalogueDeclaration.model_validate(
+    {"operation": "services", "entity_kind": "service", "columns": {"key": "id"}}
+)
+
+
+def _state(**baselines: int) -> CatalogState:
+    """A fresh catalogue whose partitions were last accepted at these counts."""
+    partitions = {
+        p: PartitionState(rows=n, baseline=n, accepted_at=iso_utc_ms(NOW))
+        for p, n in baselines.items()
+    }
+    return CatalogState(
+        state="fresh", rows=sum(baselines.values()), partitions=partitions, spec_digest="d1"
+    )
+
+
+def _projected(**counts: int) -> ec.Projected:
+    return ec.Projected([], dict(counts))
+
+
+def _applied(state: CatalogState, outcome: ec.GuardOutcome, **kept: int) -> CatalogState:
+    return ec.after_success(state, _projected(**kept), {}, outcome, LATER, "d1", DECL)
+
+
+def test_a_partition_that_shrank_past_the_ratio_is_held_and_the_others_apply() -> None:
+    """Fails when a shrink past the keep ratio is applied, or holds the partitions beside it."""
+    state = _state(a=100, b=100, c=100)
+    outcome = ec.guard({"a": 100, "b": 30, "c": 100}, state, 0.5, 0, NOW)
+    assert outcome.accepted == {"a", "c"}
+    assert outcome.held == {"b": HeldPartition(proposed=30, first_held_at=iso_utc_ms(NOW))}
+    assert outcome.auto == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("count", "accepted"),
+    [(50, True), (49, False), (0, False), (150, True)],
+    ids=["at-the-ratio", "below", "vanished", "grew"],
+)
+def test_the_ratio_is_rounded_up_against_the_baseline(count: int, accepted: bool) -> None:
+    outcome = ec.guard({"a": count}, _state(a=100), 0.5, 0, NOW)
+    assert ("a" in outcome.accepted) is accepted
+    assert outcome.counts == {"a": count}
+
+
+def test_a_vanished_partition_counts_0_and_a_0_baseline_or_a_new_one_is_accepted() -> None:
+    state = _state(gone=100, empty=0)
+    outcome = ec.guard({"new": 5}, state, 0.5, 0, NOW)
+    assert outcome.accepted == {"new", "empty"}
+    assert outcome.held == {"gone": HeldPartition(proposed=0, first_held_at=iso_utc_ms(NOW))}
+    assert outcome.counts == {"empty": 0, "gone": 0, "new": 5}
+
+
+def test_a_keep_ratio_of_0_accepts_every_count_and_1_holds_any_shrink() -> None:
+    state = _state(a=100)
+    assert ec.guard({}, state, 0.0, 0, NOW).accepted == {"a"}
+    assert ec.guard({"a": 99}, state, 1.0, 0, NOW).held.keys() == {"a"}
+
+
+def test_an_agreeing_run_counts_once_more_and_another_count_restarts_the_hold() -> None:
+    """Fails when a later run that returns the same shrunk count starts the hold again, or
+    one that returns another count keeps the old proposal."""
+    state = _applied(_state(a=1000), ec.guard({"a": 300}, _state(a=1000), 0.5, 0, NOW))
+    again = ec.guard({"a": 303}, state, 0.5, 0, LATER)
+    assert again.held == {
+        "a": HeldPartition(proposed=300, first_held_at=iso_utc_ms(NOW), agreeing_runs=1)
+    }
+    other = ec.guard({"a": 310}, state, 0.5, 0, LATER)
+    assert other.held == {"a": HeldPartition(proposed=310, first_held_at=iso_utc_ms(LATER))}
+
+
+@pytest.mark.parametrize(
+    ("n", "proposed", "agrees"),
+    [(300, 300, True), (303, 300, True), (304, 300, False), (1, 0, True), (2, 0, False)],
+)
+def test_a_count_agrees_within_1_percent_or_one_row(n: int, proposed: int, agrees: bool) -> None:
+    assert ec.agrees(n, proposed) is agrees
+
+
+def test_enough_agreeing_runs_confirm_a_hold_only_when_the_setting_allows() -> None:
+    held = _state(a=100).model_copy(
+        update={
+            "held": {
+                "a": HeldPartition(proposed=30, first_held_at=iso_utc_ms(NOW), agreeing_runs=1)
+            }
+        }
+    )
+    assert ec.guard({"a": 30}, held, 0.5, 0, LATER).held["a"].agreeing_runs == 2
+    assert ec.guard({"a": 30}, held, 0.5, 3, LATER).held["a"].agreeing_runs == 2
+    outcome = ec.guard({"a": 30}, held, 0.5, 2, LATER)
+    assert (outcome.accepted, outcome.auto, outcome.held) == ({"a"}, {"a"}, {})
+    after = _applied(held, outcome, a=30)
+    assert after.partitions["a"] == PartitionState(
+        rows=30, baseline=30, accepted_at=iso_utc_ms(LATER)
+    )
+    assert after.held == {} and after.state == "fresh"
+    assert [(c.partition, c.by, c.proposed) for c in after.confirmations] == [("a", "auto", 30)]
+
+
+def test_an_applied_run_takes_the_snapshot_count_as_baseline_and_the_stored_as_rows() -> None:
+    """Fails when records the write refused lower the baseline the next run is judged by."""
+    state = _state(a=100, b=50)
+    outcome = ec.guard({"a": 90, "b": 0}, state, 0.0, 0, LATER)
+    after = _applied(state, outcome, a=85)
+    assert after.partitions == {
+        "a": PartitionState(rows=85, baseline=90, accepted_at=iso_utc_ms(LATER))
+    }
+    assert after.rows == 85
+
+
+def test_a_held_partition_keeps_its_entry_and_the_catalogue_reads_held() -> None:
+    state = _state(a=100, b=100)
+    outcome = ec.guard({"a": 100, "b": 10}, state, 0.5, 0, LATER)
+    after = _applied(state, outcome, a=100, b=10)
+    assert after.partitions["b"] == state.partitions["b"]
+    assert after.state == "held" and set(after.held) == {"b"}
+    assert after.last_accepted_at == iso_utc_ms(LATER)
+
+
+def test_a_confirmation_lowers_the_baseline_asks_for_a_refresh_and_keeps_the_rows() -> None:
+    """Fails when a confirm changes the shown rows before a run applies, or leaves the
+    baseline the next agreeing run would be held against."""
+    state = _applied(
+        _state(a=100, b=100), ec.guard({"a": 30, "b": 20}, _state(a=100, b=100), 0.5, 0, NOW)
+    )
+    after = ec.confirmed(state, "a", LATER, "req-1")
+    assert after.partitions["a"] == PartitionState(
+        rows=100, baseline=30, accepted_at=iso_utc_ms(NOW)
+    )
+    assert after.requested and set(after.held) == {"b"} and after.state == "held"
+    assert [(c.partition, c.by, c.request_id) for c in after.confirmations] == [
+        ("a", "admin", "req-1")
+    ]
+    assert ec.guard({"a": 30, "b": 100}, after, 0.5, 0, LATER).accepted == {"a", "b"}
+    last = ec.confirmed(after, "b", LATER, "req-2")
+    assert last.state == "fresh" and last.held == {}
+
+
+def test_a_stale_catalogue_stays_stale_after_a_confirmation() -> None:
+    state = _applied(_state(a=100), ec.guard({"a": 30}, _state(a=100), 0.5, 0, NOW))
+    stale = ec.after_failure(ec.after_failure(state, "timeout", NOW, "d1"), "timeout", NOW, "d1")
+    assert ec.confirmed(stale, "a", LATER, "").state == "stale"
+
+
+def test_the_state_keeps_the_last_confirmations_only() -> None:
+    many = [
+        ec.Confirmation(partition=f"p{i}", at=iso_utc_ms(NOW), proposed=i, by="admin")
+        for i in range(ec.CONFIRMATIONS_KEPT)
+    ]
+    state = _state(a=100).model_copy(
+        update={
+            "confirmations": many,
+            "held": {"a": HeldPartition(proposed=1, first_held_at=iso_utc_ms(NOW))},
+        }
+    )
+    after = ec.confirmed(state, "a", LATER, "")
+    assert len(after.confirmations) == ec.CONFIRMATIONS_KEPT
+    assert after.confirmations[-1].partition == "a" and after.confirmations[0].partition == "p1"
+
+
+def test_the_preview_names_its_counts_and_its_hash_changes_with_them() -> None:
+    state = _applied(_state(a=100), ec.guard({"a": 30}, _state(a=100), 0.5, 0, NOW))
+    plan = ec.confirm_plan(state, "directory", "accounts", "a")
+    assert (plan.accepted_rows, plan.proposed_rows, plan.would_retire) == (100, 30, 70)
+    assert plan.preview_sha256 == ec.confirm_preview_sha256("directory", "accounts", "a", 100, 30)
+    assert len(plan.preview_sha256) == 64
+    others = {
+        ec.confirm_preview_sha256("directory", "accounts", "a", 100, 31),
+        ec.confirm_preview_sha256("directory", "accounts", "a", 99, 30),
+        ec.confirm_preview_sha256("directory", "accounts", "b", 100, 30),
+        ec.confirm_preview_sha256("other", "accounts", "a", 100, 30),
+    }
+    assert plan.preview_sha256 not in others and len(others) == 4
+    with pytest.raises(KeyError):
+        ec.confirm_plan(state, "directory", "accounts", "b")
+
+
+def test_a_removal_clears_the_holds_and_purges_once_past_the_history_window() -> None:
+    held = _applied(_state(a=100), ec.guard({"a": 30}, _state(a=100), 0.5, 0, NOW))
+    first = ec.after_miss(held, NOW, 3600)
+    assert first is not None
+    removed = ec.after_miss(first, LATER, 3600)
+    assert removed is not None
+    assert (removed.state, removed.held, removed.removed_at) == ("removed", {}, iso_utc_ms(LATER))
+    assert not ec.purge_due(removed, LATER + timedelta(days=179), 180)
+    assert ec.purge_due(removed, LATER + timedelta(days=180), 180)
+    assert not ec.purge_due(
+        removed.model_copy(update={"purged": True}), LATER + timedelta(days=200), 180
+    )
+    assert not ec.purge_due(held, LATER + timedelta(days=200), 180)
+    # A catalogue declared again and applied is no longer removed.
+    back = _applied(removed, ec.guard({"a": 30}, removed, 0.5, 0, LATER), a=30)
+    assert (back.removed_at, back.purged) == ("", False)
+
+
+def test_the_origin_of_a_state_key_is_the_one_its_records_are_owned_by() -> None:
+    assert ec.origin_of("directory:accounts") == "catalog:directory/accounts"

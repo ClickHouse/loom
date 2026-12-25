@@ -6,18 +6,22 @@ match-key bloom index, and takes FINAL. A read that serves records applies the h
 window through `LIVE_WINDOW`, the one text every such read splices, bound from
 `knowledge_entity_catalog_history_days`. The builder takes the time and version from its
 caller: no builder reads the clock.
+
+A record leaves in two steps: a retirement writes a new version of its row with state
+`retired`, and once past the window a lightweight delete removes every version of the key
+up to the retired one, so no older live version comes back under FINAL.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from itertools import batched
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
 from server.core.background import bounded_gather
-from server.core.ch import decision_reads, sequential_reads
+from server.core.ch import decision_reads, decision_settings, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.entity_kinds import (
@@ -91,6 +95,41 @@ _BY_MATCH_KEYS: Final = (
     "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND kind = {kind:String} "
     "AND hasAny(match_keys, {mks:Array(String)}) "
     f"AND {LIVE_WINDOW} ORDER BY mk, namespace, key LIMIT {{limit:UInt32}} BY mk, namespace"
+)
+# The live rows of one origin of a kind, the diff a snapshot's write reads: a range of
+# `(org, namespace, kind)`. Retired rows stay out: they are kept for the history window, so
+# counting them would let a catalogue that retires steadily pass the bound.
+_LIVE_OF_ORIGIN: Final = (
+    f"SELECT key, partition, digest FROM {TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
+    "AND origin = {origin:String} AND state = 'live' LIMIT {limit:UInt32}"
+)
+# Every column of a live row of one origin but its state, retirement time and version: what
+# its retired version copies. Point reads on the sort key.
+_RETIRED_COPIES: Final = tuple(c for c in COLUMNS if c not in ("state", "retired_at", "version"))
+_RETIRING: Final = (
+    f"SELECT {', '.join(_RETIRED_COPIES)} FROM {TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
+    "AND key IN {keys:Array(String)} AND origin = {origin:String} AND state = 'live' "
+    "LIMIT {limit:UInt32}"
+)
+# The keys of one origin retired before the history window, each with its retired version:
+# the cut its delete removes versions up to.
+_EXPIRED: Final = (
+    f"SELECT key, version FROM {TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
+    "AND origin = {origin:String} AND state = 'retired' "
+    f"AND NOT {LIVE_WINDOW} ORDER BY key LIMIT {{n:UInt32}}"
+)
+# Every version of each key up to its own cut, whatever its state: an older live version
+# that has not merged cannot come back under FINAL, and a version written after the cut, by
+# the origin or another taking the key over, stays.
+_DELETE_UP_TO_CUTS: Final = (
+    f"DELETE FROM {TABLE} "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
+    "AND key IN {keys:Array(String)} "
+    "AND version <= transform(key, {keys:Array(String)}, {cuts:Array(UInt64)}, toUInt64(0)) "
+    "SETTINGS lightweight_deletes_sync = 2"
 )
 # The suggestion pass's window: the namespace's rows past its position `(version, kind,
 # key)` up to a version, in that order, retired ones too. One write gives a chunk of rows
@@ -183,6 +222,14 @@ _HOLDING: Final = (
     "AND kind = {kind:String} AND key IN {keys:Array(String)} "
     f"AND {LIVE_WINDOW} ORDER BY key, namespace LIMIT {{per_key:UInt32}} BY key"
 )
+
+
+class LiveRow(NamedTuple):
+    """A live row of an origin, as a snapshot's diff reads it."""
+
+    key: str
+    partition: str
+    digest: str
 
 
 class PersonRow(NamedTuple):
@@ -297,6 +344,110 @@ async def insert(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None)
     """One statement of record rows built by `record_row`."""
     if rows:
         await (ch or _default_client()).insert(TABLE, list(rows))
+
+
+async def live_of_origin(
+    org: str, namespace: str, kind: str, origin: str, *, limit: int, ch: _CHClient | None = None
+) -> list[LiveRow]:
+    """The live rows of `origin`'s records of `kind`, at most `limit`: a decision
+    statement, which decides what a snapshot retires."""
+    rows = await (ch or _default_client()).query_all(
+        _LIVE_OF_ORIGIN,
+        params={"org": org, "ns": namespace, "kind": kind, "origin": origin, "limit": limit},
+        settings=decision_settings(),
+    )
+    return [LiveRow(str(r["key"]), str(r["partition"]), str(r["digest"])) for r in rows]
+
+
+def retired_row(row: Mapping[str, Any], at: datetime) -> dict[str, Any]:
+    """The retired version of a live row `_RETIRING` read: every column kept, the state
+    `retired` and the retirement time `at`; the version is the column's default, the time
+    of the insert."""
+    out = {c: row[c] for c in _RETIRED_COPIES}
+    for c in ("names", "name_keys", "aliases", "match_keys", "person_keys"):
+        out[c] = list(out[c])
+    out["attributes"] = dict(out["attributes"])
+    out["first_seen"] = to_naive_utc(out["first_seen"])
+    out["last_seen"] = to_naive_utc(out["last_seen"])
+    return {**out, "state": "retired", "retired_at": to_naive_utc(at)}
+
+
+async def retire(
+    org: str,
+    namespace: str,
+    kind: str,
+    origin: str,
+    keys: Sequence[str],
+    at: datetime,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Write the retired version of each of `keys` that `origin` holds live: point reads
+    of the whole rows, decision statements read in order, then one insert per chunk of
+    keys. Answers the records retired."""
+    client = ch or _default_client()
+    params = {"org": org, "ns": namespace, "kind": kind, "origin": origin}
+    retired = 0
+    for part in ch_params.chunks(sorted(set(keys))):
+        with decision_reads(), sequential_reads():
+            rows = await client.query_all(
+                _RETIRING, params={**params, "keys": part, "limit": len(part)}
+            )
+        await insert([retired_row(r, at) for r in rows], ch=client)
+        retired += len(rows)
+    return retired
+
+
+async def expired(
+    org: str,
+    namespace: str,
+    kind: str,
+    origin: str,
+    *,
+    history_days: int,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """Key -> its retired version, for `origin`'s records of `kind` retired before the
+    history window, at most `limit` by key: a decision statement, which decides what is
+    deleted."""
+    rows = await (ch or _default_client()).query_all(
+        _EXPIRED,
+        params={
+            "org": org,
+            "ns": namespace,
+            "kind": kind,
+            "origin": origin,
+            "history_days": history_days,
+            "n": limit,
+        },
+        settings=decision_settings(),
+    )
+    return {str(r["key"]): int(r["version"]) for r in rows}
+
+
+async def delete_up_to(
+    org: str,
+    namespace: str,
+    kind: str,
+    cuts: Mapping[str, int],
+    *,
+    ch: _CHClient | None = None,
+) -> None:
+    """Every version of each key of `cuts` up to its cut, in any state: one lightweight
+    delete per form field's worth of keys."""
+    client = ch or _default_client()
+    for part in ch_params.chunks_multi(sorted(cuts.items()), widths=ch_params.pair_widths):
+        await client.execute(
+            _DELETE_UP_TO_CUTS,
+            {
+                "org": org,
+                "ns": namespace,
+                "kind": kind,
+                "keys": [k for k, _ in part],
+                "cuts": [v for _, v in part],
+            },
+        )
 
 
 async def by_keys(

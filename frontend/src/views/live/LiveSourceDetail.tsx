@@ -3,8 +3,9 @@
  * active and pending spec, the approved operations with whose credential each reads and
  * their probe state, the entity catalogues its spec declares, and health.
  * Everything comes from the list row; only Check calls the server, and the actions open
- * the tab's dialogs. A reader below namespace admin sees no checklist, pending spec,
- * health or action, as the row carries none.
+ * the tab's dialogs, or for a held catalogue partition its confirmation. A reader below
+ * namespace admin sees no checklist, pending spec, held partition, health or action, as the
+ * row carries none.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -16,6 +17,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { Chip } from "../../components/ui/Chip";
 import { ListTime } from "../../components/ui/ListTime";
 import { MetaList, MetaRow } from "../../components/ui/Meta";
+import { CatalogueHeldDialog, type HeldPartitionRef } from "../../flows/live/CatalogueHeldDialog";
 import { TIER_LABEL, tierLine } from "../../lib/environmentTiers";
 import { refusalLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
@@ -63,6 +65,8 @@ export function LiveSourceDetail({
 }) {
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<HeldPartitionRef | null>(null);
+  const [heldNote, setHeldNote] = useState<string | null>(null);
   const mounted = useMounted();
   const breaker = breakerLine(row);
 
@@ -279,6 +283,7 @@ export function LiveSourceDetail({
             {(row.catalogues ?? []).map((c) => {
               const reads = admin ? catalogueDetailLine(c) : null;
               const dropped = catalogueDropWords(c.dropped);
+              const held = c.partitions.flatMap((p) => (p.held ? [{ ...p, held: p.held }] : []));
               return (
                 <li key={c.operation} className="space-y-1 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
@@ -299,13 +304,53 @@ export function LiveSourceDetail({
                       {c.partitions.map((p) => `${p.name || "one partition"} ${p.rows.toLocaleString()}`).join(", ")}
                     </div>
                   )}
+                  {admin && held.length > 0 && (
+                    <ul aria-label={`Held partitions of ${c.operation}`} className="m-0 list-none space-y-1 p-0">
+                      {held.map(({ name, rows, held: h }) => (
+                        <li key={name} className="flex flex-wrap items-center gap-2 text-xs">
+                          <span>
+                            {`Held ${name || "one partition"}: ${rows.toLocaleString()} accepted, `}
+                            {`${h.proposed.toLocaleString()} proposed, since `}
+                            <ListTime time={h.first_held_at} quiet />
+                            {h.agreeing_runs > 0 &&
+                              `, ${h.agreeing_runs} agreeing ${h.agreeing_runs === 1 ? "run" : "runs"}`}
+                          </span>
+                          <Button
+                            type="secondary"
+                            htmlType="button"
+                            onClick={() => {
+                              setHeldNote(null);
+                              setConfirming({ source: row.name, operation: c.operation, partition: name });
+                            }}
+                          >
+                            Confirm
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   {admin && c.last_error_text && <p className="m-0 text-xs text-warn">{c.last_error_text}</p>}
                   {admin && dropped && <div className="text-xs text-text-muted">{`Left out: ${dropped}`}</div>}
                 </li>
               );
             })}
           </ul>
+          {/* Mounted before it has text, so a confirmation's outcome is announced. */}
+          <span role="status" className="text-sm text-text-muted">
+            {heldNote ?? ""}
+          </span>
         </section>
+      )}
+      {confirming && (
+        <CatalogueHeldDialog
+          id={id}
+          held={confirming}
+          reload={reload}
+          onClose={(note) => {
+            setConfirming(null);
+            if (note) setHeldNote(note);
+          }}
+        />
       )}
 
       {admin && (breaker || row.outcomes_24h || row.rate) && (

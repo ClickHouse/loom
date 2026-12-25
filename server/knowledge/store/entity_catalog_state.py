@@ -10,6 +10,7 @@ puts back an older copy.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Final
 
 from pydantic import ValidationError as ShapeError
@@ -22,6 +23,8 @@ from server.knowledge.store.source_governance import STATE_TABLE
 
 # not a setting: the catalogue rows one deployment-wide or namespace read takes
 STATE_SCAN_MAX: Final = 100_000
+# not a setting: the catalogues with a held partition one org's incident read takes
+HELD_SCAN_MAX: Final = 1_000
 
 
 def state_key_of(key: str) -> str:
@@ -68,10 +71,19 @@ async def read_namespace(
     }
 
 
-# The text fields of a state a pass decides on (`requested` aside, a flag): which
-# catalogues are due and which to mark removed. A run and a removal read the whole row
-# again under the state lease.
-_PASS_FIELDS: Final = ("spec_digest", "state", "last_attempt_at", "missing_since")
+# The text fields of a state a pass decides on: which catalogues are due, which to mark
+# removed and which removed ones to purge, of which kind. A run and a removal read the
+# whole row again under the state lease.
+_PASS_FIELDS: Final = (
+    "spec_digest",
+    "state",
+    "last_attempt_at",
+    "missing_since",
+    "entity_kind",
+    "removed_at",
+)
+# Its flags.
+_PASS_FLAGS: Final = ("requested", "purged")
 # What `read_all` selects of each row: its key and the fields a pass decides on.
 _PASS_COLUMNS: Final = ", ".join(
     [
@@ -79,7 +91,7 @@ _PASS_COLUMNS: Final = ", ".join(
         "namespace",
         "state_key",
         *(f"JSONExtractString(detail, '{f}') AS {f}" for f in _PASS_FIELDS),
-        "JSONExtractBool(detail, 'requested') AS requested",
+        *(f"JSONExtractBool(detail, '{f}') AS {f}" for f in _PASS_FLAGS),
     ]
 )
 
@@ -104,7 +116,8 @@ async def read_all(
     for r in rows[:STATE_SCAN_MAX]:
         key = (str(r["org"]), str(r["namespace"]), str(r["state_key"]).removeprefix(STATE_PREFIX))
         held = {f: str(r[f]) for f in _PASS_FIELDS if r[f]}
-        states[key] = CatalogState.model_validate({**held, "requested": bool(r["requested"])})
+        flags = {f: bool(r[f]) for f in _PASS_FLAGS}
+        states[key] = CatalogState.model_validate({**held, **flags})
     return states, len(rows) <= STATE_SCAN_MAX
 
 
@@ -124,3 +137,42 @@ async def write_state(
 ) -> None:
     """Insert the whole state row of the catalogue `key`; the caller holds its state lease."""
     await (ch or _default_client()).insert(STATE_TABLE, [_row(org, namespace, key, state)])
+
+
+def held_catalogues_sql(scope: str) -> str:
+    """The org's catalogue rows that hold a partition, in active namespaces, `scope` being
+    a WHERE fragment on `namespace`."""
+    return f"""
+SELECT namespace, state_key, detail
+FROM {STATE_TABLE} FINAL
+WHERE org = {{org:String}}
+  AND startsWith(state_key, {{prefix:String}})
+  AND JSONLength(detail, 'held') > 0{scope}
+  AND namespace NOT IN (
+      SELECT namespace FROM loom.namespaces FINAL
+      WHERE org = {{org:String}} AND active = false
+  )
+ORDER BY namespace, state_key
+LIMIT {{limit:UInt32}}
+"""
+
+
+async def held_catalogues(
+    org: str,
+    *,
+    scope: str,
+    scope_params: Mapping[str, Any],
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], CatalogState]:
+    """(namespace, `<source_name>:<operation>`) -> its state, of the org's catalogues that
+    hold a partition in the namespaces `scope` admits, at most HELD_SCAN_MAX."""
+    rows = await (ch or _default_client()).query_all(
+        held_catalogues_sql(scope),
+        params={**scope_params, "org": org, "prefix": STATE_PREFIX, "limit": HELD_SCAN_MAX},
+    )
+    return {
+        (str(r["namespace"]), str(r["state_key"]).removeprefix(STATE_PREFIX)): _decoded(
+            str(r["detail"])
+        )
+        for r in rows
+    }

@@ -2357,6 +2357,9 @@ type HeldFor = wire.HeldFor
 // HeldItemOut is a model used by Loom operations.
 type HeldItemOut = wire.HeldItemOut
 
+// HeldView is a model used by Loom operations.
+type HeldView = wire.HeldView
+
 // HelpGetInput is the request to help.get.
 type HelpGetInput = wire.HelpGetInput
 
@@ -3719,6 +3722,12 @@ type LiveCardView = wire.LiveCardView
 // LiveCatalogueChange is a model used by Loom operations.
 type LiveCatalogueChange = wire.LiveCatalogueChange
 
+// LiveCatalogueConfirmInput is the request to live.catalogue.confirm.
+type LiveCatalogueConfirmInput = wire.LiveCatalogueConfirmInput
+
+// LiveCatalogueConfirmOutput is the response from live.catalogue.confirm.
+type LiveCatalogueConfirmOutput = wire.LiveCatalogueConfirmOutput
+
 // LiveCataloguePartition is a model used by Loom operations.
 type LiveCataloguePartition = wire.LiveCataloguePartition
 
@@ -5023,6 +5032,9 @@ type OpsHealthInput = wire.OpsHealthInput
 
 // OpsHealthOutput is the response from ops.health.
 type OpsHealthOutput = wire.OpsHealthOutput
+
+// OpsHeldCatalogue is a model used by Loom operations.
+type OpsHeldCatalogue = wire.OpsHeldCatalogue
 
 // OpsIncident is a model used by Loom operations.
 type OpsIncident = wire.OpsIncident
@@ -11769,6 +11781,17 @@ func (s LearningsService) Review(ctx context.Context, in LearningsReviewInput) (
 	return callOperation[LearningsReviewOutput](s.client, ctx, "learnings.review", in)
 }
 
+// CatalogueConfirm calls live.catalogue.confirm.
+func (s LiveService) CatalogueConfirm(ctx context.Context, in LiveCatalogueConfirmInput) (*LiveCatalogueConfirmOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[LiveCatalogueConfirmOutput](s.client, ctx, "live.catalogue.confirm", in)
+}
+
 // Query calls live.query.
 // Use WithInput to supply additional request fields.
 func (s LiveService) Query(ctx context.Context, opts ...Option[LiveQueryInput]) (*LiveQueryOutput, error) {
@@ -16156,6 +16179,7 @@ var operationPolicies = map[string]operationPolicy{
 	"learnings.list":                         {idempotent: true, readOnly: true, replays: true},
 	"learnings.quality":                      {idempotent: true, readOnly: true, replays: true},
 	"learnings.review":                       {idempotent: true, readOnly: false, replays: true},
+	"live.catalogue.confirm":                 {idempotent: false, readOnly: false, replays: true},
 	"live.query":                             {idempotent: true, readOnly: true, replays: true},
 	"live.source.add":                        {idempotent: false, readOnly: false, replays: true},
 	"live.source.approve":                    {idempotent: false, readOnly: false, replays: true},
@@ -16773,6 +16797,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.suites.get":                   {{"audience", "audience"}},
 	"learnings.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"learnings.quality":                      {{"reply_offset", ""}},
+	"live.catalogue.confirm":                 {{"audience", "audience"}},
 	"live.query":                             {{"audience", "audience"}},
 	"live.source.approve":                    {{"audience", "audience"}},
 	"live.source.check":                      {{"audience", "audience"}},
@@ -16850,7 +16875,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.try_ontology":                 {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.validate":                     {{"reply_offset", ""}, {"audience", "audience"}},
 	"observe.record":                         {{"audience", "audience"}},
-	"ops.incidents":                          {{"reply_offset", ""}},
+	"ops.incidents":                          {{"reply_offset", ""}, {"audience", "audience"}},
 	"ops.projection_failures.list":           {{"audience", "audience"}},
 	"org.model_calls":                        {{"audience", "audience"}},
 	"org.set_model_calls":                    {{"audience", "audience"}},

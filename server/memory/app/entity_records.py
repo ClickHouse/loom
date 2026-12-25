@@ -3,12 +3,18 @@
 
 One origin owns each key while its record is live. A write stores the records that are
 new or whose identity content changed, each with the aliases it owns (its declared
-aliases and the lookup alias of each non-contact match value), and never retires one.
-The aliases are written before the records: the record row is the commit marker, so a
-write cut between the two leaves aliases the next write asserts again identically. The
-writes of one kind in one namespace hold one cluster lease from the owners read to the
-last insert, so of two origins writing the same new key, the second reads the first's
-row and is refused; neither interleaves its aliases with the other's.
+aliases and the lookup alias of each non-contact match value). The aliases are written
+before the records: the record row is the commit marker, so a write cut between the two
+leaves aliases the next write asserts again identically. The writes of one kind in one
+namespace hold one cluster lease from the owners read to the last insert, so of two
+origins writing the same new key, the second reads the first's row and is refused;
+neither interleaves its aliases with the other's.
+
+A catalogue's write names the partitions its snapshot applies: it writes their rows and
+retires each live record of the origin stored in one of them whose key the whole snapshot
+no longer holds. A retired record keeps resolving for the history window
+(`knowledge_entity_catalog_history_days`); `remove_expired` then tombstones its aliases and
+deletes every version of it, under the same lease, so no write interleaves.
 """
 
 from __future__ import annotations
@@ -17,13 +23,14 @@ import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import batched
 from typing import Final
 
 from server.auth import machines
 from server.core import leases
+from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError, ValidationError
 from server.core.listed_names import quoted_name
@@ -54,6 +61,9 @@ FOREIGN_NAMED_MAX: Final = 100  # not a setting: the keys of other origins a res
 _LEASE_TTL_S: Final = 60
 LEASE_WAIT_S: Final = 30  # not a setting: a second write of the kind waits, then answers a retry
 _RECORD_REASONS: Final = frozenset({AliasReason.EXTERNAL_KEY, AliasReason.LOOKUP_FORM})
+# not a setting: the expired records one removal deletes; a larger backlog drains over later
+# runs
+REMOVE_BATCH: Final = 2_000
 
 
 @dataclass(frozen=True)
@@ -72,6 +82,9 @@ class PutResult:
     dropped: Mapping[str, int]
     # the positions in the write's rows of the records refused, whatever the reason
     refused_rows: tuple[int, ...] = ()
+    # live records of the origin retired: stored in a partition the write applied, their
+    # key in none of its rows
+    retired: int = 0
 
 
 async def put_records(
@@ -81,10 +94,15 @@ async def put_records(
     origin: str,
     rows: Sequence[RecordInput],
     *,
+    partitions: Collection[str] | None = None,
     actor: str,
     source_class: str,
 ) -> PutResult:
-    """Store `origin`'s records of `kind` in `namespace` that are new or changed. A record
+    """Store `origin`'s records of `kind` in `namespace` that are new or changed. With
+    `partitions`, `rows` is the origin's whole snapshot and only the rows of those
+    partitions are written; each live record of the origin stored in one of them whose key
+    no row holds, or only a refused one, is retired (`PutResult.retired`), and the records
+    of other partitions are left as they are. Without, nothing is retired. A record
     the kind's stored spec does not take is refused, whatever spec built it, and so is one
     holding a contact in clear or a match or person key that is no keyed hash, and one
     holding a contact of a person an erasure keeps out of the namespace; a key another
@@ -97,7 +115,8 @@ async def put_records(
     origin of another form, an actor that is no pipeline's own
     (`provenance.is_pipeline_actor`: an erasure finds a record by its person keys, never by
     its actor, so a principal stored on one would outlive its person's erasure) or more
-    than PUT_ROWS_MAX rows; and EntityKeyUnavailable while the entity hash key cannot
+    than PUT_ROWS_MAX rows, or with `partitions` when the origin holds more than
+    PUT_ROWS_MAX live records; and EntityKeyUnavailable while the entity hash key cannot
     load."""
     if not (
         await machines.fleet_at_cached(ENTITY_RECORDS_MIGRATION)
@@ -145,7 +164,10 @@ async def put_records(
     distinct: dict[str, RecordInput] = {}
     position: dict[str, int] = {}
     refused_rows: list[int] = []
+    applied = None if partitions is None else frozenset(partitions)
     for at, r in enumerate(rows):
+        if applied is not None and r.partition not in applied:
+            continue  # a partition this write leaves as it is
         dropped.update(r.dropped)
         if not fits_spec(kind, spec, r):
             refused["spec_mismatch"] += 1
@@ -161,6 +183,11 @@ async def put_records(
         async with leases.cluster_lease(
             lease_name(org, namespace, kind), ttl_s=_LEASE_TTL_S, wait_s=LEASE_WAIT_S
         ):
+            gone = (
+                await _gone(org, namespace, kind, origin, rows, set(distinct), applied)
+                if applied
+                else []
+            )
             written, unchanged, foreign = await _write(
                 org,
                 namespace,
@@ -170,6 +197,7 @@ async def put_records(
                 Writer(actor=actor, source_class=source_class),
                 applied=None if kept is None else suppression.applied_ids(kept),
             )
+            retired = await store.retire(org, namespace, kind, origin, gone, naive_utc_now_ms())
     except leases.LeaseBusy:
         raise OverloadedError(
             "another write of these entity records is under way; retry", retry_after_s=30
@@ -184,19 +212,120 @@ async def put_records(
         refused=dict(refused),
         dropped=dict(dropped),
         refused_rows=tuple(sorted(refused_rows)),
+        retired=retired,
     )
     log.info(
-        "entity records of %s/%s kind %s from %s: %d written, %d unchanged, refused %s, dropped %s",
+        "entity records of %s/%s kind %s from %s: %d written, %d unchanged, %d retired, "
+        "refused %s, dropped %s",
         org,
         namespace,
         kind,
         origin,
         result.written,
         result.unchanged,
+        result.retired,
         result.refused,
         result.dropped,
     )
     return result
+
+
+async def _gone(
+    org: str,
+    namespace: str,
+    kind: str,
+    origin: str,
+    rows: Sequence[RecordInput],
+    taken: Collection[str],
+    applied: frozenset[str],
+) -> list[str]:
+    """The keys of the origin's live records stored in an `applied` partition that the
+    snapshot `rows` no longer holds: in no row of another partition, and in none the write
+    `taken` (a refused row counts as absent). Read before the write, so a record that moves
+    between two applied partitions is written again, never retired. ValidationError when
+    the origin holds more than PUT_ROWS_MAX live records: the diff is never partial."""
+    left_as_is = {r.key for r in rows if r.partition not in applied}
+    live = await store.live_of_origin(org, namespace, kind, origin, limit=PUT_ROWS_MAX + 1)
+    if len(live) > PUT_ROWS_MAX:
+        raise ValidationError(
+            f"the origin holds more than {PUT_ROWS_MAX} live records", reason="limit"
+        )
+    return [
+        row.key
+        for row in live
+        if row.partition in applied and row.key not in taken and row.key not in left_as_is
+    ]
+
+
+async def retire_origin(org: str, namespace: str, kind: str, origin: str) -> int:
+    """Retire every live record of `origin`'s of `kind`, under the kind's lease: a
+    catalogue no approved spec declares any more. The records keep resolving for the
+    history window. Answers the records retired; OverloadedError while another write of
+    the kind keeps the lease."""
+    retired = 0
+    try:
+        async with leases.cluster_lease(
+            lease_name(org, namespace, kind), ttl_s=_LEASE_TTL_S, wait_s=LEASE_WAIT_S
+        ):
+            while True:
+                with sequential_reads():
+                    live = await store.live_of_origin(
+                        org, namespace, kind, origin, limit=PUT_ROWS_MAX
+                    )
+                    keys = [row.key for row in live]
+                    done = await store.retire(
+                        org, namespace, kind, origin, keys, naive_utc_now_ms()
+                    )
+                retired += done
+                if len(live) < PUT_ROWS_MAX or not done:
+                    return retired
+    except leases.LeaseBusy:
+        raise OverloadedError(
+            "another write of these entity records is under way; retry", retry_after_s=30
+        ) from None
+
+
+async def remove_expired(
+    org: str,
+    namespace: str,
+    kind: str,
+    origin: str,
+    history_days: int,
+    *,
+    actor: str,
+    limit: int = REMOVE_BATCH,
+) -> int:
+    """Remove `origin`'s records of `kind` retired before the history window, at most
+    `limit` by key, under the kind's lease: the aliases each asserted up to its retired
+    version are tombstoned first, so no alias outlives its record, then every version of
+    each key up to that version is deleted. A key written again since keeps its new row and
+    its aliases. `actor` is the remover. Answers the records removed; OverloadedError while
+    another write of the kind keeps the lease."""
+    try:
+        async with leases.cluster_lease(
+            lease_name(org, namespace, kind), ttl_s=_LEASE_TTL_S, wait_s=LEASE_WAIT_S
+        ):
+            cuts = await store.expired(
+                org, namespace, kind, origin, history_days=history_days, limit=limit
+            )
+            if not cuts:
+                return 0
+            owners = {address_of(kind, key): version for key, version in cuts.items()}
+            await item_links_write.retract_aliases(org, namespace, owners, actor=actor)
+            await store.delete_up_to(org, namespace, kind, cuts)
+    except leases.LeaseBusy:
+        raise OverloadedError(
+            "another write of these entity records is under way; retry", retry_after_s=30
+        ) from None
+    log.info(
+        "entity records of %s/%s kind %s from %s: %d past the history window removed",
+        org,
+        namespace,
+        kind,
+        origin,
+        len(cuts),
+    )
+    return len(cuts)
 
 
 _KEEP_OUT_UNREAD: Final = "the namespace's erasure keep-out list could not be read"

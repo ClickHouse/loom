@@ -627,6 +627,11 @@ operation.
   `loom call knowledge.source.remove`. Served over MCP without `delete_documents`: a call
   that sends it is refused (`OP_NOT_ON_MCP`), since only a person removes a source's
   documents for good.
+- `live.catalogue.confirm` ([reference](../reference/operations/live.md#livecatalogueconfirm)):
+  a namespace admin confirms a held catalogue partition in the dashboard, Library → Sources →
+  Live → a source → **Confirm**, or with `loom live catalogue confirm`, which prints the
+  preview first. Not served over MCP: only a person confirms a hold
+  ([a held partition](#a-held-partition)).
 
 ## Document sources
 
@@ -6049,40 +6054,83 @@ as the entity records write path writes any batch: a key another origin owns is 
 unchanged record is left as it is. The first row of a key wins; a later one is counted as
 `duplicate_key`.
 
-A refresh adds and changes records, never retires one, and a partition a run did not return
-keeps its count, unless the run's declaration names another `partition_column` or `entity_kind`
-than the counts were taken under: its partitions then replace them all. A partition column
-whose values change from run to run therefore adds partitions until a run fails as
-`too_many_partitions`. A failed run is recorded with its code: more rows than the bound
-(`row_cap`), a read cut short of it by a bound of the operation's own, such as a mapped
-operation's `max_rows` (`operation_cap`), an answer past a size bound, the live answer's or a
-mapped operation's `max_result_bytes` (`too_large`), more than 1,000 partitions, counting those
-earlier runs left (`too_many_partitions`), an upstream refusal or a row estimate past the
-operation's `estimate_max_rows` (`refused`), an operation the upstream no longer has
-(`not_found`), a budget refusal (`rate_limited`), no answer (`unavailable`, `timeout`), a kind
-no longer registered (`kind_removed`), a record past a bound (`limit`) or a write held back by
-another write, a person erasure in the namespace or the rollout (`busy`). A run whose live call
-failed, or did not read the whole catalogue, changes no record. The records are written in
-chunks, so a write that fails part way may leave some new or changed records written while the
-counts stay as they were; the next accepted run writes the rest. A failed run waits for the
-next refresh like a successful one, and the second failure in a row makes the catalogue
-`stale`. A catalogue no approved spec declares any more, on two reads of the declarations a
-refresh interval apart, is `removed`; its records stay. Declared again, it waits for its first
-run (`first_run`).
+A failed run is recorded with its code: more rows than the bound (`row_cap`), a read cut short
+of it by a bound of the operation's own, such as a mapped operation's `max_rows`
+(`operation_cap`), an answer past a size bound, the live answer's or a mapped operation's
+`max_result_bytes` (`too_large`), more than 1,000 partitions, counting those the
+[removal guard](#a-held-partition) holds (`too_many_partitions`), an upstream refusal or a row
+estimate past the operation's `estimate_max_rows` (`refused`), an operation the upstream no
+longer has (`not_found`), a budget refusal (`rate_limited`), no answer (`unavailable`,
+`timeout`), a kind no longer registered (`kind_removed`), a record past a bound (`limit`) or a
+write held back by another write, a person erasure in the namespace or the rollout (`busy`). A
+run whose live call failed, or did not read the whole catalogue, changes no record. The records
+are written in chunks, so a write that fails part way may leave some new or changed records
+written while the counts stay as they were; the next accepted run writes the rest. A failed run
+waits for the next refresh like a successful one, and the second failure in a row makes the
+catalogue `stale`.
+
+A run that read the whole catalogue is a snapshot: each partition it applies is written in
+full, and a record of the catalogue in that partition whose key the snapshot no longer holds
+anywhere is retired. A retired record keeps resolving for
+`knowledge_entity_catalog_history_days` (180) days, so an old mention still finds it, and a
+key the operation returns again is live again. After that its aliases and its rows are
+deleted ([retired records](../architecture/entity-identity.md#retired-records)).
+
+A catalogue no approved spec declares any more, on two reads of the declarations a refresh
+interval apart, is `removed`: its records retire at once, and are deleted once the history
+window has passed. Declared again, it waits for its first run (`first_run`).
 
 `live.source.list` shows each source's catalogues in `catalogues`: the operation, the kind,
-the state (`awaiting_approval`, `first_run`, `fresh`, `stale` or `removed`), the record count,
-the times of the last accepted run and the last run, and the failures in a row. A namespace
-admin, who reads the spec waiting for approval in place of the approved one, also sees the
-declared columns, each partition's count, the last failure's code with a sentence saying what
-to change, and the counts of what was left out: duplicate keys, refused records by reason and
-contacts kept out. No count names a value. The dashboard's live source page shows the same,
-and the spec review lists the catalogue changes; `loom live source set-spec` prints them under
-the operation changes.
+the state (`awaiting_approval`, `first_run`, `fresh`, `held`, `stale` or `removed`), the record
+count, the times of the last accepted run and the last run, and the failures in a row. A
+namespace admin, who reads the spec waiting for approval in place of the approved one, also sees
+the declared columns, each partition's count and, for a [held](#a-held-partition) one, its held
+count, when it was first held and its agreeing runs, the last failure's code with a sentence
+saying what to change, and the counts of what was left out: duplicate keys, refused records by
+reason and contacts kept out. No count names a value. The dashboard's live source page shows the
+same, and the spec review lists the catalogue changes; `loom live source set-spec` prints them
+under the operation changes. `loom live source list` prints a line per catalogue under its
+source, and for an admin the last failure's sentence and each held partition with the command
+that previews its confirmation.
 
 Until every process runs the build that reads catalogues, `live.source.set_spec` with
 `catalogues` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) and no catalogue runs
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 863).
+
+### A held partition
+
+A run applies only the partitions that pass a removal guard, which compares each
+partition's count with its last accepted one, its baseline:
+
+- a partition seen for the first time, or with a baseline of 0, is accepted;
+- a count of at least `knowledge_entity_catalog_partition_keep_ratio` (0.5) of the baseline,
+  rounded up, is accepted and becomes the new baseline;
+- any other count, a partition the run did not return included, is held: the partition's
+  records stay current as they were, and the catalogue is `held`.
+
+A spec that changes the catalogue's `partition_column` leaves every partition counted under
+the earlier column unreturned, so each is held until it is confirmed and its records retire. A
+partition column whose values change from run to run therefore adds held partitions until a
+run fails as `too_many_partitions`.
+
+A later run whose count of a held partition agrees with the held count, within 1% of it or one
+row, counts one more agreeing run; another count replaces the held count. With
+`knowledge_entity_catalog_auto_confirm_runs` above 0 (0, never), that many agreeing runs
+accept the count. Otherwise a namespace admin confirms it with `live.catalogue.confirm`,
+naming the source, the operation and the partition (`""` for a catalogue with no partition
+column). A call without `preview_sha256` changes nothing and answers the preview: the
+partition's baseline as `accepted_rows`, the held count as `proposed_rows`, an estimate of the
+records the next run retires as `would_retire`, and the `preview_sha256` to send. The call
+that sends it sets the baseline to the held count and asks for a refresh, whose run then
+applies the partition and retires what it no longer returns. A partition that is not held, or
+no longer, answers 409 `not_held`; a preview whose counts changed since answers 409
+`preview_changed` with the new preview. A confirmation is audited with the admin's identity.
+
+In the dashboard, the live source page lists each held partition with its counts and a
+**Confirm** that shows the preview before it confirms. A partition held for an hour fires the
+`LoomCatalogueHeld` alert ([runbook](../operations/alerts.md#loomcatalogueheld)), and its
+org's `ops.incidents` counts the held partitions under `sources`
+([incidents](../operations/monitoring.md#opsincidents)).
 
 ### A live binding
 

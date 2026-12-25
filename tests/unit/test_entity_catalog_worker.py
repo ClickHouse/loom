@@ -2,8 +2,10 @@
 approved declarations, never-run first, and each only while the state it reads under its
 run lease is still due and its spec still the approved one; a run that fails at any step
 is recorded with a fixed code and changes no record; a commit writes through the records
-write path as the catalogue's pipeline actor under the state lease; and a declaration two
-complete reads missed a refresh apart is marked removed, before the pass's runs."""
+write path as the catalogue's pipeline actor under the state lease, applying only the
+partitions the removal guard accepts; a declaration two complete reads missed a refresh
+apart is marked removed once its records are retired, before the pass's runs; and records
+past the history window are removed after a run and for a removed catalogue."""
 
 from __future__ import annotations
 
@@ -141,7 +143,8 @@ async def test_a_commit_past_the_partition_bound_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the bound counts only the run's own partitions: one whose partition
-    column changes value from run to run would grow the state row without end."""
+    column changes value from run to run would grow the state row's held partitions
+    without end."""
     states = States(monkeypatch)
     calls = _put(monkeypatch)
     decl = DECL.model_copy(update={"partition_column": "tier"})
@@ -149,16 +152,64 @@ async def test_a_commit_past_the_partition_bound_writes_nothing(
     ref = CatalogueRef("acme", "eng", "inventory", "d1", decl)
     first = await app.apply_run(ref, await app.project(ref, SERVICE, COLUMNS, ROWS))
     assert set(first.partitions) == {"1", "2"}
-    # One new partition beside the two kept from the first run.
+    # One new partition beside the two the guard holds, which the run did not return.
     later = await app.project(ref, SERVICE, COLUMNS, [("db", "DB", "3")])
     with pytest.raises(ValidationError) as e:
         await app.apply_run(ref, later)
     assert app.failure_code(e.value) == "too_many_partitions"
     assert len(calls) == 1 and states.rows[("acme", "eng", ref.key)] == first
-    # Under another partition column the earlier ones are not kept, so the run fits.
-    moved = CatalogueRef("acme", "eng", "inventory", "d2", DECL)
-    after = await app.apply_run(moved, await app.project(moved, SERVICE, COLUMNS, ROWS))
-    assert set(after.partitions) == {""}
+    # A keep ratio of 0 holds nothing: the earlier partitions leave the state, so it fits.
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_partition_keep_ratio", 0.0)
+    after = await app.apply_run(ref, later)
+    assert set(after.partitions) == {"3"}
+
+
+async def test_a_commit_applies_only_the_partitions_the_guard_accepts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a partition that shrank past the keep ratio reaches the write, or the
+    state forgets that it is held."""
+    states = States(monkeypatch)
+    calls = _put(monkeypatch)
+    decl = DECL.model_copy(update={"partition_column": "tier"})
+    ref = CatalogueRef("acme", "eng", "inventory", "d1", decl)
+    key = ("acme", "eng", "inventory:services")
+    accepted = iso_utc_ms(NOW - timedelta(hours=1))
+    states.rows[key] = CatalogState(
+        state="fresh",
+        rows=11,
+        partitions={
+            "1": ec.PartitionState(rows=1, baseline=1, accepted_at=accepted),
+            "2": ec.PartitionState(rows=10, baseline=10, accepted_at=accepted),
+        },
+    )
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_partition_keep_ratio", 0.5)
+    state = await app.apply_run(ref, await app.project(ref, SERVICE, COLUMNS, ROWS))
+    (call,) = calls
+    assert call["partitions"] == {"1"}
+    assert state.state == "held" and set(state.held) == {"2"}
+    assert (state.held["2"].proposed, state.partitions["2"].baseline) == (1, 10)
+
+
+async def test_a_confirmation_lets_the_next_commit_apply_the_held_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = States(monkeypatch)
+    calls = _put(monkeypatch)
+    key = ("acme", "eng", "inventory:services")
+    accepted = iso_utc_ms(NOW - timedelta(hours=1))
+    states.rows[key] = CatalogState(
+        state="held",
+        rows=10,
+        partitions={"": ec.PartitionState(rows=10, baseline=10, accepted_at=accepted)},
+        held={"": ec.HeldPartition(proposed=2, first_held_at=accepted)},
+    )
+    states.rows[key] = ec.confirmed(states.rows[key], "", NOW, "req-1")
+    ref = _ref()
+    state = await app.apply_run(ref, await app.project(ref, SERVICE, COLUMNS, ROWS))
+    assert calls[0]["partitions"] == {""}
+    assert (state.state, state.rows, state.held) == ("fresh", 2, {})
+    assert state.partitions[""].baseline == 2
 
 
 async def test_a_busy_state_lease_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -216,8 +267,9 @@ async def test_a_declaration_missed_twice_a_refresh_apart_is_removed(
     """Fails when one read that missed a declaration marks it removed, or a read that was
     cut marks anything."""
     states = States(monkeypatch)
+    retired = _retiring(monkeypatch)
     key = ("acme", "eng", "inventory:services")
-    states.rows[key] = CatalogState(state="fresh", rows=3)
+    states.rows[key] = CatalogState(state="fresh", rows=3, entity_kind="service")
     gone = Declarations([], complete=True)
     assert (
         await app.mark_removed(
@@ -233,6 +285,38 @@ async def test_a_declaration_missed_twice_a_refresh_apart_is_removed(
     later = NOW + timedelta(seconds=3600)
     assert await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600) == 1
     assert (states.rows[key].state, states.rows[key].rows) == ("removed", 3)
+    assert retired == [("acme", "eng", "service", "catalog:inventory/services")]
+    assert states.rows[key].removed_at == iso_utc_ms(later)
+
+
+def _retiring(monkeypatch: pytest.MonkeyPatch, *, fails: bool = False) -> list[tuple[str, ...]]:
+    retired: list[tuple[str, ...]] = []
+
+    async def retire_origin(org: str, ns: str, kind: str, origin: str) -> int:
+        if fails:
+            raise OverloadedError("busy", retry_after_s=30)
+        retired.append((org, ns, kind, origin))
+        return 3
+
+    monkeypatch.setattr(app, "retire_origin", retire_origin)
+    return retired
+
+
+async def test_a_removal_whose_records_could_not_retire_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a catalogue is marked removed while its records stay live."""
+    states = States(monkeypatch)
+    _retiring(monkeypatch, fails=True)
+    key = ("acme", "eng", "inventory:services")
+    missed = iso_utc_ms(NOW - timedelta(hours=2))
+    states.rows[key] = CatalogState(state="fresh", entity_kind="service", missing_since=missed)
+    gone = Declarations([], complete=True)
+    assert await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600) == 0
+    assert states.rows[key].state == "fresh"
+    retired = _retiring(monkeypatch)
+    assert await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600) == 1
+    assert states.rows[key].state == "removed" and len(retired) == 1
 
 
 async def test_a_declaration_found_again_clears_its_miss(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,6 +345,88 @@ async def test_an_org_that_takes_no_work_keeps_its_catalogues(
     assert states.rows[key].state == "fresh"
 
 
+def _removals(monkeypatch: pytest.MonkeyPatch, *answers: int | BaseException) -> list[tuple]:
+    calls: list[tuple] = []
+    left = list(answers)
+
+    async def remove_expired(
+        org: str, ns: str, kind: str, origin: str, history_days: int, **kw: Any
+    ) -> int:
+        calls.append((org, ns, kind, origin, history_days, kw["actor"], kw["limit"]))
+        answer = left.pop(0) if left else 0
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(app, "remove_expired", remove_expired)
+    return calls
+
+
+def _removed(days_ago: int, **over: Any) -> CatalogState:
+    at = iso_utc_ms(NOW - timedelta(days=days_ago))
+    return CatalogState(state="removed", entity_kind="service", removed_at=at, **over)
+
+
+async def test_a_removed_catalogue_past_the_history_window_is_purged_oldest_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a removed catalogue's records are never removed, a purged one is read
+    again, or one still inside the window loses its records."""
+    states = States(monkeypatch)
+    calls = _removals(monkeypatch, 5, 0)
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_history_days", 180)
+    old, older, recent = (
+        ("acme", "eng", "inventory:old"),
+        ("acme", "eng", "inventory:older"),
+        ("acme", "eng", "inventory:recent"),
+    )
+    states.rows.update({old: _removed(200), older: _removed(300), recent: _removed(10)})
+    states.rows[("acme", "eng", "inventory:done")] = _removed(400, purged=True)
+    states.rows[("paused", "eng", "inventory:old")] = _removed(400)
+    decls = Declarations([], complete=True)
+    stop = worker.time.monotonic() + 60
+    n = await app.purge_removed(decls, dict(states.rows), ["paused"], now=NOW, stop_at=stop)
+    assert n == 5
+    assert [c[3] for c in calls] == ["catalog:inventory/older", "catalog:inventory/old"]
+    assert calls[0][4:] == (180, "process:entity-catalog", app.REMOVE_BATCH)
+    assert (states.rows[older].purged, states.rows[old].purged) == (False, True)
+    assert not states.rows[recent].purged
+
+
+async def test_a_purge_declared_again_or_past_its_stop_removes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = States(monkeypatch)
+    calls = _removals(monkeypatch)
+    states.rows[("acme", "eng", "inventory:services")] = _removed(400)
+    back = Declarations([_ref()], complete=True)
+    assert await app.purge_removed(back, dict(states.rows), [], now=NOW, stop_at=1e18) == 0
+    gone = Declarations([], complete=True)
+    assert await app.purge_removed(gone, dict(states.rows), [], now=NOW, stop_at=0.0) == 0
+    assert calls == []
+
+
+async def test_a_failed_purge_is_logged_and_left_to_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = States(monkeypatch)
+    _removals(monkeypatch, OverloadedError("busy", retry_after_s=30), 4)
+    first, second = ("acme", "eng", "inventory:a"), ("acme", "eng", "inventory:b")
+    states.rows.update({first: _removed(300), second: _removed(200)})
+    gone = Declarations([], complete=True)
+    assert await app.purge_removed(gone, dict(states.rows), [], now=NOW, stop_at=1e18) == 4
+    assert not states.rows[first].purged
+
+
+async def test_a_run_removes_what_its_history_window_left_and_a_failure_stays_quiet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _removals(monkeypatch, 7, BackendUnavailableError("down"))
+    assert await app.expire(_ref()) == 7
+    assert calls[0][:4] == ("acme", "eng", "service", "catalog:inventory/services")
+    assert await app.expire(_ref()) == 0
+
+
 # ---- the pass
 
 
@@ -275,6 +441,7 @@ class Pass:
         self.ran: list[str] = []
         self.declarations_read = 0
         self.refused: list[str] = []
+        self.purges: list[float] = []
 
         async def fleet_at(_ch: Any, _migration: int) -> bool:
             return fleet
@@ -292,6 +459,10 @@ class Pass:
         async def mark_removed(*_: Any, **__: Any) -> int:
             return 0
 
+        async def purge_removed(*_: Any, **kw: Any) -> int:
+            self.purges.append(kw["stop_at"])
+            return 0
+
         async def refresh_one(ref: CatalogueRef) -> None:
             self.ran.append(f"{ref.org}/{ref.namespace}/{ref.key}")
 
@@ -301,6 +472,7 @@ class Pass:
         monkeypatch.setattr(worker.catalogues, "declarations", declarations)
         monkeypatch.setattr(worker.entity_catalog_state, "read_all", read_all)
         monkeypatch.setattr(worker.entity_catalog, "mark_removed", mark_removed)
+        monkeypatch.setattr(worker.entity_catalog, "purge_removed", purge_removed)
         monkeypatch.setattr(worker, "_refresh_one", refresh_one)
         monkeypatch.setattr(worker, "utc_now", lambda: NOW)
 
@@ -355,6 +527,16 @@ async def test_a_pass_runs_the_due_catalogues_never_run_first_then_the_oldest(
         "acme/eng/inventory:older",
         "acme/eng/inventory:old",
     ]
+
+
+async def test_a_pass_purges_removed_catalogues_within_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = Pass(monkeypatch, [])
+    before = worker.time.monotonic()
+    await worker.run_pass()
+    (stop,) = world.purges
+    assert before + worker.REMOVE_S <= stop <= worker.time.monotonic() + worker.REMOVE_S
 
 
 async def test_a_catalogue_held_back_waits_for_its_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -453,6 +635,7 @@ class Run:
         self.record_answers: CatalogState | None = CatalogState()
         self.projections = 0
         self.kinds_read: list[bool] = []
+        self.expired: list[str] = []
 
         async def entity_kind(org: str, ns: str, name: str, *, fresh: bool) -> EntitySpec | None:
             self.kinds_read.append(fresh)
@@ -491,6 +674,10 @@ class Run:
         async def still_approved(ref: CatalogueRef) -> bool:
             return True
 
+        async def expire(ref: CatalogueRef) -> int:
+            self.expired.append(ref.key)
+            return 0
+
         monkeypatch.setattr(worker, "entity_kind", entity_kind)
         monkeypatch.setattr(worker.catalogues, "still_approved", still_approved)
         monkeypatch.setattr(worker.broker, "run_service", run_service)
@@ -498,6 +685,7 @@ class Run:
         monkeypatch.setattr(worker.entity_catalog, "apply_run", apply_run)
         monkeypatch.setattr(worker.entity_catalog, "record_failure", record_failure)
         monkeypatch.setattr(worker.entity_catalog, "current_state", current_state)
+        monkeypatch.setattr(worker.entity_catalog, "expire", expire)
         monkeypatch.setattr(worker, "APPLY_RETRY_S", 0.0)
 
 
@@ -514,6 +702,7 @@ async def test_a_run_calls_the_operation_with_no_parameters_and_commits_its_rows
     assert run.recorded == []
     # Past the cache, which may predate a kind registered on another replica.
     assert run.kinds_read == [True]
+    assert run.expired == ["inventory:services"]
 
 
 @pytest.mark.parametrize(
@@ -536,7 +725,7 @@ async def test_a_run_that_read_no_whole_catalogue_commits_nothing(
     run = Run(monkeypatch)
     run.leg = leg
     await worker._run(_ref())
-    assert (run.applied, run.recorded) == ([], [code])
+    assert (run.applied, run.recorded, run.expired) == ([], [code], [])
 
 
 async def test_the_live_call_keeps_only_the_declared_columns_in_the_operations_order(

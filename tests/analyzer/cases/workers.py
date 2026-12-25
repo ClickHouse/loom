@@ -167,6 +167,12 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await source_store.failing_sources(
         ORG, sample=5, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
     )
+    # The entity catalogue partitions the removal guard holds, under the same scope.
+    from server.knowledge.store import entity_catalog_state
+
+    await entity_catalog_state.held_catalogues(
+        ORG, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
+    )
     # The sources whose oldest followed channel waits for its notice past the cutoff.
     await source_store.notice_waiting_sources(
         ORG,
@@ -572,6 +578,22 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
     await document_purge.purge_page(ORG, "loom.document_parses", None, ch=ch)
     await document_purge.purge_page(ORG, "loom.document_parses", None, holds=held, ch=ch)
+
+
+async def _catalogue_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A catalogue's removals of entity records: the live keys a snapshot's write diffs
+    against, the whole rows of the keys it retires, the keys retired before the history
+    window, their deletes up to each key's retired version, and the deployment's count of
+    held partitions the storage gauges read."""
+    from server.memory.store import entity_records as store
+    from server.observability import otel_probes
+
+    origin = "catalog:directory/accounts"
+    await store.live_of_origin(ORG, NS, "account", origin, limit=50_001, ch=ch)
+    await store.retire(ORG, NS, "account", origin, ["a1", "a2"], datetime(2026, 1, 1), ch=ch)
+    await store.expired(ORG, NS, "account", origin, history_days=180, limit=2_000, ch=ch)
+    await store.delete_up_to(ORG, NS, "account", {"a1": 7, "a2": 9}, ch=ch)
+    await ch.query_all(otel_probes._HELD_CATALOGUES_SQL)
 
 
 async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1222,6 +1244,12 @@ def cases() -> list[Case]:
             rows=_relink_rows,
         ),
         Case("workers.retired_purge", "server.knowledge.store.retired_purge", _retired_purge, {}),
+        Case(
+            "workers.catalogue_removals",
+            "server.memory.store.entity_records",
+            _catalogue_removals,
+            {},
+        ),
         Case(
             "workers.parse_currency",
             "server.knowledge.store.document_parses",

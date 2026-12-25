@@ -356,9 +356,20 @@ def test_a_catalogue_is_due_when_never_run_asked_for_respecified_or_past_its_ref
     assert ec.is_due(ran.model_copy(update={"last_attempt_at": ""}), "d1", NOW, 3600)
 
 
+def _applied(
+    state: CatalogState,
+    projected: ec.Projected,
+    at: datetime,
+    refused: dict[str, int] | None = None,
+) -> CatalogState:
+    """`state` after a run the removal guard judged at the default keep ratio."""
+    outcome = ec.guard(projected.partitions, state, 0.5, 0, at)
+    return ec.after_success(state, projected, refused or {}, outcome, at, "d1", DECL)
+
+
 def _accepted() -> CatalogState:
     out = _project([_row("api"), _row("web", region="south")])
-    return ec.after_success(CatalogState(), out, {}, NOW, "d1", DECL)
+    return _applied(CatalogState(), out, NOW)
 
 
 def test_a_failed_run_waits_for_the_next_refresh_and_two_make_it_stale() -> None:
@@ -385,66 +396,60 @@ def test_a_failure_under_a_newly_approved_spec_waits_for_the_next_refresh() -> N
     assert (failed.rows, failed.partitions) == (accepted.rows, accepted.partitions)
 
 
-def test_an_accepted_run_keeps_unreturned_partitions_and_never_lowers_a_baseline() -> None:
+def test_a_run_holds_the_partitions_it_shrank_and_keeps_their_counts() -> None:
+    """Fails when a partition a run returned no row of loses its baseline or its count
+    instead of being held."""
     state = _accepted()
     assert (state.state, state.rows, state.failures) == ("fresh", 2, 0)
     assert state.partitions["north"] == PartitionState(
         rows=1, baseline=1, accepted_at=iso_utc_ms(NOW)
     )
     later = NOW + timedelta(hours=1)
-    smaller = _project([])
-    smaller = ec.Projected(smaller.records, {"north": 0}, smaller.counts)
-    after = ec.after_success(
-        ec.after_failure(state, "timeout", NOW, "d1"),
-        smaller,
-        {"foreign_origin": 2},
-        later,
-        "d1",
-        DECL,
+    smaller = _project([_row("api", region="south")])
+    after = _applied(
+        ec.after_failure(state, "timeout", NOW, "d1"), smaller, later, {"foreign_origin": 2}
     )
-    assert after.partitions["north"].rows == 0
-    assert after.partitions["north"].baseline == 1
-    assert after.partitions["south"] == state.partitions["south"]
-    assert (after.failures, after.last_error, after.state) == (0, "", "fresh")
+    assert after.partitions["north"] == state.partitions["north"]
+    assert after.held == {"north": ec.HeldPartition(proposed=0, first_held_at=iso_utc_ms(later))}
+    assert after.partitions["south"] == PartitionState(
+        rows=1, baseline=1, accepted_at=iso_utc_ms(later)
+    )
+    assert (after.failures, after.last_error, after.state) == (0, "", "held")
     assert after.dropped == {"foreign_origin": 2}
-    assert after.rows == 1
+    assert after.rows == 2
 
 
-@pytest.mark.parametrize(
-    "changed", [{"partition_column": "tier"}, {"partition_column": None}, {"entity_kind": "host"}]
-)
-def test_a_run_under_another_partition_column_or_kind_keeps_only_its_own_partitions(
-    changed: dict[str, Any],
+@pytest.mark.parametrize("column", ["tier", None])
+def test_a_run_under_another_partition_column_holds_the_earlier_partitions(
+    column: str | None,
 ) -> None:
-    """Fails when the partitions counted under the declaration's earlier partition column
-    or kind stay beside the new ones, so the card and the record count sum both."""
+    """Fails when a run under another partition column drops the partitions counted under
+    the earlier one: their records would stay live with no partition left to retire
+    them."""
     state = _accepted()
     assert (state.entity_kind, state.partition_column) == ("service", "region")
-    decl = _decl(**changed)
+    decl = _decl(partition_column=column)
     out = _project([_row("api"), _row("web"), _row("db", tier="2")], decl)
-    after = ec.after_success(state, out, {}, NOW + timedelta(hours=1), "d2", decl)
-    assert set(after.partitions) == set(out.partitions)
-    assert after.rows == 3
-    assert (after.entity_kind, after.partition_column) == (
-        decl.entity_kind,
-        decl.partition_column or "",
-    )
-    # The same declaration again keeps a partition the run did not return.
-    again = ec.after_success(after, _project([], decl), {}, NOW + timedelta(hours=2), "d2", decl)
-    assert again.partitions == after.partitions
+    later = NOW + timedelta(hours=1)
+    outcome = ec.guard(out.partitions, state, 0.5, 0, later)
+    after = ec.after_success(state, out, {}, outcome, later, "d2", decl)
+    assert set(after.held) == {"north", "south"}
+    assert set(after.partitions) == set(out.partitions) | {"north", "south"}
+    assert (after.entity_kind, after.partition_column) == ("service", column or "")
 
 
-def test_the_partitions_after_a_run_count_those_earlier_runs_left() -> None:
+def test_the_partitions_after_a_run_count_those_the_guard_holds() -> None:
     """Fails when the partition bound counts only the run's own, so a partition column
-    whose values change from run to run grows the state row without end."""
+    whose values change from run to run grows the state row's held partitions without
+    end."""
     state = _accepted()
     assert set(state.partitions) == {"north", "south"}
     out = _project([_row("api", region="east"), _row("web", region="south")])
-    assert ec.partitions_after(state, out, DECL) == 3
-    assert ec.partitions_after(CatalogState(), out, DECL) == 2
-    # Another partition column: no earlier partition is kept, so none counts.
-    decl = _decl(partition_column="tier")
-    assert ec.partitions_after(state, _project([_row("api")], decl), decl) == 1
+    held = ec.guard(out.partitions, state, 0.5, 0, NOW)
+    assert set(held.held) == {"north"} and ec.partitions_after(held) == 3
+    assert ec.partitions_after(ec.guard(out.partitions, CatalogState(), 0.5, 0, NOW)) == 2
+    # A keep ratio of 0 holds nothing, so north leaves the state and does not count.
+    assert ec.partitions_after(ec.guard(out.partitions, state, 0, 0, NOW)) == 2
 
 
 def test_a_missed_declaration_is_removed_only_on_a_second_miss_a_refresh_later() -> None:
@@ -456,6 +461,7 @@ def test_a_missed_declaration_is_removed_only_on_a_second_miss_a_refresh_later()
     removed = ec.after_miss(first, NOW + timedelta(seconds=3600), 3600)
     assert removed is not None and removed.state == "removed"
     assert removed.partitions == state.partitions
+    assert removed.removed_at == iso_utc_ms(NOW + timedelta(seconds=3600))
     assert ec.after_miss(removed, NOW + timedelta(days=1), 3600) is None
 
 

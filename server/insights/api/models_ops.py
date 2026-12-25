@@ -336,6 +336,27 @@ class OpsNoticeWaiting(BaseModel):
     status: Literal["source_notice_waiting"] = "source_notice_waiting"
 
 
+class OpsHeldCatalogue(BaseModel):
+    """An entity catalogue partition the removal guard holds: a refresh returned fewer of
+    its rows than `knowledge_entity_catalog_partition_keep_ratio` of its last accepted
+    count, so its previous records stay current. A namespace admin confirms it
+    (`live.catalogue.confirm`)."""
+
+    namespace: str
+    # The live source whose spec declares the catalogue.
+    source_name: str
+    operation: str
+    # A value of the catalogue's partition column; '' for a catalogue of one partition.
+    partition: Annotated[str, CONTENT]
+    # The partition's last accepted count.
+    accepted_rows: int
+    # The count the refresh that held it returned.
+    proposed_rows: int
+    # Since when it is held, ISO UTC.
+    held_since: str
+    status: Literal["catalogue_held"] = "catalogue_held"
+
+
 class OpsIncidentSources(BaseModel):
     """The org's own document sources that need its attention.
 
@@ -344,7 +365,8 @@ class OpsIncidentSources(BaseModel):
     mirrored one, in the namespaces and the collections the caller reads. A source's
     failure is its own (its `sync.status` in `knowledge.source.list`), so it never makes
     `status` `degraded` by itself: a revoked credential is its org's to fix, not a Loom
-    outage. A channel waiting for its notice is its org's work too. The Knowledge page,
+    outage. A channel waiting for its notice is its org's work too, and so is an entity
+    catalogue partition the removal guard holds. The Knowledge page,
     under "Source failures and the worker's health", says when the sync worker itself is
     listed."""
 
@@ -359,6 +381,11 @@ class OpsIncidentSources(BaseModel):
     notice_waiting: int = 0
     # At most 5 of them, the longest waiting first.
     notice_waiting_sample: list[OpsNoticeWaiting] = Field(default_factory=list)
+    # Entity catalogue partitions the removal guard holds; 0 unless `read` is `read`. A
+    # namespace admin confirms one on the source's Live tab.
+    catalogues_held: int = 0
+    # At most 5 of them, the longest held first.
+    catalogues_held_sample: list[OpsHeldCatalogue] = Field(default_factory=list)
     # Whether they were read, as for `requests`: `read`; `not_permitted` when the call
     # names no single org or the caller does not read the org whole; `unread` when they,
     # the restricted set, a restricted namespace's grant, the repository registry or the
