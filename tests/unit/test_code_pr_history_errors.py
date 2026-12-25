@@ -682,3 +682,28 @@ async def test_enqueue_failure_keeps_the_cursor() -> None:
     assert result.errors == ["o/code-x: RuntimeError: ClickHouse is down"]
     repo.set_state.assert_not_called()
     assert get_registry().snapshot()["code_pr_history"]["last_outcome"]["errors"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_closing_catch_up_leaves_the_entry_to_its_history_walk() -> None:
+    """The walk is the ledger's own backfill: an entry whose sync answered is handed to it
+    even when a later step of the entry's share of the pass, the closing catch-up here,
+    fails."""
+    cfg, walk = _Cfg(), AsyncMock()
+    failing = AsyncMock(side_effect=RuntimeError("ClickHouse is down"))
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=AsyncMock()),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
+        patch("server.code.app.index.bootstrap.awaits_first_index", AsyncMock(return_value=False)),
+        patch.object(w, "_sync_repo", AsyncMock(return_value=True)),
+        patch.object(w, "_sync_items", AsyncMock()),
+        patch.object(w, "_fill_pr_heads", AsyncMock()),
+        patch.object(w.run_links, "resolve_pending", AsyncMock()),
+        patch.object(w, "_refetch", AsyncMock(return_value=None)),
+        patch.object(w.closing, "catch_up", failing),
+        patch.object(w, "_backfill_windows", walk),
+    ):
+        result = await w.run_pass()
+    assert failing.await_count == 1
+    assert result.errors == ["o/code-x: RuntimeError: ClickHouse is down"]
+    assert walk.await_args.args[0] == [cfg]

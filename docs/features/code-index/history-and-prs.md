@@ -141,10 +141,14 @@ forge again only when the entry's sync in the same pass answered. A PR the forge
 answers 404 or 410 for, or no longer reports merged, is derived from its stored text; any
 other forge or mirror failure stops the reads, and the rest wait. A pass that cannot read
 a description again (a forge entry without a token, a sync the forge refused, or a mirror
-on another host) derives a PR it holds no links for from the stored text and records
-that the text was cut, so a later pass that can read the description derives the PR
-again. When only the rule changed, such a pass derives a PR whose stored text is whole
-again and keeps the links of one whose stored text was cut. Until an entry's catch-up
+on another host) derives a PR whose links are missing or behind its row from the stored
+text and records that the text was cut, so a later pass that can read the description
+derives the PR again; until then, a rewritten PR whose stored text was cut loses any link
+found past the cut. When only the rule changed, such a pass derives a PR whose stored
+text is whole again and keeps the links of one whose stored text was cut. The pass tells
+a cut text by its size, 2,000 bytes or more: where no description can be read again, a
+whole text of many-byte characters keeps its links as a cut one does, and where one can,
+its stored row shows it whole and it takes none of the 50 reads. Until an entry's catch-up
 completes, an older PR may be missing from closure. A pass after which the ledger is
 unchanged costs one aggregate read of it, and one whose new rows the sync already
 derived under the current rule costs a second, over the PRs' derivation records;

@@ -166,8 +166,7 @@ async def _run(result: CodePrHistoryResult) -> None:
             if await awaits_first_index(cfg, repo):
                 result.note = f"{cfg.label}: no git_head watermark yet; run `loom code backfill`"
                 continue
-            if await _pass_entry(cfg, repo, result, budget):
-                walkable.append(cfg)
+            await _pass_entry(cfg, repo, result, budget, walkable)
         except EntryLockHeld:
             logger.info("code_pr_history: %s runs in another process; skipped", cfg.label)
         except Exception as e:
@@ -182,28 +181,31 @@ async def _run(result: CodePrHistoryResult) -> None:
     await _backfill_windows(walkable, repo, budget, result)
 
 
-async def _pass_entry(cfg: Any, repo: Any, result: CodePrHistoryResult, budget: Any) -> bool:
+async def _pass_entry(
+    cfg: Any, repo: Any, result: CodePrHistoryResult, budget: Any, walkable: list[Any]
+) -> None:
     """One entry's share of a pass, under its lease: the ledger's sync, GitHub's issues and
-    PR heads, the run links and the closing links' catch-up. Whether the entry's forge
-    answered the sync; a git entry's history is its mirror's, and no forge is asked."""
+    PR heads, the run links and the closing links' catch-up. An entry whose forge answered
+    the sync joins `walkable` then, so a later step that fails leaves its history walk in
+    the pass; a git entry's history is its mirror's, and no forge is asked."""
     async with _entry_lease(cfg):
         keep = KeepOut(cfg, WORKER_ACTOR)
         git = cfg.pr_source == "git"
         answered = False
         if git:
             await sync_git(cfg, repo, result)
-        else:
-            answered = await _sync_repo(cfg, repo, result, keep)
+        elif answered := await _sync_repo(cfg, repo, result, keep):
+            walkable.append(cfg)
         if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
             await _sync_items(cfg, repo, result, keep)
             await _fill_pr_heads(cfg, repo, result)
         # After the ledger and the PR heads are current; the trunk entry's alone.
         await run_links.resolve_pending(cfg, repo, result)
-        # A forge's 404 for one PR says the PR is gone only once the same token read the
+        # Last, so a catch-up that fails holds back none of the entry's other steps. A
+        # forge's 404 for one PR says the PR is gone only once the same token read the
         # repository: after a sync the forge refused, no description is read again.
         refetch = await _refetch(cfg) if git or answered else None
         await closing.catch_up(cfg, repo, refetch, stop=budget.exhausted)
-    return answered
 
 
 def _not_read(cfg: Any) -> str:

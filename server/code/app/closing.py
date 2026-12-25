@@ -152,21 +152,50 @@ def _current(
     return (v.cut and not rereadable) or d.digest in digests
 
 
-def _take(stale: Iterable[PrVersion], *, rereadable: bool) -> list[int]:
-    """The numbers of the stale changes one pass derives, in `stale`'s order: CATCH_UP_ROWS
-    at most, and where descriptions are read again, REFETCH_PER_PASS cut ones at most, so
-    the cut changes left waiting for a read keep no room from the others."""
-    cuts = REFETCH_PER_PASS if rereadable else CATCH_UP_ROWS
+def _take(stale: Iterable[PrVersion], *, cuts: int, rows: int) -> list[int]:
+    """The numbers of the first `rows` changes of `stale`, in its order, `cuts` at most of
+    them with an excerpt read as cut (`PrVersion.cut`)."""
     take: list[int] = []
     for v in stale:
+        if len(take) == rows:
+            break
         if v.cut:
             if not cuts:
                 continue
             cuts -= 1
         take.append(v.pr_number)
-        if len(take) == CATCH_UP_ROWS:
-            break
     return take
+
+
+async def _stored(
+    repo: Any, org: str, ns: str, stale: Sequence[PrVersion], *, rereadable: bool
+) -> dict[int, Mapping[str, Any]]:
+    """The stored rows, by number, of the stale changes one pass derives, taken in
+    `stale`'s order: CATCH_UP_ROWS at most, and where descriptions are read again,
+    REFETCH_PER_PASS cut ones at most, so the cut changes left waiting for a read keep no
+    room from the others. `PrVersion.cut` tells a cut excerpt by its size in bytes; one of
+    many-byte characters shorter than BODY_EXCERPT_CHARS characters is whole (`_cut`) and
+    gives its slot to the next cut change, read REFETCH_PER_PASS at a time while slots
+    are left."""
+    batch = REFETCH_PER_PASS if rereadable else CATCH_UP_ROWS
+    cuts = batch
+    seen: set[int] = set()
+    stored: dict[int, Mapping[str, Any]] = {}
+    while cuts > 0 and (
+        take := _take(
+            (v for v in stale if v.pr_number not in seen),
+            cuts=batch,
+            rows=CATCH_UP_ROWS - len(stored),
+        )
+    ):
+        seen.update(take)
+        for n, row in (await repo.bodies_for(org, ns, take)).items():
+            if _cut(row):
+                if not cuts:
+                    continue  # read, and left for the next pass
+                cuts -= 1
+            stored[n] = row
+    return stored
 
 
 async def catch_up(
@@ -215,8 +244,7 @@ async def catch_up(
             for v in reversed(versions)
             if not _current(done.get(owner(v.pr_number)), v, digests, rereadable=rereadable)
         ]
-        take = _take(stale, rereadable=rereadable)
-        stored = await repo.bodies_for(org, ns, take) if take else {}
+        stored = await _stored(repo, org, ns, stale, rereadable=rereadable)
         full, waiting = await _full_bodies(cfg, stored, refetch, stop)
         pass_context.check_stop()  # after the reads: a lost lease writes nothing
         derived = await _assert(cfg, (row for n, row in stored.items() if n not in waiting), full)
@@ -241,7 +269,7 @@ async def _full_bodies(
     stop: Callable[[], bool],
 ) -> tuple[dict[int, str], set[int]]:
     """The full descriptions of the live changes of `stored` whose excerpt was cut, read
-    again through `refetch` newest first, none once `stop()` (`_take` bounds how many),
+    again through `refetch` newest first, none once `stop()` (`_stored` bounds how many),
     and the cut ones left waiting. A source that does not answer stops the reads: the rest
     wait for the next pass."""
     from server.clients.github import GitHubError

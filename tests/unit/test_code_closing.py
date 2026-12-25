@@ -291,6 +291,31 @@ async def test_cut_changes_waiting_for_a_read_leave_the_pass_to_the_others(
     assert [sorted(b) for b in plain.derived()] == [[3], [4, 5], [1, 2]]
 
 
+async def test_a_whole_excerpt_of_many_byte_characters_gives_its_read_to_a_cut_change(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The versions read tells a cut excerpt by its bytes. One of many-byte characters
+    shorter than the cut is derived whole, and its slot among the descriptions read again
+    goes to the next cut change; a cut change read past the last slot waits."""
+    monkeypatch.setattr(closing, "REFETCH_PER_PASS", 2)
+    wide = "é" * (BODY_EXCERPT_CHARS // 2)  # as many bytes as the cut, half the characters
+    world.rows = {n: ledger_row(n, CUT) for n in (2, 3, 4)} | {
+        1: ledger_row(1, "Fixes #11"),
+        5: ledger_row(5, f"Fixes #15\n{wide}"),
+    }
+    fetched: list[int] = []
+    refetch = _rereads({n: f"{CUT}\nFixes #{n + 10}" for n in (2, 3, 4)}, fetched)
+    assert await closing.catch_up(CFG, world, refetch) == 4
+    assert fetched == [4, 3] and world.derived() == [[5, 4, 1, 3]]
+    assert _closes(world.batches[0][0]) == [issue(15)]  # from its excerpt, read whole
+    assert [r for r in world.reads if isinstance(r, tuple)] == [
+        ("bodies", [5, 4, 1]),
+        ("bodies", [3, 2]),
+    ]
+    assert await closing.catch_up(CFG, world, refetch) == 1
+    assert fetched == [4, 3, 2] and closing.STATE_KEY in world.state
+
+
 async def test_a_change_derived_from_its_cut_excerpt_alone_is_read_again_once_it_can_be(
     world: World,
 ) -> None:
