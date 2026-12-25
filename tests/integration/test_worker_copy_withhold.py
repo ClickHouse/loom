@@ -38,7 +38,13 @@ from tests.integration.test_knowledge_source_expiry import (
     connected,  # noqa: F401 — the fixture of a pass run in the test process
 )
 from tests.integration.test_knowledge_source_expiry import _listed as _source_list
-from tests.integration.test_source_worker_turn_ch import HOME, _assigned, _claimed, _post
+from tests.integration.test_source_worker_turn_ch import (
+    HOME,
+    NONE_LEFT_OUT,
+    _assigned,
+    _claimed,
+    _post,
+)
 
 TWO_DAYS = timedelta(days=2)
 QUERY = "kiln firing log shelves before dusk"
@@ -1037,7 +1043,7 @@ async def test_the_workers_own_stored_page_and_its_turn_still_see_it(
     text = "Kiln firing log of notes. " + "Stack the shelves before dusk. " * 6
     put = _post(base, worker, "knowledge.source.worker.put", {**mine, **_upload("page-1", text)})
     assert put.status_code == 200, put.text[:300]
-    assert put.json() == {"status": "unchanged", "source_uri": uri}
+    assert put.json() == {"status": "unchanged", "source_uri": uri, **NONE_LEFT_OUT}
     done = _post(
         base,
         worker,
@@ -1177,9 +1183,17 @@ async def test_verified_again_every_reader_serves_it(
     await _withhold(ch_client, base, reader, org, uri)
     assert not _point_reads(base, reader, org, uri, revision)["outline"][1]["found"]
     assert _verified_again(base, worker, org)["status"] == "ok"
+    stamp = served["get"][1]["synced_from"]["synced_at"]
+    checked = datetime.fromisoformat(stamp)
 
     def served_again() -> bool:
-        return _point_reads(base, reader, org, uri, revision) == served
+        again = _point_reads(base, reader, org, uri, revision)
+        origin = again["get"][1].get("synced_from")
+        # The verified turn moved one value: when the copy was last checked at its source.
+        if not origin or datetime.fromisoformat(origin["synced_at"]) <= checked:
+            return False
+        origin["synced_at"] = stamp
+        return again == served
 
     assert await within_cache_life(served_again)
     assert _stored(ch_client, org, f"source-doc:{source_id}:") == before
