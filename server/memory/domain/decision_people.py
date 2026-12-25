@@ -10,6 +10,7 @@ person key (`people_tags`), which the people read finds decisions by. Pure: no I
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -146,3 +147,95 @@ def people_tags(people: People) -> list[str]:
     owner = people.owner.keys if people.owner else ()
     maker = people.decision_maker.keys if people.decision_maker else ()
     return key_tags(owner, (OWNER_TAG,)) + key_tags(maker, (MAKER_TAG,))
+
+
+def record_basis(
+    *, field: str, sent: bool, person_session: bool, supported: bool, maker_is_writer: bool
+) -> Basis | None:
+    """The basis `decision.record` stores for a people field. A decision maker not sent
+    (the writing agent stands in) or equal to the writing principal is `self`; any other
+    sent field is `reviewed` from a person's own sign-in session, `stated` when the call's
+    evidence states it, else `asserted`. An owner or due date not sent has none, and an
+    owner is never `self`."""
+    if field == "decision_maker" and (not sent or maker_is_writer):
+        return "self"
+    if not sent:
+        return None
+    if person_session:
+        return "reviewed"
+    return "stated" if supported else "asserted"
+
+
+def unconfirmed(people: People) -> tuple[str, ...]:
+    """The people fields a person has yet to confirm: those read from a source's own field
+    or sent with no support. A `self` or `reviewed` field is never one."""
+    bases = (
+        ("decision_maker", people.decision_maker_basis),
+        ("owner", people.owner_basis),
+        ("due", people.due_basis),
+    )
+    return tuple(name for name, basis in bases if basis in ("field", "asserted"))
+
+
+_WORD: Final = re.compile(r"[^\W_]+")
+_MONTHS: Final = (
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+)
+_DAY: Final = re.compile(r"(\d{1,2})(?:st|nd|rd|th)?")
+_YEAR: Final = re.compile(r"\d{4}")
+
+
+def _words(text: str) -> list[str]:
+    return [w.casefold() for w in _WORD.findall(text)]
+
+
+def names_person(text: str, value: str) -> bool:
+    """Whether `text` names the person `value` names: every word of the name, or of an
+    email's part before the `@`, is a word of `text`, letter case ignored."""
+    wanted = _words(value.partition("@")[0])
+    return bool(wanted) and set(wanted) <= set(_words(text))
+
+
+def _month(word: str) -> int:
+    """The month `word` names in full or by its first three letters (`sept` too); 0 for
+    none."""
+    for i, name in enumerate(_MONTHS, start=1):
+        if word in (name, name[:3]) or (word == "sept" and i == 9):
+            return i
+    return 0
+
+
+def _day(word: str) -> int:
+    m = _DAY.fullmatch(word)
+    return int(m.group(1)) if m else 0
+
+
+def states_date(text: str, due: date) -> bool:
+    """Whether `text` states the date `due`: in ISO form, or as its month's name beside
+    its day ("March 3", "3rd March", "the 3rd of March"), with a year that matches when a
+    year follows. A relative date ("next Friday") states none."""
+    if due.isoformat() in text:
+        return True
+    words = _words(text)
+    for i, word in enumerate(words):
+        if _month(word) != due.month:
+            continue
+        before = i - 2 if i >= 2 and words[i - 1] == "of" else i - 1
+        for j in (before, i + 1):
+            if 0 <= j < len(words) and _day(words[j]) == due.day:
+                after = max(i, j) + 1
+                year = words[after] if after < len(words) else ""
+                if not _YEAR.fullmatch(year) or int(year) == due.year:
+                    return True
+    return False

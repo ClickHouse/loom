@@ -1640,6 +1640,12 @@ export interface CheckSummaryView {
 }
 
 export interface DecisionRow {
+  decision_maker?: string;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "document" | "recorded";
   confirmation?: Confirmation;
   check_flags?: CheckFlagOut[];
@@ -1656,7 +1662,6 @@ export interface DecisionRow {
   outcome?: string;
   alternatives?: string[];
   confidence?: number | null;
-  decision_maker?: string;
   run_id?: string;
   realized_outcome?: string;
   success?: boolean | null;
@@ -6685,6 +6690,13 @@ export interface DecisionPrecedentsOutput {
   embedding_model?: string;
 }
 
+export interface EvidenceRef {
+  namespace?: string;
+  source_uri: string;
+  turn?: number | null;
+  offset_ms?: number | null;
+}
+
 export interface DecisionRecordInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -6702,6 +6714,9 @@ export interface DecisionRecordInput {
   confidence?: number;
   stage?: "decided" | "proposed";
   decision_maker?: string;
+  owner?: string;
+  due?: string | null;
+  evidence?: EvidenceRef[];
   caused_by?: string[];
   influenced_by?: string[];
   depends_on?: string[];
@@ -6741,6 +6756,15 @@ export interface SupersedeSkipped {
   message: string;
 }
 
+export interface DecisionPeopleOut {
+  decision_maker?: string;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+}
+
 export interface DecisionRecordOutput {
   audience?: string | null;
   memory_key: string;
@@ -6758,7 +6782,9 @@ export interface DecisionRecordOutput {
   supersedes_skipped?: SupersedeSkipped[];
   resting_documents?: RestingDocumentOut[];
   resting_documents_total?: number;
+  people?: DecisionPeopleOut;
   ignored_args?: string[];
+  degraded?: string[];
   next?: string;
 }
 
@@ -6823,6 +6849,12 @@ export interface DecisionReviewQueueInput {
 }
 
 export interface QueueRow {
+  decision_maker?: string;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "document" | "recorded";
   confirmation?: Confirmation;
   check_flags?: CheckFlagOut[];

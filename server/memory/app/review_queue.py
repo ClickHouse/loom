@@ -66,6 +66,7 @@ from server.memory.app.decision_trust import (
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
+from server.memory.domain.decision_people import People, read_people
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     LineageEdge,
@@ -116,11 +117,12 @@ _DocRevision = tuple[str, str, int]
 
 
 class _Parts(NamedTuple):
-    """A decision record's statement parts."""
+    """A decision record's statement parts and its people fields."""
 
     outcome: str
     category: str
     scenario: str
+    people: People = People()
 
 
 @dataclass(slots=True)
@@ -410,8 +412,8 @@ def _fold(head: MemoryRow, read: decision_reviews.RecordsRead) -> _Kept | None:
 
 
 async def _statement_parts(org: str, namespace: str, keys: Sequence[str]) -> dict[_Writer, _Parts]:
-    """The outcome, category and scenario of the active decision record of every writer
-    under `keys`."""
+    """The outcome, category, scenario and people fields of the active decision record of
+    every writer under `keys`."""
     if not keys:
         return {}
     found = await active_decision_records(org, namespace, sorted(set(keys)))
@@ -422,6 +424,7 @@ async def _statement_parts(org: str, namespace: str, keys: Sequence[str]) -> dic
             str(rec.get("outcome") or ""),
             str(rec.get("category") or ""),
             str(rec.get("scenario") or ""),
+            read_people(rec, writer_agent=r.identity[0]),
         )
     return out
 
@@ -580,6 +583,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         more_quotes=more if include_quotes else [],
         use_guidance=ctx.guidance.get(mid),
     )
+    row.set_people(parts.people)
     doc_ns = edge.doc_namespace if edge is not None else r.cite[0] if r.cite else ""
     unread = r.origin in DISCUSSION_ORIGINS and doc_ns in ctx.docs.unread
     if ctx.aliases is None or ctx.grants is None or unread:

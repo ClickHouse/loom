@@ -12,11 +12,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
+from server.auth import machines
+from server.auth.context import current_auth
+from server.auth.sessions import is_primary_session
 from server.core import pg, pg_lease, scan_slots
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now as _now
@@ -24,6 +27,7 @@ from server.core.errors import (
     BackendUnavailableError,
     LoomServerError,
     NotFoundError,
+    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -48,9 +52,10 @@ from server.memory.api.models_decision import (
 )
 from server.memory.api.models_records import MemoryRecordWriteInput
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.api.models_trust import DecisionPeopleOut
+from server.memory.app import decision_evidence, decision_gates, upstream_settle
 from server.memory.app import decisions as svc
 from server.memory.app import provenance as app_provenance
-from server.memory.app import upstream_settle
 from server.memory.app.answer_provenance import record_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.decision_supersede import (
@@ -78,14 +83,25 @@ from server.memory.app.kind_records import (
 from server.memory.app.set_commit import count_attribute_tags
 from server.memory.app.upstream import RowRef
 from server.memory.domain.decision_digest import NO_OUTCOME, claims_digest, outcome_digest
+from server.memory.domain.decision_people import (
+    NAME_CHARS,
+    People,
+    PersonRef,
+    people_tags,
+    read_people,
+    record_basis,
+    to_record,
+)
 from server.memory.domain.decision_provenance import DecisionProvenance, known_answered_via
 from server.memory.domain.decision_schema import (
     DECISION_TAG,
     FAILURE_TAG,
     OUTCOME_KNOWN_TAG,
+    PEOPLE_FAMILY,
     PROPOSED_TAG,
     SCHEMA_NAME,
     SUCCESS_TAG,
+    Basis,
 )
 from server.memory.domain.decision_statement import alternatives, memory_value
 from server.memory.domain.provenance import (
@@ -94,7 +110,7 @@ from server.memory.domain.provenance import (
     fenced_class,
     is_declarable,
 )
-from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.record_kinds import KINDS, state_writer
 from server.memory.domain.sensitivity import (
     ATTRIBUTE_TAG_PREFIX,
     SENSITIVITY_TAG_PREFIX,
@@ -112,6 +128,7 @@ from server.memory.store import (
     live_writer_record,
     memory_rows_by_identity_keys,
     next_version,
+    records,
     run_decision_records,
     tombstone_kind_records,
 )
@@ -138,7 +155,7 @@ async def _decision_records(
         rec["made_at"] = r.made_at.isoformat()
         rec["stage"] = svc.stage_of(r.proposed, rec)
         rec["record_id"] = r.record_id
-        # The writer's, read by `_decision_rows` and `decisions_at_keys`; `_row` drops it.
+        # The writer's, read by `_row`, `_decision_rows` and `decisions_at_keys`.
         rec["_identity"] = r.identity
         out[r.memory_key] = rec
     return out
@@ -191,11 +208,11 @@ async def _decision_rows(
 
 
 def _row(key: str, rec: dict[str, Any], similarity: float = 0.0, *, namespace: str) -> DecisionRow:
-    """The decision read from `rec`, an active record `_decision_records` read in
-    `namespace`."""
+    """The decision read from `rec`, a record read in `namespace` with its writer's
+    identity, its people fields as `read_people` serves them."""
     conf = rec.get("confidence")
     succ = rec.get("success")
-    return DecisionRow(
+    row = DecisionRow(
         memory_key=key,
         namespace=namespace,
         category=str(rec.get("category") or ""),
@@ -204,7 +221,6 @@ def _row(key: str, rec: dict[str, Any], similarity: float = 0.0, *, namespace: s
         outcome=str(rec.get("outcome") or ""),
         alternatives=alternatives(rec),
         confidence=float(conf) if isinstance(conf, (int, float)) else None,
-        decision_maker=str(rec.get("decision_maker") or ""),
         run_id=str(rec.get("run_id") or ""),
         realized_outcome=str(rec.get("realized_outcome") or ""),
         success=bool(succ) if isinstance(succ, bool) else None,
@@ -216,6 +232,8 @@ def _row(key: str, rec: dict[str, Any], similarity: float = 0.0, *, namespace: s
         question_id=str(rec.get("question_id") or ""),
         record_id=str(rec.get("record_id") or ""),
     )
+    row.set_people(read_people(rec, writer_agent=rec["_identity"][0]))
+    return row
 
 
 async def decisions_for_runs(
@@ -285,6 +303,7 @@ async def decision_versions(
         rec["made_at"] = v.made_at.isoformat()
         rec["stage"] = "decided"
         rec["record_id"] = v.record_id
+        rec["_identity"] = v.identity
         out[v.record_id] = row = _row(v.memory_key, rec, namespace=namespace)
         row.source_class = classes.get(v.record_id, "")
     return out
@@ -390,11 +409,19 @@ async def _write_decision(
     The record holds every SCHEMA_FIELDS name, so the schema gains the fields it lacks
     first, for an outcome as for a record. The schema reads, there and in the record
     write, are sequential: the record write validates against the field rows a moment's
-    evolution inserted, in this process or another."""
+    evolution inserted, in this process or another.
+
+    The one writer of the row's people tags: whatever `tags` holds under their prefixes
+    gives way to `people_tags` of the record written, which replace the stored row's. Once
+    every live server keeps the lineage keys, the record carries `revision`, the key's
+    revision before it plus one, read just before the record write with the write's own
+    consistency, whatever the payload carried."""
     from server.memory.app.records import write_record
 
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
+    people = people_tags(read_people(payload, writer_agent=agent))
+    tags = [*(t for t in tags if not t.lower().startswith(PEOPLE_FAMILY)), *people]
     # The stage rides the row's tag, not the record.
     statement = memory_value(payload, proposed=PROPOSED_TAG in tags)
     sensitivity, added = await checked_text(
@@ -441,10 +468,13 @@ async def _write_decision(
         entities=[] if sensitivity == "high" else list(entities),
     )
     row._carried_pin = carried_pin
-    stored = await set_kind_row(row)
+    with state_writer(PEOPLE_FAMILY):
+        stored = await set_kind_row(row)
     count_attribute_tags(added)
     await check_revised()
     with own_write_reads():
+        if await decision_gates.lineage_ready():
+            payload = {**payload, "revision": await _revision(org, namespace, key) + 1}
         rec_out = await write_record(
             MemoryRecordWriteInput(
                 org=org,
@@ -485,6 +515,13 @@ async def _write_decision(
         except Exception as e:  # noqa: BLE001 — the decision is written
             log.warning("decision: closing record check failed for %s: %s", key, e)
     return WrittenDecision(record_id, stored._row)
+
+
+async def _revision(org: str, namespace: str, key: str) -> int:
+    """The key's revision: the highest one its records store, else how many records it
+    holds; 0 for a key with none. Every record counts, whatever the request may see."""
+    history = await records.held_decision_record_history(org, namespace, [key])
+    return history[key].ordinal if key in history else 0
 
 
 def _deleted_meanwhile(key: str) -> HTTPException:
@@ -586,6 +623,8 @@ async def handle_decision_record(
         provenance, not_applied = await record_provenance(
             input.org, input.namespace, input.run_id, input.answered_via
         )
+    maker = provenance.decision_maker or input.decision_maker.strip() or input.agent
+    people, unread = await _people(input, maker)
     ch = get_client()
     # superseded_prior needs only whether an active record exists; a revision of its claims
     # names the documents resting on it.
@@ -599,7 +638,7 @@ async def handle_decision_record(
         "outcome": input.outcome.strip(),
         "alternatives": svc.clean_alternatives(input.alternatives),
         "confidence": float(input.confidence) if input.confidence > 0 else None,
-        "decision_maker": provenance.decision_maker or input.decision_maker.strip() or input.agent,
+        "decision_maker": maker,
         "run_id": named(input.run_id),
         "made_at": made_at,
         # Absent from the record when not known (`record_fields`).
@@ -607,6 +646,8 @@ async def handle_decision_record(
         "addressed_to": provenance.addressed_to or None,
         "question_id": provenance.question_id or None,
     }
+    if people is not None:
+        payload |= to_record(people)
     # A caller's own decision:proposed tag never stands in for the stage.
     # Compared as a later tags-only write stores it: in lower case.
     caller_tags = [t for t in input.tags if t and t.strip().lower() != PROPOSED_TAG]
@@ -656,6 +697,8 @@ async def handle_decision_record(
         raise written.pending  # committed, with its record, edges and supersedes
     changed = [*supersede.superseded_keys, *revised]
     resting = await _resting(input.org, input.namespace, changed)
+    served = DecisionPeopleOut()
+    served.set_people(read_people(payload, writer_agent=input.agent))
     return DecisionRecordOutput(
         memory_key=key,
         record_id=written.record_id,
@@ -673,6 +716,7 @@ async def handle_decision_record(
         supersedes_skipped=supersede.skipped,
         resting_documents=resting.listed,
         resting_documents_total=resting.total,
+        people=served,
         ignored_args=not_applied,
         next=" ".join(
             [
@@ -681,9 +725,65 @@ async def handle_decision_record(
                 "the memories the run relied on. Before a similar decision, call "
                 "decision.precedents.",
                 *([resting.sentence(changed)] if resting.total else []),
+                *([_EVIDENCE_UNREAD] if unread else []),
             ]
         ),
     )
+
+
+_EVIDENCE_UNREAD = (
+    "The evidence could not be checked, so no people field was stored as stated: send "
+    "`evidence` again to have them checked."
+)
+
+
+async def _people(input: DecisionRecordInput, maker: str) -> tuple[People | None, bool]:
+    """The people fields the decision records, each with the basis the server sets, and
+    whether its evidence went unread; None while a live server would drop them, when the
+    call sends none (503 `rollout_incomplete` for one that sends `owner`, `due` or
+    `evidence`). `maker` is the decision maker the record stores: one equal to the calling
+    agent or the writing principal is `self`."""
+    owner, sent_maker = input.owner.strip(), input.decision_maker.strip()
+    if not await decision_gates.people_ready():
+        if owner or input.due is not None or input.evidence:
+            raise OverloadedError(
+                machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+            )
+        return None, False
+    person = is_primary_session(current_auth())
+    writer = maker in (input.agent, app_provenance.writer_actor())
+    # A decision maker stored as sent and not the writer; the writer is `self` however sent.
+    sent: dict[str, str | date] = {
+        "decision_maker": sent_maker if maker == sent_maker and not writer else "",
+        "owner": owner,
+    }
+    if input.due is not None:
+        sent["due"] = input.due
+    asked = {name: value for name, value in sent.items() if value}
+    verdicts = (
+        await decision_evidence.check(input.org, input.namespace, input.evidence, asked)
+        if input.evidence and asked and not person
+        else decision_evidence.EvidenceVerdicts()
+    )
+
+    def basis(field: str) -> Basis | None:
+        return record_basis(
+            field=field,
+            sent=field in asked,
+            person_session=person,
+            supported=verdicts.supports(field),
+            maker_is_writer=writer,
+        )
+
+    people = People(
+        decision_maker=PersonRef(maker[:NAME_CHARS]),
+        decision_maker_basis=basis("decision_maker"),
+        owner=PersonRef(owner) if owner else None,
+        owner_basis=basis("owner"),
+        due=input.due,
+        due_basis=basis("due"),
+    )
+    return people, verdicts.unread
 
 
 _SUPERSEDES_PROPOSED = (

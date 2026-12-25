@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -1619,6 +1619,18 @@ def test_the_decision_maker_is_checked_too(env) -> None:
     assert calls["record"] == [] and calls["set"] == []
 
 
+def test_the_owner_is_checked_too(env, monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    ch, calls, h = env
+    _marks(monkeypatch, h)
+    ch.blocked = ["do-not-store-this-phrase"]
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(h.handle_decision_record(record_input(owner="do-not-store-this-phrase")))
+    assert e.value.detail["code"] == "BLACKLISTED"
+    assert calls["record"] == [] and calls["set"] == []
+
+
 def test_an_outcome_works_the_server_labels_out_again(monkeypatch, env) -> None:
     """The live row's `attribute:` labels are rebuilt from the text, not carried: one the
     text still supports comes back once, one it does not is dropped."""
@@ -2017,3 +2029,220 @@ def test_a_seed_decision_outside_the_read_scope_is_not_served(env, monkeypatch) 
     seed = asyncio.run(h.seed_decision("o", "n", mine.memory_key))
     assert seed is not None and seed.memory_id == f"id-{mine.memory_key}"
     assert asyncio.run(h.seed_decision("o", "n", theirs.memory_key)) is None
+
+
+def _marks(monkeypatch, h, *, lineage: bool = True, people: bool = True) -> None:
+    """Every live server past the decision lineage mark, and the people mark; a key holds
+    no record a revision is read from unless a test says so."""
+    from server.memory.store import records
+
+    async def lineage_ready() -> bool:
+        return lineage
+
+    async def people_ready() -> bool:
+        return lineage and people
+
+    async def no_history(org, namespace, keys, *, ch=None):
+        return {}
+
+    monkeypatch.setattr(h.decision_gates, "lineage_ready", lineage_ready)
+    monkeypatch.setattr(h.decision_gates, "people_ready", people_ready)
+    monkeypatch.setattr(records, "held_decision_record_history", no_history)
+
+
+def _value(fields: dict[str, Any], name: str) -> Any:
+    """A record field's value as written; None for one written absent."""
+    f = fields[name]
+    return f.value if f.state == "value" else None
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [{"owner": "Ana Ruiz"}, {"due": "2031-04-02"}, {"evidence": [{"source_uri": "m", "turn": 1}]}],
+    ids=["owner", "due", "evidence"],
+)
+def test_people_fields_wait_for_the_people_mark(env, monkeypatch, sent) -> None:
+    """Before every live server keeps people fields, a call sending one is refused with the
+    fleet gate's 503 and writes nothing."""
+    from server.core.errors import OverloadedError
+
+    _, calls, h = env
+    _marks(monkeypatch, h, people=False)
+    with pytest.raises(OverloadedError) as refused:
+        asyncio.run(h.handle_decision_record(record_input(**sent)))
+    assert refused.value.extra.get("reason") == "rollout_incomplete"
+    assert calls["set"] == [] and calls["record"] == []
+
+
+def test_before_the_marks_a_record_stores_no_people_key_and_reads_self(env) -> None:
+    _, calls, h = env
+    out = asyncio.run(h.handle_decision_record(record_input()))
+    fields = calls["record"][-1].fields
+    assert _value(fields, "decision_maker") == "claude"
+    for name in ("decision_maker_basis", "decision_maker_ref", "owner", "revision"):
+        assert _value(fields, name) is None
+    assert out.people.model_dump() == {"decision_maker": "claude", "decision_maker_basis": "self"}
+
+
+def test_after_the_marks_the_server_sets_each_basis(env, monkeypatch) -> None:
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    out = asyncio.run(h.handle_decision_record(record_input(owner=" Ana Ruiz ", due="2031-04-02")))
+    fields = calls["record"][-1].fields
+    assert (_value(fields, "owner"), _value(fields, "owner_basis")) == ("Ana Ruiz", "asserted")
+    assert (_value(fields, "due"), _value(fields, "due_basis")) == ("2031-04-02", "asserted")
+    assert _value(fields, "decision_maker_basis") == "self"
+    ref = json.loads(_value(fields, "owner_ref"))
+    assert ref == {"group": "", "keys": [], "name": "Ana Ruiz"}
+    assert out.people.model_dump() == {
+        "decision_maker": "claude",
+        "decision_maker_basis": "self",
+        "owner": "Ana Ruiz",
+        "owner_basis": "asserted",
+        "due": date(2031, 4, 2),
+        "due_basis": "asserted",
+    }
+    # A named decision maker who is not the writer is asserted too.
+    other = asyncio.run(h.handle_decision_record(record_input(decision_maker="Bob Lee")))
+    assert (other.people.decision_maker, other.people.decision_maker_basis) == (
+        "Bob Lee",
+        "asserted",
+    )
+
+
+def test_a_person_in_their_own_session_records_reviewed_fields(env, monkeypatch) -> None:
+    from server.memory.app import decision_evidence
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    monkeypatch.setattr(h, "is_primary_session", lambda auth: True)
+
+    async def unread(*a: Any, **k: Any) -> Any:
+        raise AssertionError("a person's fields are not checked")
+
+    monkeypatch.setattr(decision_evidence, "check", unread)
+    evidence = [{"source_uri": "m", "turn": 1}]
+    out = asyncio.run(
+        h.handle_decision_record(
+            record_input(decision_maker="Bob Lee", owner="Ana Ruiz", evidence=evidence)
+        )
+    )
+    assert (out.people.decision_maker_basis, out.people.owner_basis) == ("reviewed", "reviewed")
+
+
+def test_evidence_that_states_a_field_stores_it_stated(env, monkeypatch) -> None:
+    from server.memory.app import decision_evidence
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    asked: list[dict[str, Any]] = []
+
+    async def check(org, namespace, refs, fields):
+        asked.append(dict(fields))
+        return decision_evidence.EvidenceVerdicts(frozenset({"owner"}))
+
+    monkeypatch.setattr(decision_evidence, "check", check)
+    evidence = [{"source_uri": "m", "turn": 1}]
+    out = asyncio.run(
+        h.handle_decision_record(
+            record_input(owner="Ana Ruiz", due="2031-04-02", evidence=evidence)
+        )
+    )
+    # The writer as decision maker is self however sent, so it is never checked.
+    assert asked == [{"owner": "Ana Ruiz", "due": date(2031, 4, 2)}]
+    assert (out.people.owner_basis, out.people.due_basis) == ("stated", "asserted")
+    assert "evidence could not be checked" not in out.next
+
+
+def test_unread_evidence_stores_asserted_and_says_so(env, monkeypatch) -> None:
+    from server.memory.app import decision_evidence
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+
+    async def check(org, namespace, refs, fields):
+        return decision_evidence.EvidenceVerdicts(unread=True)
+
+    monkeypatch.setattr(decision_evidence, "check", check)
+    out = asyncio.run(
+        h.handle_decision_record(
+            record_input(owner="Ana Ruiz", evidence=[{"source_uri": "m", "turn": 1}])
+        )
+    )
+    assert out.people.owner_basis == "asserted" and out.ignored_args == []
+    assert "send `evidence` again" in out.next
+
+
+def test_the_record_stamps_the_next_revision_read_with_the_write(env, monkeypatch) -> None:
+    """After the lineage mark the record carries the key's revision plus one, read inside
+    the record write's own consistency scope and before the record write; before the mark
+    nothing is read or stamped."""
+    from server.core import ch as ch_mod
+    from server.memory.store import records
+
+    _, calls, h = env
+    seen: list[tuple[int, bool]] = []
+
+    async def history(org, namespace, keys, *, ch=None):
+        seen.append((len(calls["record"]), ch_mod.sequential_reads_active()))
+        return {keys[0]: SimpleNamespace(ordinal=4)}
+
+    monkeypatch.setattr(records, "held_decision_record_history", history)
+    asyncio.run(h.handle_decision_record(record_input()))
+    assert seen == [] and _value(calls["record"][-1].fields, "revision") is None
+    _marks(monkeypatch, h, people=False)
+    monkeypatch.setattr(records, "held_decision_record_history", history)
+    written = len(calls["record"])
+    asyncio.run(h.handle_decision_record(record_input(outcome="hotfix forward")))
+    assert seen == [(written, True)] and len(calls["record"]) == written + 1
+    assert _value(calls["record"][-1].fields, "revision") == 5
+
+
+def test_the_row_carries_the_people_tags_of_the_record_it_writes(env, monkeypatch) -> None:
+    """`_write_decision` drops every people tag it is given, a caller's in any case
+    included, writes those of the record's people, and writes them as the row's owner of
+    the people tags."""
+    from server.memory.app import write as write_mod
+    from server.memory.domain import record_kinds
+
+    _, calls, h = env
+    owned: list[frozenset[str]] = []
+    stored = write_mod.handle_memory_set
+
+    async def note_owner(inp: Any) -> Any:
+        owned.append(record_kinds._OWNED.get())
+        return await stored(inp)
+
+    monkeypatch.setattr(write_mod, "handle_memory_set", note_owner)
+    ref = json.dumps({"name": "Ana Ruiz", "keys": ["k1"], "group": ""})
+    payload = {
+        "category": "Deploy",
+        "scenario": "s",
+        "reasoning": "r",
+        "outcome": "o",
+        "decision_maker": "claude",
+        "owner": "Ana Ruiz",
+        "owner_ref": ref,
+        "owner_basis": "reviewed",
+    }
+    asyncio.run(
+        h._write_decision(
+            org="o",
+            namespace="n",
+            agent="claude",
+            user_id="-",
+            session_id="-",
+            run_id="r1",
+            key="decision:k",
+            payload=payload,
+            tags=["decision", "Decision:Owner:forged", "decision:maker:forged", "plain"],
+            valid_at=None,
+            files=None,
+            source_class=None,
+            source_resource_id="",
+        )
+    )
+    tags = calls["set"][-1].tags
+    assert "decision:owner:k1" in tags and "plain" in tags
+    assert not any("forged" in t for t in tags)
+    assert owned == [frozenset({"decision:owner:", "decision:maker:"})]

@@ -1049,6 +1049,26 @@ agent, for the decision maker only). A read (`decision_people.read_people`) serv
 decision maker equal to the extractor (`loom-decisions`) as no one, one equal to the
 writing agent with no stored basis as `self`, and a ref it cannot parse as the name alone.
 
+`decision.record` stores the decision maker it is sent (the calling agent when none), the
+owner and the due date, each with the basis `decision_people.record_basis` gives: `self`
+for a decision maker that is the calling agent or the writing principal, `reviewed` for a
+field a person sends from their own session, `stated` for one the call's evidence states,
+else `asserted`. It links no address to a person, so a name it stores has no person keys
+and its row no people tag. The evidence check (`server/memory/app/decision_evidence.py`)
+runs before the call reads or writes anything: it reads each reference's live revision as
+the review queue does (`discussion_reads`), the turn and its neighbours or the turns
+within 30 seconds of an offset, each window cut to 6,000 characters, and makes one model
+call bounded at 10 seconds that quotes the words stating each field. A quote counts only
+when it is found in the window and names the field's value. The row writer of every
+decision write (`_write_decision`, behind `decision.record`, `decision.outcome` and a
+`decision.review` correction) drops every tag under the two people prefixes that its
+caller passes, in any case, adds the people tags of the record it writes, and writes them
+as the row's owner of those prefixes (`record_kinds.state_writer`), so they replace the
+stored row's. Once every live server runs the lineage migration, it stamps the record's
+`revision`: the key's ordinal plus one, read from the record history
+(`records.held_decision_record_history`) just before the record write, inside the write's
+own consistency scope.
+
 Two reads serve every consumer, each as a decision statement (`ch.decision_reads`):
 
 - `decision_versions_read.versions` answers, for each writer holding an active record of

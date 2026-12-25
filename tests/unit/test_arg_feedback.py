@@ -1320,6 +1320,42 @@ def test_an_unknown_argument_is_named_as_a_quoted_name(key: str, written: str) -
     assert refused["did_you_mean"] == {key: "value"}
 
 
+_RECORD_CALL: dict[str, Any] = {
+    "org": "o",
+    "namespace": "n",
+    "agent": "a",
+    "category": "deploy",
+    "scenario": "Roll back the image?",
+    "reasoning": "The fix is untested.",
+    "outcome": "rollback",
+}
+
+
+@pytest.mark.parametrize("key", ["decision_maker_basis", "owner_basis", "due_basis"])
+def test_a_discarded_argument_is_served_and_named_with_no_guess(key: str) -> None:
+    """Fails when a write declaring a key in `discarded_args` refuses a call carrying it
+    as a close match of a field, or stops naming it in `ignored_args`, or guesses a field
+    for it in `did_you_mean`; a close match of a field beside it is still guessed."""
+    op = OPERATIONS_BY_NAME["decision.record"]
+    assert key in op.discarded_args
+    block = arg_check.ignored_block(op, {**_RECORD_CALL, key: "stated"})
+    assert block == {"ignored_args": [key]}
+    assert arg_check.refusal(op, block) is None
+    typo = arg_check.ignored_block(op, {**_RECORD_CALL, key: "stated", "ownr": "Ana"})
+    assert typo["did_you_mean"] == {"ownr": "owner"}
+    assert arg_check.refusal(op, typo) is not None
+
+
+def test_a_key_another_op_discards_still_refuses_as_a_close_match() -> None:
+    """Fails when a key one op discards is served unread by a write that does not declare
+    it: `memory.set` reads `value_basis` as a misspelled `value` and refuses the call."""
+    op = OPERATIONS_BY_NAME["memory.set"]
+    assert "value_basis" not in op.discarded_args
+    refused = arg_check.refusal(op, arg_check.ignored_block(op, {**_SET_CALL, "value_basis": 1}))
+    assert refused is not None
+    assert refused["did_you_mean"] == {"value_basis": "value"}
+
+
 def test_an_unknown_argument_too_long_to_quote_is_not_shown() -> None:
     """Fails when the refusal of a write holds an unknown key whose quoted form is past
     the bound on a listed name, or when `ignored_args` stops holding the key as sent."""

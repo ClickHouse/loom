@@ -1,0 +1,212 @@
+"""The evidence check of `decision.record`: which turns a reference reads, and when a
+people field counts as stated by them. The document reads and the model are stubbed."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+import pytest
+
+from server.knowledge.domain.discussion import Turn, TurnMap
+from server.memory.api.models_decision import EvidenceRef
+from server.memory.app import decision_evidence
+from server.memory.domain import decision_extract as dx
+from server.observability import degradations
+from tests.unit.llm_fake import ScriptedLLM
+
+NS = "team"
+URI = "meeting:weekly"
+LINES = (
+    "Ana Ruiz: Let us ship the new pipeline.",
+    "Bob Lee: Agreed, Ana Ruiz owns the rollout and it is done by April 2.",
+    "Ana Ruiz: Fine by me.",
+    "Bob Lee: Next item.",
+)
+
+
+def _turns() -> tuple[str, tuple[Turn, ...]]:
+    text, turns, start = "", [], 0
+    for i, line in enumerate(LINES, start=1):
+        speaker = line.partition(":")[0]
+        offset = (i - 1) * 40_000
+        turns.append(
+            Turn(i, speaker, -1, offset, offset + 20_000, None, start, start + len(line), "", None)
+        )
+        text += line + "\n"
+        start += len(line) + 1
+    return text, tuple(turns)
+
+
+TEXT, TURNS = _turns()
+
+
+def test_a_turn_reference_reads_the_turn_and_one_either_side() -> None:
+    assert [t.turn_id for t in dx.evidence_turns(TURNS, turn=2, offset_ms=None)] == [1, 2, 3]
+    assert [t.turn_id for t in dx.evidence_turns(TURNS, turn=1, offset_ms=None)] == [1, 2]
+
+
+def test_an_offset_reference_reads_the_turns_said_within_its_reach() -> None:
+    # Turns span [0, 20s], [40s, 60s], [80s, 100s], [120s, 140s].
+    assert [t.turn_id for t in dx.evidence_turns(TURNS, turn=None, offset_ms=70_000)] == [2, 3]
+    assert [t.turn_id for t in dx.evidence_turns(TURNS, turn=None, offset_ms=175_000)] == []
+    chat = tuple(Turn(1, "Ana", -1, None, None, None, 0, 4, "", None) for _ in range(1))
+    assert dx.evidence_turns(chat, turn=None, offset_ms=0) == []
+
+
+@pytest.mark.parametrize(
+    ("turn", "offset_ms", "valid"),
+    [(1, None, True), (None, 0, True), (None, None, False), (1, 0, False)],
+)
+def test_a_reference_names_a_turn_or_an_offset(
+    turn: int | None, offset_ms: int | None, valid: bool
+) -> None:
+    body: dict[str, Any] = {"source_uri": URI, "turn": turn, "offset_ms": offset_ms}
+    if valid:
+        EvidenceRef(**body)
+        return
+    with pytest.raises(ValueError, match="evidence_ref_invalid|names `turn` or `offset_ms`"):
+        EvidenceRef(**body)
+
+
+@dataclass
+class _Docs:
+    """The documents a namespace serves: `served` maps namespace -> uris with a live head."""
+
+    served: dict[str, set[str]]
+    fail: bool = False
+    reads: int = 0
+
+
+@pytest.fixture
+def docs(monkeypatch: pytest.MonkeyPatch) -> _Docs:
+    from server.knowledge.app import discussion_reads
+
+    world = _Docs({NS: {URI}, "other": {URI}, "acl-0123456789abcdef01234567": {URI}})
+
+    async def readable(org: str, namespace: str, names: list[str]) -> list[str]:
+        return [namespace, *(n for n in names if n != "secret")]
+
+    async def item_facts(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
+        world.reads += 1
+        if world.fail:
+            raise ConnectionError("store")
+        live = world.served.get(namespace, set())
+        return {u: type("F", (), {"revision": 3})() for u in uris if u in live}
+
+    async def turn_maps(org: str, namespace: str, pairs: list[tuple[str, int]]) -> dict:
+        tm = TurnMap("meeting", "meeting", None, "turn", None, "", "", (), TURNS, (), False)
+        return {p: tm for p in pairs}
+
+    async def turn_texts(org: str, namespace: str, pairs: list[tuple[str, int]]) -> dict:
+        return {p: TEXT for p in pairs}
+
+    monkeypatch.setattr(decision_evidence, "readable_subset", readable)
+    monkeypatch.setattr(discussion_reads, "item_facts", item_facts)
+    monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
+    monkeypatch.setattr(discussion_reads, "turn_texts", turn_texts)
+    return world
+
+
+def _llm(monkeypatch: pytest.MonkeyPatch, *replies: str | BaseException) -> ScriptedLLM:
+    llm = ScriptedLLM(list(replies))
+    monkeypatch.setattr("server.llm.client.get_llm_client", lambda: llm)
+    return llm
+
+
+def _reply(**quotes: str) -> str:
+    import json
+
+    return json.dumps({"fields": [{"field": f, "quote": q} for f, q in quotes.items()]})
+
+
+def _check(
+    fields: dict[str, str | date], *refs: EvidenceRef
+) -> tuple[decision_evidence.EvidenceVerdicts, list[str]]:
+    async def run() -> tuple[decision_evidence.EvidenceVerdicts, list[str]]:
+        with degradations.scoped():
+            verdicts = await decision_evidence.check("o", NS, list(refs), fields)
+            return verdicts, degradations.current()
+
+    return asyncio.run(run())
+
+
+REF = EvidenceRef(source_uri=URI, turn=2)
+
+
+def test_a_located_quote_that_names_the_value_states_the_field(docs, monkeypatch) -> None:
+    llm = _llm(
+        monkeypatch,
+        _reply(owner="Ana Ruiz owns the rollout", due="it is done by April 2"),
+    )
+    verdicts, notes = _check({"owner": "Ana Ruiz", "due": date(2031, 4, 2)}, REF)
+    assert verdicts.supported == {"owner", "due"} and not verdicts.unread and notes == []
+    (call,) = llm.calls
+    assert "Bob Lee: Agreed" in call.user and '"value": "2031-04-02"' in call.user
+
+
+def test_a_quote_not_in_the_turns_or_naming_another_states_nothing(docs, monkeypatch) -> None:
+    _llm(monkeypatch, _reply(owner="Carol owns the rollout", decision_maker="Next item"))
+    verdicts, notes = _check({"owner": "Carol", "decision_maker": "Bob Lee"}, REF)
+    assert verdicts.supported == frozenset() and not verdicts.unread and notes == []
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        EvidenceRef(namespace="secret", source_uri=URI, turn=2),
+        EvidenceRef(namespace="acl-0123456789abcdef01234567", source_uri=URI, turn=2),
+        EvidenceRef(source_uri="meeting:gone", turn=2),
+        EvidenceRef(source_uri=URI, turn=40),
+    ],
+    ids=["unreadable-namespace", "per-item-mirror", "gone", "no-such-turn"],
+)
+def test_a_reference_that_reads_no_turn_states_nothing_with_no_call(
+    docs, monkeypatch, ref: EvidenceRef
+) -> None:
+    llm = _llm(monkeypatch)
+    verdicts, notes = _check({"owner": "Ana Ruiz"}, ref)
+    assert verdicts == decision_evidence.EvidenceVerdicts() and notes == []
+    assert llm.calls == []
+
+
+def test_a_reference_in_another_readable_namespace_is_read(docs, monkeypatch) -> None:
+    _llm(monkeypatch, _reply(owner="Ana Ruiz owns the rollout"))
+    verdicts, _ = _check(
+        {"owner": "Ana Ruiz"}, EvidenceRef(namespace="other", source_uri=URI, turn=2)
+    )
+    assert verdicts.supported == {"owner"}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [TimeoutError("provider"), ConnectionError("provider"), "not json", '{"claims": []}'],
+    ids=["timeout", "failed", "unreadable", "other-shape"],
+)
+def test_a_failed_call_states_nothing_and_notes_the_evidence_unread(
+    docs, monkeypatch, reply: str | BaseException
+) -> None:
+    _llm(monkeypatch, reply)
+    verdicts, notes = _check({"owner": "Ana Ruiz"}, REF)
+    assert verdicts.supported == frozenset() and verdicts.unread
+    assert notes == ["decision_evidence: unread"]
+
+
+def test_a_call_past_the_deadline_states_nothing(docs, monkeypatch) -> None:
+    class Slow:
+        async def complete(self, *a: Any, **k: Any) -> Any:
+            await asyncio.sleep(5)
+
+    monkeypatch.setattr("server.llm.client.get_llm_client", lambda: Slow())
+    monkeypatch.setattr(decision_evidence, "EVIDENCE_CHECK_TIMEOUT_S", 0.01)
+    verdicts, notes = _check({"owner": "Ana Ruiz"}, REF)
+    assert verdicts.unread and notes == ["decision_evidence: unread"]
+
+
+def test_a_failed_read_states_nothing_and_notes_the_evidence_unread(docs, monkeypatch) -> None:
+    docs.fail = True
+    llm = _llm(monkeypatch)
+    verdicts, notes = _check({"owner": "Ana Ruiz"}, REF)
+    assert verdicts.unread and notes == ["decision_evidence: unread"] and llm.calls == []

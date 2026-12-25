@@ -11483,10 +11483,18 @@ in ClickHouse as before.
      column list and its record writes keep only the keys its schema names. The erasure
      stamp of N empties `speaker` and `speaker_keys` with the quotes, and the census of N
      counts an edge holding either, and the proposals of a namespace and of a user's
-     documents; N-1 writes neither, so it leaves none behind. **Rollback**: the columns
-     and the table stay and are ignored; an older build serves the people tags as plain
-     tags, and its write with tags replaces the whole list. The mixed-version gate does
-     not check this rule.
+     documents; N-1 writes neither, so it leaves none behind. A decision's next write on
+     N (`decision.record`, `decision.outcome`, a `decision.review` correction) replaces a
+     client's tag stored under the two prefixes with the people tags of the record it
+     writes. `decision.record` writes the people keys and `revision` only after
+     `decision_gates` says every live server runs migration 298, and the people keys only
+     once every one also runs migration 408 (rule 602), since an older build's person
+     erasure would leave them; before that it stores no people key and refuses a call
+     that sends `owner`, `due` or `evidence` with 503 `OVERLOADED`, reason
+     `rollout_incomplete`, retry in 30 seconds, writing nothing. N-1 stores none of those
+     fields. **Rollback**: the columns and the table stay and are ignored; an
+     older build serves the people tags as plain tags, and its write with tags replaces
+     the whole list. The mixed-version gate does not check this rule.
 
 538. **A Slack source's follow item** (`299_slack_follow_gate.sql`, no statement;
      `SLACK_FOLLOW_MIGRATION`). N-1 reads every item of a Slack source as a channel item:

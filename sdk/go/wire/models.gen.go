@@ -8112,6 +8112,16 @@ type DecisionPartOut struct {
 	ChangedBy         *string          `json:"changed_by,omitempty"`
 }
 
+// DecisionPeopleOut is a model used by Loom operations.
+type DecisionPeopleOut struct {
+	DecisionMaker      *string          `json:"decision_maker,omitempty"`
+	DecisionMakerBasis Optional[string] `json:"decision_maker_basis,omitempty"`
+	Owner              *string          `json:"owner,omitempty"`
+	OwnerBasis         Optional[string] `json:"owner_basis,omitempty"`
+	Due                Optional[string] `json:"due,omitempty"`
+	DueBasis           Optional[string] `json:"due_basis,omitempty"`
+}
+
 // DecisionPrBlockInput is the request to decision.pr_block.
 type DecisionPrBlockInput struct {
 	Audience        Optional[string] `json:"audience,omitempty"`
@@ -8217,6 +8227,9 @@ type DecisionRecordInput struct {
 	Confidence       *float64           `json:"confidence,omitempty"`
 	Stage            *string            `json:"stage,omitempty"`
 	DecisionMaker    *string            `json:"decision_maker,omitempty"`
+	Owner            *string            `json:"owner,omitempty"`
+	Due              Optional[string]   `json:"due,omitempty"`
+	Evidence         *[]EvidenceRef     `json:"evidence,omitempty"`
 	CausedBy         *[]string          `json:"caused_by,omitempty"`
 	InfluencedBy     *[]string          `json:"influenced_by,omitempty"`
 	DependsOn        *[]string          `json:"depends_on,omitempty"`
@@ -8252,6 +8265,7 @@ type DecisionRecordOutput struct {
 	SupersedesSkipped     *[]SupersedeSkipped   `json:"supersedes_skipped,omitempty"`
 	RestingDocuments      *[]RestingDocumentOut `json:"resting_documents,omitempty"`
 	RestingDocumentsTotal *int64                `json:"resting_documents_total,omitempty"`
+	People                *DecisionPeopleOut    `json:"people,omitempty"`
 	Next                  *string               `json:"next,omitempty"`
 }
 
@@ -9804,6 +9818,14 @@ type EvidenceEdge struct {
 	Explanation *string  `json:"explanation,omitempty"`
 	CreatedAt   *string  `json:"created_at,omitempty"`
 	SourceClass *string  `json:"source_class,omitempty"`
+}
+
+// EvidenceRef is a model used by Loom operations.
+type EvidenceRef struct {
+	Namespace *string         `json:"namespace,omitempty"`
+	SourceURI string          `json:"source_uri"`
+	Turn      Optional[int64] `json:"turn,omitempty"`
+	OffsetMs  Optional[int64] `json:"offset_ms,omitempty"`
 }
 
 // ExampleResult is a model used by Loom operations.

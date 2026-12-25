@@ -139,3 +139,84 @@ def test_key_tags_name_each_key_once_in_each_field_asked() -> None:
         "decision:maker:k2",
     ]
     assert dp.key_tags(["k1"], ("decision:maker:",)) == ["decision:maker:k1"]
+
+
+@pytest.mark.parametrize(
+    ("field", "sent", "person", "supported", "writer", "basis"),
+    [
+        # A decision maker left out, or equal to the writer, is the writer itself.
+        ("decision_maker", False, False, False, False, "self"),
+        ("decision_maker", False, True, True, False, "self"),
+        ("decision_maker", True, True, True, True, "self"),
+        ("decision_maker", True, True, False, False, "reviewed"),
+        ("decision_maker", True, False, True, False, "stated"),
+        ("decision_maker", True, False, False, False, "asserted"),
+        # An owner is never self, and one not sent has no basis.
+        ("owner", True, False, False, True, "asserted"),
+        ("owner", True, True, False, False, "reviewed"),
+        ("owner", True, False, True, False, "stated"),
+        ("owner", False, True, True, True, None),
+        ("due", True, False, True, False, "stated"),
+        ("due", False, False, False, False, None),
+    ],
+)
+def test_record_basis(
+    field: str, sent: bool, person: bool, supported: bool, writer: bool, basis: str | None
+) -> None:
+    got = dp.record_basis(
+        field=field,
+        sent=sent,
+        person_session=person,
+        supported=supported,
+        maker_is_writer=writer,
+    )
+    assert got == basis
+
+
+def test_unconfirmed_lists_only_fields_read_from_a_field_or_sent_unsupported() -> None:
+    people = People(
+        decision_maker=PersonRef(WRITER),
+        decision_maker_basis="self",
+        owner=PersonRef("Ana"),
+        owner_basis="asserted",
+        due=date(2031, 4, 2),
+        due_basis="field",
+    )
+    assert dp.unconfirmed(people) == ("owner", "due")
+    reviewed = People(decision_maker=PersonRef("Ana"), decision_maker_basis="reviewed")
+    assert dp.unconfirmed(reviewed) == ()
+    assert dp.unconfirmed(People()) == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "value", "names"),
+    [
+        ("Ana Ruiz: I'll own the rollout", "Ana Ruiz", True),
+        ("ana ruiz will own the rollout", "Ana Ruiz", True),
+        ("Ana will own the rollout", "Ana Ruiz", False),
+        ("Ruiz, Ana owns it", "ana.ruiz@example.com", True),
+        ("Bob owns it", "ana@example.com", False),
+        ("Anabel owns it", "Ana", False),
+        ("anything", "", False),
+    ],
+)
+def test_names_person_needs_every_word_of_the_name(text: str, value: str, names: bool) -> None:
+    assert dp.names_person(text, value) is names
+
+
+@pytest.mark.parametrize(
+    ("text", "states"),
+    [
+        ("We ship on 2031-04-02.", True),
+        ("Done by April 2", True),
+        ("Done by Apr 2nd, 2031", True),
+        ("Done by 2 April 2031", True),
+        ("by the 2nd of April", True),
+        ("Done by April 2, 2030", False),
+        ("Done by April 3", False),
+        ("Done by March 2", False),
+        ("Done next Friday", False),
+    ],
+)
+def test_states_date_reads_iso_and_month_name_forms(text: str, states: bool) -> None:
+    assert dp.states_date(text, date(2031, 4, 2)) is states
