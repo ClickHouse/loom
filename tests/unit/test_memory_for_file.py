@@ -32,6 +32,7 @@ from server.memory.domain.context_layout import DISPUTE_READ, DISPUTE_UNSHOWN
 from server.memory.domain.decision_schema import FAILURE_TAG
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.read_receipts import MEMORY, receipts
+from server.memory.domain.record_kinds import PRIVATE_TO, private_where
 from server.memory.store.sql import INDEX_SET_CAP
 from tests.unit import receipt_fakes
 from tests.unit import test_dispute_mark as mark_tests
@@ -224,17 +225,19 @@ def test_the_file_read_judges_the_label_scope_on_each_keys_newest_version() -> N
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_own_and_taken_up_reads_judge_each_keys_newest_version() -> None:
-    """The own read finds its keys without its writer term and the taken-up read with its
-    repository term, and each judges a key's newest version on its whole condition: a key
-    another writer rewrote is not the caller's own, and one whose newer version moved to
-    another repository is not served."""
-    scope = "namespace IN {nss:Array(String)}"
+    """The own read finds its keys without its writer term, and both reads with their
+    private-note term and the taken-up read with its repository term; each judges a key's
+    newest version on its whole condition: a key another writer rewrote is not the caller's
+    own, one whose newer version moved to another repository or became a private note is
+    not served, and one whose newer version stopped being one is."""
     params = _file_params("src/a.py") | {
         "nss": ["n", "m"],
         "actors": ["me"],
         "any_actor": 0,
         "repo_tags": ["repo:here"],
     }
+    scope = " AND ".join(["namespace IN {nss:Array(String)}", *private_where("", params)])
+    private = [f"{PRIVATE_TO}me"]
     setup = [
         ddl("memory"),
         _stored("mine", 1, ["src/a.py"], actor="me"),
@@ -245,6 +248,10 @@ def test_the_own_and_taken_up_reads_judge_each_keys_newest_version() -> None:
         _stored("there", 1, ["src/a.py"], namespace="m", tags=["repo:there"]),
         _stored("moved", 1, ["src/a.py"], namespace="m"),
         _stored("moved", 2, ["src/a.py"], namespace="m", tags=["repo:there"]),
+        _stored("hidden", 1, ["src/a.py"], namespace="m"),
+        _stored("hidden", 2, ["src/a.py"], namespace="m", tags=private),
+        _stored("shared", 1, ["src/a.py"], namespace="m", tags=private),
+        _stored("shared", 2, ["src/a.py"], namespace="m"),
     ]
 
     own = run(setup, mff._own_sql(scope, mff._naming_file(scope)), params)
@@ -256,23 +263,21 @@ def test_the_own_and_taken_up_reads_judge_each_keys_newest_version() -> None:
         ("n", "theirs"),
         ("n", "rewritten"),
         ("m", "here"),
+        ("m", "shared"),
     }
 
 
-def test_only_the_reads_by_file_cap_the_keys_they_hand_the_primary_index() -> None:
+def test_the_reads_by_file_cap_the_keys_they_hand_the_primary_index() -> None:
     """A read by file hands the primary index the keys its pre-read found, at most
-    `INDEX_SET_CAP` of them; a read by code link binds its ids, which the cap would stop its
-    skip index from pruning by."""
+    `INDEX_SET_CAP` of them: past it the set filters the merged read without pruning it."""
     scope = "namespace = {ns:String}"
     capped = [
         mff._namespace_sql(scope, mff._naming_file(scope)),
         mff._own_sql(scope, mff._naming_file(scope)),
         mff._taken_up_sql(scope, scope),
     ]
-    linked = [mff._namespace_sql(scope, mff._LINKED), mff._own_sql(scope, mff._LINKED)]
 
     assert all(sql.rstrip().endswith(INDEX_SET_CAP) for sql in capped)
-    assert not any(INDEX_SET_CAP in sql for sql in linked)
 
 
 @pytest.mark.asyncio

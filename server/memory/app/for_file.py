@@ -190,8 +190,8 @@ _ORDER_BY = f"""
 ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updated_at DESC
 """
 _ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
-# What a read keeps of its namespaces' rows: those naming the file (`_naming_file`), or
-# those its code links name.
+# The end of a read's statement: which of its namespaces' rows it keeps, their order and
+# their limit. `_naming_file` keeps those naming the file; this, those its code links name.
 _LINKED = f"  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
 _ROW_NAMESPACE = ", CAST(namespace AS String) AS row_namespace"
 # Rows that name no repository, or one the request's `repo:` tags name.
@@ -219,28 +219,30 @@ def _naming_file(keys: str, end: str = _ORDER) -> str:
     )
 
 
-def _namespace_sql(names: str, kept: str) -> str:
-    """The caller's namespace's rows `kept` keeps (`_naming_file` or `_LINKED`), under
-    `names`, its namespace condition (`label_scope.terms`)."""
-    return f"{_select(names)}{kept}"
+def _namespace_sql(names: str, tail: str) -> str:
+    """The caller's namespace's rows under `names`, its namespace condition
+    (`label_scope.terms`), the statement ended by `tail`: which rows it keeps, their order
+    and their limit (`_naming_file` or `_LINKED`)."""
+    return f"{_select(names)}{tail}"
 
 
-def _own_sql(names: str, kept: str) -> str:
+def _own_sql(names: str, tail: str) -> str:
     """The caller's other namespaces in one statement, under `names`, their namespace
-    condition: the rows `kept` keeps that the caller wrote there, under any spelling of
-    their principal; every row only for a call with no principal on a deployment with auth
-    off, where `any_actor` says so. Otherwise no spelling reads nothing."""
+    condition, the statement ended by `tail` (`_naming_file` or `_LINKED`): the rows it
+    keeps that the caller wrote there, under any spelling of their principal; every row only
+    for a call with no principal on a deployment with auth off, where `any_actor` says so.
+    Otherwise no spelling reads nothing."""
     mine = f"{names} AND ({{any_actor:UInt8}} = 1 OR actor IN {{actors:Array(String)}})"
-    return f"{_select(mine, _ROW_NAMESPACE)}{kept}"
+    return f"{_select(mine, _ROW_NAMESPACE)}{tail}"
 
 
 def _taken_up_sql(names: str, keys: str) -> str:
     """The namespaces the caller took up, or the home of their private notes, in one
     statement, under `names`, the condition on which of their rows are read, and `keys`, its
-    namespace names alone, each with the row bound of its own: every writer's rows, as a
-    team's are read. A row tagged for a repository is that repository's alone, so it is read
-    only for a request that carries its tag, never for one that names none; a row with no
-    `repo:` tag is read by its path."""
+    namespace names alone with the read's tag terms, each with the row bound of its own:
+    every writer's rows, as a team's are read. A row tagged for a repository is that
+    repository's alone, so it is read only for a request that carries its tag, never for one
+    that names none; a row with no `repo:` tag is read by its path."""
     end = f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
     return (
         f"{_select(f'{names} AND {_IN_REPO}', _ROW_NAMESPACE)}"
