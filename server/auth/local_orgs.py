@@ -147,6 +147,12 @@ async def get(org: str) -> dict[str, Any]:
     return answer(row)
 
 
+async def recorded(org: str) -> bool:
+    """Whether the directory holds a row of `org`, in any state: a deleted org's tombstone
+    counts."""
+    return await _read(org) is not None
+
+
 async def claimable(org: str) -> org_admins.Claimable | None:
     """`org`'s row as a claim is checked against it, or None."""
     row = await _read(org)

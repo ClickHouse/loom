@@ -109,10 +109,10 @@ def add_move_parser(dsub: Any) -> None:
     p.add_argument(
         authority_switch.FORGET_DELETED,
         action="store_true",
-        help="with --to-postgres from a ClickHouse deployment: "
-        "move although this deployment deleted orgs, whose refusal the Postgres authority "
-        "does not keep: an unexpired token of one serves again, so revoke those first "
-        "(loom revoke-token)",
+        help="with a move to Postgres (--to-postgres or LOOM_MOVE_PG_DSN) from a ClickHouse "
+        "deployment: move although this deployment deleted orgs, whose refusal the Postgres "
+        "authority does not keep: an unexpired token of one serves again, so revoke those "
+        "first (loom revoke-token)",
     )
     p.add_argument(
         "--release-source",
@@ -435,8 +435,10 @@ def check_no_absorb(source: Side) -> None:
 
 def check_directory_settled(source: Side, *, forget_deleted: bool) -> None:
     """Refuse a move to the Postgres authority, before it copies, while the source's own
-    org directory holds an org suspended or being deleted, as the switch it runs would
-    (`authority_switch.UNSETTLED_ORGS`): an org an absorb gave away would serve again."""
+    org directory holds an org that is not active, as the switch it runs would
+    (`authority_switch.UNSETTLED_ORGS`): an org an absorb gave away would serve again, and
+    an unexpired token of a deleted org would, unless `forget_deleted` says they are
+    revoked."""
     client = move_ch.connect(source.clickhouse)
     database = move_ch.quoted(source.clickhouse.database)
     rows = client.query(authority_switch.UNSETTLED_ORGS.format(database=database)).result_rows
@@ -593,14 +595,23 @@ def _cmd_move(args: argparse.Namespace) -> int:
         if settings.cell:
             raise MoveRefused("a cell of a cells deployment moves with `loom cell`, not alone")
         if args.abandon:
-            if args.to_clickhouse or args.to_postgres or args.allow_live or args.release_source:
+            if (
+                args.to_clickhouse
+                or args.to_postgres
+                or args.allow_live
+                or args.forget_deleted_orgs
+                or args.release_source
+            ):
                 raise MoveRefused(
-                    "--abandon goes without --to-clickhouse, --to-postgres, --allow-live and "
-                    "--release-source: it forgets every move of this deployment that stopped "
-                    "part way"
+                    "--abandon goes without --to-clickhouse, --to-postgres, --allow-live, "
+                    "--forget-deleted-orgs and --release-source: it forgets every move of this "
+                    "deployment that stopped part way"
                 )
             return _abandon(args.apply)
         if args.release_source:
+            if args.forget_deleted_orgs:
+                # A release writes one row in the directory: no switch runs.
+                raise MoveRefused("--release-source goes without --forget-deleted-orgs")
             return _release_source()
         return _move(args)
     except MoveRefused as e:
@@ -769,6 +780,12 @@ def _sides(args: argparse.Namespace) -> tuple[Side, Side, Steps]:
     steps = steps_for(source, target)
     if steps.switch_authority:
         check_directory_settled(source, forget_deleted=args.forget_deleted_orgs)
+    elif args.forget_deleted_orgs:
+        raise MoveRefused(
+            f"{authority_switch.FORGET_DELETED} answers the switch to the Postgres authority, "
+            "which this move does not run: it goes with a move from ClickHouse to Postgres "
+            "(--to-postgres or LOOM_MOVE_PG_DSN)"
+        )
     if args.allow_live and not steps.copy_clickhouse:
         raise MoveRefused(
             "--allow-live is a pre-copy pass of the ClickHouse tables, and this move keeps "

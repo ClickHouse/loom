@@ -1529,7 +1529,10 @@ per org. A token of no one org (`*`) is refused by its subject's revocation in a
 end user's key (`<org>/user:<id>`) names its org, and an `sa:` name is unique in the
 deployment, so neither takes `--org` ([revocation](../architecture/security.md#tokens)).
 `--org -` and an org the deployment does not know are refused, since a revocation there
-would refuse no token.
+would refuse no token. It knows an org its configuration names or that holds a registered
+namespace, and with no router under the ClickHouse authority one its org directory holds
+in any state, so a deleted org's subjects can be revoked before a switch to the Postgres
+authority ([deployment moves](../operations/deployment-moves.md)).
 A subject's row from before revocations named their org still holds in every org; to free
 another org's account of that name, revoke the subject in the org meant, then narrow the old
 row with `loom revoke-token --jti <subject> --issued-before <now>`

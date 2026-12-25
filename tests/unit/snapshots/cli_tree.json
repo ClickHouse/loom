@@ -64474,7 +64474,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "with --to-postgres from a ClickHouse deployment: move although this deployment deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)",
+           "help": "with a move to Postgres (--to-postgres or LOOM_MOVE_PG_DSN) from a ClickHouse deployment: move although this deployment deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)",
            "metavar": null
           },
           {
@@ -68687,7 +68687,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "With --move and --to-postgres: move although this data directory deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)",
+       "help": "With --move to Postgres (--to-postgres or LOOM_MOVE_PG_DSN): move although this data directory deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)",
        "metavar": null
       },
       {

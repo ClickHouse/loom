@@ -45,7 +45,7 @@ def cut_off(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, str]]:
 async def test_a_dry_run_says_the_cut_off_switch_needs_apply(
     cut_off: list[tuple[str, int, str]], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert await authority_switch.switch(object(), 4, apply=False) == 0
+    assert await authority_switch.switch(object(), 4, apply=False, forget_deleted=False) == 0
     out = capsys.readouterr().out
     assert "ClickHouse still records `migrating`" in out
     assert "run again with --apply to finish the switch" in out
@@ -55,7 +55,7 @@ async def test_a_dry_run_says_the_cut_off_switch_needs_apply(
 async def test_apply_records_postgres_in_clickhouse_at_postgres_epoch(
     cut_off: list[tuple[str, int, str]], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert await authority_switch.switch(object(), 4, apply=True) == 0
+    assert await authority_switch.switch(object(), 4, apply=True, forget_deleted=False) == 0
     assert cut_off == [("postgres", 4, DEPLOYMENT)]
     assert "the memory authority is Postgres (epoch 4)" in capsys.readouterr().out
 
@@ -261,14 +261,15 @@ async def test_an_answer_whose_body_jsonb_refuses_is_left_out(body: str) -> None
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-async def test_the_switch_waits_for_each_org_its_directory_suspended_or_is_deleting(
+async def test_the_switch_waits_for_each_org_its_directory_holds_that_is_not_active(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Nothing reads the deployment's own org directory under the Postgres authority, so
     the switch refuses while an org there is suspended (by a platform admin, or by an
-    absorb that gave it to another deployment) or being deleted, and takes an active or a
-    deleted one, on the table's own definition: a later version of an org's row is the
-    row. A router's cell keeps its directory in the router's Postgres."""
+    absorb that gave it to another deployment) or being deleted, and while one is deleted
+    until the operator says its tokens are revoked (`--forget-deleted-orgs`), on the
+    table's own definition: a later version of an org's row is the row. An active org
+    passes. A router's cell keeps its directory in the router's Postgres."""
 
     def directory(*rows: str) -> LocalCH:
         insert = "INSERT INTO loom.org_directory (org, version, state) VALUES " + ", ".join(rows)
@@ -309,6 +310,41 @@ async def test_the_switch_waits_for_each_org_its_directory_suspended_or_is_delet
     await authority_switch.check_directory_settled(object(), forget_deleted=False)
 
 
+def test_the_command_hands_the_switch_its_flag_and_refuses_it_with_abort(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom authority switch --forget-deleted-orgs` does not reach the switch,
+    or when `--abort`, which undoes a switch, takes the flag."""
+    import argparse
+
+    seen: list[bool] = []
+
+    async def nothing(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def switch(_ch: Any, _threads: int, *, apply: bool, forget_deleted: bool) -> int:
+        seen.append(forget_deleted)
+        return 0
+
+    async def abort(_ch: Any) -> int:
+        pytest.fail("the abort ran")
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
+    monkeypatch.setattr(authority_switch, "connect_declared", nothing)
+    monkeypatch.setattr(authority_switch, "disconnect", nothing)
+    monkeypatch.setattr(authority_switch, "switch", switch)
+    monkeypatch.setattr(authority_switch, "abort", abort)
+
+    def run(*, abort: bool, forget: bool) -> int:
+        args = argparse.Namespace(threads=4, apply=False, abort=abort, forget_deleted_orgs=forget)
+        return authority_switch._cmd_switch(args)
+
+    assert run(abort=False, forget=True) == run(abort=False, forget=False) == 0
+    assert seen == [True, False]
+    assert run(abort=True, forget=True) == 1
+    assert "--forget-deleted-orgs goes with a switch, not with --abort" in capsys.readouterr().err
+
+
 def test_a_refusal_names_ten_orgs_and_counts_the_rest() -> None:
     rows = [(f"org-{i:02}", "suspended") for i in range(12)]
     said = str(authority_switch.unsettled_refusal(rows, "switch", forget_deleted=False))
@@ -343,4 +379,4 @@ async def test_the_switch_reads_the_directory_before_it_freezes(
     monkeypatch.setattr(authority_switch, "check_stopped", passes)
     monkeypatch.setattr(authority_switch, "check_erasures_ended", passes)
     with pytest.raises(authority_switch.Refused, match=r"holds initech \(suspended\)"):
-        await authority_switch.switch(Directory(), 4, apply=False)
+        await authority_switch.switch(Directory(), 4, apply=False, forget_deleted=True)

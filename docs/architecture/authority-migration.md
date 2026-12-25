@@ -668,7 +668,10 @@ one. In order:
    Nothing reads that directory under the Postgres authority, so each such org would
    serve again, one an absorb gave to another deployment too. A deleted org stays
    deleted, but Loom keeps no list of the tokens it minted, so an unexpired token of one
-   would serve again: the flag is the operator's word that they are revoked.
+   would serve again: the flag is the operator's word that they are revoked
+   (`loom revoke-token --subject <name> --org <org>` takes an org the directory holds).
+   Nor is the name held back afterwards: a token minted for it after the switch (by
+   `loom mint-token`, or from an identity provider's org claim) serves as a new org.
 2. **Bind and mark**, as a first `--precopy` pass does.
 3. **Freeze.** ClickHouse records `migrating` at the next epoch, so a process that starts
    refuses.

@@ -104,6 +104,10 @@ def _cmd_switch(args: argparse.Namespace) -> int:
             await disconnect(ch)
 
     try:
+        if args.abort and args.forget_deleted_orgs:
+            raise Refused(
+                f"{FORGET_DELETED} goes with a switch, not with --abort, which undoes one"
+            )
         return run_interruptible(_go())
     except (Refused, mover.Refused) as e:
         print(f"refused: {e}", file=sys.stderr)
@@ -274,7 +278,7 @@ async def abort(ch: Any) -> int:
 # ---- the switch --------------------------------------------------------------------------
 
 
-async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool = False) -> int:
+async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) -> int:
     from server.cli import authority_mover as mover
     from server.core import authority_copy, pg_profile
 

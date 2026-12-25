@@ -115,9 +115,16 @@ def _lite_misplaced(args: argparse.Namespace) -> str:
     if args.apply and not (args.restore_cleanup or args.move):
         return "--apply goes with --restore-cleanup or --move"
     if (
-        args.to_clickhouse or args.to_postgres or args.release_source or args.abandon
+        args.to_clickhouse
+        or args.to_postgres
+        or args.forget_deleted_orgs
+        or args.release_source
+        or args.abandon
     ) and not args.move:
-        return "--to-clickhouse, --to-postgres, --release-source and --abandon go with --move"
+        return (
+            "--to-clickhouse, --to-postgres, --forget-deleted-orgs, --release-source and "
+            "--abandon go with --move"
+        )
     if args.release_source and (
         args.to_clickhouse or args.to_postgres or args.apply or args.abandon
     ):
@@ -126,9 +133,11 @@ def _lite_misplaced(args: argparse.Namespace) -> str:
     if args.abandon and (args.to_clickhouse or args.to_postgres):
         # It forgets the moves the directory records, whatever their target.
         return "--abandon goes without --to-clickhouse and --to-postgres"
-    if args.forget_deleted_orgs and not (args.move and args.to_postgres):
-        # It answers the switch to the Postgres authority alone.
-        return "--forget-deleted-orgs goes with --move and --to-postgres"
+    if args.forget_deleted_orgs and (args.release_source or args.abandon):
+        # It answers the switch to the Postgres authority, which only a move to a target runs;
+        # the move refuses it where its target is not Postgres (`--to-postgres` or
+        # LOOM_MOVE_PG_DSN).
+        return "--forget-deleted-orgs goes without --release-source and --abandon"
     if (args.out or args.orgs or args.namespaces) and not args.export:
         return "--out, --org and --namespace go with --export"
     if (args.open or args.ready_file or args.stop_on_stdin_close or args.local_llm) and (
@@ -308,9 +317,9 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
     p_lite.add_argument(
         "--forget-deleted-orgs",
         action="store_true",
-        help="With --move and --to-postgres: move although this data directory deleted orgs, "
-        "whose refusal the Postgres authority does not keep: an unexpired token of one serves "
-        "again, so revoke those first (loom revoke-token)",
+        help="With --move to Postgres (--to-postgres or LOOM_MOVE_PG_DSN): move although this "
+        "data directory deleted orgs, whose refusal the Postgres authority does not keep: an "
+        "unexpired token of one serves again, so revoke those first (loom revoke-token)",
     )
     p_lite.add_argument(
         "--release-source",

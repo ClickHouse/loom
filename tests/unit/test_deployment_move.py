@@ -1347,7 +1347,7 @@ def test_a_move_whose_read_of_the_target_fails_writes_nothing(
     monkeypatch.setattr(dm, "_prepare_targets", lambda *a: done.append("prepared"))
     monkeypatch.setattr(dm, "_write_move", lambda *a, **k: done.append("recorded"))
     monkeypatch.setattr(dm, "_copy_clickhouse", lambda *a: done.append("copied"))
-    args = type("Args", (), {"apply": True, "allow_live": False})()
+    args = type("Args", (), {"apply": True, "allow_live": False, "forget_deleted_orgs": False})()
     with pytest.raises(ConnectionResetError):
         dm._move(args)
     assert done == []
@@ -1370,7 +1370,7 @@ def test_a_move_refuses_a_source_whose_sli_roll_up_is_ambiguous_before_it_writes
     monkeypatch.setattr(dm, "_check_stopped", lambda side: None)
     prepared: list[Any] = []
     monkeypatch.setattr(dm, "_prepare_targets", lambda *a: prepared.append(a))
-    args = type("Args", (), {"apply": True, "allow_live": False})()
+    args = type("Args", (), {"apply": True, "allow_live": False, "forget_deleted_orgs": False})()
     with pytest.raises(MoveRefused, match="of t1, t2 all fold loom's ledger"):
         dm._move(args)
     assert prepared == []
@@ -1396,7 +1396,7 @@ def test_a_move_refuses_a_target_whose_sli_roll_up_is_ambiguous_before_the_first
     monkeypatch.setattr(dm, "_prepare_targets", lambda *a: done.append("prepared"))
     monkeypatch.setattr(dm, "_write_move", lambda *a, **k: done.append("recorded"))
     monkeypatch.setattr(dm, "_copy_clickhouse", lambda *a: done.append("copied"))
-    args = type("Args", (), {"apply": True, "allow_live": False})()
+    args = type("Args", (), {"apply": True, "allow_live": False, "forget_deleted_orgs": False})()
     with pytest.raises(MoveRefused, match="of t1, t2 all fold loom's ledger"):
         dm._move(args)
     assert done == ["prepared"]
@@ -1409,7 +1409,7 @@ def test_a_move_s_plan_marks_an_ambiguous_sli_roll_up_as_a_refusal(
     monkeypatch.setattr(dm.move_ch, "connect", lambda ep: _Views(_TWO))
     monkeypatch.setattr(dm.move_ch, "inventory", lambda client, db: {})
     monkeypatch.setattr(dm, "_source_size", lambda client, db, names: (0, 0))
-    args = type("Args", (), {"apply": False, "allow_live": False})()
+    args = type("Args", (), {"apply": False, "allow_live": False, "forget_deleted_orgs": False})()
     dm._print_plan(source, target, dm.steps_for(source, target), args)
     out = capsys.readouterr().out
     assert (
@@ -1430,7 +1430,7 @@ def test_a_pre_copy_plan_lists_only_what_the_pre_copy_runs(
         raise OSError("down")
 
     monkeypatch.setattr(dm.move_ch, "connect", unread)
-    live = type("Args", (), {"apply": False, "allow_live": True})()
+    live = type("Args", (), {"apply": False, "allow_live": True, "forget_deleted_orgs": False})()
     for source, target in [
         (_side(dm.CLICKHOUSE, "a"), _side(dm.POSTGRES, "b", "postgres://t")),
         (_side(dm.POSTGRES, "a", "postgres://s"), _side(dm.POSTGRES, "b", "postgres://t")),
@@ -1600,7 +1600,7 @@ def test_a_rerun_after_the_target_recorded_the_move_writes_the_source_s_record_a
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
     monkeypatch.setattr(dm, "check_no_absorb", lambda side: None)
-    args = type("Args", (), {"apply": True, "allow_live": False})()
+    args = type("Args", (), {"apply": True, "allow_live": False, "forget_deleted_orgs": False})()
     assert dm._move(args) == 0
     (fence,) = there.inserts
     assert (fence["move_id"], fence["role"], fence["state"]) == ("m1", "source", "moved")
@@ -1718,9 +1718,10 @@ def test_a_move_to_the_postgres_authority_reads_the_source_s_directory_before_it
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`_sides` refuses a move that switches the authority while the source's own org
-    directory holds an org suspended or being deleted, before anything is copied, as the
-    switch it runs would: an org an absorb gave away would serve again. A move that keeps
-    the authority reads no directory."""
+    directory holds an org that is not active, before anything is copied, as the switch it
+    runs would: an org an absorb gave away would serve again, and a deleted org's tokens
+    would until the operator says they are revoked. A move that keeps the authority reads
+    no directory and refuses `--forget-deleted-orgs`, which answers the switch alone."""
     read: list[str] = []
     rows = [("initech", "suspended")]
 
@@ -1760,6 +1761,8 @@ def test_a_move_to_the_postgres_authority_reads_the_source_s_directory_before_it
     across = _side(dm.CLICKHOUSE, "b")
     monkeypatch.setattr(dm, "target_side", lambda a, src: across)
     dm._sides(args)
+    with pytest.raises(MoveRefused, match="which this move does not run"):
+        dm._sides(argparse.Namespace(**{**vars(args), "forget_deleted_orgs": True}))
     assert read == []
 
 
@@ -2408,9 +2411,10 @@ def test_an_abandon_of_a_move_to_another_clickhouse_reads_no_authority_record(
         {"to_postgres": "postgresql://loom@b/loom"},
         {"to_clickhouse": "https://h"},
         {"allow_live": True},
+        {"forget_deleted_orgs": True},
         {"release_source": True},
     ],
-    ids=["to-postgres", "to-clickhouse", "allow-live", "release-source"],
+    ids=["to-postgres", "to-clickhouse", "allow-live", "forget-deleted-orgs", "release-source"],
 )
 def test_an_abandon_takes_no_target_or_other_mode(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flags: dict[str, Any]
@@ -2424,6 +2428,7 @@ def test_an_abandon_takes_no_target_or_other_mode(
             "to_clickhouse": None,
             "to_postgres": None,
             "allow_live": False,
+            "forget_deleted_orgs": False,
             "release_source": False,
             "abandon": True,
             "apply": True,
@@ -2434,6 +2439,17 @@ def test_an_abandon_takes_no_target_or_other_mode(
         monkeypatch.setattr(dm, "_release_source", lambda: pytest.fail("released"))
     assert dm._cmd_move(args) == 1
     assert "--abandon goes without --to-clickhouse" in capsys.readouterr().err
+
+
+def test_a_release_takes_no_forget_deleted_orgs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A release writes one row in the directory and runs no switch, so the flag that
+    answers the switch is refused before it releases."""
+    monkeypatch.setattr(dm, "_release_source", lambda: pytest.fail("released"))
+    args = argparse.Namespace(abandon=False, release_source=True, forget_deleted_orgs=True)
+    assert dm._cmd_move(args) == 1
+    assert "--release-source goes without --forget-deleted-orgs" in capsys.readouterr().err
 
 
 def test_an_abandoned_move_is_not_resumed_by_a_run_naming_its_target_again(
