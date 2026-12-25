@@ -162,6 +162,8 @@ async def test_each_read_answers_from_the_head(dsn: str) -> None:
     assert await namespaces.active_kind(ORG, "bob") == "code"
     assert await namespaces.active_kind(ORG, "gone") is None
     assert await namespaces.account_handle(ORG, "ALICE") == "Alice"
+    assert await namespaces.holds_login_email(ORG, "Alice@Example.com")
+    assert not await namespaces.holds_login_email(ORG, "bob@example.com")  # no password
     assert await namespaces.labels(ORG, ["alice", "bob"]) == {
         "alice": {"title": "Alice's", "description": ""}
     }

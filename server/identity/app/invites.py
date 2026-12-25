@@ -6,16 +6,18 @@ admins (`tell_admins`).
 an active namespace of the org (an account's own, or one registered for that owner) or
 holds a live grant there, or an email verified for an account, is granted at once.
 An email no account holds gets an invitation link, of which Loom keeps only the
-secret's hash, and the server emails the link to that address where it sends mail. The
-link gives its role once, to whoever opens it: under the account they sign in with, or
-under the account they make through it (`POST /v1/auth/self-signup` with `invite`), in
-the link's org whatever self-signup's settings say. A password account's email is never
-verified, so this is how a person is reached by email on a server without single
-sign-on. Where sign-in is single sign-on only (`oauth_login_provider = "oidc"`), every
-account's email is verified by the identity provider, so the email is granted as typed
-and reaches that person at their first sign-in, with no link to pass on. Any other handle
-is refused, so a typo is never kept as a grant for whoever signs up under it later. A
-request with no token, which only auth off serves, grants such a handle or email as typed.
+secret's hash. The link gives its role once, to whoever opens it: under the account they
+sign in with, or under the account they make through it (`POST /v1/auth/self-signup` with
+`invite`) where the link admits a sign-up (`_signs_up`): an org admin's does, in its org,
+whatever self-signup's settings say. Where the server sends mail, it emails a link that
+admits a sign-up to the invited address, and any link to an address a password account of
+the org signs in with. A password account's email is never verified, so this is how a
+person is reached by email on a server without single sign-on. Where sign-in is single
+sign-on only (`oauth_login_provider = "oidc"`), every account's email is verified by the
+identity provider, so the email is granted as typed and reaches that person at their first
+sign-in, with no link to pass on. Any other handle is refused, so a typo is never kept as a
+grant for whoever signs up under it later. A request with no token, which only auth off
+serves, grants such a handle or email as typed.
 
 An invitation stands on its maker as a delegated token stands on its creator
 (`_maker_stands`): grants that make them admin there, read as the gate reads them, or a
@@ -38,14 +40,13 @@ from urllib.parse import quote
 
 import idna
 
-from server.auth import org_connections
+from server.auth import org_connections, self_signup
 from server.auth.attempts import Attempts
 from server.auth.authz import subject_grant_role
 from server.auth.delegation import creator_account_active
 from server.auth.fail_closed import reset, unreadable
 from server.auth.grant_claims import invite_change
 from server.auth.revocation import is_revoked
-from server.auth.self_signup import valid_signup_email
 from server.auth.sharing import is_collection, is_personal
 from server.core import org_admins
 from server.core.ch import own_write_reads
@@ -197,7 +198,7 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
             f"no account in {quoted_name(input.org)} signs in as {person!r}: check the login "
             "handle, or invite them by email"
         )
-    if not valid_signup_email(person.lower()):
+    if not self_signup.valid_signup_email(person.lower()):
         # One plain address, so it names one recipient and keys its own mail limit.
         raise ValidationError(f"{person!r} is not an email address")
     # Where people sign in through an identity provider (the deployment's or the org's
@@ -380,10 +381,19 @@ async def _invite(
         created_at=now,
         expires_at=int(now.timestamp()) + settings.invite_ttl_seconds,
     )
-    # The invited address is mailed under the mail limits, whoever holds it: past them the
-    # inviter passes the link on. Asked before the row: a limit that fails fails the
-    # invitation, not a link left listed that nobody was given.
-    may_mail = mail.can_send() and await _may_mail(input.org, maker, email)
+    # Mailed under the mail limits where the link admits a sign-up, or to an address a
+    # password account of the org signs in with, which accepts it. Anyone else gets the link
+    # from the inviter, so a namespace admin cannot have mail sent to people Loom knows
+    # nothing of. Asked before the row: a read or a limit that fails fails the invitation,
+    # not a link left listed that nobody was given.
+    may_mail = (
+        mail.can_send()
+        and (
+            await _signs_up(input.org, maker)
+            or await namespaces_repo.holds_login_email(input.org, email)
+        )
+        and await _may_mail(input.org, maker, email)
+    )
     await invites_repo.put(invite)
     path = domain.link_path(input.org, input.namespace, secret)
     base = mail.link_base()
@@ -536,7 +546,7 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
         held = await _grant(invite, role, subject)
     except BaseException:
         if spent is not None:
-            await _reopen_after_failure(spent, subject)
+            await _reopen_after_failure(spent, subject, grant_sent=True)
         raise
     return GrantsAcceptInviteOutput(namespace=input.namespace, role=held, kind=kind)
 
@@ -557,6 +567,14 @@ async def _live(
     return invite, role, kind
 
 
+async def _signs_up(org: str, maker: str) -> bool:
+    """Whether a link `maker` makes in `org` admits a sign-up: where self-signup admits one
+    there anyway, or when the maker holds a live org admin row of the org, as an org admin
+    adds people to it (a Postgres deployment with no router keeps no such rows). Any other
+    link gives its role only to an account that exists."""
+    return self_signup.admits(org) or await org_admins.is_admin(org, maker)
+
+
 async def _refuse_unless_open(invite: domain.Invite) -> None:
     """Gone unless the link is open and its maker still stands behind it."""
     if not invite.is_open(int(time.time())):
@@ -567,13 +585,15 @@ async def _refuse_unless_open(invite: domain.Invite) -> None:
 
 
 @asynccontextmanager
-async def signup_through(org: str, namespace: str, secret: str, subject: str) -> AsyncIterator[str]:
+async def signup_through(
+    *, org: str, namespace: str, secret: str, subject: str
+) -> AsyncIterator[str]:
     """The invitation link `secret` to `namespace`, spent for `subject`, the account a
     sign-up makes in its org: yields the email the invitation was made for, the account's,
     and once the block has made the account gives it the invitation's role, stamped as
-    granted by its maker. The link is spent before the account is made, so it admits one
-    sign-up. A block that fails opens it again; a failed grant opens it as a failed accept
-    does (`_reopen_unless_granted`)."""
+    granted by its maker. Only a link that admits a sign-up (`_signs_up`) is spent, before
+    the account is made, so it admits one sign-up. A block that fails opens it again; a
+    failed grant opens it as a failed accept does (`_reopen_unless_granted`)."""
     invite_id = domain.invite_id(secret)
     if await invites_repo.get(org, namespace, invite_id) is None:
         raise NotFoundError(_GONE)
@@ -582,6 +602,12 @@ async def signup_through(org: str, namespace: str, secret: str, subject: str) ->
         async with invite_change(org, namespace, invite_id):
             invite, role, _ = await _live(org, namespace, invite_id)
             await _refuse_unless_open(invite)
+            if not await _signs_up(org, invite.created_by):
+                raise self_signup.signup_off(
+                    "sign-up is off and this invitation's maker is no org admin here, so it "
+                    "adds an account that exists: sign in and open the link again, or ask an "
+                    "org admin to invite you"
+                )
             spent = invite
             await invites_repo.put(invite.accepted(subject))
     except BaseException:
@@ -596,7 +622,7 @@ async def signup_through(org: str, namespace: str, secret: str, subject: str) ->
     try:
         held = await _grant(invite, role, subject)
     except BaseException:
-        await _reopen_after_failure(invite, subject)
+        await _reopen_after_failure(invite, subject, grant_sent=True)
         raise
     # The row `grants.accept_invite` leaves, which this request, sent with no token, does
     # not.
@@ -609,9 +635,7 @@ async def signup_through(org: str, namespace: str, secret: str, subject: str) ->
     )
 
 
-async def _reopen_after_failure(
-    invite: domain.Invite, subject: str, *, grant_sent: bool = True
-) -> None:
+async def _reopen_after_failure(invite: domain.Invite, subject: str, *, grant_sent: bool) -> None:
     """`_reopen_unless_granted`, run to its end through a cancellation (anyio repeats one
     at every await); a reopen that fails leaves the link used."""
     try:
@@ -638,9 +662,7 @@ async def _grant_now(invite: domain.Invite, subject: str) -> GrantState | None:
     return await grants_repo.find_active_grant(invite.org, invite.namespace, granted_to)
 
 
-async def _reopen_unless_granted(
-    invite: domain.Invite, subject: str, *, grant_sent: bool = True
-) -> None:
+async def _reopen_unless_granted(invite: domain.Invite, subject: str, *, grant_sent: bool) -> None:
     """Open the link again after a failure, unless its grant was sent (`grant_sent`) and
     landed before the failure (a lost reply, a step after the write): then it stays used.
     A read that fails raises, and the link stays used."""

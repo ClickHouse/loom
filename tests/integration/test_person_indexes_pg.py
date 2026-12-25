@@ -144,6 +144,7 @@ def _reads(person: str) -> dict[str, Read]:
         "passwordless accounts": (lambda: sso_links._passwordless(ORG, person, person), {owner}),
         "orgs beyond": (lambda: scim._orgs_beyond(person, {ORG}), {owners, grants}),
         "inactive users": (lambda: pg_scim.inactive_reaching("uid", person), {owners}),
+        "login email": (lambda: namespaces.holds_login_email(ORG, person), {contact}),
         "login emails": (lambda: namespaces.login_emails(ORG, [person]), {owner, contact}),
         "sign-up email": (lambda: self_signup.email_in_use(None, ORG, person), {contact}),
         "sign-up names": (lambda: pg.fetchval(self_signup._HEADS_HELD, ORG, person), {owner}),

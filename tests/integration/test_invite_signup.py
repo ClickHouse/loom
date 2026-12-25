@@ -1,13 +1,16 @@
 """An org admin adds a person by invitation, with no operator: on a server whose sign-up is
 off and whose sign-up org is another, the person signs up through the link, holds the
 invitation's role, and signs in again later. Where the server sends mail the link comes by
-mail; without mail it comes from the inviter's answer.
+mail; without mail it comes from the inviter's answer. A namespace admin who is no org
+admin adds no one: their link is not mailed to an address no account holds, and admits no
+sign-up.
 
 Under the ClickHouse authority with no router the org keeps org admin rows, and the
 invitation stands on the org admin's row (the host makes it with `loom org admin add`).
 Under the Postgres authority with no router there are none, so the org admin first grants
-itself admin on the namespace, and the invitation stands on that grant. Each case starts
-its own server, with and without mail (`_smtp_sink`).
+itself admin on the namespace and the invitation stands on that grant, and self-signup's
+settings decide its sign-up. Each case starts its own server, with and without mail
+(`_smtp_sink`).
 """
 
 from __future__ import annotations
@@ -114,15 +117,20 @@ def _org_with_a_namespace(base: str) -> tuple[str, str, str]:
     return org, ns, _token(org, "boss", ["*"], ["org_admin"])
 
 
-def _invite(server: Server, boss: str, org: str, ns: str, email: str) -> str:
-    """The org admin invites `email` as a writer; the link's secret, as it reaches the
-    person: by mail, or from the answer to pass on."""
-    r = _call(server.url, "grants.invite", boss, org=org, namespace=ns, to=email, role="writer")
+def _invite(server: Server, maker: str, org: str, ns: str, email: str, *, by_mail: bool) -> str:
+    """`maker` invites `email` as a writer; the link's secret, as it reaches the person: by
+    mail where the server sends it and the link goes `by_mail`, or from the answer to pass
+    on."""
+    r = _call(server.url, "grants.invite", maker, org=org, namespace=ns, to=email, role="writer")
     assert r.status_code == 200, r.text
     made = r.json()
     assert made["outcome"] == "invited"
     if server.sink is None:
         assert (made["emailed"], made["url"]) == (False, "")
+        return parse_qs(urlsplit(made["link_path"]).fragment)["invite"][0]
+    if not by_mail:
+        assert made["emailed"] is False
+        assert [m for m in server.sink.messages if m["To"] == email] == []
         return parse_qs(urlsplit(made["link_path"]).fragment)["invite"][0]
     assert made["emailed"] is True
     [mailed] = [m for m in server.sink.messages if m["To"] == email]
@@ -185,14 +193,44 @@ def test_an_org_admins_invitation_stands_on_their_org_admin_row(server: Server) 
     added = _host("org", "admin", "add", "--org", org, "--subject", "boss")
     assert added.returncode == 0, added.stderr
     email = f"jo-{uuid.uuid4().hex[:8]}@example.com"
-    secret = _invite(server, boss, org, ns, email)
+    secret = _invite(server, boss, org, ns, email, by_mail=True)
     _signs_up_and_back_in_as(server, boss, org, ns, secret, email)
+
+
+@pytest.mark.skipif(pg.enabled(), reason="the Postgres authority keeps no org admin rows")
+def test_a_namespace_admins_link_adds_no_account_to_the_org(server: Server) -> None:
+    """ann administers the namespace through her grant and holds no org admin row."""
+    org, ns, _ = _org_with_a_namespace(server.url)
+    ann = _token(org, "ann", [ns], ["admin"])
+    email = f"jo-{uuid.uuid4().hex[:8]}@example.com"
+    secret = _invite(server, ann, org, ns, email, by_mail=False)
+    _refused_sign_up(server, org, ns, secret)
+
+
+def _refused_sign_up(server: Server, org: str, ns: str, secret: str) -> None:
+    """With sign-up off the link signs no one up, and stays open for an account to accept."""
+    signup = {
+        "namespace": f"jo-{uuid.uuid4().hex[:8]}",
+        "password": secrets.token_urlsafe(16),
+        "org": org,
+        "invite": secret,
+        "invite_namespace": ns,
+    }
+    r = httpx.post(f"{server.url}/v1/auth/self-signup", json=signup, timeout=30.0)
+    assert (r.status_code, r.json()["detail"]["code"]) == (404, "SELF_SIGNUP_DISABLED"), r.text
+    ann = _token(org, "ann", [ns], ["admin"])
+    listed = _call(server.url, "grants.list_invites", ann, org=org, namespace=ns)
+    assert listed.status_code == 200, listed.text
+    assert [row["stopped"] for row in listed.json()["rows"]] == [False]
 
 
 @pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority with no router")
 def test_an_org_admin_with_no_row_invites_on_an_admin_grant_it_gives_itself(
     server: Server,
 ) -> None:
+    """Its link stands on that grant. With no org admin row behind it, it signs a person
+    up only where self-signup is open in its org, which it is not here, so it stays open for
+    an account to accept."""
     org, ns, boss = _org_with_a_namespace(server.url)
     email = f"jo-{uuid.uuid4().hex[:8]}@example.com"
     to = {"org": org, "namespace": ns, "to": email, "role": "writer"}
@@ -203,5 +241,5 @@ def test_an_org_admin_with_no_row_invites_on_an_admin_grant_it_gives_itself(
         server.url, "grants.create", boss, org=org, namespace=ns, subject="boss", role="admin"
     )
     assert granted.status_code == 200, granted.text
-    secret = _invite(server, boss, org, ns, email)
-    _signs_up_and_back_in_as(server, boss, org, ns, secret, email)
+    secret = _invite(server, boss, org, ns, email, by_mail=False)
+    _refused_sign_up(server, org, ns, secret)

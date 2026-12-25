@@ -32,9 +32,9 @@ interface TokenGateProps {
  *
  * Sign in takes an email or namespace plus a password. The Sign up tab
  * shows while self-signup is open (the server's `__LOOM_SELF_SIGNUP`
- * boot flag), or when the page was opened from an invitation link, which
- * admits the sign-up in its own org and gives the new account its role. No
- * token surfaces: the server mints the JWT and the client
+ * boot flag), or when the page was opened from an invitation link: an org
+ * admin's admits the sign-up in its own org and gives the new account its
+ * role. No token surfaces: the server mints the JWT and the client
  * stores it without showing it. Operators who need a raw token use the
  * `loom mint-token` CLI, which is not exposed here.
  *
@@ -231,8 +231,8 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [errRequestId, setErrRequestId] = useState<string>("");
-  // An invitation link in the address admits a sign-up, whatever the server's sign-up says,
-  // and gives the account its email.
+  // An org admin's invitation link in the address admits a sign-up whatever the server's
+  // sign-up says, and gives the account its email; the server refuses any other's.
   const [invite] = useState(linkInAddress);
   // Read availability off the boot snippet the dashboard handler templates in. The server knows
   // the answer; probing with a real signup for a throwaway namespace would be a read that
