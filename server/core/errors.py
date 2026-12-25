@@ -106,6 +106,12 @@ class ValidationError(LoomServerError):
     `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
     answers it with `reason` `closure_needs_one_relation`, or `relation_not_transitive`
     with `relation`.
+    `facts.list`, `facts.related` and `facts.traverse` answer it, with `entity_type`, for a
+    type filter that names no accepted entity type (`entity_type_unknown`) or a pending one
+    (`entity_type_pending`); an unanchored `facts.list` answers it with `reason`
+    `entity_type_too_broad` for a type of more than 10,000 entities, or when the read of its
+    entities passes its row cap: add subject, object or entity, or name a subtype (the
+    first cause only).
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
@@ -402,8 +408,9 @@ class DerivationRequiredError(ValidationError):
 
 class DerivationUnknownError(ValidationError):
     """422 VALIDATION_FAILED, reason `derivation_unknown`: `derived_from_run` names no run
-    the writer may cite. An unknown run, another org's, one past retention and another
-    writer's share one body, `namespaces: []`."""
+    the writer may cite. An unknown run, another org's, one past retention, and another
+    writer's, unless that writer named this one its companion writer and the run or a run
+    it continues recorded a read, share one body, `namespaces: []`."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message, reason="derivation_unknown", namespaces=[])
@@ -2081,8 +2088,9 @@ class OverloadedError(LoomServerError):
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `knowledge.source.update` with `secret_policy` or `secret_allow_patterns`, or a
     `knowledge.source.held` list, while a live replica runs a build that does not screen
-    documents, or with `exclude_authors` while a live replica runs a build that stores no
-    author kinds (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
+    documents, with `exclude_authors` while a live replica runs a build that stores no
+    author kinds, or with `bot_threads` while one runs a build that stores no bot thread
+    rule (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
     `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `bots.create` that sets
     `companion_writer` or `declares_derivation` while a live replica runs an older build,
     and, once every replica ran this one and an older build serves again, any content
@@ -2316,9 +2324,15 @@ class BackendUnavailableError(LoomServerError):
     call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    `facts.list`, `facts.related` and `facts.traverse` with a type filter answer it with
+    `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the
+    namespace's vocabulary or its entity types could not be read: nothing was filtered,
+    so resend the call.
     `namespace.confirm_ontology` answers it with `reason: "ref_access_unread"` when the
     repository registry or a grant that decides whether the caller reads a stale ref's
     repository could not be read: nothing was written; resend the call.
+    `namespace.export_ontology` answers it the same way when such a read failed and the
+    export would leave a code ref out: no document was written; resend the call.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable, and with `reason: "label_reach_unread"` and a 5 s

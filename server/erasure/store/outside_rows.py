@@ -323,30 +323,20 @@ async def mark_removed(
     return marked
 
 
-@dataclass(frozen=True, slots=True)
-class Unjudged:
-    """An erasure that left a row of a namespace no confirmation has judged, and whether a
-    later confirmation can find its rows: one that named the person by upstream ids alone
-    kept no hash of them (`speaker_outside.person_hashes`), so none does."""
-
-    erasure_id: str
-    findable: bool
-
-
 async def left_in(
     org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
-) -> list[Unjudged]:
-    """The erasures, at most `limit`, that left a row of `namespace` no confirmation has
-    judged, those no later confirmation finds first. A decision read: a short read would
-    let an instance export carry a copy it must refuse."""
+) -> list[str]:
+    """The ids of the erasures, at most `limit`, that left a row of `namespace` no
+    confirmation has judged. A decision read: a short read would let an instance export
+    carry a copy it must refuse."""
     rows = await (ch or _default_client()).query_all(
-        "SELECT toString(erasure_id) AS id, max(notEmpty(person_sha256)) AS findable "
-        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-        f"AND {UNJUDGED} GROUP BY erasure_id ORDER BY findable, id LIMIT {{lim:UInt32}}",
+        f"SELECT toString(erasure_id) AS id FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        f"AND namespace = {{ns:String}} AND {UNJUDGED} GROUP BY erasure_id ORDER BY id "
+        "LIMIT {lim:UInt32}",
         {"org": org, "ns": namespace, "lim": int(limit)},
         settings=decision_settings(),
     )
-    return [Unjudged(str(r["id"]), bool(r["findable"])) for r in rows]
+    return [str(r["id"]) for r in rows]
 
 
 async def delete_namespace(
@@ -381,7 +371,6 @@ __all__ = [
     "Left",
     "Listed",
     "OutsideRow",
-    "Unjudged",
     "counts",
     "delete_namespace",
     "delete_user",

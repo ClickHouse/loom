@@ -4501,7 +4501,6 @@ async def handle_knowledge_bulk_add(
     others proceed. The entries written are stored under their sources' claims, held
     together (`_store_bulk_under_claim`); every entry answers its outcome. Each entry is
     screened first (`_screened_entries`)."""
-    # not served: a write's prior row; the write serves no text
     b, stored = await _bulk_write(input)
     input = b.input
     uris = [e.source_uri for e in input.entries]
@@ -4642,6 +4641,7 @@ async def _bulk_priors(
 ) -> dict[str, DocumentRow]:
     """Each entry's newest row, superseded included, by source_uri: a source worker's
     batch's own read (`source.priors`), else one read under the entries' guards."""
+    # not served: a write's prior rows; the write serves no text
     if source is not None:
         return {u: source.priors[u] for u in uris if u in source.priors}
     with _guarded_reads(input.entries):

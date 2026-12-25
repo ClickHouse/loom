@@ -74,17 +74,15 @@ vector search once the worker's walk over every memory reaches them, one slice o
      deferred removal whose cause has no evaluator waits past the release.
    - A person erasure left a copy in a selected namespace that quotes or names the
      person, and no confirmation has judged it: the bundle would carry it, and nothing on
-     the target finds it again. The refusal names the erasures, and marks those whose
-     copies no confirmation finds. Export the namespace once an admin whose reach holds
-     it has previewed and confirmed the person's erasure again with the identifiers its
-     first request gave, which judges each copy; an org admin's confirmation reaches
-     every namespace. The person's identifiers come from whoever asked for the erasure,
-     since the ledger keeps none in the clear; `erasure.list` with `person_email` finds a
-     person's erasures by an email. When the erasure kept no email, chat member id or
-     name of the person, as one that names them by upstream ids alone may, no later
-     confirmation finds or judges its copies, and the refusal says so. A namespace
-     erasure, or a user erasure of the user a copy's key names, deletes their record, but
-     each erases more than the copies: export without the namespace.
+     the target finds it again. The refusal names the erasures. Export the namespace
+     once an admin whose reach holds it has previewed and confirmed the person's erasure
+     again with the identifiers its first request gave, which judges each copy; an org
+     admin's confirmation reaches every namespace. Copies left by an erasure that named
+     the person by upstream ids alone are listed only by a preview that matches one of
+     those ids in a namespace it searches, such as a namespace that holds a source of
+     the id's kind, or a repository namespace for a login. The person's identifiers come
+     from whoever asked for the erasure, since the ledger keeps none in the clear;
+     `erasure.list` with `person_email` finds a person's erasures by an email.
    - Under the Postgres memory authority, a selected namespace has documents waiting for
      publication, or the upgrade's one-time steps have not passed (`loom migrate` runs
      them).

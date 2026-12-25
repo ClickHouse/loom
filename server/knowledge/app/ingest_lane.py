@@ -500,6 +500,7 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
         entry._label_columns = write_labels.label_columns(w.label)
         entries.append(entry)
     uris = [w.p.uri for w in to_write]
+    # not served: a write's prior rows; the write serves no text
     try:
         with sequential_reads():  # the newest rows, superseded included, the write judges
             priors = {

@@ -9,7 +9,8 @@ rules below hold for every request and no profile key, setting or variable relax
   the reader; a second redirect is refused.
 - The origin's name is resolved once a turn, and every request of the turn goes to
   that one address, which must be public.
-- One request is open at a time, with the profile's delay before the next.
+- One request of a turn is open at a time, with the profile's delay before the next;
+  turns that run at once over one origin each keep that pace.
 - An answer is read in pieces up to its bound and cut there; a compressed answer is
   refused, so the bound counts the bytes that are parsed.
 - A sitemap with a document type declaration or an entity declaration is refused
@@ -634,6 +635,8 @@ class SitemapReader:
     """One turn of one sitemap source. What it listed and read is its evidence."""
 
     budgeted: ClassVar[bool] = True
+    # A page a whole sitemap no longer names is gone from the site.
+    absence_retires = True
 
     def __init__(
         self, config: _Config, origin: _Origin, *, files_per_call: int = FILES_PER_CALL

@@ -1777,12 +1777,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   or the set chunks it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
-  `stale_dropped` counts them, so a short page says why. A parked page is checked the
-  same way and reads on past its stale rows, up to four for each hit still missing; the
-  rest is the next page's. Its total stays the parked list's. `memory.for_file` and
-  `memory.stack` (its pinned and recent sections) drop a row the authority no
-  longer serves at the revision ClickHouse returned, with no refill, and count such rows
-  in their `stale_dropped`.
+  `stale_dropped` counts them, so a short page says why. A replaced row
+  (`include_superseded`) whose text its key still holds, in a row the check left, fills no
+  place on this page and stays for a later one, so the check reads one more row of the
+  remainder for each replaced row in it. A parked page is checked the same way and reads on
+  past its stale rows, up to four for each hit still missing; the rest is the next page's.
+  Its total stays the parked list's. `memory.for_file` and `memory.stack` (its pinned and
+  recent sections) drop a row the authority no longer serves at the revision ClickHouse
+  returned, with no refill, and count such rows in their `stale_dropped`.
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_by_key`: the live head with the newest `updated_at`, the later commit on

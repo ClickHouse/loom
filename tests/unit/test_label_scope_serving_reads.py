@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
 from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
 from server.identity.app import namespace_validate
@@ -29,7 +29,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.skill_state import NEVER_DECIDE, VOIDING
 from server.identity.store import skills
 from server.knowledge.app import report_refs
-from server.knowledge.store import conversations
+from server.knowledge.store import conversations, documents
 from server.knowledge.store import reports as reports_store
 from server.memory.api.models_records import MemoryRecordQueryInput
 from server.memory.api.models_working_memory import WorkingMemoryGetInput
@@ -45,6 +45,7 @@ from server.memory.store import (
     session_briefs,
     upstream_reads,
 )
+from server.memory.store import reads as memory_reads
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.session_reach_fakes import everyone
@@ -103,6 +104,32 @@ async def test_a_record_query_tests_the_removals_on_the_record_it_serves() -> No
     applied, _ = record_query._build_record_query_at(params_input, 1, world, HIDING)
     chosen, judged = applied.split("LIMIT 1 BY", 1)
     assert NAMES in chosen and "hasAny" not in chosen and TESTS in judged
+
+
+async def test_the_namespace_counts_take_its_readable_shadow_and_test_the_removals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The records, memory rows and documents a `working_for` dry run counts: a labelled
+    one in the namespace's shadow whose label set the scope admits is counted with the
+    namespace's own, and one of the namespace whose removal lapsed for the reader is not.
+    Fails when a count names the namespace alone."""
+    shadow = naming.shadow_of(NS)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(HIDING, targets=targets, shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = RecordingCH(strict=False)
+    await record_query.active_record_tally(ORG, NS, ch=ch)
+    await memory_reads.live_row_counts_by_writer(ORG, NS, not_by=["process:sa:x"], ch=ch)
+    await documents.current_document_counts_by_writer(ORG, NS, not_by=["process:sa:x"], ch=ch)
+    assert len(ch.calls) == 3
+    for statement in ch.calls:
+        assert "(namespace = {ls_s0:String} AND label_set_id IN {ls_l0:Array(UInt64)})" in (
+            statement.sql
+        )
+        assert statement.params["ls_s0"] == shadow and statement.params["ls_l0"] == [7]
+        assert TESTS in statement.sql and "{ns:String}" not in statement.sql
 
 
 _R1, _R2 = "00000000-0000-0000-0000-0000000000a1", "00000000-0000-0000-0000-0000000000a2"

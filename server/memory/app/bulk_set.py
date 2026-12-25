@@ -135,6 +135,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
+from server.memory.store.reads import CURRENT_ROWS
 from server.memory.store.rows import Identity, MemoryRow
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -312,11 +313,12 @@ async def _bulk_identity_dupes(
     ch: Any, input: MemoryBulkSetInput, statuses: Sequence[str] = LIVE_STATUSES
 ) -> IdentityDupes:
     """Phase 2: (content hash, scope key) -> the keepers under this identity (any session,
-    any key) whose current version has one of `statuses` (live by default) and holds an
-    entry's exact bytes; a row judged alone (a definition, requirement, hypothesis or
-    experiment) is never a keeper, and a keeper holds the bytes under its own scope key
-    (`fact_scope.scope_key`), which an entry must share. Empty when the scope is not
-    `identity` or the read failed, which is noted (`memory: identity_dedup_unchecked`)."""
+    any key) whose current version has one of `statuses` (live by default), is not past its
+    end (`memory_stage.row_ended`) and holds an entry's exact bytes; a row judged alone (a
+    definition, requirement, hypothesis or experiment) is never a keeper, and a keeper holds
+    the bytes under its own scope key (`fact_scope.scope_key`), which an entry must share.
+    Empty when the scope is not `identity` or the read failed, which is noted
+    (`memory: identity_dedup_unchecked`)."""
     # Identity-scoped exact dedup. The gate above is session-scoped, so the same fact
     # re-observed in a later session, or extracted under a key variant, would land as a new
     # active row (~9% of active rows in real namespaces were exact copies). A key in
@@ -385,6 +387,7 @@ async def _bulk_identity_dupes(
                 HAVING head_sha IN {{shas:Array(String)}}
                    AND argMax(tombstoned_at IS NULL, version) = 1
                    AND argMax(status, version) IN {{live:Array(String)}}
+                   AND argMax({CURRENT_ROWS}, version) = 1
                    AND /*label*/
                 ORDER BY head_sha, memory_key, session_id
                 SETTINGS select_sequential_consistency = 1
@@ -429,10 +432,10 @@ async def _keepers_on_the_authority(
     statuses: Sequence[str] = LIVE_STATUSES,
 ) -> list[dict[str, Any]]:
     """The keepers found (by ClickHouse, or among the undelivered revisions) whose head
-    on the authority still has one of `statuses`, holds those bytes and is one the
-    caller's label scope (`label`) admits: an entry is never dropped as a copy of a value
-    rewritten or deleted since, which ClickHouse may not hold yet, nor of a row the
-    caller cannot read."""
+    on the authority still has one of `statuses`, is not past its end, holds those bytes and
+    is one the caller's label scope (`label`) admits: an entry is never dropped as a copy of
+    a value rewritten, deleted or ended since, which ClickHouse may not hold yet, nor of a
+    row the caller cannot read."""
     keys = [
         (
             input.org,
@@ -456,6 +459,7 @@ async def _keepers_on_the_authority(
         for k, r in zip(keys, rows, strict=True)
         if (h := heads.get(k)) is not None
         and str(h.get("status") or "active") in statuses
+        and not memory_stage.row_ended(h)
         and str(h.get("content_sha256") or "") == hash_text(r["head_sha"])
         and label_scope.admits(h, label)
     ]
@@ -558,9 +562,10 @@ async def _bulk_verdicts(
     # Conflict surfacing, the same four verdicts memory.set produces. Runs before the insert
     # so a merge or a pinned rejection never lands a row; duplicate / conflicted are stamped
     # on the rows.
-    # A verdict judged alone reads no peer, so a batch of definitions, requirements,
-    # hypotheses or experiments waits for no search.
-    if pg.enabled() and any(not judged_alone(state.memory_rows[i]) for i, *_ in state.pending):
+    # A batch whose every verdict reads no peer waits for no search.
+    if pg.enabled() and any(
+        not memory_stage.reads_no_peer(state.memory_rows[i]) for i, *_ in state.pending
+    ):
         # Read now, not at capture: commits during the ClickHouse lookups since then
         # widen the gap.
         current = await pg_memory.generation(input.org, input.namespace)
@@ -682,9 +687,9 @@ def _version_of(row: Mapping[str, Any]) -> tuple[str, int]:
 
 
 def _disputing_vectors(state: _BulkWriteState) -> list[dict[str, Any]]:
-    """The batch's vector rows whose memory row disputes something (not undecided, not a
-    distilled event: `memory_stage.disputes_nothing`). A vector row holds neither the pin,
-    the attestation nor the trace that decides, so its memory row decides."""
+    """The batch's vector rows whose memory row disputes something
+    (`memory_stage.disputes_nothing` is false). A vector row holds neither the pin, the
+    attestation nor the trace that decides, so its memory row decides."""
     exempt = {_version_of(r) for r in state.memory_rows if memory_stage.disputes_nothing(r)}
     return [r for r in state.embedding_rows if _version_of(r) not in exempt]
 
@@ -695,8 +700,8 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
     never compare siblings), or when another session of the same subject holds its
     key live (outside `newest_wins`, which retires the older row itself after the
     insert; `keys_held_elsewhere`). Not under `append_only`, never for a row judged
-    alone, whose key is its identity, and never for or against an undecided row or a
-    distilled event, which disputes nothing and is no rule to contradict. Fail-open."""
+    alone, whose key is its identity, and never for or against a row that disputes nothing
+    (`memory_stage.disputes_nothing`), which is no rule to contradict. Fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.domain.conflict_resolution import later_close_siblings
     from server.memory.store.conflict_resolver import OWED_MARK
@@ -769,9 +774,10 @@ async def _bulk_intra_batch_pairs(
                     )
                     if id(rows[i]) in kept
                     and id(rows[j]) in kept
-                    # An undecided row or a distilled event disputes nothing: it retires
-                    # no sibling.
+                    # A row that disputes nothing retires no sibling.
                     and not memory_stage.disputes_nothing(rows[j])
+                    # Nor is one past its end retired: what it says held until then.
+                    and not memory_stage.row_ended(rows[i])
                     # Nor does a row of another scope key.
                     and fact_scope.one_scope(rows[i], rows[j])
                 ]
@@ -875,6 +881,10 @@ async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
             res.version = lifted.get((res.memory_key, res.version), res.version)
 
     retire = _vectors_to_retire(state)
+    commit_pg = (state.strict_append or pg.enabled()) and bool(state.memory_rows)
+    # An earlier searchable entry can merge with a recent peer even when a
+    # later entry leaves its key unsearchable. Check it against the gap.
+    entries = await _reach_of(state) if commit_pg else []
     # A key whose winning row is unembedded keeps no vector, not even one of this batch.
     state.embedding_rows = [
         r for r in state.embedding_rows if str(r.get("memory_key")) not in retire
@@ -884,11 +894,7 @@ async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
         op="memory.append_batch" if state.strict_append else "memory.bulk_set",
         ch=ch,
     ) as answer:
-        committed = (
-            await _commit_batch(state, retire)
-            if (state.strict_append or pg.enabled()) and state.memory_rows
-            else None
-        )
+        committed = await _commit_batch(state, retire, entries) if commit_pg else None
         if committed is not None:
             answer.mark_committed()
         await _land_batch(ch, state, committed, retire)
@@ -970,8 +976,16 @@ async def _insert_batch(
     in that order. The caller announces acknowledged rows even if an insert raises."""
     import server.memory.store as memory_repo
 
+    timers = {
+        identity_key(row): state.existing_rows.get(str(row["memory_key"]))
+        for row in state.memory_rows
+    }
     await memory_repo.insert_memory_versions(
-        state.memory_rows, ch=ch, on_send=on_send, on_inserted=on_inserted
+        state.memory_rows,
+        ch=ch,
+        timer_sources=timers,
+        on_send=on_send,
+        on_inserted=on_inserted,
     )
     await memory_repo.insert_embedding_rows(state.embedding_rows, ch=ch)
 
@@ -994,7 +1008,9 @@ def _raise_unpublished(state: _BulkWriteState, cause: BaseException) -> None:
 
 
 async def _commit_batch(
-    state: _BulkWriteState, retire: dict[str, tuple[Any, int]]
+    state: _BulkWriteState,
+    retire: dict[str, tuple[Any, int]],
+    entries: list[pg_admission.BatchEntry],
 ) -> pg_memory.Committed:
     """The batch's commit to the Postgres authority: its verdicts' generations and every
     key's head as the batch read it are checked again inside (AdmissionMoved, HeadMoved,
@@ -1019,12 +1035,12 @@ async def _commit_batch(
         for r in state.memory_rows
     ]
     recheck = _fresh_append_head if state.strict_append else _batch_recheck(state)
-    entries = await _reach_of(state)
     first = state.memory_rows[0]
     writer = str(first["user_id"])
     if not entries:
         # No verdict to keep: only the heads and the policy the guards ran under, so a
-        # batch of unsearchable rows, or only rows judged alone, never waits on search.
+        # batch of unsearchable rows, or only rows whose verdict reads no peer
+        # (`memory_stage.reads_no_peer`), never waits on search.
         generations = pg_memory.policy_part(state.generations, first["org"])
         admission = Admission(generations=generations, recheck=recheck)
     else:
@@ -1072,12 +1088,12 @@ async def _commit_batch(
 async def _reach_of(state: _BulkWriteState) -> list[pg_admission.BatchEntry]:
     """Each embedded entry's (type, key, vector, how far its conflict check reaches,
     scope key), the reach the verdict phase read for its type, else read here; none for
-    a row judged alone, whose verdict reads no peer."""
+    a row whose verdict reads no peer (`memory_stage.reads_no_peer`)."""
     from server.memory.app.conflicts import resolve_conflict_floor
 
     out = []
     for r in state.embedding_rows:
-        if judged_alone(r):
+        if memory_stage.reads_no_peer(r):
             continue
         mt = str(r["memory_type"])
         if mt not in state.floors:
@@ -1211,8 +1227,8 @@ async def _bulk_post_insert_links(
 def _value_update_rows(memory_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The rows value-update linking may retire older neighbours behind: only those this
     batch actually wrote and left live (a row that landed superseded must not retire
-    anything behind itself), and not an undecided row, a distilled event or a scoped row:
-    none disputes a standing row."""
+    anything behind itself), and not a scoped row nor one that disputes nothing
+    (`memory_stage.disputes_nothing`)."""
     return [
         r
         for r in kept_versions(memory_rows).values()
@@ -2207,11 +2223,11 @@ async def _bulk_conflict_verdicts(
     cap: int | None = None,
     ns_row: Mapping[str, Any] | None,
 ) -> dict[int, ConflictResult]:
-    """check_on_commit for every searchable entry but one judged alone, which is clear
-    without a check, concurrency-bounded. Keys are indexes into memory_rows; values are
-    ConflictResults. A bulk past the cap (`cap`, else bulk_conflict_check_max_entries)
-    checks the first N entries that are not judged alone and writes the rest
-    unchecked (the caller counts them); a check that errors counts as clear — the write
+    """check_on_commit for every searchable entry but one that reads no peer
+    (`memory_stage.reads_no_peer`), which is clear without a check, concurrency-bounded.
+    Keys are indexes into memory_rows; values are ConflictResults. A bulk past the cap (`cap`,
+    else bulk_conflict_check_max_entries) checks the first N of those entries and writes the
+    rest unchecked (the caller counts them); a check that errors counts as clear — the write
     must not fail because the check could not run — except one the model-call switch
     holds (`customer.HOLDS`), which the write answers as its own embeds would."""
     import asyncio
@@ -2228,12 +2244,11 @@ async def _bulk_conflict_verdicts(
         return {}  # nothing checked: `unchecked` stays 0 (`apply_bulk_verdicts`)
     sem = asyncio.Semaphore(int(_settings.bulk_conflict_check_concurrency))
     out: dict[int, ConflictResult] = {}
-    # A row judged alone is clear without a check (`check_on_commit`), so it takes no
-    # place under the cap.
+    # A row clear without a check takes no place under the cap.
     pairs = []
     for item, vec in zip(pending, value_vectors, strict=False):
         idx = item[0]
-        if judged_alone(memory_rows[idx]):
+        if memory_stage.reads_no_peer(memory_rows[idx]):
             out[idx] = ConflictResult(verdict="clear", peers=[])
         else:
             pairs.append((item, vec))

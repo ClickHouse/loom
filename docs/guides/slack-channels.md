@@ -522,6 +522,10 @@ is checked once the thread is read, before it is stored.
   loom sources rules add --namespace eng --name eng-slack --min-length 200 --dry-run
   ```
 
+- **Threads no person wrote in**: a namespace admin can have the source leave out each
+  thread in which only bots, apps, integrations or webhooks wrote, keeping those of named
+  channels and authors, and copy it once a person replies
+  ([threads no person wrote in](../features/provenance.md#threads-no-person-wrote-in)).
 - Legal holds and speaker erasure apply to Slack documents as to any other: a removal of
   a held thread waits for the hold's end, and speaker erasure finds a person by Slack
   member ID or email.

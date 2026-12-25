@@ -11,7 +11,9 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
-from datetime import datetime, timedelta
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -19,6 +21,7 @@ from unittest.mock import patch
 import pytest
 
 import server.core.ch as ch_core
+from server.code.app.call_identity import OwnPrincipals
 from server.core.errors import ValidationError
 from server.memory.domain.read_receipts import (
     CODE_CATCH_UP,
@@ -30,6 +33,7 @@ from server.memory.domain.read_receipts import (
     SKILL,
     SOURCE_COPY,
 )
+from server.operations.base import Role
 from server.tasks.api.models_run import RunCompleteInput, RunRelianceInput, RunRelianceOutput
 from server.tasks.domain.reliance import (
     Held,
@@ -594,8 +598,6 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     row of today: its guards were judged over no version of the key, and the answer
     tells the key from one that never existed. Fails too when a version is read for
     its text, or when the key shows no row of today while no erasure is unfinished."""
-    from datetime import UTC
-
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.app import past_time
     from server.memory.store import past_time as store
@@ -683,8 +685,6 @@ def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
     never held shows none. Fails when such a key shows today's version: the answer
     would then tell it from a key that never existed, before the erasure or the window
     removes its row."""
-    from datetime import UTC
-
     from server.memory.app.past_time import KeyAnswer, VersionsRead
     from server.memory.domain.past_time import Decision
     from server.memory.store.past_time import Head
@@ -1675,6 +1675,257 @@ def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads
         assert len(item.seen) == len(pairs), key
         assert item.last_served == max(part.last_served for part in parts), key
     assert [key for key in both] == ["both", "session_only", "own_only"]
+
+
+# ------------------------------------------------------------------ one request's reads
+
+ANA = "ana@example.com"
+BEN = "ben@example.com"
+
+
+def _request_receipt(
+    opened: datetime, second: int, key: str, actor: str, request_id: str = "q1"
+) -> str:
+    """A receipt of memory `key` in `o/n` that a read made with the token of subject
+    `actor` left under `request_id`, `second` whole seconds after `opened`."""
+    ts = (opened + timedelta(seconds=second)).isoformat(sep=" ", timespec="seconds")
+    return (
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, operation,"
+        f" request_id, actor) VALUES ('{ts}', 'o', 'n', '{MEMORY}', '{key}', 'memory.get',"
+        f" '{request_id}', '{actor}')"
+    )
+
+
+@contextmanager
+def _calling_as(
+    subject: str, held: Role, *, theirs: frozenset[str] = frozenset()
+) -> Iterator[None]:
+    """A caller whose token has `subject` and holds `held` on every namespace: what the
+    grant check answers for it, and the subjects that are its own. `theirs`: the
+    namespaces that are another person's own place."""
+    from server.code.app import coding_session_reach
+    from server.insights.app import session_receipt
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return held >= role
+
+    async def others_places(org: str, asked: Any) -> frozenset[str]:
+        return theirs.intersection(asked)
+
+    async def own_principals(org: str) -> OwnPrincipals:
+        return OwnPrincipals(subjects=[subject], actors=[f"human:{subject}"])
+
+    with (
+        patch.object(coding_session_reach, "row_reach", row_reach),
+        patch.object(coding_session_reach, "others_places", others_places),
+        patch.object(session_receipt, "own_principals", own_principals),
+    ):
+        yield
+
+
+def _request(h: Any, request_id: str = "q1", **body: Any) -> RunRelianceOutput:
+    """`run.reliance` of `o/n` by `request_id`, the instant its coverage names held
+    still: two answers then differ only in what was read."""
+    from server.tasks.app import run_as_served
+
+    with patch.object(run_as_served, "utc_now", return_value=T0.replace(tzinfo=UTC)):
+        return asyncio.run(
+            h.handle_run_reliance(
+                RunRelianceInput(org="o", namespace="n", request_id=request_id, **body)
+            )
+        )
+
+
+@needs_clickhouse
+def test_a_members_own_request_lists_its_items(tmp_path: Path) -> None:
+    """A request id is the caller's to choose, so two members' reads can stand under one
+    id. Fails when a member who does not administer the namespace is not listed its own
+    receipts, in whatever case a receipt holds its subject, or is listed another
+    member's under the same id."""
+    from server.tasks.app import run as h
+
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _request_receipt(opened, 1, "mine", "Ana@Example.com"),
+        _request_receipt(opened, 2, "theirs", BEN),
+        _request_receipt(opened, 3, "another_request", ANA, request_id="q2"),
+    )
+
+    with patch.object(h, "get_client", return_value=ch), _calling_as(ANA, Role.VIEWER):
+        out = _request(h)
+
+    assert out.found is True
+    assert [(item.key, item.state) for item in out.items] == [("mine", "returned")]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("held", [Role.VIEWER, Role.WRITER], ids=["viewer", "writer"])
+def test_another_members_request_answers_as_a_request_that_holds_no_receipt(
+    tmp_path: Path, held: Role
+) -> None:
+    """Fails when a caller who does not administer the namespace is told another
+    member's request apart from an id that holds no receipt: by an item, by `found`, by
+    the coverage or by an error, with or without the text."""
+    from server.tasks.app import run as h
+
+    ch = _stored(tmp_path, _request_receipt(_opened(), 1, "theirs", BEN))
+
+    with patch.object(h, "get_client", return_value=ch), _calling_as(ANA, held):
+        for body in ({}, {"include_content": True}):
+            theirs, never = _request(h, "q1", **body), _request(h, "never", **body)
+            assert theirs == never
+            assert (theirs.found, theirs.items) == (False, [])
+            assert theirs.coverage is not None and theirs.coverage.complete is False
+
+
+@needs_clickhouse
+def test_a_namespace_admin_lists_another_members_request(tmp_path: Path) -> None:
+    """Fails when the caller who administers the namespace is not listed every reader's
+    receipts of the request."""
+    from server.tasks.app import run as h
+
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _request_receipt(opened, 1, "theirs", BEN),
+        _request_receipt(opened, 2, "a_services", "sa:indexer"),
+    )
+
+    with patch.object(h, "get_client", return_value=ch), _calling_as(ANA, Role.ADMIN):
+        out = _request(h)
+
+    assert out.found is True
+    assert [item.key for item in out.items] == ["a_services", "theirs"]
+
+
+@needs_clickhouse
+def test_a_request_found_through_its_keys_is_the_callers_own(tmp_path: Path) -> None:
+    """A request whose items the named keys leave out is still found, by a second read
+    of the request with no key. Fails when that read finds another member's request for
+    a caller who does not administer the namespace, or misses the caller's own."""
+    from server.tasks.app import run as h
+
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _request_receipt(opened, 1, "theirs", BEN, request_id="q1"),
+        _request_receipt(opened, 2, "mine", ANA, request_id="q2"),
+    )
+
+    with patch.object(h, "get_client", return_value=ch), _calling_as(ANA, Role.WRITER):
+        theirs = _request(h, "q1", keys=["left_out"])
+        never = _request(h, "never", keys=["left_out"])
+        own = _request(h, "q2", keys=["left_out"])
+        named = _request(h, "q1", keys=["theirs"])
+
+    assert theirs == never == named and theirs.found is False
+    assert (own.found, own.items) == (True, [])
+
+
+def test_the_request_statement_binds_who_the_caller_is_and_a_runs_binds_neither(env) -> None:
+    """The reader term is the one a session's reads hold (`session_sql.seen`): the
+    caller's own subjects in lower case, and the namespace only where the caller
+    administers it. Fails when either read of a request sends another list, when the
+    second read (a request whose items the keys leave out) or the read of a document's
+    passages drops the term, or when a run's statement, whose receipts every viewer of
+    the namespace is listed, takes it."""
+    fake, h = env
+    term = (
+        "AND request_id = {req:String} AND (namespace IN {admin:Array(String)}"
+        " OR lowerUTF8(actor) IN {own_subjects:Array(String)})"
+    )
+
+    with _calling_as(ANA, Role.WRITER):
+        _request(h, keys=["k"])
+    with _calling_as(ANA, Role.ADMIN):
+        _request(h)
+    fake.one.append(_run_row())
+    _reliance(h)
+    own = runs_store.request_label("q1", admin=[], own_subjects=[ANA])
+    asyncio.run(runs_store.receipted_passages(fake, "o", "n", own, ["doc://a"]))
+
+    statements = [(sql, params) for kind, sql, params in fake.calls if kind == "all"]
+    (first, bound), (probe, probed), (admins, administered), (runs, a_runs), passages = statements
+    for sql, params in ((first, bound), (probe, probed), passages):
+        assert term in sql
+        assert (params["req"], params["admin"], params["own_subjects"]) == ("q1", [], [ANA])
+    assert "item_key IN {keys:Array(String)}" in first and "item_key IN" not in probe
+    assert term in admins
+    assert (administered["admin"], administered["own_subjects"]) == (["n"], [ANA])
+    assert "actor" not in runs and "{admin:" not in runs
+    assert not {"req", "admin", "own_subjects"} & set(a_runs)
+
+
+def test_an_administrator_lists_its_own_receipts_alone_in_another_persons_place(env) -> None:
+    """A namespace that is another person's own place is one its administrator is listed
+    no other reader's receipts in, as a session's reads hold (`session_reach`). Fails
+    when the statement takes the namespace from the admin check alone."""
+    fake, h = env
+
+    with _calling_as(ANA, Role.ADMIN, theirs=frozenset({"n"})):
+        _request(h)
+
+    (_, bound), *_ = [(sql, params) for kind, sql, params in fake.calls if kind == "all"]
+    assert (bound["req"], bound["admin"], bound["own_subjects"]) == ("q1", [], [ANA])
+
+
+def test_a_request_an_unverified_check_leaves_empty_is_the_servers(env) -> None:
+    """A check of the caller's grant that could not be verified counts as a refusal: the
+    request is read as a member's. Fails when such a check lists every reader's
+    receipts, when the answer it leaves empty is not marked the server's (an outage of
+    the grants is no missing request), or when an answer that still lists the caller's
+    own receipts is marked."""
+    from server.auth import fail_closed
+    from server.code.app import coding_session_reach
+    from server.core import request_work
+    from server.observability import degradations
+
+    fake, h = env
+
+    async def unread(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return True if role is Role.VIEWER else None
+
+    async def asked() -> tuple[RunRelianceOutput, bool, list[str]]:
+        degradations.begin()
+        request_work.begin()
+        out = await h.handle_run_reliance(RunRelianceInput(org="o", namespace="n", request_id="q1"))
+        return out, fail_closed.answered_unverified(), degradations.current()
+
+    with _calling_as(ANA, Role.ADMIN), patch.object(coding_session_reach, "row_reach", unread):
+        emptied, marked, noted = asyncio.run(asked())
+        fake.all.append([_receipts("mine", [(H1, V1)])])
+        listed, own_marked, _ = asyncio.run(asked())
+
+    assert emptied.found is False and marked
+    assert any("session_reach_unverified" in note for note in noted)
+    assert [params["admin"] for kind, _, params in fake.calls if kind == "all"] == [[], []]
+    assert [item.key for item in listed.items] == ["mine"] and not own_marked
+
+
+def test_with_authentication_off_a_request_lists_every_readers_receipts(env) -> None:
+    """With authentication off no caller has a subject and every check admits the one
+    user there is: the request is read as the namespace's administrator reads it, and
+    the caller's own subject is the empty one a receipt then holds. Fails when the
+    answer narrows to no receipt, or to the receipts that name a subject."""
+    from server.code.app import coding_session_reach
+    from server.settings import settings
+
+    fake, h = env
+    fake.all.append([_receipts("k", [(H1, V1)])])
+
+    async def admitted(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return True
+
+    with (
+        patch.object(type(settings), "auth_actually_required", lambda self: False),
+        patch.object(coding_session_reach, "row_reach", admitted),
+    ):
+        out = _request(h)
+
+    assert out.found is True and [item.key for item in out.items] == ["k"]
+    params = fake.calls[-1][2]
+    assert (params["admin"], params["own_subjects"]) == (["n"], [""])
 
 
 # ------------------------------------------------------------------ the contract

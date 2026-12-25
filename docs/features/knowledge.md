@@ -1630,14 +1630,21 @@ assigned source. Every other caller gets none of the three keys:
 
 - `access_stale`: copies whose access list is past the source's bound now, so no reader is
   shown them (0 for a namespace source, left out when they could not be counted).
-- `access_missing`: documents the last turn could not store because their upload had no
-  usable list.
+- `access_missing`: documents the last turn did not store for want of a usable list,
+  because the worker read none, the server refused the one uploaded, or the worker found
+  the list older than the source's lag and sent nothing of the document (`acl_stale` in
+  its turn's counts).
 - `withheld_n1`: documents the worker kept back because the server stored no lists.
+
+A document not stored keeps the copy it had, with its earlier list, so it can be in both
+`access_missing` and `access_stale`: once that list passes the bound, the copy is
+withheld too. The worker ages a list on the same bound, so a row it found older than the
+lag that has a copy is in both counts at once.
 
 The source's row in the dashboard shows the non-zero counts, linking to the
 [`LoomAccessListStale` runbook](../operations/alerts.md#loomaccessliststale) when copies
 are withheld. `loom knowledge source list` prints them on stderr as
-`notes: 4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no list`.
+`notes: 4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no usable list`.
 
 `knowledge.source.list` and `inspect` show an assigned source to every reader of the
 namespace with its items, `worker_subject`, `reader`, `max_documents`, `managed_by` (the
@@ -1829,7 +1836,9 @@ comes back empty leaves it. A turn whose time ended during that check (`absence_
 its last commit) decides nothing: it keeps the count, and `sync.cut_reason` reads
 `absence_check`. Nor does a full listing that ends in a turn that resumed it, which
 compares no copies, or one from a worker that does not say its check ran: the count
-stays until a full turn that lists the source from its start checks again.
+stays until a full turn that lists the source from its start checks again. A turn
+whose reader retires nothing by absence, as a table read with `deletion_mode: column`,
+clears the count: no listing of that table reports those copies again.
 When the documents did leave the source, the subject that assigned it, or a platform
 admin, accepts the loss:
 
@@ -2829,9 +2838,10 @@ release that adds them.
   ([find an operation](live-queries.md#find-an-operation)). `description` is the first
   sentence of the card's or the item's; an item a namespace admin sees by name alone
   carries no description and no mode. An operation's hit also holds `probe_state`, what
-  its last golden-parameter probe found, and its `next` calls it through `live.query`. A
-  card, an item or an operation the reader is not shown is no hit, and is counted
-  nowhere. `ref` (`card:` and 24 hex digits) is the same for the card on every search,
+  its last golden-parameter probe found, and its `next` calls it through `live.query`,
+  for the `audience` the search named when it named one. A card, an item or an
+  operation the reader is not shown is no hit, and is counted nowhere. `ref` (`card:`
+  and 24 hex digits) is the same for the card on every search,
   and `exclude` takes it. `matched_by` is `key` for a card the question names exactly,
   else `meaning`, with `words` when its line holds a word of the question. `evidence` is
   `discovery`: a hit says where to look, not what is true.
@@ -3037,8 +3047,9 @@ names the field.
 
 Each approved composite read is a catalogue card of type `composite`, at
 `catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call
-that runs it, and a line of the catalogue index, so a `loom_search` for its name finds
-it. Each text is linted again at every read with the phrases and operation names in
+that runs it, which names the `audience` the read of the card named, and a line of the
+catalogue index, so a `loom_search` for its name finds it. Each text is linted again at
+every read with the phrases and operation names in
 force: a description or a parameter's description that a refusing finding holds is left
 out, and so is a parameter's default that holds one. The card and the line serve only to
 readers of its namespace; a card whose namespace grant cannot be verified is left out,
@@ -4193,8 +4204,8 @@ true`, sent alone, and resumes it with `paused: false`; a crawl source takes eit
 its current operator too. Beside another change of a source Loom syncs itself, `paused`
 is refused with 422 `BAD_CONFIG` and `reason: "paused_alone"`, or with the other
 change's own refusal when that change is also one set alone: 422 `VALIDATION_FAILED`
-`screening_alone` beside `secret_policy`, `secret_allow_patterns` or `exclude_authors`,
-and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
+`screening_alone` beside `secret_policy`, `secret_allow_patterns`, `exclude_authors` or
+`bot_threads`, and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
 `reads_as`, `discovery_alone` beside `discover_org_wide`, `recheck_alone` beside
 `recheck_after_s` and `rate_alone` beside `rate_budget`, except on a crawl source, which
 takes no `rate_budget` and answers 422 `BAD_CONFIG` `rate_budget` first. A pause is meant
@@ -8248,9 +8259,11 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   `more: --cursor <cursor>` on a page ordered by date,
   `--machine-authored demote|include|exclude` for the passages bots and agents wrote,
   and `--explain`, and any other field of `knowledge.search` as `name=value` after the
-  query. When the answer's coverage is not complete, its gaps and its sentence go to
-  stderr, with `--json` too. It exits 0 when a passage was printed, 1 when none matched
-  and 2 when the search could not run.
+  query. `--namespace docs,docs-internal` searches those namespaces alone: the search acts
+  in the first and sends the others as `namespaces` (`--namespace docs,` sends `docs`), so
+  a `namespaces=` token beside the list is refused. When the answer's coverage is not
+  complete, its gaps and its sentence go to stderr, with `--json` too. It exits 0 when a
+  passage was printed, 1 when none matched and 2 when the search could not run.
 - `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
   end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
   [Several addresses](#several-documents-in-one-call) are read in one call, each under a
@@ -8259,9 +8272,11 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   `path:line:text`, `-E` reads the pattern as RE2, `-i` ignores case, and `-C N` prints
   context lines as `path-line-text` with `--` between groups that do not touch. It
   follows the cursors up to `--limit` lines (10,000 by default).
-- `--in NS ...` reads more namespaces; a path is then
-  `knowledge:<namespace>/<source_uri>`, which `cat` reads back. A path may hold `:`: split
-  a line at the first `:<digits>:`.
+- `--in NS ...` reads more namespaces, as does a comma-separated `--namespace`
+  (`--namespace docs,docs-internal`), which acts in its first name. `ls`, `grep`,
+  `covering` and `search` take such a list, each name stripped and a repeat read once;
+  every other command takes one name. A path is then `knowledge:<namespace>/<source_uri>`,
+  which `cat` reads back. A path may hold `:`: split a line at the first `:<digits>:`.
 - On a terminal, a character that is not printable is shown escaped; piped output is the
   text as stored.
 - Exit codes are grep's: 0 when something was printed, 1 when nothing was (an empty
@@ -9546,7 +9561,8 @@ With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
 purges a deleted transcript that held the person, `credential_revoked`, as a Slack
 source whose token stayed revoked purges its copies, or `excluded_author`, as a chat
-source removes a thread only authors it leaves out wrote), `purged_at` when it
+source removes a thread only authors it leaves out wrote, or one no person wrote in under
+its bot thread rule), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
 removed document. Restore answers it whether or not the purge has run yet,
 and before `not_found` when no row is left. A removal a legal hold deferred answers

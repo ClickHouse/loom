@@ -250,6 +250,31 @@ def revision_of(node: Mapping[str, Any], hinted_at: str) -> str:
     return hinted_at if seen is not None and hinted is not None and hinted > seen else updated
 
 
+def later(*stamps: str) -> str:
+    """The latest of `stamps` read as times; '' when none reads as one."""
+    timed = [(at, s) for s in stamps if (at := parse_iso_aware(s)) is not None]
+    return max(timed)[1] if timed else ""
+
+
+def issue_revision(state: Mapping[str, Any], stored: str, commented_at: str | None) -> str:
+    """The latest of the issue's own change, `stored` (the copy's revision) and, when it
+    is later than `commented_at`, the change of the issue's newest comment, archived or
+    not: the revision a turn would stamp the issue's copy with now, from the issue's state
+    (`linear.issue_state`). `commented_at` is the newest comment change the copy recorded
+    when it was written (`revision_of`). A turn reads a comment's time only off its
+    comment stream, so an older comment moves nothing. A copy that recorded none (None)
+    compares the issue's own time alone, and a deleted comment moves nothing: the comment
+    reconcile finds it."""
+    comments = state.get("comments")
+    nodes = comments.get("nodes") if isinstance(comments, Mapping) else None
+    newest = nodes[0] if isinstance(nodes, list) and nodes else None
+    newest_comment_at = str(newest.get("updatedAt") or "") if isinstance(newest, Mapping) else ""
+    commented_since = (
+        commented_at is not None and later(newest_comment_at, commented_at) != commented_at
+    )
+    return revision_of(state, later(newest_comment_at if commented_since else "", stored))
+
+
 def _status(node: Mapping[str, Any]) -> Literal["current", "archived"]:
     return "archived" if node.get("archivedAt") else "current"
 
@@ -630,6 +655,19 @@ def retires_archived(src: KnowledgeSource) -> bool:
     return str(src.kind_options.get(ARCHIVED.key, ARCHIVED.default)) == "retire"
 
 
+def reads_team(src: KnowledgeSource, team: Any) -> bool:
+    """Whether a turn of `src` reads the issues of `team` (an issue's team: its id and
+    visibility): one its team items name for issues, or any on a workspace item that reads
+    them, and a private one only on a source that reads private teams (`private_reads`).
+    An issue that names no team is in none of them."""
+    if not isinstance(team, Mapping):
+        return False
+    named = issue_teams(src)
+    if named is not None and str(team.get("id") or "") not in named:
+        return False
+    return not team_private(team.get("visibility")) or bool(private_reads(src))
+
+
 def authors_keyed(items: Sequence[Mapping[str, Any]]) -> Keyed:
     """How many of a tracker source's items key their authors by user id: a team or
     workspace item's issues and their comments do; a project item, and every other data
@@ -718,8 +756,10 @@ __all__ = [
     "issue_document",
     "issue_filter",
     "issue_record",
+    "issue_revision",
     "issue_tags",
     "issue_teams",
+    "later",
     "non_human",
     "outside_filter",
     "parse_address",
@@ -729,6 +769,7 @@ __all__ = [
     "project_document",
     "project_document_file",
     "project_update_document",
+    "reads_team",
     "retires_archived",
     "revision_of",
     "set_filter",

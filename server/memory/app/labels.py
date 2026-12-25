@@ -51,6 +51,7 @@ from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import (
     DerivationPendingError,
     DerivationRequiredError,
+    DerivationUnknownError,
     DerivedFromMirrorError,
     LabelTooWideError,
     LoomServerError,
@@ -306,7 +307,8 @@ def one_call() -> Iterator[None]:
     """Label a call's entries from one read of its run evidence: inside, every
     `label_for_write` shares the request run's record, the token run's, a cited run's,
     each `derived_from` item and whether the target labels people's writes, each read
-    once. A failed read is not kept."""
+    once. A cited run's record is read once per call, refused or not; a failed read is not
+    kept."""
     token = _call_reads.set({})
     try:
         yield
@@ -315,14 +317,24 @@ def one_call() -> Iterator[None]:
 
 
 async def _once[T](key: tuple[str, ...], read: Callable[[], Awaitable[T]]) -> T:
-    """`read()`, once per `key` inside `one_call`; on every call outside it."""
+    """`read()`, once per `key` inside `one_call`; on every call outside it. A refused
+    citation (`DerivationUnknownError`) depends only on the key, so it is kept and raised
+    again for each later read of the key."""
     held = _call_reads.get()
     if held is None:
         return await read()
     if key not in held:
-        held[key] = await read()
-    found: T = held[key]
-    return found
+        try:
+            held[key] = await read()
+        except DerivationUnknownError as e:
+            held[key] = e
+            raise
+    found = held[key]
+    if isinstance(found, DerivationUnknownError):
+        # A new error each time, so no traceback grows across a call's entries.
+        raise DerivationUnknownError(found.message)
+    kept: T = found
+    return kept
 
 
 @dataclass(frozen=True, slots=True)

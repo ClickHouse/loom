@@ -28,10 +28,11 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from functools import cache, lru_cache
+from functools import cache
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
+from server.core import ttl_cache
 from server.core.datetimes import iso_utc_ms
 from server.identity.domain.vocabulary_fold import key_text
 
@@ -265,8 +266,9 @@ def direction_text(direction: tuple[str, str] | None) -> str:
 
 # An endpoint token's type in the space the type tree keys types in (`key_text`): a token
 # names a type in lower case, as `entity:sales_order` names `Sales Order`. The few kinds a
-# namespace links recur on every link, so each is folded once.
-_type_key = lru_cache(maxsize=1024)(key_text)
+# namespace links recur on every link, so each is folded once. A link's address names the
+# kind, so no entry answers past an erasure's bound on process caches (`ttl_cache.memo`).
+_type_key = ttl_cache.memo(maxsize=1024)(key_text)
 
 
 def allowed(

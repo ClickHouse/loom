@@ -34,6 +34,7 @@
  "assistant_provider": "",
  "assistant_provider_compaction": false,
  "assistant_reasoning_effort": "",
+ "assistant_thinking": "",
  "assistant_turn_key_window_s": 3600,
  "assistant_wrap_up_share": 0.8,
  "audit_checkpoint_grace_seconds": 600,

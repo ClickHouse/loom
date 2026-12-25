@@ -20,7 +20,14 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import fail_closed, identity_index, machines, namespace_labels, namespace_rows
+from server.auth import (
+    fail_closed,
+    identity_index,
+    machines,
+    namespace_labels,
+    namespace_rows,
+    working,
+)
 from server.auth.aliases import lowered, subject_aliases, verified_owner
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -2253,6 +2260,13 @@ def _delegated_role(
     return "" if role is None else role.name.lower()
 
 
+async def _working_role(auth: Any, org: str, namespace: str) -> str:
+    """The role the working rule admits a bot's run for a person at on `namespace`, its
+    working namespace (`working.listing_role`); "" for none."""
+    role = await working.listing_role(auth, org, namespace)
+    return "" if role is None else role.name.lower()
+
+
 async def _restricted_names(org: str) -> set[str] | None:
     """Every namespace of `org` restricted by its directory row or its repository
     config; None when the directory cannot be read."""
@@ -2473,7 +2487,8 @@ async def handle_namespace_browse(
     missing (`namespace_labels.hidden_names`). Each row carries the resolved join policy and
     the caller's standing on it, so a client can render Join / Request / Pending without a
     second call: for a delegated token, its own grant or request, which its leave or
-    withdraw ends, and the role its gate admits (`authz.delegated_role`), as `code.repos`
+    withdraw ends, and the role its gate admits (`authz.delegated_role`, or on its bot's
+    working namespace the working rule's, `working.listing_role`), as `code.repos`
     reports them; for a delegation token, only on the namespaces its role map names, so no
     closed namespace outside the consent is listed to it. Member counts come from a LEFT
     JOIN against `namespace_grants FINAL`, so an empty namespace shows `0` rather than
@@ -2539,17 +2554,22 @@ async def handle_namespace_browse(
             role = standing[1]
             # With the restrictions unread, the gate refuses every namespace but a repository
             # its config restricts: none is listed with a role, understated, never overstated.
+            # A bot's working namespace takes the higher of the two roles the gate admits at.
             if creator:
                 role = (
                     ""
                     if hidden is None
-                    else _delegated_role(
-                        auth,
-                        input.org,
-                        r["namespace"],
-                        creator_role=standing[1],
-                        own_role=own_role,
-                        restricted=r["namespace"] in hidden,
+                    else max(
+                        _delegated_role(
+                            auth,
+                            input.org,
+                            r["namespace"],
+                            creator_role=standing[1],
+                            own_role=own_role,
+                            restricted=r["namespace"] in hidden,
+                        ),
+                        await _working_role(auth, input.org, r["namespace"]),
+                        key=grant_rank,
                     )
                 )
             is_code = str(r.get("kind") or "memory") == "code"
