@@ -1027,8 +1027,9 @@ A run (`ingest_run._transcribe`) counts its attempt and then, before any spend:
    audio quota or a spend total that cannot be read waits `quota_unread` (fail closed).
 
 It then streams the stored media to the route with its size, under a deadline of the length bound times the factor plus 300 s. While the call
-runs the job is read every 15 s: a deleted job (an erasure's, or a privacy purge's of every version of its address), a lost lease or a cancel cuts the call, which closes its stream so the
-transcriber frees its slot; every fourth read saves the run's own copy of the job, which keeps it from looking stale.
+runs the job is read every 15 s: a deleted job (an erasure's, or a privacy purge's of every version of its address), a
+lost lease or a cancel cuts the call, which closes its stream so the transcriber frees its slot; every fourth read
+saves the run's own copy of the job, which keeps it from looking stale.
 The transcript is held to `checked_transcript` off the event loop, and the call is booked whatever it holds
 (`app_media.ledger_row`: one `worker.knowledge_transcribe` row of the audio seconds, backend, model, cost and outcome, an
 awaited insert, never the best-effort event queue, so no booking is lost or late for the quota read; a store that
@@ -1192,7 +1193,7 @@ by its name and the table's id.
 
 The ingest job writes each dataset after the chunks and before the source's claim: an empty catalog row, so a run that
 stops midway finds the rows it wrote, its rows in batches of 5,000 under a new snapshot (typed off the event loop, the
-job read again before each, so an erasure that deleted it stops the rest), then its catalog row, with the document
+job read again before each, so a delete of the job stops the rest), then its catalog row, with the document
 version the job's row takes. Nothing reads them until that row lands: a dataset is served while the source's live
 document row has the version it was published with, so the document row is the switch for the chunks and the datasets
 alike, and a text write or a delete of the source stops serving them at once. A metadata edit

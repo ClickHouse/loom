@@ -294,6 +294,12 @@ async def test_a_whole_purge_leaves_no_job_of_its_address_naming_an_original(own
     assert await pg_documents.owed_originals("o", "other") == {"b" * 64}
     assert await pg_jobs.read("o", "ns", "open", 1) == "gone"
     assert await pg_documents.purge_residue("o", "ns", ["gone.md"], [4], [True], [removed]) == []
+    # Asked with a later removal time, the residue counts the job created since, in this
+    # namespace alone.
+    later = removed + timedelta(minutes=10)
+    assert await pg_documents.purge_residue("o", "ns", ["gone.md"], [4], [True], [later]) == [
+        ("gone.md", "pg:loom.knowledge_jobs", 1)
+    ]
 
 
 # The namespace the reconcile's delete is given, as (org, namespace), and the address of
