@@ -1366,8 +1366,10 @@ write declares ([labels](../architecture/labels.md#computing-a-writes-label)):
   `declares_derivation_required`.
 - **`derived_from_run`** cites another run whose reads the write derives from: one of the
   writer's family, or of a bot that names the writer its companion writer, begun within
-  `LOOM_RUN_READS_RETENTION_DAYS`. Any other run answers 422 `derivation_unknown`, one body
-  for every case.
+  `LOOM_RUN_READS_RETENTION_DAYS`. That bot's run must hold a read, in it or a run it
+  continues; a run of the writer's family that read nothing adds nothing, and with no
+  other evidence the write is stored as content from outside Loom. Any other run answers
+  422 `derivation_unknown`, one body for every case.
 - **`derived_from`** names items the write was built from, `memory:<namespace>/<key>` or
   `knowledge:<namespace>/<source_uri>` on the memory writes, and source documents on
   `knowledge.upsert`; an item the writer cannot read adds nothing.
@@ -1756,7 +1758,10 @@ another namespace has no such button.
 
 A call that names `request_id` in place of `run_id` lists what that one request was
 served in the namespace, with the same fields. It takes no `namespaces`. A request id
-that left no receipt in the namespace answers `found: false`.
+is the caller's to choose, so the answer lists the caller's own receipts, and every
+reader's to a caller who administers the namespace. In another person's own namespace
+an administrator too is listed its own receipts alone. A request id that left no receipt
+in the namespace, or none that the caller may list, answers `found: false`.
 
 ```bash
 loom history run --request-id <request_id> --namespace <namespace> --content

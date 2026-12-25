@@ -256,6 +256,27 @@ async def test_a_source_leaves_out_what_the_caller_or_the_words_cannot_use(
     assert sources.spec_reads == ["logs"]
 
 
+async def test_under_an_audience_an_operation_kept_to_a_subject_or_a_role_is_passed_over(
+    sources: _Sources,
+) -> None:
+    """The caller is bob and holds every role, but an audience that narrows the search
+    reads as a viewer and is no subject: the operations kept to bob or to admins are
+    passed over for the open one."""
+    sources.add(
+        "logs",
+        _op("timeout_admins", title="Timeout lines", audience=("role:admin",)),
+        _op("timeout_bob", title="Timeout lines", audience=("subject:bob@example.com",)),
+        _op("plain", title="Lines"),
+    )
+    bob = reach(subject="bob@example.com")
+    alone = await search_ops.search_legs("acme", ["team"], "timeout", bob)
+    assert _ids(alone) == [("logs", "timeout_admins")]
+    cut = replace(bob, audience="group:g", narrowed=True)
+    assert _ids(await search_ops.search_legs("acme", ["team"], "timeout", cut)) == [
+        ("logs", "plain")
+    ]
+
+
 async def test_an_unreadable_caller_reads_no_registration(
     sources: _Sources, monkeypatch: pytest.MonkeyPatch
 ) -> None:

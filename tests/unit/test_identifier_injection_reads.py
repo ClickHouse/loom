@@ -285,14 +285,16 @@ def test_chunk_read_collapses_versions_across_partitions() -> None:
 
 class _ChunksThenParents:
     """Answers a chunk read with `chunks` and a parent read with the classes `classes`
-    names per parent key, recording every statement."""
+    names per parent key, and whether one of its rows is an `external` row nobody attested
+    (a key of `unattested`), recording every statement."""
 
     def __init__(
         self,
         chunks: list[dict[str, Any]],
         classes: dict[str, list[str]],
+        unattested: frozenset[str] = frozenset(),
     ) -> None:
-        self.chunks, self.classes = chunks, classes
+        self.chunks, self.classes, self.unattested = chunks, classes, unattested
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(
@@ -303,7 +305,13 @@ class _ChunksThenParents:
             return self.chunks
         keys = (params or {})["keys"]
         return [
-            {"memory_key": k, "parent_classes": c} for k, c in self.classes.items() if k in keys
+            {
+                "memory_key": k,
+                "parent_classes": c,
+                "parent_unattested_external": int(k in self.unattested),
+            }
+            for k, c in self.classes.items()
+            if k in keys
         ]
 
 
@@ -349,23 +357,31 @@ def test_a_session_date_read_selects_each_chunk_s_trace_and_parent_key_alone() -
 
 
 def test_the_parent_read_names_each_chunk_s_parent_classes() -> None:
-    """One keyed read names, per parent key, the classes of its live rows, under the
-    read's namespace condition; a chunk whose parent it does not find, or that names none,
-    gets no class."""
-    ch = _ChunksThenParents(_CHUNK_ROWS, {"refunds": ["external", "imported"]})
+    """One keyed read names, per parent key, the classes of its live rows and whether one
+    of them is an `external` row nobody attested, which memory.ask's probation reads for
+    the chunk, under the read's namespace condition; a chunk whose parent it does not
+    find, or that names none, gets no class and repeats no such row."""
+    ch = _ChunksThenParents(
+        _CHUNK_ROWS, {"refunds": ["external", "imported"]}, unattested=frozenset({"refunds"})
+    )
     rows = asyncio.run(memory_repo.with_parent_classes(_CHUNK_ROWS, org="o", namespace="n", ch=ch))
     ((sql, params),) = ch.calls
     assert "groupUniqArray(source_class) AS parent_classes" in sql
-    assert "verified" not in sql  # the chunks join the pool after its probation
+    assert (
+        "countIf(source_class = 'external' AND verified = 0) > 0\n"
+        "                       AS parent_unattested_external"
+    ) in sql
     assert "FROM loom.memory_embeddings FINAL" in sql
     assert "tombstoned_at IS NULL" in sql and "{ls_t0:String}" in sql
     assert "memory_key IN {keys:Array(String)}" in sql
     assert (params["org"], params["ls_t0"], params["keys"]) == ("o", "n", ["gone", "refunds"])
-    assert [(r["memory_key"], r["parent_classes"]) for r in rows] == [
-        ("chunk:s:0", ["external", "imported"]),
-        ("chunk:s:1", ["external", "imported"]),
-        ("chunk:s:2", []),
-        ("chunk:s:3", []),
+    assert [
+        (r["memory_key"], r["parent_classes"], r["parent_unattested_external"]) for r in rows
+    ] == [
+        ("chunk:s:0", ["external", "imported"], True),
+        ("chunk:s:1", ["external", "imported"], True),
+        ("chunk:s:2", [], False),
+        ("chunk:s:3", [], False),
     ]
     assert [r["source_url"] for r in rows] == ["", "okf-import", "", ""]
 
@@ -373,17 +389,19 @@ def test_the_parent_read_names_each_chunk_s_parent_classes() -> None:
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_parent_read_names_the_classes_of_the_key_s_live_rows_on_clickhouse() -> None:
     """On the real table a chunk's parent names the classes of every live row at its key
-    in the namespace, under any identity: a deleted row counts for none, and a row of
-    another namespace is not read."""
+    in the namespace, under any identity, and whether one of them is an `external` row
+    nobody attested: a deleted row counts for none, an attested `external` row for no
+    such row, and a row of another namespace is not read."""
 
     def row(key: str, session: str, cls: str, **over: str) -> str:
         ns, tomb = over.get("ns", "n"), over.get("tomb", "NULL")
+        verified = over.get("verified", "0")
         return (
             "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
             "memory_key, memory_type, scope, content_excerpt, embedding, embedding_model, "
-            "embedding_dim, source_class, tombstoned_at) VALUES "
+            "embedding_dim, source_class, verified, tombstoned_at) VALUES "
             f"('o', '{ns}', 'a', 'u', '{session}', '{key}', 'semantic', 'private', 'v', "
-            f"[0.1, 0.2], 'm', 2, '{cls}', {tomb})"
+            f"[0.1, 0.2], 'm', 2, '{cls}', {verified}, {tomb})"
         )
 
     ch = LocalCH(
@@ -396,18 +414,23 @@ def test_the_parent_read_names_the_classes_of_the_key_s_live_rows_on_clickhouse(
         row("own", "s2", "external", tomb="'2026-01-01 00:00:00'"),
         row("elsewhere", "s1", "external", ns="other"),
         row("elsewhere", "s2", "asserted"),
+        row("attested", "s1", "external", verified="1"),
     )
     chunks = [
         {"memory_key": f"chunk:s:{i}", "parent_memory_key": key}
-        for i, key in enumerate(["mixed", "copied", "own", "elsewhere", "missing"])
+        for i, key in enumerate(["mixed", "copied", "own", "elsewhere", "attested", "missing"])
     ]
     rows = asyncio.run(memory_repo.with_parent_classes(chunks, org="o", namespace="n", ch=ch))
-    assert {r["parent_memory_key"]: sorted(r["parent_classes"]) for r in rows} == {
-        "mixed": ["asserted", "external"],
-        "copied": ["external", "imported"],
-        "own": ["extracted"],
-        "elsewhere": ["asserted"],
-        "missing": [],
+    assert {
+        r["parent_memory_key"]: (sorted(r["parent_classes"]), r["parent_unattested_external"])
+        for r in rows
+    } == {
+        "mixed": (["asserted", "external"], True),
+        "copied": (["external", "imported"], True),
+        "own": (["extracted"], False),
+        "elsewhere": (["asserted"], False),
+        "attested": (["external"], False),
+        "missing": ([], False),
     }
 
 
@@ -416,13 +439,49 @@ def test_a_parent_read_of_chunks_with_no_parent_key_reads_nothing() -> None:
     rows = asyncio.run(
         memory_repo.with_parent_classes([_CHUNK_ROWS[3]], org="o", namespace="n", ch=ch)
     )
-    assert ch.calls == [] and rows == [{**_CHUNK_ROWS[3], "parent_classes": []}]
+    assert ch.calls == [] and rows == [
+        {**_CHUNK_ROWS[3], "parent_classes": [], "parent_unattested_external": False}
+    ]
+
+
+def test_under_the_postgres_authority_the_parent_read_is_of_the_heads(monkeypatch: Any) -> None:
+    """Under the Postgres authority a long `memory.set` value's chunks reach ClickHouse at
+    its commit, before its row is published to `loom.memory_embeddings`. The parent read
+    names the classes of a parent key's live heads, and whether one is an `external` head
+    no attestation covers, from the heads in one statement (`pg_memory.parent_heads`), as
+    the chunk leg does, and reads no ClickHouse. Fails when it reads the published rows."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    reads: list[tuple[str, str, list[Any], list[str]]] = []
+
+    async def parent_heads(
+        org: str, namespace: str, keys: list[Any], memory_keys: list[str]
+    ) -> pg_memory.ParentRead:
+        reads.append((org, namespace, list(keys), list(memory_keys)))
+        heads = pg_memory.KeyHeads(None, None, ("external", "imported"), True)
+        return pg_memory.ParentRead({}, {"refunds": heads})
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "parent_heads", parent_heads)
+    ch = _ChunksThenParents([], {"refunds": ["asserted"], "gone": ["asserted"]})
+    rows = asyncio.run(memory_repo.with_parent_classes(_CHUNK_ROWS, org="o", namespace="n", ch=ch))
+    assert ch.calls == [] and reads == [("o", "n", [], ["gone", "refunds"])]
+    assert [
+        (r["memory_key"], r["parent_classes"], r["parent_unattested_external"]) for r in rows
+    ] == [
+        ("chunk:s:0", ["external", "imported"], True),
+        ("chunk:s:1", ["external", "imported"], True),
+        ("chunk:s:2", [], False),
+        ("chunk:s:3", [], False),
+    ]
 
 
 def test_memory_ask_reads_the_parents_of_every_injected_chunk_once(monkeypatch: Any) -> None:
     """The identifier injection reads the parents of the chunks every lookup took in one
     statement after them, and leaves its facts as the reads returned them; a failed
-    parent read serves each chunk as copied text."""
+    parent read serves each chunk as copied text and holds it out of synthesis, since
+    whether it repeats an `external` row nobody attested was not read."""
     from types import SimpleNamespace
 
     from server.memory.app.ask import identifiers
@@ -441,7 +500,9 @@ def test_memory_ask_reads_the_parents_of_every_injected_chunk_once(monkeypatch: 
         reads.append([r["memory_key"] for r in rows])
         if fail:
             raise RuntimeError("down")
-        return [{**r, "parent_classes": ["external"]} for r in rows]
+        return [
+            {**r, "parent_classes": ["external"], "parent_unattested_external": False} for r in rows
+        ]
 
     monkeypatch.setattr(memory_repo, "find_by_identifier", facts)
     monkeypatch.setattr(memory_repo, "find_chunks_by_identifier", chunks)
@@ -472,42 +533,78 @@ def test_memory_ask_reads_the_parents_of_every_injected_chunk_once(monkeypatch: 
         assert set(reads[0]) <= set(served) and "fact" in served
         for key in reads[0]:
             assert served[key].source_class == ("imported" if fail else "external")
+            assert served[key]._repeats_unattested_external is fail
 
 
 def test_memory_ask_names_the_class_of_each_injected_chunk() -> None:
     """An injected chunk names the copied class of its parent key's rows and its trace,
-    `imported` when its parent has no row the read found; an injected fact is left as its
-    read returned it."""
+    `imported` when its parent has no row the read found, and carries whether it repeats
+    an `external` row nobody attested; an injected fact names the class its row stores,
+    `imported` for none (`provenance.fenced_class`), and whether an attestation binds its
+    text. memory.ask's probation holds out the chunk that repeats such a row and the
+    unattested `external` fact, whatever class the chunk names."""
     from server.memory.app.ask.identifiers import _injected_hits
+    from server.memory.domain.probation import exclude_unverified_external
 
-    def chunk(key: str, classes: list[str], trace: str = "") -> dict[str, Any]:
+    def chunk(
+        key: str, classes: list[str], trace: str = "", unattested: bool = False
+    ) -> dict[str, Any]:
         return {
             "memory_key": key,
             "content_excerpt": "t",
             "parent_classes": classes,
+            "parent_unattested_external": unattested,
             "source_url": trace,
         }
 
+    def fact(key: str, cls: str, verified: int = 0) -> dict[str, Any]:
+        return {
+            "memory_key": key,
+            "content_excerpt": "t",
+            "memory_type": "semantic",
+            "source_class": cls,
+            "verified": verified,
+        }
+
     rows = [
-        {"memory_key": "fact", "content_excerpt": "t", "memory_type": "semantic"},
+        fact("own", "asserted"),
+        fact("unclassed", ""),
+        fact("web", "external"),
+        fact("web_attested", "external", verified=1),
         chunk("chunk:s:0", ["asserted"]),
         chunk("chunk:s:1", ["asserted"], "okf:sessions/s.md"),
-        chunk("chunk:s:2", ["extracted", "external"]),
+        chunk("chunk:s:2", ["extracted", "external"], unattested=True),
         chunk("chunk:s:3", []),
+        chunk("chunk:s:4", ["external", "imported"], unattested=True),
     ]
     hits = _injected_hits(rows, [])
-    assert {h.memory_key: h.source_class for h in hits} == {
-        "fact": "",
-        "chunk:s:0": "",
-        "chunk:s:1": "imported",
-        "chunk:s:2": "external",
-        "chunk:s:3": "imported",
+    assert {h.memory_key: (h.source_class, h.verified) for h in hits} == {
+        "own": ("asserted", False),
+        "unclassed": ("imported", False),
+        "web": ("external", False),
+        "web_attested": ("external", True),
+        "chunk:s:0": ("", False),
+        "chunk:s:1": ("imported", False),
+        "chunk:s:2": ("external", False),
+        "chunk:s:3": ("imported", False),
+        "chunk:s:4": ("imported", False),
     }
+    kept, held = exclude_unverified_external(hits)
+    assert [h.memory_key for h in kept] == [
+        "own",
+        "unclassed",
+        "web_attested",
+        "chunk:s:0",
+        "chunk:s:1",
+        "chunk:s:3",
+    ]
+    assert held == 3
 
 
 def test_memory_ask_names_the_class_of_each_mention_window_chunk(monkeypatch: Any) -> None:
     """A mention-window chunk names the copied class of its parent's rows and its trace,
-    from one parent read after the window read."""
+    and carries whether it repeats an `external` row nobody attested, which memory.ask's
+    probation reads, from one parent read after the window read."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.ask import identifiers
 
@@ -532,7 +629,14 @@ def test_memory_ask_names_the_class_of_each_mention_window_chunk(monkeypatch: An
 
     async def with_parents(rows: list[dict[str, Any]], **_: Any) -> list[dict[str, Any]]:
         reads.append([r["memory_key"] for r in rows])
-        return [{**r, "parent_classes": parents.get(r["parent_memory_key"], [])} for r in rows]
+        return [
+            {
+                **r,
+                "parent_classes": parents.get(r["parent_memory_key"], []),
+                "parent_unattested_external": r["parent_memory_key"] == "web",
+            }
+            for r in rows
+        ]
 
     def no_embedder() -> Any:
         raise RuntimeError("no embedder")
@@ -553,3 +657,4 @@ def test_memory_ask_names_the_class_of_each_mention_window_chunk(monkeypatch: An
         "chunk:s:2": "imported",
         "chunk:s:3": "external",
     }
+    assert [h.memory_key for h in hits if h._repeats_unattested_external] == ["chunk:s:3"]

@@ -1622,6 +1622,10 @@
               "body",
               "options"
             ],
+            "source_worker_put_batch": [
+              "body",
+              "options"
+            ],
             "source_worker_put_identities": [
               "body",
               "options"
@@ -2229,6 +2233,10 @@
               "options"
             ],
             "delete": [
+              "body",
+              "options"
+            ],
+            "export_ontology": [
               "body",
               "options"
             ],
@@ -3295,6 +3303,7 @@
           "langs",
           "namespaces",
           "repo_group",
+          "connectivity",
           "include_lessons"
         ],
         "symbol": [
@@ -3935,7 +3944,9 @@
           "min_co_occur",
           "as_of",
           "include_source_status",
-          "provenance"
+          "provenance",
+          "subject_type",
+          "object_type"
         ],
         "path": [
           "entity_a",
@@ -3950,7 +3961,8 @@
         "related": [
           "entity",
           "top_k",
-          "as_of"
+          "as_of",
+          "neighbor_type"
         ],
         "traverse": [
           "seed_entity",
@@ -3963,7 +3975,8 @@
           "hub_degree",
           "hub_share",
           "rank_by",
-          "closure"
+          "closure",
+          "node_types"
         ]
       }
     },
@@ -3975,7 +3988,9 @@
           "role",
           "granted_by",
           "replace",
-          "field_classes"
+          "field_classes",
+          "expires_at",
+          "reason"
         ],
         "list": [
           "limit",
@@ -4354,6 +4369,7 @@
           "tags",
           "tags_soft",
           "tag_boost",
+          "include_superseded",
           "timeout_s"
         ],
         "assign_category": [
@@ -4663,6 +4679,7 @@
           "include_tags",
           "include_usage",
           "include_duplicates",
+          "include_superseded",
           "exclude_keys",
           "explain",
           "coverage",

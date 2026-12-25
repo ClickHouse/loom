@@ -163,6 +163,9 @@ async def fan_out(
     # the fan-out's deadline: the namespaces are searched without it.
     if inp.rerank == BUILTIN_PICK:
         inp = inp.model_copy(update={"rerank": "none"})
+    # A graph is local to one repository. A fan-out shares one request budget.
+    if inp.connectivity != "off":
+        inp = inp.model_copy(update={"connectivity": "off"})
     request_budget = code_deadline.start(resolve_deadline_ms(inp.deadline_ms))
     timeout_ms = fanout_timeout_ms(request_budget)
     from server.code.store.index import CodeRepo

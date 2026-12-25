@@ -1649,7 +1649,7 @@ replaced, as with two text writes of one source.
 
 The fault gate (`scripts/gates/fault_gate.py`, `.github/workflows/fault-gate.yml`) runs the
 mechanisms of each storage mode together under failure, which the integration suite tests
-one or two at a time. It builds a deployment from the checkout in one of three profiles:
+one or two at a time. It builds a deployment from the checkout in one of four profiles:
 
 - `postgres`: Postgres with one synchronous standby, two ClickHouse replicas of one shard
   with three Keeper nodes, a router whose only cell the deployment is, and three Loom
@@ -1659,6 +1659,10 @@ one or two at a time. It builds a deployment from the checkout in one of three p
   ([what sequential consistency covers](clickhouse.md#read-your-writes)), and no Postgres or
   router.
 - `lite`: Loom Lite, one process on embedded chDB that runs the workers.
+- `content`: the `postgres` deployment beside three content shards, two pooled and one
+  dedicated, each a ClickHouse container of one replica that keeps its data on a local
+  object store behind a filesystem cache, the layout ClickHouse Cloud uses
+  (`dev/clickhouse-shard/`).
 
 In the replicated profiles each server reaches each store through a fault proxy of its own
 (`tests/integration/_fault_proxy.py`), so a held statement names its process. Four orgs
@@ -1682,6 +1686,9 @@ org](cells.md#deleting-an-org)). Lite kills its one process during a bulk write 
 erasures sent with it have their saga rows, then starts it again on its directory. In the
 profiles that delete an org, setup holds every enabled worker's pass deadline at 900 s,
 lowering its max-pass setting or turning it off, so the org stop wait ends within the run.
+The `content` profile runs setup, the preload, each registered content case (below), a
+quiesce and the oracle, then the leakage file, with the shards the cases left, and the
+oracle again. The gate's own faults run in the `postgres` profile, and none reaches a shard.
 
 The gate passes on zero violations of these checks:
 
@@ -1705,6 +1712,16 @@ The gate passes on zero violations of these checks:
   replica no server reads fails the gate too. The gate reads replica 1, then replica 2
   once it has synced. Workers still run while it reads, so a key the replicas hold
   differently is read again, up to three reads, and only a difference that stays fails.
+- **No cold scanned read** (`content` only). No search statement on a content shard reads a
+  byte of a scanned table (`vector_codes`, `vector_centres`) from the object store, loads a
+  mark or a primary index, or misses the mark cache, outside the windows in which a member
+  may read a scanned part cold: the member that takes the inserts after an unplanned switch,
+  and a search-only member's new part before the writer's warm read reaches it or its merged
+  or mutated part before its warmer fetches it. A keyed table's data file may be read from
+  the object store. The gate reads each statement's source reads from the shard's filesystem
+  cache log, joined to `system.remote_data_paths` for their table and file
+  (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window records
+  it, and a cold read inside it is reported, not gated.
 - A statement released under a workers-lease term that ended changes no row, and no guarded
   insert (a publication insert, or under ClickHouse-only a leased one) that started after its
   deadline writes one.
@@ -1724,10 +1741,31 @@ already cover it and the gate's cases in each profile that covers it.
 `tests/unit/test_fault_gate_census.py` fails when an anchor no longer exists, a row has no
 case, names a profile the gate does not run or a case its profile's timeline does not run,
 or an unlogged Postgres table, a delivery table or an erasure scope type has no row, so a
-change that adds a mechanism adds its row and its case. The full timelines run each night
-and on dispatch, from about one hour on Lite to about three under the Postgres authority; a
-pull request that changes the gate runs `--self-check` on each profile, which plants a
-violation of each invariant and of the store comparison the profile checks, and passes only
+change that adds a mechanism adds its row and its case. A row may instead state why no case
+is needed. On content shards the census also lists each table the content-shard schema
+creates, each worker of `server/workers/registry.py` whose module is a content module or
+imports one, and each lease kind in the `LEASE_KINDS` tuple of a content module, of a module
+of its package that a content module imports, at any depth (where a lease helper sits), or
+of a content worker's module. A content module imports the content directory, or a content
+module of its own package under `server/` (such as `server/knowledge/`), at any depth: a
+worker sits a few imports above the store module that reads a shard. A module that imports
+`server/core/leases.py` must assign `LEASE_KINDS` only when it imports the directory, is a
+module of its package that a module importing the directory imports or is a content worker's
+module. Each such table, worker and lease kind needs a content case that covers it or a row;
+a row may name the change whose case will cover it, and only a case of that change replaces
+it.
+
+`scripts/gates/testsupport/fault_gate/cases.py` registers the content cases. Each case has
+one owner, the change that adds the mechanism it faults, and lands with that change; the
+plan there names every case and its owner. The registry refuses a case registered twice, a
+case its owner's plan does not hold and a case that does not name what its fault acts on.
+The `content` profile runs the registered cases on local containers.
+
+The full timelines run each night and on dispatch, from about one hour on Lite to about
+three under the Postgres authority; the `content` profile's timeline joins them in the
+change that registers the first content case. A pull request that changes the gate runs
+`--self-check` on each profile, which plants a violation of each invariant and of the store
+comparison the profile checks, a cold search included on content shards, and passes only
 when the gate names each of them and nothing else.
 
 ### Hosted rungs

@@ -386,7 +386,7 @@ class HeadMoved(Exception):
 
 def protection(row: Any) -> tuple[Any, ...] | None:
     """What a write built from `row` must not overwrite unseen: whether it is live, its
-    pin, lock and lifecycle status, and a redaction of it. None for no live row. Takes a
+    pin, lock, lifecycle status, redaction and pending capture timer. None for no live row. Takes a
     stored row (dict) or a MemoryRow."""
     if row is None or _field(row, "tombstoned_at") is not None:
         return None
@@ -397,6 +397,7 @@ def protection(row: Any) -> tuple[Any, ...] | None:
         to_naive_utc_second(lock_until) if isinstance(lock_until, datetime) else None,
         str(_field(row, "status") or "active"),
         _field(row, "redacted_at") is not None,
+        _field(row, "capture_demote_days"),
     )
 
 
@@ -430,7 +431,8 @@ def write_recheck(
     """The commit's check of a `memory.set` or `memory.bulk_set` row against the head it
     read, a tombstone included (None: no row). `restates`: the caller found the row's
     value the same as the one read. A compare-and-set, and a pin that changes the value or
-    adds the pin, need that very head when one was read. A pin restating a pinned row needs
+    adds the pin, need that very head when one was read. So does an edit of a timed capture.
+    A pin restating a pinned row needs
     its value and protection, so restatements do not refuse each other; any other write
     needs its protection. A tombstone other than `read` refuses each one, and so does a
     copy of the live row read, above the row's version, under a write that changes
@@ -439,7 +441,14 @@ def write_recheck(
     restates_pin = (
         restates and pins and protection(read) is not None and bool(_field(read, "pinned"))
     )
-    exact = read is not None and (compare or (pins and not restates_pin))
+    # A repeated observation can start a new interval of exactly the old
+    # length. Only the head that supplied the timer has its start time too.
+    exact = read is not None and (
+        compare
+        or (pins and not restates_pin)
+        or _field(read, "capture_demote_days") is not None
+        or row.get("capture_demote_days") is not None
+    )
     replaces = read is not None and not restates and _field(read, "tombstoned_at") is None
 
     def recheck(head: dict[str, Any] | None) -> None:
@@ -3357,18 +3366,23 @@ async def served_key_heads(
 
 
 async def label_heads_by_identity_keys(
-    keys: Sequence[IdentityKey],
+    keys: Sequence[IdentityKey], *, include_tombstoned: bool = False
 ) -> dict[IdentityKey, dict[str, Any]]:
     """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
     key, expired ones included, with its identity, `version`, `input_namespaces` and label
-    columns alone; a key with none is absent."""
+    columns alone, opening no sealed content; with `include_tombstoned` a deleted head
+    too, with its `tombstoned_at`. A key with none is absent."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
+    tail = (
+        ", row->>'tombstoned_at' AS tombstoned_at " + _EXACT_KEYS
+        if include_tombstoned
+        else f" {_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL"
+    )
     rows = await pg.fetch(
         "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
-        f"c.version, {_LABEL_FIELDS} "
-        f"{_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL",
+        f"c.version, {_LABEL_FIELDS}{tail}",
         *_key_arrays(keys),
     )
     return {identity_key(r): dict(r) for r in rows}

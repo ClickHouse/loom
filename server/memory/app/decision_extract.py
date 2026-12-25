@@ -109,6 +109,7 @@ from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.rolling import may_be_rolling
 from server.knowledge.domain.slack import MiningHold
 from server.llm import customer
 from server.memory.api.models_decision import DecisionRecordInput
@@ -2142,7 +2143,9 @@ async def _reconcile(
     names = cand.named_entities()
     writer = await live_writer_record(org, namespace, key)
     if writer is None:
-        peer = await _frozen_restatement(org, namespace, key, inp)
+        peer = await _frozen_restatement(
+            org, namespace, key, inp, rolling=may_be_rolling(source.metadata)
+        )
         if peer is not None:
             rec.action = "already_recorded"
             rec.note = f"already recorded by {peer.agent} under {peer.memory_key}"
@@ -2392,11 +2395,13 @@ async def _flag_frozen(
 
 
 async def _frozen_restatement(
-    org: str, namespace: str, key: str, inp: DecisionRecordInput
+    org: str, namespace: str, key: str, inp: DecisionRecordInput, *, rolling: bool
 ) -> MemoryRow | None:
     """A frozen decision row (pinned or attested) under another key that reads as this
     decision: of the decision hits at or above the namespace's conflict threshold, the
-    most similar one with a frozen row."""
+    most similar one with a frozen row. `rolling`: the decision was mined from a document
+    that may be a rolling source's copy (`rolling.may_be_rolling`), so the search's trace
+    row and query node keep none of its words."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.conflicts import resolve_conflict_floor
     from server.memory.app.search import handle_memory_search
@@ -2432,8 +2437,10 @@ async def _frozen_restatement(
         hyde=False,
         retrieval_budget="fast",
     )
-    # The statement is the decision's text: its trace row stores the decision's class.
+    # The statement is the decision's text: its trace row stores the decision's class, and
+    # the statement only when the document cannot be a rolling copy.
     search._query_class = inp.source_class or "derived"
+    search._query_storable = not rolling
     # A frozen row an instruction file carries still counts: this search decides a write.
     with without_request_repo():
         res = await handle_memory_search(search)

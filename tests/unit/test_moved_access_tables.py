@@ -246,7 +246,6 @@ SITES = {
     "server/identity/app/namespace_classification.py::_org_rows": "ch_only: _restricted_in_head reads the head under Postgres",
     "server/identity/app/namespace_classification.py::_orgs_rows": "ch_only: _restricted_in_head reads each org's head under Postgres",
     "server/identity/app/namespace_kinds.py::_read": "ch_only: _read_listened under Postgres",
-    "server/identity/app/namespace_membership.py::_join": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace_membership.py::_membership_rows": "ch_only: _pg_membership_rows reads the heads under Postgres",
     "server/identity/app/namespace_membership.py::_pg_membership_rows": "pg: the heads, then namespace_visits apart",
     "server/identity/app/namespace_membership.py::_namespace_meta": "ch_only: the head's writer or reader under Postgres",

@@ -124,6 +124,23 @@ query DocumentState($id: String!) {
 }
 """
 
+# A document's state, with its project's id and first 50 teams, archived ones too as a turn
+# lists teams: the teams through which a team or workspace source reaches the document.
+_DOCUMENT_REACH = """
+query DocumentReach($id: String!) {
+  document(id: $id) {
+    id trashed archivedAt updatedAt url
+    project {
+      id
+      teams(first: 50, includeArchived: true) {
+        nodes { id visibility }
+        pageInfo { hasNextPage }
+      }
+    }
+  }
+}
+"""
+
 _PROJECT_TEAMS = """
 query ProjectTeams($id: String!, $first: Int!, $after: String) {
   project(id: $id) {
@@ -244,9 +261,14 @@ query IssueTeams($filter: IssueFilter!, $first: Int!, $after: String) {
 }
 """
 
+# An issue's state, with its newest comment's change time alone: newest change first, as
+# the streams read them.
 _ISSUE_STATE = """
 query IssueState($id: String!) {
-  issue(id: $id) { id trashed archivedAt team { id visibility } }
+  issue(id: $id) {
+    id trashed archivedAt updatedAt url team { id visibility }
+    comments(first: 1, orderBy: updatedAt, includeArchived: true) { nodes { updatedAt } }
+  }
 }
 """
 
@@ -807,14 +829,21 @@ async def document_state(
 ) -> dict[str, Any]:
     """A document's `trashed`, `archivedAt`, `project`, `updatedAt` and `url`, without
     its content; NotFound when the key cannot see it."""
+    return await _document_state(api_key, document_id, _DOCUMENT_STATE, max_bytes)
+
+
+async def document_reach(api_key: Credential, document_id: str) -> dict[str, Any]:
+    """A document's `trashed`, `archivedAt`, `updatedAt` and `url`, without its content,
+    and its project's id and first 50 teams (each team's id and visibility, and whether
+    more follow); NotFound when the key cannot see it."""
+    return await _document_state(api_key, document_id, _DOCUMENT_REACH, _PAGE_MAX_BYTES)
+
+
+async def _document_state(
+    api_key: Credential, document_id: str, query: str, max_bytes: int
+) -> dict[str, Any]:
     what = f"document {document_id}"
-    data = await graphql(
-        api_key,
-        _DOCUMENT_STATE,
-        {"id": _checked(document_id)},
-        what,
-        max_bytes=max_bytes,
-    )
+    data = await graphql(api_key, query, {"id": _checked(document_id)}, what, max_bytes=max_bytes)
     doc = data.get("document")
     if not isinstance(doc, dict):
         # Not the tracker's not-found error: no evidence the document is gone.
@@ -1012,8 +1041,9 @@ async def issue_id_page(
 
 
 async def issue_state(api_key: Credential, issue_id: str) -> dict[str, Any]:
-    """An issue's `trashed`, `archivedAt` and team (its id and visibility); NotFound when
-    the key cannot see it."""
+    """An issue's `trashed`, `archivedAt`, `updatedAt`, `url`, team (its id and visibility)
+    and `comments`, its newest comment's `updatedAt` alone, an archived one too; NotFound
+    when the key cannot see it."""
     what = f"issue {issue_id}"
     data = await graphql(
         api_key, _ISSUE_STATE, {"id": _checked(issue_id)}, what, max_bytes=_PAGE_MAX_BYTES
@@ -1106,6 +1136,7 @@ __all__ = [
     "comment_id_page",
     "comment_page",
     "document",
+    "document_reach",
     "document_state",
     "documents_page",
     "graphql",

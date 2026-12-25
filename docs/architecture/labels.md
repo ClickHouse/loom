@@ -218,7 +218,19 @@ Its `label_preview` counts:
 - whether the caller keeps reach (`caller_keeps`): false when the caller holds a grant
   here and loses reach by the same rule, its request judged by the gate's own check
   (`namespace_labels.holds`). The change is refused unless the caller reads each
-  namespace it adds, so false means the caller's reach changed during the call.
+  namespace it adds, so false means the caller's reach changed during the call;
+- for a change that sets `working_for` to a new, non-empty list, what its bots then read
+  there in their runs for people ([working for](#working-for)): the namespace's live rows
+  the caller's label scope admits, its shadow's included, whatever read scope serves them
+  (`working_for_rows`: memory rows, typed records and current documents), those the named
+  bots did not write under their own names, every typed record included since a record
+  keeps no writer (`working_for_rows_not_by_named_bots`), and the people whose own live
+  consent lets one of the bots read as them (an org admin's group consent is not counted)
+  and who are not among the grant holders above under the name they consented with
+  (`working_for_delegators_without_grant`). The four reads run at once and read no person's
+  grants. The consent read stops at 5,000 people, past which
+  `working_for_delegators_capped` is true and the count is a lower bound. The three counts
+  are null for any other change.
 
 The call has one `preview_sha256` (`settings_preview.sha256`): a call that also changes
 the attribution opt-out lists answers one value for both, and the confirm sends it back.
@@ -246,6 +258,12 @@ Each refusal comes before any count or write:
 | `working_for_unknown_bot`          | A bot added is not an active bot of the org                                                                                                                            |
 | `declassify_group_collection_only` | `declassify_role` names a group on a namespace that is not a collection                                                                                                |
 | `declassify_group_without_grant`   | The group holds no grant on the collection                                                                                                                             |
+
+A change that sets `working_for` to a new, non-empty list reads its counts and the bots'
+consents in the dry run and again at the confirm. When one of those reads fails, both
+answer a retryable 503 as any read does: `BACKEND_UNAVAILABLE` for a store that could not
+be read (for the consents, `Loom could not read the consent now; retry`), `OVERLOADED`
+for one too busy to answer. The confirm then stores nothing.
 
 A confirmed change of any label setting is written through the governance journal
 (`loom.namespace_label_settings`) and audited as `namespace.label_settings`, with the
@@ -334,6 +352,46 @@ read, for those bots, as the namespaces its default label names ([writer
 rules](#writer-rules)), so it needs a label. An org admin sets it with the same dry run
 and hash as the label.
 
+### A bot's runs for people
+
+In a run a bot makes for a person, by the person's delegation token or acting for the
+person strictly ([delegation](delegation.md)), the gate admits the bot's working
+namespace at the bot's own role, never above writer, whatever the person or the audience
+holds there (`working.working_admits`, the first step of
+`authz._check_authorized_claims`):
+
+- The namespace is the bot's workspace, not the person's: a person reads it through the
+  bot without a grant there, and a bot writes there what it works on for many people. The
+  person's grants and the audience's decide everything else the run reads.
+- The label step still runs after it, so the namespace's default label must be read by the
+  person within the consent and the bot's roles, and by the audience, or the namespace
+  answers as missing (or is withheld for the label, when only the audience lacks it): a
+  delegation token reaches a label namespace only when the person approved it. Its
+  labelled rows need every namespace their label names, read by the person and the
+  audience ([reading labelled rows](#reading-labelled-rows)).
+- Writer is the cap: a run that administered the namespace could change its default label
+  and lift the label step.
+- A restricted namespace, a repository, a shadow and a personal collection are never
+  working namespaces, since their gates need a grant or a join the bot's role does not
+  stand in for. On a collection the bot's own live grant there caps its role.
+- A person's own token, another bot, a trusted caller acting for a person by attribution,
+  and an authority Loom keeps (`claims_reach`) never take the rule: a person's own read of
+  a working namespace they hold no grant on answers as missing.
+
+The same runs list the namespace among those they read (`context.resolve_my_namespaces`),
+a strict run whose token claims `*` included, through the same gate, so the audience step
+never cuts it there and the label step still may; `namespace.browse` reports the rule's
+role there as `my_role`. A call of such a run that names no namespace may land there
+(`caller_home.default_and_readable`); a namespace of the consent the run may write comes
+first. That default, and the namespaces an MCP `loom_search` that names none is addressed
+among, are read under the token's own reach (`reach.token_bound`), since the transport
+resolves both before the call binds its own. The rule reads `working_for` on each request
+from the org's cached settings above, as the rest of the gate does, so a check sends no
+statement for them, and it reads whether the namespace is a repository once per request. A
+bot taken out of `working_for` loses the rule once a process reads the settings again. A
+delegation token carries the bot's role in a claim only the rule reads (`ns_working`,
+[delegation](delegation.md#reach)), so the token admits nothing there once the rule stops.
+
 ## Declassify role
 
 `declassify_role` names who may declassify the namespace's labelled rows: `admin`, its
@@ -411,6 +469,12 @@ counts only rows that carry no entry. A write that rewrites rows it already hold
 refuses or scrubs by rows a plain read found, reads every row, so each rewrite carries the
 row's label columns and no refusal is skipped; so do a write's draft limits and its check
 that a row every reader of the namespace reads cites no one user's document.
+
+Stewardship names no target whose head the condition hides, a memory's or a document's,
+while it lives and after it is deleted, as long as a row of it is left, since a tombstone
+carries the label of the row it replaced: its list leaves the item out of its items and
+counts, and its other ops answer as for a key with no item
+([stewardship](stewardship.md#how-a-state-is-derived)).
 
 A keyed or by-id memory read without a time field takes the condition the same way.
 `get_by_key` and `get_by_id` name the namespaces alone (`key_sql`) in the `PREWHERE` and
@@ -699,8 +763,10 @@ The label is gathered from:
   with `setting: label_person_writes`, on every op;
 - the run the write cites in `derived_from_run`, once the writer may cite it: a run of its
   own family, or of a bot that names the writer its companion writer, begun within
-  `LOOM_RUN_READS_RETENTION_DAYS`. Any other run is refused 422 `derivation_unknown`, with
-  one body for every case;
+  `LOOM_RUN_READS_RETENTION_DAYS`. That bot's run must hold a read, in it or a run it
+  continues. The writer's own run that read nothing adds nothing: with no other evidence,
+  the write is stored as content from outside Loom. Any other run is refused 422
+  `derivation_unknown`, with one body for every case;
 - each `derived_from` item the writer reads (`memory:<namespace>/<key>` or
   `knowledge:<namespace>/<source_uri>` on the memory writes, a source document on
   `knowledge.upsert`): its namespace, the namespaces that namespace's default label names,
@@ -812,8 +878,9 @@ the bots that wrote.
 entry's label before anything is written (`bulk_labels.write_labelled`,
 `writes.handle_knowledge_bulk_add_op`). The run evidence is read once per call: inside
 `labels.one_call`, the request run's record, the token run's, a cited run's, each
-`derived_from` item and whether the target labels people's writes are each read once, and
-each entry adds the items it cites and its declarations. Each entry's label also keeps the
+`derived_from` item and whether the target labels people's writes are each read once (a
+cited run's record once per call, refused 422 `derivation_unknown` or not), and each entry
+adds the items it cites and its declarations. Each entry's label also keeps the
 label of the version it replaces when the writer is served that version: a memory key's
 versions under the target and its shadow are read for every key at once
 (`labels.key_pairs`), a document's for every address at once
@@ -1166,13 +1233,13 @@ document's `_remove_unserved`), are noted for no audit row (`audit_label.unnoted
 caller's own audit row of the key or address is listed as it would be with no such version.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
-namespace snapshot's audit tail and `erasure.export` serve such a row only when the
-caller's label scope of each entry's target admits the entry, as it would admit the row
-(`label_scope.admits`), and serve no subject with `row_labels` in it. An entry that cannot
-be read serves the row to nobody, and a scope that cannot be loaded fails the call. A
-request with no caller reads the plain filter, so it is served no row whose entry names a
-shadow. A page of `audit.list` keeps its cursor when the caller is served none of its rows,
-and `erasure.export` counts the rows it serves.
+namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
+serve such a row only when the caller's label scope of each entry's target admits the
+entry, as it would admit the row (`label_scope.admits`), and serve no subject with
+`row_labels` in it. An entry that cannot be read serves the row to nobody, and a scope that
+cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
+served no row whose entry names a shadow. A page of `audit.list` keeps its cursor when the
+caller is served none of its rows, and `erasure.export` counts the rows it serves.
 
 ### Recording the labelled rows a run read
 

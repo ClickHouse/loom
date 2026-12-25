@@ -1094,6 +1094,12 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.memory_rows_by_identity_keys(
         [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, sequential=True, include_tombstoned=True
     )
+    # A write's key pair reads the label columns of each key's live head, and stewardship
+    # the newest head's, a deleted one included, with its deletion
+    await M.label_heads_by_identity_keys([(ORG, NS, AGENT, "-", "-", "k1")], ch=ch)
+    await M.label_heads_by_identity_keys(
+        [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, include_tombstoned=True
+    )
     # and each key's live vector row, whose resolver mark a stub of the same text keeps
     await M.conflict_marks([(ORG, NS, AGENT, "-", "-", "k1")], model="m", ch=ch)
     # The sensitivity sweep's owed facts read ClickHouse's head version
@@ -1312,11 +1318,11 @@ class _Runner:
         self.ch = ch
 
     def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
-        self.ch.calls.append(("query_all", sql, dict(parameters or {})))
+        self.ch.calls.append(("query_all", sql, dict(parameters or {}), None))
         return SimpleNamespace(result_rows=[(1,)])
 
     def command(self, sql: str, settings: Any = None) -> None:
-        self.ch.calls.append(("command", sql, {}))
+        self.ch.calls.append(("command", sql, {}, None))
 
     def close(self) -> None: ...
 

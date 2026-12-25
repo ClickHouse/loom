@@ -14,7 +14,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from server.core.keyed_hash import EntityKeyUnavailable
 from server.erasure.app import speaker_preview as sp
-from server.erasure.domain.person_hash import person_hash
+from server.erasure.domain.person_hash import label_hashes, person_hash
 from server.erasure.domain.scopes import MAX_IDENTIFIERS
 from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents as docs
@@ -30,6 +30,7 @@ from tests.unit.test_speaker_preview import (
     _ids,
     _input,
     _preview,
+    built_uid_hashes,
     install_world,
 )
 
@@ -547,6 +548,45 @@ async def test_a_user_id_given_and_found_by_identity_keeps_supplied_and_is_recor
     assert _items(out) == [("linear", ANA_UID, "supplied")]
     found = person_hash(ORG, "uid", f"linear:{ANA_UID}")
     assert _identified(world, out.preview_id) == {("eng", found): "uid"}
+
+
+async def test_the_copies_earlier_erasures_left_are_looked_up_by_the_ids_a_request_names(
+    world: World,
+) -> None:
+    """Fails when the preview looks up the copies earlier erasures left outside their
+    reach by other upstream ids than a request built from its answer names, which its
+    confirmation judges them by: by none, so a preview by user ids alone lists no copy an
+    erasure of those ids recorded; without the user id S10 finds, which the confirmation
+    adds to the person's; by a given id no block matches, which no built request names,
+    so it lists a copy its confirmation never judges; or, beside a name, not by the name,
+    so a preview none of whose blocks matches the id misses the copies an erasure by that
+    name and id recorded under it."""
+    item = f"linear:{ANA_UID}"
+    world.docs = [_tracker_issue()]
+    given = _ids(upstream_ids=[item])
+    out = await _preview(world, identifiers=given)
+    assert built_uid_hashes(given, out) == [person_hash(ORG, "uid", item)]
+    assert world.outside_asked == [(["eng"], [person_hash(ORG, "uid", item)])]
+    world.outside_asked.clear()
+    world.identified_upstream = [docs.IdentifiedId("eng", "linear", ANA_UID, ("k",))]
+    by_email = _ids(emails=["ana@acme.com"])
+    out = await _preview(world, identifiers=by_email)
+    [(_nss, hashes)] = world.outside_asked
+    assert built_uid_hashes(by_email, out) == [person_hash(ORG, "uid", item)]
+    assert {person_hash(ORG, "email", "ana@acme.com"), person_hash(ORG, "uid", item)} <= set(hashes)
+    # A user id of a kind no source of the namespace keys, with no document to read in
+    # full: no block matches it, and no request built from the answer names it.
+    world.outside_asked.clear()
+    world.docs, world.identified_upstream = [], []
+    out = await _preview(world, identifiers=_ids(upstream_ids=[item]))
+    assert out.namespaces[0].matched_ids == []
+    assert world.outside_asked == [(["eng"], [])]
+    # Beside a name, that id's copies are looked up by the name, which the record of an
+    # erasure by the name and the id keeps.
+    world.outside_asked.clear()
+    out = await _preview(world, identifiers=_ids(speaker_names=["Ana Ruiz"], upstream_ids=[item]))
+    assert out.namespaces[0].matched_ids == []
+    assert world.outside_asked == [(["eng"], sorted(label_hashes(ORG, ["Ana Ruiz"])))]
 
 
 async def test_user_ids_found_by_identity_count_toward_what_one_erasure_takes(

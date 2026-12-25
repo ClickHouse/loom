@@ -86,6 +86,16 @@ def test_landed_pr_of_takes_merges_and_squashes_only() -> None:
     assert br.landed_pr_of("Backport #14 to 26.3") == 0
 
 
+def test_parse_landed_reads_each_line_as_git_wrote_it() -> None:
+    """Fails when the log is split with `str.splitlines`, which also breaks on separators a
+    subject can hold: the piece after one, shaped as a line, would land a pull request on
+    a commit the log does not list."""
+    listed, other = "a" * 40, "f" * 40
+    text = f"{'c' * 40}\tTidy\u2028{other}\tx (#7)\u2028more\n{listed}\tReal (#7)\n"
+    assert ms.parse_landed(text, {7}) == {7: listed}
+    assert ms.parse_landed("", {7}) == {}
+
+
 def test_parse_landed_keeps_the_newest_landing() -> None:
     a, b = "a" * 40, "b" * 40
     text = f"{a}\tReland x (#7)\n{b}\tx (#7)\nnot a line\n{'c' * 40}\tOther (#8)\n"

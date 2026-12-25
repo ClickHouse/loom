@@ -696,7 +696,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     tmp_path: Path,
 ) -> None:
     """Both copy the stored row column by column: run on the production table, every
-    column lands in its own place, the label columns included."""
+    column lands in its own place, the label columns and the class it stores included."""
     kept = KeptCH(tmp_path, ddl("memory_records"))
     key = ("o", "n", "decision", "k")
     stored = {
@@ -710,6 +710,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
         "version": 2,
         "created_at": NOW,
         "updated_at": NOW,
+        "source_class": "derived",
         **LABEL,
     }
     await kept.insert("loom.memory_records", [stored])
@@ -718,6 +719,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     closed = await _record(kept)
     assert (closed["status"], int(closed["version"]), closed["valid_to"]) == ("superseded", 3, NOW)
     assert (closed["identity_agent"], closed["record_json"]) == ("a", stored["record_json"])
+    assert closed["source_class"] == "derived"
     assert _labels(closed) == LABEL
 
     again = record_rewrites.Restamp('{"outcome": "Canary"}', "active", None, None)
@@ -728,6 +730,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     restamped = await _record(kept)
     assert (restamped["status"], int(restamped["version"])) == ("active", 4)
     assert (restamped["record_json"], restamped["valid_to"]) == (again.record_json, None)
+    assert restamped["source_class"] == "derived"
     assert _labels(restamped) == LABEL
 
 

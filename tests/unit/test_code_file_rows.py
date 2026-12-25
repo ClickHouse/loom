@@ -52,7 +52,9 @@ async def test_a_long_list_is_one_statement_over_several_parameters() -> None:
 @pytest.mark.asyncio
 async def test_no_path_reads_nothing() -> None:
     ch = _Recorder()
-    assert await CodeRepo(ch).file_rows_for_paths("o", "n", ["", ""]) == {}  # type: ignore[arg-type]
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    assert await repo.file_rows_for_paths("o", "n", []) == {}
+    assert await repo.file_rows_for_paths("o", "n", ["", ""]) == {}
     assert not ch.calls
 
 
@@ -70,11 +72,13 @@ async def test_every_live_path_of_a_long_list_answers() -> None:
     wanted = _paths(2000)
     first, middle, last = ch_params.one_of("path", wanted, "paths")[1].values()
     # A live path in each parameter the list is bound in, the middle one beside a tombstoned
-    # path, and another namespace's row of a path it names.
+    # path, another namespace's row of a path it names, and a live path the list does not
+    # name, which a read without the path filter would return.
     live = [first[0], middle[1], last[-1]]
     ch = LocalCH(
         ddl("code_files"),
         *(_file(path) for path in live),
+        _file("outside.sql"),
         _file(middle[0], gone=True),
         _file(first[1], ns="other"),
     )

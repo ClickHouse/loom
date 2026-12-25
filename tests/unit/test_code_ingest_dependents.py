@@ -121,10 +121,16 @@ def test_derive_dependents_unions_sources_keeps_touched_paths_and_sorts() -> Non
         delta,
         miss_paths=["src/z.cpp", "src/t.cpp", "src/a.cpp"],
         tombstoned_edge_paths=["src/m.cpp", "src/a.cpp"],
+        binding_paths=["src/app.py", "src/app.py"],
         ambiguous_edge_paths=["src/q.cpp"],
     )
-    assert paths == ["src/a.cpp", "src/m.cpp", "src/q.cpp", "src/t.cpp", "src/z.cpp"]
-    assert by == {"a_declined_sites": 3, "b_tombstoned_targets": 2, "d_now_ambiguous": 1}
+    assert paths == ["src/a.cpp", "src/app.py", "src/m.cpp", "src/q.cpp", "src/t.cpp", "src/z.cpp"]
+    assert by == {
+        "a_declined_sites": 3,
+        "b_tombstoned_targets": 2,
+        "c_module_bindings": 1,
+        "d_now_ambiguous": 1,
+    }
     assert d.split_by_cap(paths, 3) == (paths[:3], paths[3:])
     assert d.split_by_cap(paths, 0) == ([], paths)
 
@@ -157,13 +163,14 @@ class _Repo:
         self, org, ns, ids, *, tier="treesitter", edge_kinds=None, max_confidence=None, limit=5000
     ):
         self.calls.append(("edges_to", list(ids), tuple(edge_kinds or ()), max_confidence))
-        return [
+        rows = [
             r
-            for i in ids
+            for i in ids[:1000]
             for r in self.edges_to.get(i, [])
             if (max_confidence is None or r["confidence"] <= max_confidence)
             and (edge_kinds is None or r["edge_kind"] in edge_kinds)
         ]
+        return sorted(rows, key=lambda r: (r["path"], r["line"]))[:limit]
 
     async def insert_rows(self, table, rows):
         self.inserts.append((table, rows))
@@ -295,6 +302,7 @@ def test_dependents_follow_tombstoned_targets_and_ambiguous_names() -> None:
     assert deps.by_source == {
         "a_declined_sites": 0,
         "b_tombstoned_targets": 3,
+        "c_module_bindings": 0,
         "d_now_ambiguous": 1,
     }
     assert sorted(p for p, _ in seen) == [
@@ -321,6 +329,106 @@ def test_python_type_module_change_repairs_reader_without_symbol_tombstone() -> 
     (closure, deps), seen = _run(repo, delta, closure_enabled=False)
     assert delta.empty and closure is None and deps.reingested == 1
     assert [path for path, _ in seen] == [reader]
+
+
+@pytest.mark.parametrize("module", ["pkg/__init__.py", "api.py", "lib/index.ts", "lib/api.mjs"])
+def test_changed_imports_repair_existing_callers_with_no_symbol_delta(module: str) -> None:
+    from server.code.domain.extract.treesitter import file_symbol_id
+
+    ext = "py" if module.endswith(".py") else "ts"
+    a, b = f"a.{ext}", f"b.{ext}"
+    key = file_symbol_id(module)
+    header = file_symbol_id("other.h")
+    repo = _Repo(
+        edges_to={
+            key: [_edge(b, key, 1, "includes"), _edge(a, key, 1, "includes")],
+            header: [_edge("other.cpp", header, 1, "includes")],
+        }
+    )
+    delta = d.CommitDelta(touched_paths={module, "other.h"})
+    (closure, deps), seen = _run(repo, delta, closure_enabled=False, max_files=1)
+    assert delta.empty and closure is None
+    assert [path for path, _ in seen] == [a]
+    assert deps.candidates == 2 and deps.queued == 1
+    assert asyncio.run(d.read_pending(repo, "o", "n"))[0] == [b]
+    assert all(opts["edges_only"] and opts["embedder"] is None for _, opts in seen)
+
+
+def test_a_module_past_the_first_thousand_still_repairs_its_importer() -> None:
+    from server.code.domain.extract.treesitter import file_symbol_id
+
+    paths = [f"pkg/m{i:04}.ts" for i in range(1001)]
+    last = file_symbol_id(paths[-1])
+    repo = _Repo(
+        edges_to={
+            last: [_edge("app.ts", last, 1, "includes")],
+            "gone": [_edge("caller.cpp", "gone")],
+        }
+    )
+    delta = d.CommitDelta(touched_paths=set(paths), symbols_tombstoned={"gone"})
+    (_, deps), seen = _run(repo, delta, closure_enabled=False)
+    assert {path for path, _ in seen} == {"app.ts", "caller.cpp"}
+    assert deps.reingested == 2
+
+
+def test_a_full_page_of_imports_does_not_hide_a_python_type_reader() -> None:
+    from server.code.domain.extract.treesitter import file_symbol_id
+
+    # The same 100 clients import all 50 modules. Their 5,000 rows sort before the reader.
+    modules = {f"lib/m{i}.ts" for i in range(50)}
+    clients = {f"app/client{i}.ts" for i in range(100)}
+    edges = {
+        key: [_edge(client, key, 1, "includes") for client in clients]
+        for key in map(file_symbol_id, modules)
+    }
+    provider = file_symbol_id("a_provider.py")
+    edges[provider] = [_edge("zreader.py", provider, 1, "uses_type")]
+    delta = d.CommitDelta(touched_paths=modules | {"a_provider.py"})
+    (_, deps), seen = _run(_Repo(edges_to=edges), delta, closure_enabled=False)
+    assert {path for path, _ in seen} == clients | {"zreader.py"}
+    assert deps.reingested == 101
+
+
+@pytest.mark.asyncio
+async def test_a_failed_import_lookup_retries_even_when_the_module_has_no_symbols(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.index.pass_commit import _resolve_owed
+    from server.code.domain.extract.treesitter import file_symbol_id
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    module = "lib/index.ts"
+    key = file_symbol_id(module)
+    repo = _Repo(edges_to={key: [_edge("app.ts", key, 1, "includes")]})
+    await d.owe(repo, "o", "n", {module: []}, sha=SHA)
+    seen, show_file, ingest_file = _fakes()
+
+    async def resolve() -> CodeIngestResult:
+        result = CodeIngestResult()
+        owed, revision = await d.read_owed_record(repo, "o", "n")
+        await _resolve_owed(
+            repo,
+            "o",
+            "n",
+            "/g",
+            revision,
+            owed,
+            embedding_model="m",
+            gitrepo=SimpleNamespace(show_file=show_file),
+            ingest_file=ingest_file,
+            denylist=Denylist(),
+            result=result,
+        )
+        return result
+
+    with patch.object(repo, "live_edges_to_symbols", side_effect=ConnectionError("offline")):
+        failed = await resolve()
+    assert failed.errors and not seen
+    assert await d.read_owed_record(repo, "o", "n") == ({module: []}, SHA)
+    assert (await resolve()).errors == []
+    assert [path for path, _ in seen] == ["app.ts"]
+    assert await d.read_owed(repo, "o", "n") == {}
 
 
 def test_cap_queues_overflow_merges_and_bounds_the_pending_queue() -> None:
@@ -590,6 +698,7 @@ async def test_edges_only_keeps_unchanged_edges_and_retires_the_stale_miss() -> 
             "from_qualified_name": "g",
             "to_qualified_name": "f",
             "confidence": 1.0,
+            "site_ranges": [(_SRC.rindex(b"f()"), _SRC.rindex(b"f()") + 3)],
             "indexed_commit": "a" * 40,
             "created_at": None,
         }
@@ -643,6 +752,7 @@ async def test_edges_only_refreshes_a_stale_verdict_under_the_same_site_key() ->
             "from_qualified_name": "g",
             "to_qualified_name": "f",
             "confidence": 1.0,
+            "site_ranges": [(_SRC.rindex(b"f()"), _SRC.rindex(b"f()") + 3)],
             "indexed_commit": "a" * 40,
             "created_at": None,
         }
@@ -683,7 +793,13 @@ async def test_edges_only_refreshes_a_stale_verdict_under_the_same_site_key() ->
 
     # same verdict as stored -> nothing written for the site
     repo2 = _IngestRepo(existing_edges=existing, table=two)
-    current = dict(stale, disposition="ambiguous", candidates=2)
+    current = dict(
+        stale,
+        disposition="ambiguous",
+        candidates=2,
+        call_text="h",
+        site_ranges=[(_SRC.index(b"h()"), _SRC.index(b"h()") + 3)],
+    )
 
     async def misses2(*_):
         return [current]

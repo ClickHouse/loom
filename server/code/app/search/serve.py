@@ -204,6 +204,9 @@ def _work_explain(work: dict[str, int]) -> str:
     long report read by its prose and the long-question trim, whose `tokens_in` then
     counts the prose."""
     out = ""
+    for method in ("support", "pagerank", "weighted"):
+        if work.get(f"connectivity_{method}"):
+            out += f", connectivity={method}"
     if "frame_definitions" in work:
         out += f", frame_definitions={work['frame_definitions']}"
     if "named_definitions" in work:

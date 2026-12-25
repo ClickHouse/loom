@@ -1567,7 +1567,8 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     over the stored text, which keeps a block written as an HTML comment though no read
     serves it, so for an item with one the preview may list fewer block links and facet
     values than the write gives. An item the caller may not read is neither listed nor
-    counted, nor read by a range check, and a stored row this build cannot read refuses
+    counted, nor read by a range check, nor is a mirrored copy that search and listing
+    do not show the caller (`_readable`), and a stored row this build cannot read refuses
     the preview (`_stored`), as do an extractor version given to another rule
     (`check_versions`) and a fleet the kind's gate cannot read (`kind_gate`, 503
     `rollout_incomplete`). Each listed item is noted at the revision read
@@ -1628,8 +1629,8 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         entries = profiles.strip_entries(candidate)
         namespace = await item_links_write.home_of(src)
         checked = await _readable(src, namespace) if namespace else {}
-        # A range check reads the highest number of the items the caller may read, never
-        # the store's, which counts the items hidden from them.
+        # A range check reads the highest number of the items `_readable` keeps, never
+        # the store's, which counts the items hidden from the caller.
         known = (
             extraction.highest_numbers(
                 loaded.container, map(item_links_write.owner_address, checked)
@@ -1704,10 +1705,12 @@ async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     namespace serves (`copy_freshness.served`), by the one visibility check of a links
     read (`item_links_read.visible`) over the heads it selects
     (`item_links_read.head_rows`), an ordinary item by the caller's reach and labels, a
-    mirrored copy by its access list. The answer may rest on every item returned, listed
-    or not (with an extractor a range check reads them all), so it retains the proof of
-    each mirrored copy among them: access that ends before the answer is sent refuses
-    it."""
+    mirrored copy by its access list and, since the sample draws copies the caller did
+    not name, only where search and listing show it to them (`ReadPlan.discoverable`).
+    The sample is drawn among the copies the caller's label scope admits
+    (`sample_source_uris`). The answer may rest on every item returned, listed or not
+    (with an extractor a range check reads them all), so it retains the proof of each
+    mirrored copy among them: access that ends before the answer is sent refuses it."""
     # Imported here: the links read and the proofs reach the source access module, whose
     # write path imports this one.
     from server.knowledge.app import item_links_read
@@ -1725,7 +1728,14 @@ async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     scope = await item_links_read.scope_for(src.org, src.namespace)
     heads = await item_links_read.head_rows(src.org, [(namespace, u) for u in uris])
     seen = await item_links_read.visible(src.org, scope, heads.values())
-    readable = [u for u in uris if (namespace, u) in seen]
+    # A sample is a listing: a copy search and listing leave out for the caller is no
+    # item of it.
+    readable = [
+        u
+        for u in uris
+        if (namespace, u) in seen
+        and ((a := seen[namespace, u]) is None or scope.plan.discoverable(a))
+    ]
     admitted = tuple(a for u in readable if (a := seen[namespace, u]) is not None)
     source_publication.retain(Proofs(scope.plan, admitted))
     checked = {}
