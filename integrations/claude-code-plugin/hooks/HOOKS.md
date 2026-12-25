@@ -756,8 +756,14 @@ in.
   In this mode, `LOOM_PROMPT_FOCUS=on` lets up to eight recently read or
   edited files break ties in the checkout's own index. Set
   `LOOM_PROMPT_CONNECTIVITY` to `support`, `pagerank` or `weighted` to
-  rank results by graph connections on structural questions. Both options
-  are off by default and work independently.
+  rank results by graph connections on structural questions.
+  With `LOOM_PROMPT_OVERLAP=on`, a close tie favors the range you have
+  read less of. Set `LOOM_PROMPT_REUSE=on` to reuse a verified read from
+  a completed turn for an edit at the same line. An explicit request to
+  read or check again still runs. For a disposable session, set
+  `LOOM_PROMPT_RECEIPTS=on` to record the route, outcome and pointer size
+  locally. Receipts omit prompt and source text. All five options default
+  to off.
 - **`prompt_context` off is for a session whose prompt already carries
   Loom's answer**: a pipeline that calls Loom through the SDK, puts the
   pointers or the records into the prompt and then starts the agent. Set
