@@ -41,7 +41,7 @@ from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import MINING_PROCESS, without_extractor
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_WRITER
-from server.memory.store import ZERO_UUID, memory_rows_by_identity_keys, records
+from server.memory.store import ZERO_UUID, live_ids_by_identity_keys, records
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -78,10 +78,8 @@ async def maker_backfill_turn(
         if r.writer == EXTRACTOR_WRITER:
             keys.setdefault((r.namespace, r.memory_key), []).append(r.record_id)
     # The ids of the decisions' live rows, which name their review leases.
-    heads = await memory_rows_by_identity_keys(
-        [(org, ns, *EXTRACTOR_WRITER, key) for ns, key in keys], sequential=True
-    )
-    row_ids = {(h.namespace, h.memory_key): str(h.memory_id) for h in heads.values()}
+    live = await live_ids_by_identity_keys([(org, ns, *EXTRACTOR_WRITER, key) for ns, key in keys])
+    row_ids = {(k[1], k[5]): memory_id for k, memory_id in live.items()}
     at = {pair: i for i, pair in enumerate(page)}
     # first_left: the page index of the first key left's first record; len(page) for none.
     rewritten, first_left = 0, len(page)

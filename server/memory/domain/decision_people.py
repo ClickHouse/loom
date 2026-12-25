@@ -136,8 +136,10 @@ def read_people(record: Mapping[str, Any], *, writer_agent: str) -> People:
 
 def without_extractor(record: Mapping[str, Any]) -> dict[str, Any] | None:
     """`record` with an empty decision maker and no maker basis or ref, when its maker is
-    the extractor; None when it is not. The record's other keys stay as stored."""
-    if _text(record, "decision_maker") != MINING_PROCESS:
+    the extractor as `read_people` reads it (the ref's name, else the stored name); None
+    when it is not. The record's other keys stay as stored."""
+    maker = _ref(record, "decision_maker")
+    if maker is None or maker.name != MINING_PROCESS:
         return None
     return {**record, "decision_maker": ""} | {k: None for k in _MAKER_EXTRAS if k in record}
 

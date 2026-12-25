@@ -1347,26 +1347,52 @@ WHERE org > {after:String}
 ORDER BY org
 LIMIT 1"""
 
-# One page of an org's decision records whose maker field is {value}, by
-# (namespace, record_id) after a keyset cursor, in ClickHouse's order: the field rows on the
-# sort key and the bloom index on value_string, never a record's JSON. FINAL, so a record a
-# rewrite emptied is not selected again; a row an older build's erasure stamped is left.
+# One page of an org's decision records whose maker field row holds {value} in some
+# version, by (namespace, record_id) after a keyset cursor, in ClickHouse's order: the field
+# rows on the sort key and the bloom index on value_string, never a record's JSON. The rest
+# of the cursor's namespace and the namespaces after it are read apart, each in sort-key
+# order under the LIMIT, so a page reads about its own granules wherever the cursor
+# stands. No FINAL, which reads every row after the cursor: a row a rewrite or an erasure
+# replaced and no merge folded yet stays in the page for the cursor, and `_MAKER_KEYS`
+# leaves its record out.
 _WITH_MAKER = """
 SELECT namespace, toString(record_id) AS rid
-FROM loom.memory_record_fields FINAL
-WHERE org = {org:String}
-  AND namespace >= {after_ns:String}
-  AND schema_name = {schema:String}
-  AND field_name = 'decision_maker'
-  AND value_string = {value:String}
-  AND tombstoned_at IS NULL
-  AND (namespace, record_id) > ({after_ns:String}, {after_id:UUID})
+FROM (
+  SELECT namespace, record_id
+  FROM loom.memory_record_fields
+  WHERE org = {org:String}
+    AND namespace = {after_ns:String}
+    AND schema_name = {schema:String}
+    AND field_name = 'decision_maker'
+    AND record_id > {after_id:UUID}
+    AND value_string = {value:String}
+    AND tombstoned_at IS NULL
+  ORDER BY record_id
+  LIMIT 1 BY record_id
+  LIMIT {lim:UInt32}
+  UNION ALL
+  SELECT namespace, record_id
+  FROM loom.memory_record_fields
+  WHERE org = {org:String}
+    AND namespace > {after_ns:String}
+    AND schema_name = {schema:String}
+    AND field_name = 'decision_maker'
+    AND value_string = {value:String}
+    AND tombstoned_at IS NULL
+  ORDER BY namespace, record_id
+  LIMIT 1 BY namespace, record_id
+  LIMIT {lim:UInt32}
+)
 ORDER BY namespace, record_id
 LIMIT {lim:UInt32}"""
 
-# Those records' keys and writers, each fixed when the record is first written, so any
-# version tells them: no FINAL, one row a record. The PREWHERE names sort-key columns only,
-# so the other columns are read in the granules holding a match.
+# Of a page's records, those whose maker field row holds {value} as it stands (FINAL, at
+# the granules holding the ids; a row an older build's erasure stamped is left), with their
+# keys and writers. Those are fixed when the record is first written, so any record version
+# tells them: no FINAL there, one row a record. memory_key precedes record_id in the sort
+# key, so the ids prune no granule: this reads the record_id column of every decision
+# record row of the page's namespaces, and the other columns in the granules holding a
+# match.
 _MAKER_KEYS = """
 SELECT namespace, toString(record_id) AS rid, memory_key, identity_agent, user_id, session_id
 FROM loom.memory_records
@@ -1374,6 +1400,16 @@ PREWHERE org = {org:String}
   AND namespace IN {nss:Array(String)}
   AND schema_name = {schema:String}
   AND record_id IN {ids:Array(UUID)}
+WHERE (namespace, record_id) IN (
+    SELECT namespace, record_id
+    FROM loom.memory_record_fields FINAL
+    PREWHERE org = {org:String}
+      AND namespace IN {nss:Array(String)}
+      AND schema_name = {schema:String}
+      AND field_name = 'decision_maker'
+      AND record_id IN {ids:Array(UUID)}
+    WHERE value_string = {value:String}
+      AND tombstoned_at IS NULL)
 LIMIT 1 BY namespace, record_id
 LIMIT {lim:UInt32}"""
 
@@ -1438,8 +1474,9 @@ async def records_with_maker(
     org: str, value: str, *, after: tuple[str, str], limit: int, ch: _CHClient | None = None
 ) -> tuple[list[tuple[str, str]], list[MakerRecord]]:
     """One page of the org's decision records whose maker field holds `value`: at most
-    `limit` (namespace, record id) pairs after `after`, in ClickHouse's order, which the
-    caller's cursor follows; and the page's records with their keys, in that order."""
+    `limit` (namespace, record id) pairs after `after` whose field row held it in some
+    version, in ClickHouse's order, which the caller's cursor follows; and those of them
+    whose field row holds it as it stands, with their keys, in that order."""
     client = ch or _default_client()
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "value": value}
     rows = await client.query_all(

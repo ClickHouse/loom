@@ -1060,8 +1060,11 @@ every live server runs the build that never stores the extractor as a maker
 pass's deadline and never past half of it. Org after org, it selects up to 500 decision
 records at a time whose `decision_maker` field row holds the extractor, by
 `(namespace, record_id)` after a keyset cursor kept in the pass's stored cursor. It reads
-the field rows with `FINAL` through their `value_string` bloom index, never a record's
-JSON. Each record of the extractor's identity among them is read again under its
+the field rows through their `value_string` bloom index, never a record's JSON, without
+`FINAL`, so a page reads about its own granules wherever the cursor stands, and keeps the
+records whose field row holds the extractor as it stands (`FINAL`, at the page's ids); a
+row a rewrite replaced and no merge folded yet only moves the cursor. Each record of the
+extractor's identity among them is read again under its
 decision's review lease, never waited for, and rewritten by `restamp_records` without
 `scrub`, with an empty maker and no maker basis or ref: an insert at a higher version, so
 no mutation is queued. A decision record names no memory row, so the lease is the one of
@@ -1080,17 +1083,17 @@ suspended during it or a record an older build wrote during a rollback; a cell g
 during a pass keeps the cursor on the org it reached. The pass's outcome counts
 `makers_emptied`.
 
-`decision.record` stores the decision maker it is sent (the calling agent when none,
-except the extractor, which stands in for no one), the owner and the due date, each with
-the basis `decision_people.record_basis` gives: `self` for a decision maker that is the
-calling agent, the writing principal or one the server proved (`question.answer`'s
-answerer, an in-session answer's person), `reviewed` for a
+`decision.record` stores the decision maker it is sent (the calling agent when none), the
+owner and the due date, each with the basis `decision_people.record_basis` gives: `self`
+for a decision maker that is the calling agent, the writing principal or one the server
+proved (`question.answer`'s answerer, an in-session answer's person), `reviewed` for a
 field a person sends from their own session, `stated` for one the call's evidence states,
-else `asserted`. It stores a decision maker or owner the call sent with the person keys
-of the person the value names verifiably (`decision_people_resolve.identify_sent`): an
-email an account holds verified (`person_identity.identify_principal`), or a person
-address whose record the caller reads (`person_identity.keys_of_address`), at most 16
-keys each. Any other value, an email no account holds verified included, is stored as a
+else `asserted`. A call under the extractor's own name stores no decision maker, whether
+it sends none or the extractor's name: the extractor stands in for no one. It stores a
+decision maker or owner the call sent with the person keys of the person the value names
+verifiably (`decision_people_resolve.identify_sent`): an email an account holds verified
+(`person_identity.identify_principal`), or a person address whose record the caller reads
+(`person_identity.keys_of_address`), at most 16 keys each. Any other value, an email no account holds verified included, is stored as a
 name with no keys, so a caller cannot link a decision to a person by typing a name, and a
 failed lookup stores the name too and notes `decision_people: person_unread`. The row's
 people tags are those keys. `memory.get` and `memory.get_by_id` serve a decision's people

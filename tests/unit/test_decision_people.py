@@ -47,6 +47,26 @@ def test_only_the_extractor_as_maker_is_emptied_with_its_basis_and_ref() -> None
     assert dp.without_extractor({"outcome": "Weekly releases"}) is None
 
 
+@pytest.mark.parametrize(
+    ("text", "ref", "emptied"),
+    [
+        (dp.MINING_PROCESS, '{"name":"Dana Reyes"}', False),
+        ("Dana Reyes", json.dumps({"name": dp.MINING_PROCESS}), True),
+        (dp.MINING_PROCESS, "not json", True),
+    ],
+    ids=["ref-names-a-person", "ref-names-the-extractor", "unreadable-ref"],
+)
+def test_the_maker_is_emptied_by_the_name_read_people_serves(
+    text: str, ref: str, emptied: bool
+) -> None:
+    """Fails when the record reads and the decision reads disagree on a maker whose stored
+    name and ref differ: the ref's name wins in both, else the stored name."""
+    record = {"decision_maker": text, "decision_maker_ref": ref}
+    served = dp.read_people(record, writer_agent=WRITER).decision_maker
+    assert (served is None) is emptied
+    assert (dp.without_extractor(record) is not None) is emptied
+
+
 def test_a_record_read_serves_the_extractor_as_maker_empty_as_the_backfill_stores_it() -> None:
     """Fails when a record read serves a decision that names the extractor as its maker
     otherwise than the maker backfill stores it, or touches any other record."""
