@@ -453,12 +453,13 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   included.
 - An idempotent replay is looked up only after authorization and policy admit
   the call, so a stored answer never reaches another principal; its key also holds the
-  end user the token is pinned to, so it never reaches another end user of the same
-  subject. A stored answer is served once the caller holds each role the first call's
-  handler was admitted at on a namespace, and that of a call addressed by a row's id
-  once the caller also holds the op's role on the namespace that held the row;
-  otherwise the call runs as one sent with no key ([Idempotency](#idempotency)). A
-  replayed call judged in its handler is served from the stored answer and asks no rule.
+  end user the token is pinned to and each party the call runs through, so it never
+  reaches another end user of the same subject or a call through another party. A stored
+  answer is served once the caller holds each role the first call's handler was admitted
+  at on a namespace, and that of a call addressed by a row's id once the caller also
+  holds the op's role on the namespace that held the row; otherwise the call runs as one
+  sent with no key ([Idempotency](#idempotency)). A replayed call judged in its handler
+  is served from the stored answer and asks no rule.
 - The history policy step of this sequence judges a call by the rules of the
   namespace the role gate checked the caller's role on, and of no other. The
   history policy of a call addressed by a row's id, and of a copy into a
@@ -551,6 +552,12 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   write it would have made is not the one asked for. Its message writes the key
   as the `did you mean` clause above does, and `ignored_args` and `did_you_mean`
   hold the key as sent.
+- `memory.update` and `memory.update_by_id` refuse `pinned` with
+  `422 UNKNOWN_ARGUMENT`. No other changes in the request take effect.
+  To pin a fact, read it first. `memory.pin` writes a full version. Send the row
+  identity, the value and every field you want to keep, including `char_limit`.
+  Pass the row’s `content_sha256` as `if_match_sha256`. An admin can remove the pin
+  with `memory.unpin`.
 - A call is refused with `422 VALIDATION_FAILED` before it runs, on any op, when
   the keys the op has no field for cannot all be listed: one is empty or not
   valid UTF-8, or together they pass 2,048 bytes, each counted as the longer of
@@ -797,8 +804,11 @@ however often it is sent with its key:
 
 - The first successful response is stored in `loom.idempotency` for 24 hours,
   keyed by the caller's org, its subject and the end user its token is pinned to
-  (`read_user_id`), the op and the key. It is filed under the org the call acted in,
-  and an erasure in that org removes it.
+  (`read_user_id`), each party the call runs through, the op and the key. The parties
+  are the caller acting for the subject (a trusted caller that sends
+  `X-Loom-On-Behalf-Of`, or the issuer of an end user's token), the bot of a delegation
+  token and the agent an end user's token names. It is filed under the org the call
+  acted in, and an erasure in that org removes it.
 - A retry with the same key and the same body gets the stored body with
   `X-Idempotent-Replay: true`. The same key with a different body is
   `409 IDEMPOTENT_CONFLICT`. A retry sent while the first call still runs, on any
@@ -821,8 +831,9 @@ however often it is sent with its key:
   authority. A retry of one of those answers what the first call wrote, marked
   `idempotent_replay: committed`, with `X-Idempotent-Replay: true`, and writes nothing.
 - A retry is the same caller's when it is sent under a token of the same org and
-  subject pinned to the same end user, or with no pin when the first call had none.
-  Under any other token of the subject the call runs and stores its own answer.
+  subject pinned to the same end user, or with no pin when the first call had none,
+  through the same parties, or through none when the first call ran through none.
+  Under any other token or party of the subject the call runs and stores its own answer.
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
 - A stored answer records each namespace the call's handler was admitted on by the

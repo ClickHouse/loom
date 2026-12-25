@@ -156,7 +156,13 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="The subject whose token syncs the source: an agent's, sa:<trust>:<agent>, "
         "or a service account's",
     )
-    p_assign.add_argument("--reader", required=True, help="The reader the worker runs")
+    p_assign.add_argument(
+        "--reader",
+        required=True,
+        help="The reader the worker runs; push for a source the owner's own service sends "
+        "(PushSession in the SDKs), with the push profile digest, --selection listed and the "
+        "one --item '*'",
+    )
     p_assign.add_argument("--ref", required=True, help="The host's id of the connection")
     p_assign.add_argument(
         "--generation", required=True, type=int, help="The connection's generation, from 1"
@@ -220,6 +226,22 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         metavar="KIND",
         help="The entity kind the source's users are recorded as, one the namespace defines. "
         "Left out: person for a new source, and an assigned source keeps its own",
+    )
+    p_assign.add_argument(
+        "--owner-webhook",
+        default=None,
+        metavar="WEBHOOK_ID",
+        help="Of a table or push source: the webhook_id of a webhook of the namespace that "
+        "takes source.erasure_notice, told when an erasure removes documents of the source; "
+        "'' clears it. Left out, the source keeps its own",
+    )
+    p_assign.add_argument(
+        "--derived",
+        choices=("true", "false"),
+        default=None,
+        help="Of a table or push source: true when its documents are produced from Loom "
+        "reads, so each declares labels or derived_from_run. Left out, the source keeps its "
+        "own",
     )
     p_assign.add_argument(
         "--preview-sha256",
@@ -424,7 +446,96 @@ def _register_add(ssub: Any) -> None:
     _private_teams(p_add)
     _kind_option(p_add)
     _rating(p_add)
+    _tiering(p_add)
     p_add.set_defaults(func=_cmd_add)
+
+
+# The tiers `--tier` takes; `update` takes `inherit` too, which sends ''.
+_TIERS = ("production", "staging", "development")
+_INHERIT = "inherit"
+
+
+def _tiering(p: argparse.ArgumentParser, *, update: bool = False) -> None:
+    """`--tier` and `--tier-override-reason`, each None when not given."""
+    p.add_argument(
+        "--tier",
+        choices=(*_TIERS, _INHERIT) if update else _TIERS,
+        default=None,
+        help=(
+            "The source's environment tier, inherit to take the deployment's; given alone. A "
+            "tier other than the deployment's with no override stops the source's sync"
+            if update
+            else "The source's environment tier; default the deployment's. A tier other than "
+            "the deployment's needs --tier-override-reason"
+        ),
+    )
+    p.add_argument(
+        "--tier-override-reason",
+        default=None,
+        metavar="TEXT",
+        help="A namespace admin's reason the source runs on a deployment of another tier, "
+        "recorded with who gave it and when; used only when the tiers differ",
+    )
+
+
+def _tier_body(args: argparse.Namespace) -> dict[str, Any]:
+    """The tier fields a run sends; `inherit` as ''."""
+    body: dict[str, Any] = {}
+    if args.tier is not None:
+        body["tier"] = "" if args.tier == _INHERIT else args.tier
+    if args.tier_override_reason is not None:
+        body["tier_override_reason"] = args.tier_override_reason
+    return body
+
+
+def _tier_flags(args: argparse.Namespace) -> list[str]:
+    """The run's tier flags, for a command that runs it again."""
+    return [
+        *(option("--tier", args.tier) if args.tier is not None else []),
+        *(
+            option("--tier-override-reason", args.tier_override_reason)
+            if args.tier_override_reason is not None
+            else []
+        ),
+    ]
+
+
+def _tier_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """One line for each listed source whose tier check is a mismatch, with the commands
+    that resolve it (`_tier_line`), and for each one that syncs on an admin's override.
+    An answer without the field, an older server's or one of a source with no tier, names
+    none."""
+    session = session_words(args)
+    lines = []
+    for source in out.get("sources") or []:
+        check = source.get("tier_check") if isinstance(source, dict) else None
+        if not isinstance(check, dict):
+            continue
+        name = str(source.get("name") or "")
+        if check.get("state") == "mismatch":
+            lines.append(_tier_line(args, name, check, session))
+        elif check.get("state") == "override":
+            lines.append(
+                f"{_one_line(name)}: tier {_one_line(str(check.get('tier')))}, override "
+                f"recorded for this {_one_line(str(check.get('deployment_tier')))} deployment"
+            )
+    return lines
+
+
+def _tier_line(
+    args: argparse.Namespace, name: str, check: Mapping[str, Any], session: list[str]
+) -> str:
+    """The `TIER` line of a source whose tier check is a mismatch."""
+    words = ["loom", "knowledge", "source", "update"]
+    words += [*option("--namespace", args.namespace), *option("--name", name)]
+    tier = str(check.get("tier"))
+    inherit = printed_command([*words, "--tier", _INHERIT], session)
+    override = printed_command([*words, "--tier", tier, "--tier-override-reason", "<why>"], session)
+    return (
+        f"TIER {_one_line(name)}: tier {_one_line(tier)} does not match this "
+        f"{_one_line(str(check.get('deployment_tier')))} deployment; sync stopped. Set the "
+        f"tier: {inherit} (or {override}, a namespace admin)."
+    )
 
 
 def _private_channels(p: argparse.ArgumentParser) -> None:
@@ -645,6 +756,7 @@ def _register_update(ssub: Any) -> None:
         help="cancel stops the profile backfill; resume restarts it after a cancel (not "
         "--resume, which resumes a paused source). A namespace admin's, given alone.",
     )
+    _tiering(p_update, update=True)
     p_update.set_defaults(func=_cmd_update)
 
 
@@ -2138,6 +2250,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
         return (
             _lifecycle_lines(out.get("sources") or [])
             + _held_lines(args, out)
+            + _tier_lines(args, out)
             + _suite_held_lines(args, out)
             + _slack_lines(args, out)
             + _disabled_lines(out)
@@ -2358,7 +2471,7 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         if profile is None:
             return None
         body["profile"] = profile
-    return body
+    return body | _tier_body(args)
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
@@ -2415,17 +2528,24 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
     return code
 
 
+# Printed after an add refused for a tier other than the deployment's.
+_TIER_OVERRIDE_HINT = 'Add --tier-override-reason "<why>" (a namespace admin) to add it anyway.'
+
+
 def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """A refused add: a config that reads named people sent without the statement prints
-    the notice and the add command with `--participants-notified`; a recording add refused
-    for a config key an older build does not read is followed by `_OLDER_BUILD`. Any other
-    refusal as `_profile_unserved` reads it."""
+    the notice and the add command with `--participants-notified`; a tier other than the
+    deployment's, sent without a reason, is followed by `_TIER_OVERRIDE_HINT`; a recording
+    add refused for a config key an older build does not read is followed by
+    `_OLDER_BUILD`. Any other refusal as `_profile_unserved` reads it."""
     from server.knowledge.domain.recording_scope import KEYS
 
     if detail.get("reason") == "notice_required":
         notice = str(detail.get("notice") or "")
         command = _again(args, "add", *_replayed_flags(args, {}), confirm=_PARTICIPANTS)
         return _notice_lines(notice, _TELL_PARTICIPANTS, command)
+    if detail.get("reason") == "tier_mismatch":
+        return [line, _TIER_OVERRIDE_HINT]
     newer = KEYS - {"provider", "ids"}
     if args.kind.strip().lower() == "recording" and any(f"'{k}'" in line for k in newer):
         return [line, _OLDER_BUILD]
@@ -2620,7 +2740,7 @@ def _replayed_flags(
     flags += _retention_flags(args) + ["--follow-store"] * bool(args.follow_store)
     for rule in args.rule_json:
         flags += option("--rule-json", rule)
-    flags += _rate_flags(args)
+    flags += _rate_flags(args) + _tier_flags(args)
     if args.profile_file is not None:
         flags += option(
             "--profile-file", "<file>" if args.profile_file == "-" else args.profile_file
@@ -2965,6 +3085,8 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
         ("--access", args.access),
         ("--permission-lag-bound-s", args.permission_lag_bound_s),
         ("--identity-kind", args.identity_kind),
+        ("--owner-webhook", args.owner_webhook),
+        ("--derived", args.derived),
     ):
         if given is not None:
             words += option(flag, str(given))
@@ -3047,6 +3169,11 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     for field in ("access", "permission_lag_bound_s", "identity_stream", "identity_kind"):
         if (value := getattr(args, field)) is not None:
             body[field] = value
+    # Kept on the source's card: a run that leaves one out keeps the card's.
+    if args.owner_webhook is not None:
+        body["owner_webhook"] = args.owner_webhook
+    if args.derived is not None:
+        body["derived"] = args.derived == "true"
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
@@ -3158,6 +3285,8 @@ _UPDATE_CHANGES = (
     "config",
     "participants_notified",
     "recheck_after_s",
+    "tier",
+    "tier_override_reason",
     *_RATE_OPTIONS,
 )
 # The dests of the card options of `update`, each None, [] or False when not given.
@@ -3414,6 +3543,27 @@ def _recheck_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+def _tier_update(args: argparse.Namespace) -> int:
+    """`update --tier` and `--tier-override-reason`: given alone, as the server takes
+    them. An answer whose tier check is a mismatch prints the `TIER` line too: the
+    source's sync stopped."""
+    tiers = ("tier", "tier_override_reason")
+    others = [d for d in _UPDATE_CHANGES if d not in tiers]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        print("--tier and --tier-override-reason are given alone", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, **_tier_body(args)}
+    check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        tier = out.get("tier_check")
+        if isinstance(tier, dict) and tier.get("state") == "mismatch":
+            print(_tier_line(args, args.name, tier, session_words(args)), file=sys.stderr)
+
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=show, whole=True))
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     if args.derivation is not None:
         return _derivation_update(args)
@@ -3421,6 +3571,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         return _profile_update(args)
     if _card_asked(args):
         return _card_update(args)
+    if args.tier is not None or args.tier_override_reason is not None:
+        return _tier_update(args)
     if args.recheck_after_s is not None:
         return _recheck_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):

@@ -15,7 +15,7 @@ import logging
 import math
 import string
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -416,6 +416,8 @@ class _PackState:
     item_discussion: dict[str, list[ContextDiscussion | None]] = field(default_factory=dict)
     # The sections the request's `deadline_ms` stopped (`ContextPackOutput.partial`).
     cut: list[str] = field(default_factory=list)
+    # The advisory sections still running when the others had finished (`_ADVISORY`).
+    not_ready: list[str] = field(default_factory=list)
     # The read behind `taken_up_others`, started by the first section that asks.
     taken_up: asyncio.Future[list[str]] | None = None
     # Whether the memories section's search is sent `namespace_scope: taken_up`.
@@ -526,11 +528,12 @@ class _PackState:
         names, in line order, who said each line cited from a meeting or chat.
         `extra_chars` is what the section holds past its budget: the section is cut to its
         budget with them, and the pack to its own (`_added_budget`). `copied` says the
-        section holds text copied from outside Loom or read live (`UNTRUSTED_CLASSES`): its
-        body is escaped, cut to leave its fence the room it takes (`fence_room`), and marked
-        `copied` in its meta, so the rendered pack fences it (`_render_pack`). Answers how
-        many leading characters of `body`, escaped where the section escapes it, the
-        section keeps after its cut (`trim_kept`)."""
+        section prints copied text: a line of a class copied from outside Loom or read live
+        (`UNTRUSTED_CLASSES`), or a decision's check line, which keeps no class
+        (`_prints_copied`). Its body is escaped, cut to leave its fence the room it takes
+        (`fence_room`), and marked `copied` in its meta, so the rendered pack fences it
+        (`_render_pack`). Answers how many leading characters of `body`, escaped where the
+        section escapes it, the section keeps after its cut (`trim_kept`)."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
@@ -1879,6 +1882,7 @@ async def _pack_decisions_from_hits(
     citations: list[str] = []
     labels: list[str] = []  # the label each line prints, "" for none
     names_leads = [replaced_names.lead(h) for h in decision_hits]
+    copied = False  # a line prints copied text (`_prints_copied`)
     for h, t, names_lead in zip(decision_hits, trusts, names_leads, strict=True):
         ns = getattr(h, "namespace", "") or input.namespace
         rec = records.get(str(h.memory_key)) or {}
@@ -1930,6 +1934,7 @@ async def _pack_decisions_from_hits(
         # A cut of the section or the pack never leaves the line without its check lines
         # (`context_layout.item_safe_cut`).
         checks = check_lines(t.check_flags) if t is not None else []
+        copied = copied or _prints_copied(h, checks)
         lines.append("\n".join([one_item(line), *checks]))
         citations.append(f"decision:{ns}/{h.memory_key}")
     # Every decision line names its writer (`by=`), so the said part says whose that is.
@@ -1954,7 +1959,7 @@ async def _pack_decisions_from_hits(
         ],
         kinds=[getattr(h, "kind_state", None) for h in decision_hits],
         source_count=len(decision_hits),
-        copied=any(hits_copied),
+        copied=copied,
         extra_chars=names_room(names_leads),
         # When every hit is a decision there is no memories section to carry it.
         extra_meta={
@@ -2072,15 +2077,25 @@ def _served_guidances(items: list[EvidenceItem]) -> list[UseGuidance | None]:
     return [_served_guidance(item.use_guidance, item.copied) for item in items]
 
 
+def _prints_copied(row: Any, checks: Sequence[str]) -> bool:
+    """Whether the line of `row` with its check lines `checks` prints copied text, so the
+    pack fences its section: the row names a copied class (`_copied`), or a check line
+    prints (`check_flags.check_lines`), whatever the row's class. A check line quotes a
+    meeting's words and may suggest a glossary term that was copied, and the flag keeps no
+    class for either; the pack fences whole sections, and escapes any marker a line holds."""
+    return _copied(row) or bool(checks)
+
+
 def _any_copied(items: list[EvidenceItem]) -> bool:
-    """Whether a line of `items` prints text copied from outside Loom or read live."""
+    """Whether a line of `items` prints copied text: its own of a copied class, or a check
+    line (`EvidenceItem.copied`)."""
     return any(item.copied for item in items)
 
 
 def _fence_reserve(name: str, items: list[EvidenceItem]) -> int:
     """The room a list of section `name` keeps for the section's fence
-    (`context_layout.fence_room`), when one of `items` it may print was copied from
-    outside Loom or read live; 0 otherwise."""
+    (`context_layout.fence_room`) when a line of `items` prints copied text
+    (`_any_copied`), whether or not the cut keeps that line; 0 otherwise."""
     return fence_room(name) if _any_copied(items) else 0
 
 
@@ -2118,6 +2133,7 @@ def _hit_evidence(
         scope=printed_scope_label(h),
         unconfirmed=served_label.unconfirmed_of(h),
     )
+    checks = tuple(check_lines(getattr(h, "check_flags", None) or ()))
     return EvidenceItem(
         citation=_hit_citation(h, home),
         text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
@@ -2143,9 +2159,9 @@ def _hit_evidence(
         rest_call=rest_call(h),
         discussion_labels=_gone_label(getattr(h, "use_guidance", None)),
         # A meeting decision's words to check, which the item drops with rather than lose.
-        after=tuple(check_lines(getattr(h, "check_flags", None) or ())),
+        after=checks,
         skip_if_unfit=is_hint_key(getattr(h, "memory_key", "")),
-        copied=_copied(h),
+        copied=_prints_copied(h, checks),
     )
 
 
@@ -2821,6 +2837,9 @@ async def _pack_runs(st: _PackState) -> None:
 # reads take no slot, as outside a pack; a search one runs (the stack's procedure match and
 # knowledge layer) counts on the pack's claim.
 _SEARCHES = frozenset({"memories", "procedures", "knowledge", "conversations"})
+# Sections a pack that runs others waits for only while those run: each is cached per
+# process, and a cold read goes on without the pack (`SingleFlight.run`).
+_ADVISORY = frozenset({"namespace_health", "mentor"})
 
 
 async def _as_listing[T](work: Awaitable[T]) -> T:
@@ -2859,23 +2878,35 @@ def _sections_until(input: ContextPackInput) -> float | None:
     return asyncio.get_running_loop().time() + left
 
 
-async def _sections_by(
-    until: float, sections: dict[str, Awaitable[Any]], cut: list[str]
-) -> list[Any]:
-    """Each section's result at loop time `until`, in the dict's order. A section still
-    running then yields None and is named in `cut`, and its task is cancelled; an inference
-    thread or a ClickHouse statement it started is not stopped with it. The sections are
-    started with that cut declared, a fixed one (`cut_deadline`): a search's wait for the
-    local reranker's slot ends before it, and no wait is taken for an inference that would
-    end past it."""
+async def _await_sections(
+    until: float | None, sections: dict[str, Awaitable[Any]], advisory: Collection[str]
+) -> tuple[list[Any], list[str], bool]:
+    """Each section's result, in the dict's order, once every section but the `advisory`
+    ones has finished, or at loop time `until`; the sections still running then, and whether
+    `until` came first. A section still running yields None and its task is cancelled; an
+    inference thread or a ClickHouse statement it started is not stopped with it. A section
+    the wait holds (one not `advisory`) that ends cancelled ends the wait: the others are
+    cancelled, then `CancelledError` is raised. With `until`, the sections are started with
+    that cut declared, a fixed one (`cut_deadline`): a search's wait for the local
+    reranker's slot ends before it, and no wait is taken for an inference that would end
+    past it."""
     loop = asyncio.get_running_loop()
-    with cut_deadline.cut_at(until):
+    with cut_deadline.cut_at(until) if until is not None else nullcontext():
         tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
     try:
-        left = max(0.0, until - loop.time())
-        done, _ = await asyncio.wait(tasks.values(), timeout=left)
-        cut.extend(name for name, task in tasks.items() if task not in done)
-        return [task.result() if task in done else None for task in tasks.values()]
+        held = {task for name, task in tasks.items() if name not in advisory}
+        timed_out = False
+        while held:
+            left = None if until is None else max(0.0, until - loop.time())
+            done, held = await asyncio.wait(held, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                timed_out = True
+                break
+            if any(task.cancelled() for task in done):
+                raise asyncio.CancelledError
+        stopped = [name for name, task in tasks.items() if not task.done()]
+        answers = [task.result() if task.done() else None for task in tasks.values()]
+        return answers, stopped, timed_out
     finally:
         for task in tasks.values():
             task.cancel()
@@ -2984,20 +3015,27 @@ async def _gather_sections(
     }
     if not input.reviewed_only:
         sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
-    if until is None:
-        answers = await gather_or_cancel(*sections.values())
-    else:
-        cut: list[str] = []
-        answers = await _sections_by(until, sections, cut)
+    # A pack that runs no other section waits for the advisory ones like any section. A
+    # section whose scope already failed (`st.failed`) returns at once and does not count.
+    runs_others = any(
+        _runs(st.wanted, input, name) and name not in st.failed
+        for name in _PACK_SECTIONS
+        if name not in _ADVISORY
+    )
+    advisory = _ADVISORY if runs_others else ()
+    answers, stopped, timed_out = await _await_sections(until, sections, advisory)
+    if timed_out:
         # an unfinished count leaves no section out: the pack answers no count. Nor do the
         # private notes, whose read runs, and is cut, for a caller who has none too.
-        st.cut.extend(name for name in cut if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
+        st.cut.extend(name for name in stopped if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
         # the decisions section is written from the memories section's hits
         if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
             st.cut.append("decisions")
         # and so is the taken-up section, for a request the scope applied to
         if "memories" in st.cut and st.asked_taken_up:
             st.cut.append("taken_up_memories")
+    else:
+        st.not_ready.extend(stopped)
     # A section that counts what the request's per-item scope leaves out and did not finish
     # leaves the count partial, which would read as exact: the pack answers none.
     if any(name in st.cut or name in st.failed for name in _COUNTING_SECTIONS):
@@ -3069,6 +3107,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         item_guidance={name: list(items) for name, items in prefix.item_guidance.items()},
         item_discussion={name: list(items) for name, items in prefix.item_discussion.items()},
         cut=list(prefix.cut),
+        not_ready=list(prefix.not_ready),
         scoped_ended=prefix.scoped_ended,
         # the resolved value only: no render waits for the read
         out_of_date_slot=prefix.out_of_date_slot,
@@ -3380,16 +3419,19 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
 
 def _pack_leg(st: _PackState, name: str) -> LegCoverage:
     """Section `name`'s leg: skipped when `reviewed_only` left it out (`filtered_out`) or
-    its producer did not run it (`_skip_reason`); cut off when the deadline stopped it;
-    unavailable with the code of the error its producer or renderer raised; partly
-    searched when the knowledge section's source states could not be read
-    (`sources_unread`); else searched."""
+    its producer did not run it (`_skip_reason`); cut off when the deadline stopped it, or
+    when it is advice the other sections finished before (`not_ready`); unavailable with
+    the code of the error its producer or renderer raised; partly searched when the
+    knowledge section's source states could not be read (`sources_unread`); else
+    searched."""
     if st.section_meta.get(name, {}).get("skipped") == "reviewed_only":
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
     if (reason := _skip_reason(st.input, name)) is not None:
         return LegCoverage(leg=name, state="skipped", reason=reason)
     if name in st.cut:
         return LegCoverage(leg=name, state="cut_off", reason="deadline")
+    if name in st.not_ready:
+        return LegCoverage(leg=name, state="cut_off", reason="not_ready")
     if name in st.failed:
         return LegCoverage(leg=name, state="unavailable", reason=st.failed[name])
     if name == "knowledge" and isinstance(st.sources, SourcesUnread):

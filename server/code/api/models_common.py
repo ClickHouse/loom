@@ -77,6 +77,36 @@ class _NamedNamespace(_CodeIdentity, _KeepsNamedNamespace):
     """The identity block, with `namespace` kept as the request named it."""
 
 
+def _relative_hint(path: str) -> bool:
+    return (
+        len(path) <= 1024
+        and _safe_path(path)
+        and "." not in path.split("/")
+        and "\\" not in path
+        and ":" not in path
+        and path.isprintable()
+        and bool(path.strip())
+    )
+
+
+class _FocusPaths(BaseModel):
+    """Paths supplied by this caller for the current lookup only."""
+
+    focus_paths: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Prefer up to 20 active paths in close matches, empty by default.",
+        json_schema_extra=MCP_HIDDEN,
+    )
+
+    @model_validator(mode="after")
+    def _relative_focus(self) -> Self:
+        for path in self.focus_paths:
+            if not _relative_hint(path):
+                raise ValueError("expected a repository-relative focus path up to 1024 characters")
+        return self
+
+
 class _ResultLessons(BaseModel):
     """The `lessons` a code answer carries for the files it returns."""
 

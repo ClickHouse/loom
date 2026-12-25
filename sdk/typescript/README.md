@@ -512,6 +512,49 @@ if (await bot.canCall("cost.budget_status")) …        // the Agent's own names
 caps.callable(namespace);                             // every served op this token may call there
 ```
 
+## Push documents from your own service
+
+A push source is a document source your own service sends to Loom; a namespace admin
+assigns it to the service account your service runs as, with reader `push` and
+`PUSH_PROFILE_DIGEST`. `PushSession.run` runs one turn: it skips each document already
+stored at its revision, sends the rest in batches and records the progress. A full
+session (`full: true`) replaces the source's set: `finish()` retires every copy it did
+not name. A turn lasts the server's `knowledge_source_sync_max_pass_seconds`, so load a
+large set with incremental sessions, then run one full session that names the unchanged
+documents with `keep()`. On a source assigned `mirrored`, `keep()` returns the ids whose
+stored access list is older than half the source's `permission_lag_bound_s`: send those
+again with `put()`, with their current `access`.
+
+```ts
+import { type Agent, PushSession } from "@clickhouse/loom";
+
+type Page = { id: string; title: string; text: string; etag: string; changed: boolean };
+const doc = (p: Page) => ({ id: p.id, title: p.title, text: p.text, revision: p.etag });
+
+async function pushPages(bot: Agent, pages: Page[]) {
+  for (let i = 0; i < pages.length; i += 20_000) {
+    // the first load, a turn each
+    await PushSession.run(bot, { namespace: "handbook", source: "pages" }, async (push) => {
+      for (const page of pages.slice(i, i + 20_000)) await push.put(doc(page));
+      return push.finish();
+    });
+  }
+  return PushSession.run(
+    bot,
+    { namespace: "handbook", source: "pages", full: true },
+    async (push) => {
+      const due = new Set(await push.keep(pages.filter((p) => !p.changed).map((p) => p.id)));
+      for (const page of pages.filter((p) => p.changed || due.has(p.id))) await push.put(doc(page));
+      return push.finish(); // status "ok", or "held" when the share guard holds a loss
+    },
+  );
+}
+```
+
+A dependency the server reports down throws `PushError` with its `retryAfterS`: run the
+session again after it. See
+[documents an owner's service pushes](https://github.com/ClickHouse/loom/blob/main/docs/guides/document-worker-as-a-service.md#documents-an-owners-service-pushes).
+
 ## Pagination
 
 ```ts
@@ -543,7 +586,7 @@ import { loomMemoryTool } from "@clickhouse/loom/integrations/claude-memory";
 const memory = loomMemoryTool(bot, { store: "u-42" }); // client.beta.messages.toolRunner({ tools: [memory], ... })
 ```
 
-The Claude API memory tool's commands (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) over Loom documents: each file under `/memories` is the document `loom-memory://<store>/memories/<path>`, the same documents the Python `loom.integrations.claude_memory` tools read. Built with `betaMemoryTool` from `@anthropic-ai/sdk`, an optional peer dependency (1.8.x or 1.11.x). `loomMemoryHandlers(bot, { store })` returns the command handlers alone, for a loop that dispatches the calls itself.
+The Claude API memory tool's commands (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) over Loom documents: each file under `/memories` is the document `loom-memory://<store>/memories/<path>`, the same documents the Python `loom.integrations.claude_memory` tools read. Built with `betaMemoryTool` from `@anthropic-ai/sdk`, an optional peer dependency (1.8.x, 1.11.x or 1.25.x). `loomMemoryHandlers(bot, { store })` returns the command handlers alone, for a loop that dispatches the calls itself.
 
 ## LangChain.js
 

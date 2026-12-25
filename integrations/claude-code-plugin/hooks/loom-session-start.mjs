@@ -187,7 +187,14 @@ import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
 import { exportRunId } from "../lib/session-env.mjs";
 import { startReport } from "../lib/test-report.mjs";
-import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import {
+  readJsonFile,
+  removeFile,
+  sessionStatePath,
+  sweepStaleStateFiles,
+  tmpStatePath,
+  writeJsonFile,
+} from "../lib/tmp-state.mjs";
 import {
   instructionsOfferProvider,
   noteOfferPrinted,
@@ -210,6 +217,8 @@ const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
+  // A resume, fork or clear can change context while the session id survives.
+  if (payload.session_id) removeFile(sessionStatePath("prompt-focus", payload.session_id));
   // First, for the headers helper waiting on it (for its code scope or its
   // repository header), and for the next start in the same client process (a
   // `/clear`, a `/resume` typed in the session), which reads from it the

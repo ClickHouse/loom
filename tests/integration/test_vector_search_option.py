@@ -223,12 +223,12 @@ async def test_a_call_over_its_budget_lists_no_scope(
     (`events_stream`), which records that the call ran and holds no vector. A namespace
     that holds nothing else lists no scope of any class; fails when a class counts the
     reading as a row of its vectors."""
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
-        ns = Namespace(c, "vs-slow-call", mint_test_token)
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as client:
+        ns = Namespace(client, "vs-slow-call", mint_test_token)
         reading = events_stream.to_event(
             events_stream.BUDGET_VIOLATION_KIND,
             {"org": ns.org, "namespace": NS, "operation": "knowledge.search", "budget_ms": 0},
         )
         ch_client.insert("loom.events", [list(reading.values())], column_names=list(reading))
         status = await ns.op("knowledge.vector_search_status")
-    assert [c["scopes"] for c in status["classes"]] == [[]] * len(VECTOR_CLASSES), status
+    assert [block["scopes"] for block in status["classes"]] == [[]] * len(VECTOR_CLASSES), status

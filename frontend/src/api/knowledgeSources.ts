@@ -38,6 +38,7 @@ import type {
 } from "../lib/knowledgeSources";
 import type { ImportArchiveBody, ImportArchiveResult } from "../lib/archiveImport";
 import type { RuleInput } from "../lib/sourceRules";
+import type { TierCheck } from "../lib/environmentTiers";
 import type { RungView, SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
 import { requireApplied } from "../lib/notApplied";
@@ -134,6 +135,10 @@ export interface KnowledgeSourceUpdateChanges {
   /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
    *  connected source whose copies are read per item; 0 turns it off. */
   recheck_after_s?: number;
+  /** A namespace admin's environment tier for the source, "" for the deployment's, and the
+   *  override reason that lets one of another tier sync; sent with no other change. */
+  tier?: string;
+  tier_override_reason?: string;
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -166,6 +171,8 @@ export interface KnowledgeSourceUpdateResult {
   confirmed?: string[];
   /** A card change: the card as stored, and this call's advice in `card_lint`. */
   card?: Partial<SourceCardSummary> | null;
+  /** A tier change: the source's tier check as stored. */
+  tier_check?: TierCheck | null;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -464,6 +471,12 @@ export interface SetRetentionBody {
   follow_store?: boolean;
   /** A recording source: start a Zoom check, or answer the one running; sent alone. */
   start_store_check?: boolean;
+  /** A source assigned to a worker: how many days before it was added its first run reads;
+   *  0 reads nothing from before. It deletes nothing stored. */
+  backfill_days?: number;
+  /** A source assigned to a worker: its first run reads every item; not with
+   *  `backfill_days`. */
+  backfill_all?: boolean;
   cancel_pending?: string;
   dry_run?: boolean;
   confirm?: string;
@@ -478,7 +491,15 @@ export interface SetRetentionResult {
   changed: boolean;
   would_delete: WouldDelete | null;
   pending_change: PendingChange | null;
-  previous: { retention_days: number; retention_scope: string; follow_store?: boolean } | null;
+  previous: {
+    retention_days: number;
+    retention_scope: string;
+    follow_store?: boolean;
+    backfill_days?: number | null;
+  } | null;
+  /** A source assigned to a worker: its first-run window after the call; null when it
+   *  reads every item and on any other source, absent from an older server. */
+  backfill_days?: number | null;
   /** What a cancel kept, as a sentence. */
   restored: string;
   retention_unreadable: boolean;
@@ -682,6 +703,13 @@ export interface SourceAssignment {
   /** The `preview_sha256` of this assignment's preview: confirms a switch to
    *  `namespace`, which widens who reads the copies. */
   preview_sha256?: string;
+  /** Of a `table` or `push` source: the webhook_id of a namespace webhook that takes
+   *  `source.erasure_notice`, told when an erasure removes the source's documents; ""
+   *  clears it. Left out, the source keeps its own. */
+  owner_webhook?: string;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so each
+   *  declares what it came from. Left out, the source keeps its own. */
+  derived?: boolean;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the

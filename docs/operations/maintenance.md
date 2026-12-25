@@ -135,8 +135,8 @@ before ClickHouse applies it; watch `system.mutations`.
   the second it wrote them. Such a request declares the strictest class of the facts
   linked to any of its turns in its own session, nothing when those facts are
   `extracted`, and `imported` when no fact is linked to any of them or the links cannot
-  be read. A second that holds two requests of one session (a turn index repeated, or a
-  turn with none) has each of its turns judged alone. A session replays as parts sent one
+  be read. A second whose turns repeat an index, or hold a turn with no index, may hold
+  two requests, so each of its turns is judged alone. A session replays as parts sent one
   after another in the order of each part's earliest turn: one part per stored class,
   and one per run of consecutive requests or turns stored with no class that declare one
   class. Each part is cut into 400-turn requests that carry the part's earliest day, and
@@ -147,11 +147,13 @@ before ClickHouse applies it; watch `system.mutations`.
   session's other requests are still sent. The report counts the failed calls and the
   sessions they belong to, the sessions that declare each class, those holding turns
   stored with no class, and the turns that declare `imported` because no fact was found
-  linked to them; the command exits 1 when every session failed.
-  `--dry-run` lists each call with the class it declares; `--limit-sessions N` replays the
-  first N sessions whole. After its report it prints, on
-  standard error, one line for each distinct list of fields the server did not apply and
-  one for each part an answer could not read, with the number of calls that carried it:
+  linked to them; the command exits 1 when every session failed. Its lines name a
+  session by its id, agent and user. `--dry-run` lists each call with its session, its
+  number of messages, its date and the class it stores (`extracted` for a call that
+  declares none); `--limit-sessions N` replays the first N sessions whole. After its
+  report it prints, on standard error, one line for each distinct list of fields the
+  server did not apply and one for each part an answer could not read, with the number
+  of calls that carried it:
   `not applied by the server: <field>, ... (in <n> calls)` or
   `degraded: <entry> (in <n> calls)`.
 - **`loom recalibrate`** re-probes the embedder and recomputes the adaptive similarity

@@ -1440,7 +1440,8 @@ async def idempotency_check(
     (its answer must not outlive what it names) or a dry run of one with
     `dry_run_replays=False` (it answers a read under the caller's access now), so none
     costs a lookup or an in-progress claim. Otherwise the key scoped to the verified caller,
-    the end user its token is pinned to included (an anonymous call to the target's org), and
+    the end user its token is pinned to and the parties its call runs through
+    (`acting_parties`) included (an anonymous call to the target's org), and
     the op, the validated input's hash — `unset` names fields the transport filled for the
     caller, the audience the call reads for stands in its `audience` field, and a private
     note's team and session in the fields that sent them — and what the replay cache holds
@@ -1461,6 +1462,7 @@ async def idempotency_check(
     as it is. A stored answer of a content op is served once it is recorded as the
     resend's run's reads, and refused as `handled` refuses a handler's answer
     (`_replay_recorded`)."""
+    from server.auth.context import acting_parties
     from server.core import idempotency, pg
     from server.identity.domain.read_scope import pinned_user
     from server.memory.app import private_notes
@@ -1477,6 +1479,7 @@ async def idempotency_check(
         subject=auth.subject if auth is not None else "",
         operation=op.name,
         pinned_user=pinned_user(auth),
+        acting_parties=acting_parties(auth),
         filed_under=target.org or keyed_org,
     )
     bound = reach.current()

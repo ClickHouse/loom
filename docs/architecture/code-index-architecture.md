@@ -560,11 +560,33 @@ reading the bytes. A generated input needs its own map to the original source.
 The array is empty for a line without measured ranges, including inferred calls.
 An empty array gives no evidence that a line contains only one call.
 
-The C++ compiler converter checks the original UTF-8 source for an explicit
-invocation at the referenced name. It normalizes the producer's column units
-and preserves line endings. Repeated calls, nested calls and direct recursion
-keep their expression ranges. A reference to an implicit operator, an inferred
-factory construction or a call without source can still have only a line.
+Compiler converters check the original UTF-8 source for an explicit
+invocation at the referenced name. They normalize the producer's column units
+and preserve line endings. Repeated calls, nested calls and direct recursion
+keep their expression ranges. A C++ reference to an implicit operator, an
+inferred factory construction or a call without source can still have only a line.
+
+For Python, Go, JavaScript, TypeScript, Java, Kotlin and Scala,
+`scripts/scip_harness/scip_sites.py` maps compiler definitions onto syntax
+nodes. The innermost callable must have a compiler identity and the invocation
+must be in its body and inside any compiler bounds. This separates adjacent
+methods on one line and prevents a callback body from leaking into its caller.
+In `register(handler)`, only `register` is invoked. Unmappable positions and
+conflicting targets leave gaps in call coverage. When embedded source disagrees
+with checkout bytes the converter skips the document. A file with a callable
+definition and references to bind also needs source with usable line breaks.
+If the source is missing or cannot be aligned, the converter lists the file in
+`skipped_files`. The apply keeps the earlier rows and marks the file stale.
+An explicit `--source-root ''` permits a conversion without source that can
+replace calls with an empty list.
+
+TypeScript resolves workspace packages from the checkout's `package.json`
+files. A term without a compiler body span needs its source line to distinguish
+a function from a constant or field. The definition pass uses the same
+checkout or embedded text as the call check. A missing package mapping or
+unresolved term kind protects both the definition and any caller whose edge
+depends on it, including callers in a window that excludes the definition.
+
 An older compiler delta without ranges replaces the evidence with an empty
 array. A skipped document keeps the existing stale mark rules.
 
@@ -620,28 +642,61 @@ adds, removes or re-signs a symbol changes the edges of untouched files that nam
 A Python, TypeScript or JavaScript module can also re-export a different definition
 without changing any symbol. Loom follows live `includes` edges back to importers of
 each changed module. This can revisit an importer after a body-only edit. It cannot
-find an import that never resolved to a file. Each reverse lookup reads at most 5,000
-edges for up to 1,000 module IDs.
+find an import that never resolved to a file.
 
-`code/app/index/dependents.py` re-extracts the affected files' edges at the same
-commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
-`code_index_state` (`dependents_pending`) and drains through reconciliation, or on
-every `code_ingest` pass while reconciliation is off. A
-reconciliation that re-ingests, backfills or tombstones files at the branch head changes
+`server/code/app/index/dependent_pages.py` looks up the paths of live edges for up
+to 1,000 targets at a time. A file that calls a target thousands of times takes
+one place on the page. When the closure pass fills its site limit, the same walk
+checks the remaining declined sites for the names it considered. The commit
+spends up to eight reverse reads on 5,000 paths, with one path of lookahead per
+read. Each read has limits of 10 seconds, 2 million rows, 256 MiB each for
+input and memory, and 16 MiB for the result. A read that exceeds a limit fails
+the step and leaves the work owed.
+
+`server/code/app/index/dependents.py` re-extracts the affected files' edges at the
+same commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
+`code_index_state` and drains through reconciliation, or on every `code_ingest`
+pass while reconciliation is off. The `dependents_pending` queue keeps up to
+`LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans`
+holds the lookup keys and the last path covered. A drain with an empty queue
+stores one page of paths before advancing its cursor, staging one path at a
+time with the queue limit at zero. A restart can repeat a page. The drain
+puts failed paths behind outstanding lookups so a broken file cannot block
+other callers. Files the deadline left unstarted stay at the front of the
+path queue. Before the first index publishes `git_head`, each slice can
+drain two pages under a shared `LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget
+with a minimum of one path.
+
+The cursor record has a 2 MiB limit including room for paths and retries.
+When only part of a commit fits, Loom saves the batches that fit and keeps
+the step owed. After a drain, a retry with the same revision and targets
+resumes at the first batch that did not fit. `code.index_status` warns
+while repairs remain. The value of `dependents_scans` counts pending lookups
+and retry batches. Its `since` records when the backlog began in Unix seconds.
+
+A graph read checks the counts in `dependents_owed`, `dependents_pending` and
+`dependents_scans` together. Any outstanding work makes caller and callee lists
+and impact counts lower bounds across the namespace (`repair_pending`). A failed
+read also gives a lower bound (`repair_state_unread`). A test gate keeps measured
+coverage and names the gap in its static links. The graph cache stamp includes
+all three rows because a repair can finish at the same indexed commit.
+
+A reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
 the same caps. Before each write, a commit's round of files and a reconciliation's batch
 record those files' symbols in their own `code_index_state` row (`dependents_owed`), which
 no queue writer rewrites, adding to any record already there. The step reads the change
 from the rows against that record, then drops the files it ran over from it. A worker that
 dies between the writes and the step, a commit sliced across passes, or a step that fails
-leaves them for the next commit's step or the next reconciliation; the watermark moves
-with the commit's last file whether or not its step ran. A commit, and
-`loom code reconcile --heal`, runs a record an earlier step left before it writes anything,
-at the revision whose writes the record holds, which the record keeps (the commit whose
-rounds wrote it, or the branch tip a `--heal` wrote at; the commit the index is at for a
-reconciliation's), sibling texts included, and fails until
-that step has run, so a file it changes again never keeps an older record that misses a
-name added and removed in between.
+leaves them for the next commit's step or the next reconciliation. The watermark moves
+with the commit's last file whether or not its step ran.
+
+The commit walk, retirement scan, scheduled reconciliation and `loom code reconcile --heal`
+finish an earlier record before writing new files. Each retries at the recorded revision,
+including reads of sibling files. A record without a revision uses the indexed head.
+This keeps the same checkpoint when the branch tip moves and preserves a name added
+by one commit and removed by the next. A scheduled reconciliation that finds an earlier
+record drains pending paths and retries the record before its next heal.
 
 ### An open pull request's files
 
@@ -1091,9 +1146,40 @@ sends it for `code.callees`:
 | `table` at `T.member` | `field_call` at `T.member`, and at `*.member` when one struct of the namespace has such a member | `same_field` |
 | `table` at `T#i`      | the same, for the member that the `field` row of `T#i` names                                     | `same_field` |
 | `table` at `name[]`   | `list_call` at `name[]` with the same `receiver`                                                 | `same_list`  |
-| `on` at an event      | `emit` at the event with a shared token of `receiver`                                            | `same_event` |
+| `on` at an event      | `emit` at the event on the same receiver                                                         | `same_event` |
 | `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`  |
 | `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`  |
+
+An event matches by its literal key and the receiver's full module path and name.
+An import alias keeps that identity. Two buses of the same type named `orders` and
+`returns` have separate handlers even if both emit `"paid"`. A type alone can suggest
+a candidate only when both rows have just that type. A literal event such as
+`paid()` keeps its parentheses. An `on` key that exactly matches an observer method
+such as `subscribe()` can also denote a callback passed to that method. The reader
+leaves these ambiguous keys out of event matches in both directions.
+
+A handler registered inside an `if` branch, a conditional expression, a switch or
+match case, or a loop body or increment keeps the qualifier `conditionally`.
+The same applies to exception handlers, a Python `try` statement's `else` branch,
+the right side of a short-circuit expression or assignment and an optional member
+access such as `bus?.on("paid", bill)`.
+
+An earlier statement in the same block can skip a registration. For example,
+`if (!enabled) return;` can skip the next call to `bus.on`. The check follows
+explicit returns and raises or throws up to the function boundary. A JavaScript
+`catch` or bare Python `except` stops an exception from the `try` body. A typed
+handler might let it through. An exit from the body still runs `finally`.
+
+These checks also apply to additions to callback lists. The `receiver` field
+prefixes the emitter or list tokens with `conditional:`. The handler contributes
+no candidate in either direction. A matching emitter reports the first conditional
+registration's path and line and a count of any others. An unguarded registration
+on that bus still counts.
+
+When the receiver at the requested function's registration or dispatch site has no
+token, the candidate lookup skips that site. The answer's `note` gives the first such
+path and line and the number of other sites. A registration still appears in
+`registrations` even when no call can be linked to it.
 
 The rows of another language family are left out: `bus` of `app/bus.js` and `bus` of
 `app/bus.py` have the same token and are two objects. `MACRO()` leads to no call, nor does a

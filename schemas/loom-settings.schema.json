@@ -1757,7 +1757,7 @@
         "code_ingest_dependents_pending_max": {
           "default": 5000,
           "type": "integer",
-          "description": "Size cap of the dependents re-extraction overflow queue; paths past it are dropped and counted."
+          "description": "Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest. A drain stages at least one path from a cursor even when the queue size is zero."
         },
         "code_ingest_enabled": {
           "default": true,
@@ -3674,6 +3674,17 @@
           "type": "integer",
           "description": "Seconds between the entity extractor's mirror divergence heal, a FINAL-to-FINAL join of loom.memory and loom.memory_embeddings (343 GB/day if run every pass). Divergence arrives a few rows a day."
         },
+        "environment_tier": {
+          "default": "",
+          "enum": [
+            "",
+            "production",
+            "staging",
+            "development"
+          ],
+          "type": "string",
+          "description": "This deployment's environment tier. A document source of another tier needs a namespace admin's override reason to be added, and does not sync while its tier and this one differ without an override for the pair. '' runs no check, which each source's tier_check reports (docs/architecture/security.md#environment-tiers)."
+        },
         "erasure_compaction_interval_hours": {
           "default": 24,
           "minimum": 1,
@@ -4152,7 +4163,7 @@
         "jwt_revocation_max_stale_seconds": {
           "default": 600.0,
           "type": "number",
-          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503 and, with auth required, /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly reminder pass holds. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
+          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503 and, with auth required, /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly reminder pass holds. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails, the classifications also while one runs past 5 s."
         },
         "jwt_trusted_issuers": {
           "default": "",
@@ -4734,14 +4745,14 @@
           "maximum": 10,
           "minimum": 0,
           "type": "integer",
-          "description": "Times one failing listing page is asked again, each at half the size before and never below knowledge_page_size_floor, before the listing is stuck there; 0: stuck at once."
+          "description": "Times one failing listing page is asked again, each at half the size before and never below knowledge_page_size_floor, before the listing is stuck there, a source worker's mapped listing included; 0: stuck at once."
         },
         "knowledge_page_size_floor": {
           "default": 1,
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "The smallest page a source's listing asks for after a page failed with a server error or no answer; at this size a failing page is asked again at the same size."
+          "description": "The smallest page a source's listing asks for after a page failed with a server error or no answer, or, in a source worker's mapped listing, an answer too large to read; at this size a failing page is asked again at the same size."
         },
         "knowledge_query_history_enabled": {
           "default": false,

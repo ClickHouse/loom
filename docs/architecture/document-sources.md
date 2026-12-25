@@ -602,6 +602,30 @@ messages for a pause; its calls draw on the budget of a source not paused when o
 the same token. A worker source keeps its own pause in its registration or assignment
 ([a worker subject's turn](#a-worker-subjects-turn)).
 
+### A source of another environment tier
+
+A source may carry an environment tier (`tier`: `production`, `staging` or
+`development`), and one with none takes the deployment's (`LOOM_ENVIRONMENT_TIER`). A
+source whose tier differs from the deployment's with no override for the pair is held
+([environment tiers](security.md#environment-tiers)): every sync turn of it ends
+`blocked` with `tier_mismatch` before it reads anything, a connected source's credential
+refresh included (`source_tiers.hold`, the first step of `_kind_turn`); the
+change-notification renewal skips its channels, which lapse as a paused source's do and
+are watched again by the first renewal once the tiers agree; a worker's claim skips it and
+names it in `attention` with `blocked` and `tier_mismatch`, taking no lease; and when the
+deployment's tier changes, an upload or commit on a claim taken before releases the turn's
+lease and answers `CLAIM_LOST` with `reason: tier_mismatch`. A `knowledge.source.update`
+of the tier rewrites the row, which ends an open claim as any registration rewrite does
+(`CLAIM_LOST` with no reason), and the next claim names the held source in `attention`.
+`tier_mismatch` comes first among the blocked reasons, and every turn checks it, so it
+clears at the first turn after the tiers agree. `knowledge.source.list` and
+`knowledge.source.inspect` show a held source `blocked` with `tier_mismatch` whatever its
+stored state says, a worker source's included, with its `tier` and `tier_check`; a source
+with no tier on a deployment with none answers neither key. The sync pass over every
+source counts the held ones in `loom.knowledge.source.tier_held`; a held turn is no failure
+of the pass, and a held source is left out of the freshness gauges that
+`LoomSourceSyncBehind` reads, as a paused one is.
+
 ### Source media jobs
 
 A recording source with `transcribe: true` and a Drive source whose `include` names
@@ -919,16 +943,26 @@ record.
 
 **What a turn carries.** The claim answers the source's reader, connection id,
 generation, profile digest, selection, items, whether to list everything (`full`), the
-`checkpoint` the last turn on this row version left, `remaining_documents` (the
-source's `max_documents` less its live copies) and `excluded`: the upstream ids of the
-documents on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000,
-which the turn skips, and the source's `access` with, for a mirrored source, its
-`permission_lag_bound_s`. Each
-commit carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes
-and the turn's counts so far. A commit whose `seq` the state already holds answers
+`checkpoint` the last turn on this row version left, `remaining_documents` (the source's
+`max_documents` less its live copies) and `excluded`: the upstream ids of the documents
+on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000, which the
+turn skips, and the source's `access` with, for a mirrored source, its
+`permission_lag_bound_s`. The claim also carries `page_size_floor` and `page_retries`,
+the `knowledge_page_size_floor` and `knowledge_page_retries` settings at the claim, which
+a mapped listing steps a failing page down with ([page size](source-mapping.md#page-size)).
+It also answers `proven`, the capability words the stored
+[qualification](source-contract.md#qualification) proved for the spec the turn binds,
+its `profile_digest`, empty for none, and `cursor_hold_left`, the turns in a row that
+may still keep the checkpoint on a page whose document failed with
+`upstream_unavailable` or `timeout`: 3, less the turns that kept it since a commit last
+moved it. Each commit carries a `seq` that rises by one, an opaque `checkpoint` of at
+most 4,096 bytes, the turn's counts so far and, once a document failed,
+`failed_reasons`: the failed documents by reason, each one of a closed set, at most 16,
+with any other reason refused 422. A commit whose `seq` the state already holds answers
 `ok` and writes nothing, so a retried commit is safe, the last one included. The last
-commit says `done` with `listing: complete` or `partial` and, when the turn failed, one
-error code.
+commit says `done` with `listing: complete` or `partial`, `held` when the turn kept its
+checkpoint for such a document ([a held cursor](source-mapping.md#the-engines-turn)),
+which has the next turn start a minute later, and, when the turn failed, one error code.
 
 **What a turn uploads.** `put` carries one document: its `document_id` and `revision`
 on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
@@ -993,7 +1027,10 @@ The cap is one count of the source's live copies before the write,
 with no lock between the two: puts of new documents in flight together can each count
 below `max_documents` and all be stored, so a source can pass its cap by the number of
 puts in flight. `over_budget` is any refusal of the gateway for that identity, over its
-budget or not allowed. A live document at the address that carries another actor is
+budget or not allowed. An embedding call not sent for its endpoint
+([model endpoint posture](security.md#model-endpoint-posture)) is no count: `put` answers
+503 `MODEL_ENDPOINT_INSECURE` and writes nothing, which ends the worker's turn with
+`internal`. A live document at the address that carries another actor is
 never replaced: `put` answers 409 `SOURCE_ADDRESS_TAKEN`. The write proves the turn three
 times: when the request arrives, before the embedding call, and again immediately before
 the storage writes, where it reads the lease's holder and the registry row's version. A
@@ -1059,7 +1096,9 @@ too long without naming it, the first answers `failed` with `BATCH_SPLIT`, and t
 worker sends them again in smaller batches. When the model gateway refuses the
 embedding call, nothing is written and each entry to write answers `over_budget`, as its
 `put` would, up to an entry the write's own checks refused, such as one a required suite
-holds, which answers its own `failed` code and ends the batch. A dependency that cannot answer
+holds, which answers its own `failed` code and ends the batch. An embedding call not
+sent for its endpoint writes nothing and ends the batch at its first entry to write,
+which answers `failed` with `MODEL_ENDPOINT_INSECURE`. A dependency that cannot answer
 now, the extractor, the embedding provider or a store, answers its code, such as
 `EXTRACTOR_UNAVAILABLE` or `PROVIDER_UNAVAILABLE`, with the wait it asked for in
 `retry_after_s`, or 30 seconds. A claim that does not hold before any entry is
@@ -1176,10 +1215,16 @@ the Postgres authority a copy whose newest commit still waits on its publication
 held. The copies are retired in one bulk delete under the turn's
 lease, with one `knowledge.delete` audit row that carries the source id, the count and
 the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
-removal that was not applied. The answer's `retired` is the number of copies retired,
-and the source's `sync.removed` is the total its turn's commits retired. A worker
-reader whose upstream marks each document it deletes sends no `absent` observation at
-all, so a copy its listing no longer names stays: a table profile with
+removal that was not applied. A copy a legal hold covers is kept, with a deferral the
+hold's release runs. A reported copy has no retirement queue entry, so when the holds
+cannot be read, or a hold placed since the read refuses the delete, the commit is
+refused with 503 `HOLDS_UNREADABLE` before its checkpoint is written, and the next turn
+reads again from the checkpoint before it. A copy past the source's retention that the
+retention funnel already removed stays removed, and the retry no longer counts it. The
+answer's `retired` is the number of copies retired, and the source's `sync.removed` is
+the total its turn's commits retired.
+A worker reader whose upstream marks each document it deletes sends no `absent`
+observation at all, so a copy its listing no longer names stays: a table profile with
 `deletion_mode: column` ([the table reader](source-mapping.md#the-table-reader)). One
 with `deletion_mode: snapshot` reports absence only after a listing whose row counts held
 while it was read, under the share below.
@@ -1346,19 +1391,23 @@ turn ended. A `failed` source's back-off still holds when its registration chang
 `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` for a listed container whose reader
 cannot ask for changes since a time. A turn is `full` when a request asked for it, the
 registration changed, or no full listing completed within the full interval; a full
-listing that stops part-way stays owed. The source that waited longest is claimed
-first. `claim` answers `retry_after_s`, between 15 seconds and the sync interval, when
-nothing is due.
+listing that stops part-way stays owed. A push source's turn is full only when a request
+asked for it: only its owner lists it, so neither the age of its last full listing nor a
+registration change makes an incremental session's turn full
+([documents an owner's service pushes](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)).
+The source that waited longest is claimed first; a claim that names a source (`name` and
+`namespace`, the name read as `sync_now` reads it) is offered that source alone. `claim`
+answers `retry_after_s`, between 15 seconds and the sync interval, when nothing is due.
 
-| How the turn ended                                                        | `status`            | `reason` | Next turn                                                                                  |
-| ------------------------------------------------------------------------- | ------------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `listing: complete`, no error                                             | `ok`                |          | After the interval                                                                         |
-| `listing: partial`, no error                                              | `importing`         |          | At once                                                                                    |
-| `reconnect_required`                                                      | `needs_reconnect`   |          | After the row changes or `sync_now`                                                        |
-| `tool_not_allowed`, `server_off`, `mapping_changed`                       | `blocked`           | the code | After the row changes or `sync_now`                                                        |
-| `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | `failed`            | the code | After the interval doubled per failure, six hours at most; `sync_now` does not wait for it |
-| `access_revoked`                                                          | `revoked`           |          | Only after the source is assigned again                                                    |
-| `upstream_disabled`                                                       | `upstream_disabled` | the code | After the row changes or `sync_now`                                                        |
+| How the turn ended                                                         | `status`            | `reason` | Next turn                                                                                  |
+| -------------------------------------------------------------------------- | ------------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `listing: complete`, no error                                              | `ok`                |          | After the interval                                                                         |
+| `listing: partial`, no error                                               | `importing`         |          | At once                                                                                    |
+| `reconnect_required`                                                       | `needs_reconnect`   |          | After the row changes or `sync_now`                                                        |
+| `tool_not_allowed`, `server_off`, `mapping_changed`, `api_version_changed` | `blocked`           | the code | After the row changes or `sync_now`                                                        |
+| `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal`  | `failed`            | the code | After the interval doubled per failure, six hours at most; `sync_now` does not wait for it |
+| `access_revoked`                                                           | `revoked`           |          | Only after the source is assigned again                                                    |
+| `upstream_disabled`                                                        | `upstream_disabled` | the code | After the row changes or `sync_now`                                                        |
 
 A status that waits for a person is pinned to the row version it was decided on, so
 assigning the source again offers it once more. The documents a turn leaves out because
@@ -1367,8 +1416,12 @@ counts (`over_cap`, `over_budget`), not a status: the source stays `ok`, and
 `sync.unconverted_reasons` carries them. `sync_now` on an assigned source records the
 request under the namespace's source lease; a turn clears the request it started with,
 when its listing completed or it failed, and leaves one made during the turn for the
-next. A paused source is not claimed and refuses `sync_now` by name: `SOURCE_PAUSED`
-(409), with a message that names the resume.
+next. A `sync_now` with `full` over a plain request that waits records a full request,
+stamped then, in its place, or, while a turn that started with the plain request runs,
+beside it as `full_again`, as an exclusion's request is recorded
+([a source's exclusion list](#a-sources-exclusion-list)). A paused source is not claimed
+and refuses `sync_now` by name: `SOURCE_PAUSED` (409), with a message that names the
+resume.
 
 The subject that assigned the source pauses and resumes it with
 `knowledge.source.update` (`paused`), under the rule a re-sent assignment has: anyone
@@ -1603,16 +1656,19 @@ set to withhold leaves its own documents out by their tag
 
 A withheld copy is still seen by the readers that do not serve it, each for one reason:
 
-| Reader                                                                               | Why it sees a withheld copy                                                |
-| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| The worker subject's page of stored copies and its turn                              | A turn that verifies again uploads only what changed.                      |
-| Erasure, and the erasure export                                                      | A withheld copy is stored content, so an erasure covers it.                |
-| The retirement worker and the sync passes                                            | They retire and reconcile the stored rows.                                 |
-| A write at the address, a move, a restore                                            | A write goes over the stored head, as at a served address.                 |
-| The CLI's offline commands                                                           | They run on the operator's host and serve no request.                      |
-| Totals (`knowledge.inspect`, health, the limits) and the figures of `namespace.tune` | A count of stored rows names no document.                                  |
-| Reads of a mirror namespace                                                          | A mirror namespace holds no assigned source, so nothing in it is withheld. |
-| A store read inside a reader that applies the bound                                  | Its caller dropped the address or the row before or after the read.        |
+| Reader                                                                                                                  | Why it sees a withheld copy                                                         |
+| ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| The worker subject's page of stored copies and its turn                                                                 | A turn that verifies again uploads only what changed.                               |
+| Erasure, and the erasure export                                                                                         | A withheld copy is stored content, so an erasure covers it.                         |
+| The retirement worker and the sync passes                                                                               | They retire and reconcile the stored rows.                                          |
+| A write at the address, a move, a restore                                                                               | A write goes over the stored head, as at a served address.                          |
+| The CLI's offline commands                                                                                              | They run on the operator's host and serve no request.                               |
+| Totals (`knowledge.inspect`, health, the limits) and the figures of `namespace.tune`                                    | A count of stored rows names no document.                                           |
+| Reads of a mirror namespace                                                                                             | A mirror namespace holds no assigned source, so nothing in it is withheld.          |
+| A store read inside a reader that applies the bound                                                                     | Its caller dropped the address or the row before or after the read.                 |
+| The label note of a stewardship assign or review (`document_reads.note_documents`, `document_heads_split` with `noted`) | It answers nothing; the labels it notes only narrow who lists the call's audit row. |
+| A legal hold's coverage, its refusals and its admin's list of what it preserves                                         | A hold preserves a withheld copy as any other.                                      |
+| The bound itself: the tags it reads of addresses its caller holds                                                       | They decide which of those addresses a read leaves out.                             |
 
 `tests/unit/test_document_store_readers.py` lists every function that reads the document
 tables as applying the bound or as one of these. A statement an analyst runs against the
@@ -1714,7 +1770,10 @@ The bound covers three cases:
 A turn that ends with an error does not renew `verified_at`, so a source whose turns
 keep failing expires too. A refusal on Loom's side is a count, not an error
 (`over_cap`, `over_budget`): a source at its document limit whose turns end clean keeps
-its copies. A paused source is not claimed, so it expires once the bound passes.
+its copies. An embedding call not sent for its endpoint is an error, though
+(`MODEL_ENDPOINT_INSECURE`): a source whose turns keep ending on it expires, the copies
+it stored before included. A paused source is not claimed, so it expires once the bound
+passes.
 
 Each pass of the worker reads, before its queue, one page of the active assigned sources
 of every org: one statement, 1,000 rows at most, ordered by the org's SHA-256, the
@@ -2602,12 +2661,14 @@ same code for any cause. The exceptions are these:
    namespace: it says whether the namespace's copies are current, and nothing about one
    person's account at the provider. An administrator here is a caller whose admin
    grant on the source's namespace is verified, on a deployment that requires sign-in
-   and on a request that can be marked; a grant that cannot be verified answers no
-   state, and a reader who is no administrator gets `""`.
+   and on a request that can be marked and is not narrowed to an audience; a grant
+   that cannot be verified answers no state, and a reader who is no administrator
+   gets `""`.
 4. A platform admin's view of a mirror's sources (every mirrored source's status, the
    probe's sampled items and their codes, and the oldest listing start), its sync and
    spend, and its erasure counts, as codes and counts, through `loom doctor`,
-   `knowledge.source.inspect` and the erasure ops.
+   `knowledge.source.inspect` on a request that is not narrowed to an audience, and the
+   erasure ops.
 
 The catalogue (`knowledge.catalog`) applies the rule item by item through one function,
 `catalog_card.visible_item`. An item of a mirrored source shows in full to a reader one of
@@ -2621,10 +2682,11 @@ address names has (a chat channel): an item whose copies no address names, such 
 folder, admits no reader and shows only to the two kinds of administrator, while the
 copies a reader may read still count toward the source's total. With sign-in off, or on a
 call that carries no principal, the grant check passes any role, so there no caller is
-such an administrator. The source's counts and clocks are written in its mirror at the end
-of its sync turn and read in the request's private scope once the request is marked; an
-administrator gets the clocks a listing sets as codes, and their times go to a platform
-admin alone.
+such an administrator. A request narrowed to an audience has no administrator of either
+kind ([reading for an audience](sharing.md#reading-for-an-audience)). The source's counts
+and clocks are written in its mirror at the end of its sync turn and read in the request's
+private scope once the request is marked; an administrator gets the clocks a listing sets
+as codes, and their times go to a platform admin alone.
 
 The rule covers Loom's records, application logs, spans, metrics and caller-visible
 answers. Database-native query, error, mutation, text, profile and trace logs remain
@@ -4454,14 +4516,18 @@ that revision, by leg 1 or by the daily walk, leaves it out again unread; a repl
 the revision, so the thread is read and written once a person replies, and a listing at
 another revision or of a stored copy drops the entry. So does a listing of a thread a
 legal hold covers that started before the retention cut-off, since the hold keeps the
-messages the cut would remove; without retention a hold changes nothing and the entry
-holds. An entry is kept while its thread starts at or above its channel's walk floor
-(`_walk_floor`), the lowest a listing reaches; the entries of a channel the turn did not
-resolve (a followed channel whose follow listing failed) are kept as they were. The map
-holds at most `knowledge_source_max_documents` entries, the threads that started first
-dropped first and counted in `bot_threads_forgotten`. The turn applies the rule only once
-every live process runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released
-hold keeps (`keep`) the copies it deferred under the rule.
+messages the cut would remove, unless the rule left the thread out while a hold kept
+those messages in its render: that entry is stored as `{"revision": ..., "uncut": true}`
+and holds while the hold covers the thread and after it ends, since the cut then keeps
+only some of the same bots' messages, which the rule leaves out as well. Without
+retention a hold changes nothing and the entry holds. An entry is kept while its thread
+starts at or above its channel's walk floor (`_walk_floor`), the lowest a listing
+reaches; the entries of a channel the turn did not resolve (a followed channel
+whose follow listing failed) are kept as they were. The map holds at most
+`knowledge_source_max_documents` entries, the threads that started first dropped first and
+counted in `bot_threads_forgotten`. The turn applies the rule only once every live process
+runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released hold keeps
+(`keep`) the copies it deferred under the rule.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,

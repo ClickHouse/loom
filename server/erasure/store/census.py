@@ -834,13 +834,14 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     # Memory webhook events: a row's identity, key and id, never its text; read for 3
     # days, a day's part dropped within about 4 (the TTL drops whole parts). An
-    # erasure's own memory.erased announcements (no key, user '-') are not residue.
+    # erasure's own memory.erased announcements (no key, user '-') and its notices to
+    # source owners (a source's name and id, user '-') are not residue.
     Substrate(
         "loom.memory_webhook_outbox",
         UID,
         "memory_webhook_outbox.delete",
         "memory_webhook_outbox.delete",
-        not_residue="event_type = 'memory.erased'",
+        not_residue="event_type IN ('memory.erased', 'source.erasure_notice')",
     ),
     # Each entity's degree, by name. Namespace axis only, as the map: `entity_names.prune`
     # deletes a gone name's degree rows with its map rows.
@@ -1265,6 +1266,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Writes each erased namespace's new incarnation (loom.namespace_incarnations, which
     # holds no memory content); erases no table.
     "namespace_incarnations.bump": (),
+    # Erases a label namespace's reached rows in other namespaces, whose own census rows
+    # count them; the residue census counts the scope only.
+    "label_reached.erase": (),
     # Captures again what the removed deliveries landed; erases no table.
     "memory.refusals.delivered": (),
     # Deletes a namespace's vector index state from Postgres, which holds no memory
@@ -1273,6 +1277,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Counts the scope's open transcriptions for the receipt; erases no table. The jobs it
     # counts are deleted by `pg_knowledge.delete` or `documents.tombstone`.
     "media_jobs.cut": (),
+    # Records, then sends, the notices to the owners of the table and push sources the
+    # erasure reached: the ledger row's detail and the owner webhook's event, which names
+    # a source and no person and is no residue; erases no table.
+    "source_owner.capture": (),
+    "source_owner.notify": (),
     # Writes again the status of the hypotheses the user's experiments assessed, whose
     # `kind-status-by:` tag names an experiment key; erases no table.
     "kinds.recompute": (),
@@ -1320,18 +1329,20 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, their reads_as
-    # mappings (the emails and group names a bot's labels read as), and a crawl's
+    # mappings (the emails and group names a bot's labels read as), their tier overrides
+    # (`tier_override`: an admin's free-text reason and actor id), and a crawl's
     # selected addresses, approval and registrant: configuration an admin wrote (ids,
-    # names, a filter's name fragment), and each source's controls, pending changes
-    # (values, change ids, counts and admin subjects) and kept items (item ids, item times,
-    # reasons), deleted by the step; no memory or document content. And the exclusion
-    # rules (typed values, which may name a participant, and notes; a document rule's note
-    # is the excluded document's title) and the controls' `exclude_authors` (upstream
-    # member or bot ids, which may name a person): deleted with the namespace; not by a
-    # user erasure, since a rule naming a person keeps that person's meetings out and a
-    # list naming a person keeps that person's posts out; a speaker erasure rewrites a
-    # document rule's note that names the person (source_rules.retitle_document_notes),
-    # so no title naming an erased speaker stays.
+    # names, a filter's name fragment), and each source's controls (an assigned source's
+    # first-run window among them: a day count), pending changes (values, change ids,
+    # counts and admin subjects) and kept items (item ids, item times, reasons), deleted by
+    # the step; no memory or document content. And the exclusion rules (typed values,
+    # which may name a participant, and notes; a document rule's note is the excluded
+    # document's title) and the controls' `exclude_authors` (upstream member or bot ids,
+    # which may name a person): deleted with the namespace; not by a user erasure, since a
+    # rule naming a person keeps that person's meetings out and a list naming a person
+    # keeps that person's posts out; a speaker erasure rewrites a document rule's note
+    # that names the person (source_rules.retitle_document_notes), so no title naming an
+    # erased speaker stays.
     # And the source cards: an admin's description and tags of a source and its items,
     # the contract choices and note on the terms an admin set, and who wrote them; no
     # memory content.
@@ -1465,7 +1476,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.document_removals": (
         "Addresses, address hashes, causes, item times and hold numbers of removed "
-        "documents, with how each removal was decided: mechanisms, listing sizes and "
+        "documents, the version of the head a privacy removal read, with how each "
+        "removal was decided: mechanisms, listing sizes and "
         "digests, profile digests, and the author entries that emptied a chat copy, each "
         "member or bot id as its digest; no title or text. The record a removal or "
         "retirement leaves so the purge and knowledge.restore know why the document went."

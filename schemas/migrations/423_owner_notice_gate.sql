@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- webhook delivery worker sends a `source.erasure_notice` outbox row or job as a notice
+-- to a table or push source's owner (OWNER_NOTICE_MIGRATION in
+-- server/erasure/domain/owner_notices.py). An erasure enqueues such a notice only once
+-- every live process runs this version (machines.fleet_at): an older build's worker reads
+-- the row as a memory event and gives it up, or sends it without the source's name.

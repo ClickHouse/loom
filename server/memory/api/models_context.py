@@ -297,9 +297,9 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     # `private_notes` and `vocabulary` sections (at most 200, 400 plus 500 its guides share,
     # 300, 250 plus its head line, and 250 tokens) and what its lines say of a replaced
     # decision their memory names, with the legend of those words. The body of a section that
-    # holds text copied from outside Loom or read live sits inside its tag between
-    # `<<data <section> <nonce>>>` and `<</data <nonce>>>` lines, the same bytes for the
-    # same body; the pack's own cut never leaves such a fence open.
+    # holds text copied from outside Loom or read live, or a decision's check line, sits
+    # inside its tag between `<<data <section> <nonce>>>` and `<</data <nonce>>>` lines, the
+    # same bytes for the same body; the pack's own cut never leaves such a fence open.
     rendered: Annotated[str, CONTENT]
     # Each section's body by name, in block order, unfenced; sections that rendered
     # nothing are absent.
@@ -330,8 +330,8 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     # fourth, carries its own `added_chars`, `evidence_truncated` (true when a note was left
     # out) and, for a pack with a `query`, the `abstain` and `retrieval_confidence` of the
     # search of the caller's notes. An entry carries `copied: true`
-    # when its section holds text copied from outside Loom or read live, which `rendered`
-    # fences.
+    # when its section holds text copied from outside Loom or read live, or a decision's
+    # check line, which `rendered` fences.
     section_meta: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # How many sections rendered something.
     section_count: int
@@ -385,11 +385,11 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     # Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack
     # that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise.
     out_of_date: OutOfDateSlot | None = None
-    # What the pack covers, in the summary view: one leg per section the request asked
-    # for, in pack order (`searched`, `cut_off` by the deadline, `unavailable` with the
-    # error code, or skipped by the request), the sources of the namespaces its knowledge
-    # section read and how current each is, the copies it left out for their state, and
-    # one sentence.
+    # What the pack covers, in the summary view: one leg per section the request asked for,
+    # in pack order (`searched`, `cut_off` by the deadline or as advice not ready yet,
+    # `unavailable` with the error code, or skipped by the request), the sources of the
+    # namespaces its knowledge section read and how current each is, the copies it left out
+    # for their state, and one sentence.
     coverage: Coverage | None = None
     # Startup with vocabulary_manifest: the compiled team vocabulary for local matching;
     # null when the namespace delivers no entry or delivery is off.

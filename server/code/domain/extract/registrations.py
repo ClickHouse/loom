@@ -52,7 +52,9 @@ logger = logging.getLogger("loom.code_index.registrations")
 # of `cpp_receivers.py`, `ts_receivers.py`, `py_receivers.py` or `package_keys.py`, or of
 # `_fallback_caller` in `edges_treesitter.py` or `without_template_arguments` in
 # `overlay_merge.py`.
-FACTS_VERSION = 4
+FACTS_VERSION = 6
+# A guarded callback keeps its receiver identity but cannot match a dispatch.
+CONDITIONAL_RECEIVER = "conditional:"
 UNREAD = 0  # the `facts_version` of a `file` row whose facts could not be read
 FACT_LANGS = frozenset({"cpp", "javascript", "typescript", "python"})  # "cpp" is C too
 FILE_ROLE = "file"
@@ -60,6 +62,12 @@ FILE_ROLE = "file"
 MAX_SOURCE_BYTES = 512 * 1024
 MAX_KEY = 200  # not a setting: a longer key is dropped, since a cut one is stated by nothing
 MAX_FACTS_PER_FILE = 2_000  # not a setting: a cut file counts as read, as one over the size
+
+# Methods that take a handler without an event name.
+OBSERVER_METHODS = frozenset({
+    "subscribe", "observe", "watch", "listen", "register", "addObserver", "addHandler",
+    "addCallback", "onChange", "add_listener", "add_callback", "add_observer", "add_handler",
+})  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)

@@ -189,17 +189,17 @@ _KNOWN: TtlCache[tuple[str, str, str, str], int] = TtlCache(
     300, name="knowledge.extractors.known", maxsize=4096
 )
 
-# Each source's stored profile by (org, registration namespace, name), read once a sync
-# pass (`pass_profiles`).
-_PASS: ContextVar[dict[tuple[str, str, str], StoredProfile] | None] = ContextVar(
-    "source_profiles", default=None
-)
+# Each source's stored profile by (org, registration namespace, name).
+type ProfileMemo = dict[tuple[str, str, str], StoredProfile]
+# The profiles read once a sync pass or a worker's turn (`pass_profiles`).
+_PASS: ContextVar[ProfileMemo | None] = ContextVar("source_profiles", default=None)
 
 
 @contextlib.contextmanager
-def pass_profiles(memo: dict[tuple[str, str, str], StoredProfile]) -> Iterator[None]:
-    """The block's profile reads, a sync pass's, keep each source's profile in `memo`: a
-    change applied during the pass is read by the next one."""
+def pass_profiles(memo: ProfileMemo) -> Iterator[None]:
+    """The block's profile reads, a sync pass's or a worker turn's puts', keep each
+    source's profile in `memo`: a change applied while one is held is read once a fresh
+    memo is bound."""
     token = _PASS.set(memo)
     try:
         yield
@@ -257,9 +257,9 @@ async def for_sources(
     derive of its items applies and `behind` compares their records with, from the rows
     of the source's own id (`_of`). That id is the one `ids` gives, else the one the name
     is registered under now, read for the keys that hold rows alone. One statement per
-    namespace, memoised in the bound sync pass; a key with no rows of its id reads the
-    defaults. ProfileUnreadable for a row that does not decode, so nothing is derived
-    under it; a failed read raises as the store raised it, so a retry may pass."""
+    namespace, memoised in the bound memo (`pass_profiles`); a key with no rows of its id
+    reads the defaults. ProfileUnreadable for a row that does not decode, so nothing is
+    derived under it; a failed read raises as the store raised it, so a retry may pass."""
     memo = _PASS.get()
     found: dict[tuple[str, str], StoredProfile] = {}
     missing: dict[str, list[str]] = {}
@@ -517,7 +517,8 @@ async def validate_all(
     and an add run: its field rules, then its extractors and container rule, then its
     facet rules beside the stored ones of a kind this build does not read (`unread`, by
     rule id), against the stored profile `before` (None for a new source), then its block
-    and strip rules, then its backport rules (`validate_backports`), then what its block
+    and strip rules, then the rules a worker's copies never take (`validate_worker_rules`),
+    then its backport rules (`validate_backports`), then what its block
     and dictionary facet rules read, then its unresolvable schemes, which it leaves in
     their stored form (`parse_schemes`). `sent` holds the keys a change sends (None on an
     add, which sends them all): the extractors' own checks run only for a change that
@@ -533,9 +534,35 @@ async def validate_all(
     validate_facets(p, unread=unread, before=before)
     validate_blocks(p, index)
     validate_boilerplate(p)
+    validate_worker_rules(p, specs, kind)
     validate_backports(p, kind, own=sent is None or "backports" in sent)
     await validate_facet_sources(org, namespace, p)
     p.unresolvable_schemes = list(link_checks.parse_schemes(p.unresolvable_schemes))
+
+
+def validate_worker_rules(p: SourceProfile, specs: Sequence[ExtractorSpec], kind: str) -> None:
+    """Refuse, on a source whose copies a worker uploads (`domain.WORKER_KIND`), the
+    rules only a write of Loom's own sync applies: a worker's put stores the text it sent
+    and chunks it with no key, so a strip rule and an extractor with a key output would
+    never run (`worker_source_rule`, naming the field at fault). A derive of the copy
+    reads every other rule (`item_links_write._worker_profile`)."""
+    if kind != domain.WORKER_KIND:
+        return
+    if p.boilerplate:
+        raise _rule_refused(
+            "profile.boilerplate",
+            "worker_source_rule",
+            "a worker's put stores the text it sent, so its copies take no strip rule",
+        )
+    keyed = {s.rule.id for s in specs if s.emits_keys}
+    for i, e in enumerate(p.extractors):
+        if (rule_id := profiles.entry_id(e)) in keyed:
+            raise _extractor_refused(
+                f"profile.extractors[{i}]",
+                rule_id,
+                "a worker's put keys no chunk, so its copies take no key output",
+                "worker_source_rule",
+            )
 
 
 def validate_backports(p: SourceProfile, kind: str, *, own: bool = True) -> None:

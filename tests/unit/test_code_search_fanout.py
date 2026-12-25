@@ -175,6 +175,14 @@ def test_single_repository_keeps_connectivity(
     asyncio.run(h.handle_code_search(_inp(**scope, connectivity="support")))
 
 
+def test_multi_repository_ignores_relative_focus_paths() -> None:
+    single = _Single({"a": _out("a", 1), "b": _out("b", 1)})
+    hint = dict(path="src/one.py", start_line=1, end_line=2, commit="a" * 40, blob_sha="b" * 40)
+    _fan(_inp(namespaces=["a", "b"], focus_paths=["src/one.py"], delivered_ranges=[hint]), single)
+    assert [call.delivered_ranges for call in single.calls] == [[], []]
+    assert [call.focus_paths for call in single.calls] == [[], []]
+
+
 def test_multi_repository_skips_connectivity() -> None:
     single = _Single({"a": _out("a", 1), "b": _out("b", 1)})
     _fan(_inp(namespaces=["a", "b"], connectivity="weighted"), single)

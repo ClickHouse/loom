@@ -259,23 +259,65 @@ async def document_heads(
     source nobody verified within the bound, a document of a native source withheld
     past its deletion bound, or one whose newest row the label condition leaves out
     (`documents.label_hidden`), which answers as missing, as `knowledge.get` answers it."""
-    heads, _ = await document_heads_split(org, namespace, source_uris)
-    return heads
+    from server.knowledge.store import documents as documents_repo
+
+    heads = await _served_heads(org, namespace, source_uris)
+    hidden = await documents_repo.label_hidden(org, namespace, list(source_uris), own_write=True)
+    return {uri: head for uri, head in heads.items() if uri not in hidden}
 
 
 async def document_heads_split(
-    org: str, namespace: str, source_uris: list[str]
+    org: str, namespace: str, source_uris: list[str], *, noted: bool = False
 ) -> tuple[dict[str, DocumentHead], set[str]]:
-    """`document_heads`, and apart from them the sources among `source_uris` whose newest
-    row, a deleted one included, the label condition leaves out: a read that names its
-    targets, as stewardship does, leaves such a target out as one it holds nothing for,
-    never as a missing one, after the document is deleted or moved too."""
+    """The live heads among `source_uris` of `namespace`, a target, as `document_heads`
+    reads them, and apart from them the sources the label condition hides, each judged by
+    its rows under the target and under its derived shadow (`documents.label_split`): a
+    read that names its targets, as stewardship does, leaves a hidden one out as one it
+    holds nothing for, never as a missing one, after the document is deleted, moved or
+    stored in the shadow too. A head is served only when the condition keeps its own row.
+
+    `noted`, for a call whose audit row names its targets' addresses (a stewardship
+    assign or review): each row the condition keeps of those a source is judged by is
+    noted for the request's audit rows that name its address (`audit_label.note`), so the
+    audit row is listed only to the readers of its label."""
+    from server.knowledge.store import documents as documents_repo
+
+    heads = await _served_heads(org, namespace, source_uris)
+    uris = list(source_uris)
+    kept, hidden = await documents_repo.label_split(org, namespace, uris, own_write=True)
+    if noted:
+        _note_kept(org, kept)
+    own = {uri for uri, rows in kept.items() if any(r["namespace"] == namespace for r in rows)}
+    return {uri: head for uri, head in heads.items() if uri in own}, hidden
+
+
+async def note_documents(org: str, namespace: str, source_uris: list[str]) -> None:
+    """The note of `document_heads_split` with `noted`, with no head read: for a call
+    whose audit row names the addresses and that reads none of their heads (a stewardship
+    assign that finds nothing stored and changes nothing)."""
+    from server.knowledge.store import documents as documents_repo
+
+    kept, _ = await documents_repo.label_split(org, namespace, source_uris, own_write=True)
+    _note_kept(org, kept)
+
+
+def _note_kept(org: str, kept: Mapping[str, Sequence[dict[str, Any]]]) -> None:
+    """Note each row of `kept`, by address, each under its own name, for the request's
+    audit rows that name its address."""
+    for uri, rows in kept.items():
+        for row in rows:
+            audit_label.note({**row, "org": org, "source_uri": uri})
+
+
+async def _served_heads(
+    org: str, namespace: str, source_uris: list[str]
+) -> dict[str, DocumentHead]:
+    """The live heads among `source_uris` of `namespace` no copy or native source rule
+    withholds, read without a title or a text, before any label is judged."""
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
-    heads = await documents_repo.document_heads(org, namespace, served, own_write=True)
-    hidden = await documents_repo.label_hidden(org, namespace, list(source_uris), own_write=True)
-    return {uri: head for uri, head in heads.items() if uri not in hidden}, hidden
+    return await documents_repo.document_heads(org, namespace, served, own_write=True)
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:

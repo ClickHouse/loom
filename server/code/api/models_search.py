@@ -19,18 +19,21 @@ from pydantic import (
 from server.code.api.models_common import (
     _CodeIdentity,
     _drop_empty_lessons,
+    _FocusPaths,
     _lead_namespaces,
     _LessonsOut,
     _NamedNamespace,
+    _relative_hint,
     _ResultLessons,
     _trim_namespaces,
 )
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
+from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.domain.rerank_names import CodeSearchRerankName, RerankName
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_HIDDEN, MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 # ============================================================
@@ -42,7 +45,27 @@ from server.operations.reply_shape import ReplyChars
 QUERY_MAX_CHARS = 20000
 
 
-class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput, AudienceInput):
+class CodeDeliveredRange(ClosedModel):
+    """One inline source range the caller still has in its current session."""
+
+    path: str = Field(min_length=1, max_length=1024)
+    start_line: int = Field(strict=True, ge=1, lt=2**32)
+    end_line: int = Field(strict=True, ge=1, lt=2**32)
+    commit: str = Field(pattern="^[0-9a-f]{40}$")
+    blob_sha: str = Field(pattern="^[0-9a-f]{40}$")
+
+    @model_validator(mode="after")
+    def _check_range(self) -> CodeDeliveredRange:
+        if not _relative_hint(self.path):
+            raise ValueError("expected a repository-relative path")
+        if not 0 <= self.end_line - self.start_line < 2000:
+            raise ValueError("expected a range of 1 to 2000 lines")
+        return self
+
+
+class CodeSearchInput(
+    _NamedNamespace, _FocusPaths, _ResultLessons, ReplyChars, PerItemInput, AudienceInput
+):
     # The question, identifier or phrase to search for; a symbol-shaped query tries the
     # symbol table first, then the file table when it reads as a path or a path:line
     # (`route` says whether they answered). A long one (a pasted issue body) is clipped to
@@ -52,6 +75,17 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput,
     query: str = Field(
         min_length=1,
         description="Issue, task, behavior question or identifier to locate in indexed code.",
+    )
+
+    delivered_ranges: Annotated[list[CodeDeliveredRange], LEDGER_HIDDEN] = Field(
+        default_factory=list,
+        max_length=16,
+        fail_fast=True,
+        description=(
+            "Break close ties away from up to 16 inclusive line ranges still visible at the "
+            "given Git head and blob, empty by default."
+        ),
+        json_schema_extra=MCP_HIDDEN,
     )
 
     # The whole text, with its line breaks, when `query` is only its opening (a bug

@@ -27,17 +27,17 @@ from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.lang_typescript_nodes import _is_function_like, _unwrap
 from server.code.domain.extract.package_keys import py_import_bindings, ts_import_bindings
 from server.code.domain.extract.py_receivers import PyReceiverTyper
-from server.code.domain.extract.registrations import MAX_KEY, Registration
+from server.code.domain.extract.registrations import (
+    CONDITIONAL_RECEIVER,
+    MAX_KEY,
+    OBSERVER_METHODS,
+    Registration,
+)
 from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.treesitter import ParsedFile, node_text
 from server.code.domain.extract.ts_receivers import _FUNCTION_NODES, ReceiverTyper
 
 _ON = frozenset({"on", "once", "addListener", "prependListener", "addEventListener"})
-# methods that take the handler and name no event
-_ADDERS = frozenset({
-    "subscribe", "observe", "watch", "listen", "register", "addObserver", "addHandler",
-    "addCallback", "onChange", "add_listener", "add_callback", "add_observer", "add_handler",
-})  # fmt: skip
 _LIST_ADDS = frozenset({"push", "unshift", "append", "insert", "add"})
 _SIGNAL_SENDS = frozenset({"send", "send_robust"})
 # a library's types: two objects of one need not be the same
@@ -80,8 +80,10 @@ def _sites(methods: frozenset[str]) -> re.Pattern[bytes]:
     return re.compile(rf"[.@]\s*({'|'.join(sorted(methods))})(?=\s*[(<])".encode())
 
 
-_JS_SITES = _sites(_ON | _ADDERS | _LIST_ADDS | {"emit", "forEach"})
-_PY_SITES = _sites(_ON | _ADDERS | _LIST_ADDS | _SIGNAL_SENDS | {"emit", "connect", "receiver"})
+_JS_SITES = _sites(_ON | OBSERVER_METHODS | _LIST_ADDS | {"emit", "forEach"})
+_PY_SITES = _sites(
+    _ON | OBSERVER_METHODS | _LIST_ADDS | _SIGNAL_SENDS | {"emit", "connect", "receiver"}
+)
 _JS_LOOPS = re.compile(
     rb"for\s*(?:await\s*)?\(\s*(?:const|let|var)\s+([\w$]+)\s+of\s+[\w$.#]+\s*\)"
 )
@@ -90,6 +92,8 @@ _PY_LOOPS = re.compile(rb"for\s+(\w+)\s+in\s+[\w.]+\s*:")
 # no two matches share a line
 _PY_IMPORT = re.compile(r"import[^\S\n]*(?:\([^()]*\))?[^\n]*")
 
+_BLOCKS = frozenset({"block", "statement_block", "module", "program"})
+_EXITS = re.compile(rb"\b(?:return|throw|raise)\b")
 _JS_CALLED = "(call_expression function: (identifier) @called)"
 _PY_CALLED = "(call function: (identifier) @called)"
 # the names the functions of a tree bind: `@defined` where it can be a symbol of the file
@@ -200,6 +204,48 @@ def _token(kind: str, name: str) -> str:
     return f"{kind}:{name}" if len(name) <= MAX_KEY else ""
 
 
+def _conditional_child(parent: Any, child: Any) -> bool:
+    """Whether reaching the parent still leaves a choice of running this child."""
+    kind = parent.type
+    if kind in ("if_statement", "ternary_expression"):
+        return bool(child != parent.child_by_field_name("condition"))
+    if kind == "conditional_expression":  # Python: consequence, condition, alternative
+        parts = [p for p in parent.named_children if p.type != "comment"]
+        return len(parts) != 3 or child != parts[1]
+    if kind in ("boolean_operator", "binary_expression", "augmented_assignment_expression"):
+        operator = parent.child_by_field_name("operator")
+        return child == parent.child_by_field_name("right") and (
+            kind == "boolean_operator"
+            or operator is not None
+            and operator.type in ("&&", "||", "??", "&&=", "||=", "??=")
+        )
+    if kind in ("while_statement", "for_statement", "for_in_statement"):
+        return child in (
+            parent.child_by_field_name("body"),
+            parent.child_by_field_name("increment"),
+        )
+    if kind == "try_statement":
+        return child.type in ("catch_clause", "except_clause", "else_clause")
+    return kind in ("switch_case", "switch_default", "case_clause")
+
+
+def _catches_all(statement: Any) -> bool:
+    """A typed Python handler might let the exception through."""
+    return statement.child_by_field_name("handler") is not None or any(
+        child.type == "except_clause" and child.child_by_field_name("value") is None
+        for child in statement.named_children
+    )
+
+
+def _optional_member(member: Any) -> bool:
+    """An optional access before the registration can skip it, one on its result cannot."""
+    while member.type == "member_expression":
+        if any(c.type in ("optional_chain", "?.") for c in member.children):
+            return True
+        member = _object(member)
+    return False
+
+
 def event_facts(pf: ParsedFile, path: str) -> Iterator[Registration]:
     return _File(pf, path).facts()
 
@@ -214,6 +260,7 @@ class _File:
         # a scope node's id -> the names it binds, each with the qualified name of the
         # symbol it is there, '' for any other value and None for a `global` of Python
         self._bound: defaultdict[int, dict[str, str | None]] = defaultdict(dict)
+        self._guarded: dict[int, bool] = {}
         self._fields: dict[int, dict[str, bool]] = {}  # a class node's id -> `_read_fields`
 
     def _captures(self, pattern: str, node: Any) -> dict[str, list[Any]]:
@@ -294,17 +341,27 @@ class _File:
         if method in _ON:
             key = self._literal(first) if len(arguments) > 1 else ""
             if key and (handler := self._function(arguments[1])):
-                yield self._event("on", key, line, handler, receiver)
+                yield self._event(
+                    "on", key, line, handler, receiver, optional=_optional_member(named.parent)
+                )
         elif method == "emit":
             if key := self._literal(first):
                 yield self._event("emit", key, line, self._caller(line), receiver)
-        elif method in _ADDERS:
+        elif method in OBSERVER_METHODS:
             if handler := self._function(first):
-                yield self._event("on", f"{method}()", line, handler, receiver)
+                yield self._event(
+                    "on",
+                    f"{method}()",
+                    line,
+                    handler,
+                    receiver,
+                    optional=_optional_member(named.parent),
+                )
         elif method in _LIST_ADDS:
             # `insert` takes a position first
+            optional = _optional_member(named.parent)
             for value in arguments if method in ("push", "unshift") else arguments[-1:]:
-                yield from self._list_add(receiver, value, line)
+                yield from self._list_add(receiver, value, line, optional=optional)
         elif method == "forEach":
             if _is_function_like(first) and (parameters := _parameters(_unwrap(first))):
                 yield from self._list_calls(receiver, parameters[0], _unwrap(first))
@@ -341,12 +398,72 @@ class _File:
             if emitter is not None:
                 yield self._event("on", key, line, handler, emitter)
 
-    def _event(self, role: str, key: str, line: int, symbol: str, emitter: Any) -> Registration:
+    def _event(
+        self, role: str, key: str, line: int, symbol: str, emitter: Any, *, optional: bool = False
+    ) -> Registration:
         # only the head is read: each call of a long chain has the whole text before it here
         start = emitter.start_byte
         head = self._source[start : min(emitter.end_byte, start + 8 * _MAX_CONTAINER)]
         written = " ".join(head.decode("utf-8", "ignore").split())[:_MAX_CONTAINER]
-        return Registration(role, key, line, symbol, written, self._tokens(emitter))
+        receiver = self._tokens(emitter)
+        if role == "on" and (optional or self._conditional(emitter)):
+            receiver = CONDITIONAL_RECEIVER + receiver
+        return Registration(role, key, line, symbol, written, receiver)
+
+    @cached_property
+    def _first_exit(self) -> dict[int, int]:
+        """Block id to the end of its first statement that can skip later siblings."""
+        first: dict[int, int] = {}
+        # One walk per shared ancestor and kind of exit. A handler can catch a
+        # throw but never a return. A finally block runs before either escapes.
+        seen: set[tuple[int, bool]] = set()
+        node_at = self._root.descendant_for_byte_range
+        for match in _EXITS.finditer(self._source):
+            keyword = node_at(*match.span())
+            if keyword.type not in ("return", "throw", "raise"):
+                continue
+            node = keyword.parent
+            if node is None or node.type != f"{keyword.type}_statement":
+                continue
+            thrown = keyword.type != "return"
+            while (node.id, thrown) not in seen:
+                seen.add((node.id, thrown))
+                parent = node.parent
+                if parent is None or parent.type in self._scopes:
+                    break
+                if (
+                    thrown
+                    and parent.type == "try_statement"
+                    and node == parent.child_by_field_name("body")
+                    and _catches_all(parent)
+                ):
+                    break
+                if parent.type in _BLOCKS:
+                    first[parent.id] = min(first.get(parent.id, node.end_byte), node.end_byte)
+                node = parent
+        return first
+
+    def _conditional(self, node: Any) -> bool:
+        """A branch outside the function controls its creation, not the call inside it."""
+        # Registrations in one block or call chain share the walk up the tree.
+        passed = []
+        while node.id not in self._guarded:
+            passed.append(node.id)
+            parent = node.parent
+            if parent is None or parent.type in self._scopes:
+                guarded = False
+                break
+            if _conditional_child(parent, node) or (
+                parent.type in _BLOCKS
+                and node.start_byte >= self._first_exit.get(parent.id, parent.end_byte)
+            ):
+                guarded = True
+                break
+            node = parent
+        else:
+            guarded = self._guarded[node.id]
+        self._guarded.update(dict.fromkeys(passed, guarded))
+        return guarded
 
     def _signal(self, node: Any) -> str:
         """The key of a signal, by its name in its own module; '' for what is none."""
@@ -380,11 +497,15 @@ class _File:
         origin = self._origin(node, name)
         return (f"[]{origin[1]}", _token("module", "#".join(origin))) if origin else ("", "")
 
-    def _list_add(self, held: Any, value: Any, line: int) -> Iterator[Registration]:
+    def _list_add(
+        self, held: Any, value: Any, line: int, *, optional: bool
+    ) -> Iterator[Registration]:
         node, name = self._reference(value)
         key, token = self._list(held) if name else ("", "")
         if not key:
             return
+        if optional or self._conditional(held):
+            token = CONDITIONAL_RECEIVER + token
         if handler := self._function(value):
             yield Registration("list_add", key, line, handler, receiver=token)
         elif node.type == "identifier" and (taker := self._taker(node, name)):

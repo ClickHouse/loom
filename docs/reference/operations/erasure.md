@@ -233,7 +233,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `scope_sentence` | `str \| None` | What the erasure covered, worded for the kind of view its requester confirmed it from; the same words on every receipt of that kind. |
 | `derived_erased` | `dict[str, int] \| None` | A `speaker` erasure's documents, memories and shadow rows built from the person's items that it erased with every version, by kind; a held document counts once its hold is released, in a namespace you administer. |
 | `derived_scrubbed` | `dict[str, int] \| None` | A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the person's words, by kind. |
-| `derived_outside_scope` | `int \| None` | A `speaker` erasure's derived rows that quote or name the person outside its reach, left in place. |
+| `derived_outside_scope` | `int \| None` | A `speaker` erasure's derived rows that quote or name the person outside its reach, left in place; a `namespace` or `namespace_list` erasure's rows of other namespaces labelled with an erased name, or carrying a removal of one, that it… |
 | `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
 | `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): the first 500 it kept that you read, in (namespace, key) order, with no cursor. |
 | `added_rows_total` | `int \| None` | Every added row it kept, listed or not: the CLI and the dashboard print how many added_rows does not list. |
@@ -246,6 +246,8 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `outside_left` | `int \| None` | The decisions and derived rows it found quoting or naming the person outside its reach, left and recorded so a later preview lists them (a decision found there by its key alone is counted in `decisions_outside_scope` only): 0 when it… |
 | `outside_line` | `str \| None` | Who erases those rows: the same words on every person receipt that answers `outside_left`. |
 | `user_erasure_sentence` | `str \| None` | A `speaker` erasure's words for what a user erasure erases, which no person erasure does: the same bytes on every person receipt and export, and on `erasure.list`. |
+| `owner_notices` | `list[OwnerNotice]` | The owners of the table and push sources whose copies a `namespace`, `namespace_list` or `speaker` erasure reached, one entry a source, each told the raw records it keeps are its own to erase; [] when it reached none. |
+| `owner_notices_cut` | `int` | The sources it reached past the 1000 an erasure tells, whose owners were not told; 0 for none. |
 
 ## `erasure.suppressions_list`
 

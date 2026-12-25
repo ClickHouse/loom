@@ -1304,7 +1304,7 @@ namespace's, by key; nothing is inherited down the collection tree. Inheriting w
 every agent write read its collection's ancestors with sequential consistency, and a
 moved collection would change the rules of its documents without anyone setting them.
 `collection.document_rules_set` answers `children_without`: the collections below it, at
-any depth (the cached sharing tree, `sharing.MAX_DEPTH` levels, nearest first), that the
+any depth (the cached sharing tree, `collection_tree.MAX_DEPTH` levels, nearest first), that the
 caller's token reaches (`sharing.roles`) and that lack a rule the call set, read with
 sequential consistency, at most 100. A child lacks a prefix it does not hold, Agent
 drafts when the call turned them on and it holds them off, or another automatic-anchors

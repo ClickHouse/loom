@@ -73,6 +73,7 @@ def _row(**over: Any) -> dict[str, Any]:
         "bot_threads_exclude": 1,
         "bot_threads_keep_channels": [CID],
         "bot_threads_keep_authors": [ALERTS_BOT, ANA],
+        "backfill_days": None,
         "version": 3,
         **over,
     }
@@ -313,7 +314,7 @@ def test_threads_left_out_are_kept_down_to_their_channel_s_walk_floor(
     daily walk would fetch it again each day), when one below the floor or of a channel
     the source no longer holds is kept, when a channel the turn did not resolve loses its
     entries, or when the bound drops a thread that started later before one that started
-    first, uncounted."""
+    first, or leaves the dropped threads uncounted."""
     from server.knowledge.app import source_sync_slack as sync
     from server.settings import settings
 
@@ -326,9 +327,9 @@ def test_threads_left_out_are_kept_down_to_their_channel_s_walk_floor(
         entries={OTHER: {}, CID: {}},
         result=SimpleNamespace(kind_state={sync.BOT_THREADS_FORGOTTEN: 0}),
         bot_left_out={
-            **{f"{OTHER}/{ts[age]}": f"r{age}" for age in ts},
-            unresolved: "rc",
-            f"C0123GONE/{ts[1]}": "r",  # a channel the source no longer holds
+            **{f"{OTHER}/{ts[age]}": sync._LeftOut(f"r{age}") for age in ts},
+            unresolved: sync._LeftOut("rc"),
+            f"C0123GONE/{ts[1]}": sync._LeftOut("r"),  # a channel the source no longer holds
         },
     )
     kept = {f"{OTHER}/{ts[age]}": f"r{age}" for age in (1, 10, 29)}
@@ -350,7 +351,7 @@ def test_threads_left_out_are_read_again_under_other_lists() -> None:
     rule = BotThreads(True, keep_channels=(CID,))
     lists = sync._lists_key(rule, ("answer_app",), 0)
     detail = {sync.BOT_THREADS_SEEN: {f"{OTHER}/1.0": "r1"}, sync.BOT_THREADS_LISTS: lists}
-    assert sync._left_out_before(detail, rule, lists) == {f"{OTHER}/1.0": "r1"}
+    assert sync._left_out_before(detail, rule, lists) == {f"{OTHER}/1.0": sync._LeftOut("r1")}
     others = [
         sync._lists_key(BotThreads(True, keep_channels=(CID, OTHER)), ("answer_app",), 0),
         sync._lists_key(rule, (), 0),
@@ -361,17 +362,49 @@ def test_threads_left_out_are_read_again_under_other_lists() -> None:
     assert sync._left_out_before(detail, BotThreads(), lists) == {}
 
 
+def test_a_left_out_thread_judged_uncut_is_stored_in_a_form_an_older_reader_skips() -> None:
+    """Fails when an entry judged with the messages a legal hold kept from the retention cut
+    loses that mark across turns, when an entry judged otherwise is stored in another form
+    than its revision, or when a form this build does not write is read as an entry. A
+    reader that takes only revisions skips the marked form, so it reads that thread again
+    rather than misread it."""
+    from server.knowledge.app import source_sync_slack as sync
+
+    rule = BotThreads(True)
+    lists = sync._lists_key(rule, (), 1)
+    stored = {
+        f"{OTHER}/1.0": "r1",
+        f"{OTHER}/2.0": {"revision": "r2", "uncut": True},
+        f"{OTHER}/3.0": 3,
+        f"{OTHER}/4.0": {"uncut": True},
+    }
+    detail = {sync.BOT_THREADS_SEEN: stored, sync.BOT_THREADS_LISTS: lists}
+    read = sync._left_out_before(detail, rule, lists)
+    assert read == {f"{OTHER}/1.0": sync._LeftOut("r1"), f"{OTHER}/2.0": sync._LeftOut("r2", True)}
+    assert {item: e.stored_form() for item, e in read.items()} == {
+        f"{OTHER}/1.0": "r1",
+        f"{OTHER}/2.0": {"revision": "r2", "uncut": True},
+    }
+    # A reader that takes only revisions (`isinstance(value, str)`) skips the marked entry.
+    assert not isinstance(read[f"{OTHER}/2.0"].stored_form(), str)
+
+
 def test_the_left_out_threads_are_a_map_keyed_by_document() -> None:
     """Fails when the left-out threads go into the sync state's head: under the Postgres
-    authority every turn would write the whole map, not the entries it changed."""
+    authority every turn would write the whole map, not the entries it changed. An entry
+    of either form reads back as written."""
     from server.knowledge.app import source_sync_slack as sync
     from server.knowledge.store import sources as sources_store
 
+    seen = {f"{OTHER}/1.0": "r1", f"{OTHER}/2.0": {"revision": "r2", "uncut": True}}
     row = sources_store.state_row(
-        SID, "", {sync.BOT_THREADS_SEEN: {f"{OTHER}/1.0": "r1"}, sync.BOT_THREADS_LISTS: "d"}
+        SID, "", {sync.BOT_THREADS_SEEN: seen, sync.BOT_THREADS_LISTS: "d"}
     )
     assert list(row.members) == [sync.BOT_THREADS_SEEN]
     assert json.loads(row.detail) == {sync.BOT_THREADS_LISTS: "d"}
+    members = [(name, text) for name, held in row.members.items() for text in held.values()]
+    read = json.loads(sources_store.spliced(row.detail, members))
+    assert read == {sync.BOT_THREADS_SEEN: seen, sync.BOT_THREADS_LISTS: "d"}
 
 
 # ---- a removal a hold deferred -----------------------------------------------------------

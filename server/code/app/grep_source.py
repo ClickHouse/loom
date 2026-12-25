@@ -19,7 +19,13 @@ from server.code.domain.definition_header import (
     python_definition_header,
     shown_header_lines,
 )
-from server.code.domain.symbol_body import complete_source_span, retained_source_lines
+from server.code.domain.symbol_body import (
+    CONTINUED_LINE_PREFIX,
+    CONTINUED_LINE_SUFFIX,
+    complete_source_span,
+    has_continuation_note,
+    retained_source_lines,
+)
 from server.code.store.index import CodeRepo
 from server.observability import degradations
 
@@ -473,15 +479,36 @@ async def recover_page_context(
             for result in _missing_context_ranges(source, _unread_headers(source, matches, wanted))
             if budget is None or result.path in window_paths
         ]
+    await _read_verified(
+        repo, org, ns, missing, revisions, max_source_bytes, budget, stage="context_recovery"
+    )
+    _merge_verified_context(source, missing)
+
+
+async def _read_verified(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    missing: list[CodeReadRange],
+    revisions: dict[str, str],
+    max_source_bytes: int,
+    budget: Budget | None,
+    *,
+    stage: str,
+) -> None:
+    """Fill `missing` from the source at `revisions`. `stage` names the caller's step in
+    its span (`grep.<stage>`), its budget cut and its degradation, so a cut answer says
+    which step was cut."""
     if not missing:
         return
     readable = [result for result in missing if result.path in revisions]
-    with code_span("grep.context_recovery") as span:
+    label = f"grep {stage.replace('_', ' ')}"
+    with code_span(f"grep.{stage}") as span:
         if not readable:
             span_attrs(span, abstain=True, reason="revision_unavailable")
             return
         if budget is not None and budget.left_ms() <= 0:
-            budget.drop("grep context recovery skipped")
+            budget.drop(f"{label} skipped")
             span_attrs(span, abstain=True, reason="deadline")
             return
         try:
@@ -496,16 +523,89 @@ async def recover_page_context(
                 )
         except TimeoutError:
             if budget is not None:
-                budget.drop("grep context recovery timed out")
+                budget.drop(f"{label} timed out")
             span_attrs(span, reason="deadline")
         except Exception as exc:  # noqa: BLE001 — keep the surrounding indexed evidence when recovery fails
-            degradations.partial("code_index", "context_recovery_dropped", exc)
-            logger.debug("grep context recovery failed: %s", type(exc).__name__)
+            degradations.partial("code_index", f"{stage}_dropped", exc)
+            logger.debug("%s failed: %s", label, type(exc).__name__)
             span_attrs(span, reason="source_unavailable")
         recovered = sum(bool(result.windows) for result in readable)
         eof = sum(result.status == "out_of_range" for result in readable)
         span_attrs(span, results=recovered, truncated=recovered + eof < len(missing))
-    _merge_verified_context(source, readable)
+
+
+def marked_fragment(row: dict[str, Any]) -> bool:
+    """The chunker can split one long line or end a window with a continuation note."""
+    if row.get("kind") == "class_skeleton" or row.get("source_from_git"):
+        return False
+    text = str(row.get("content") or "")
+    if row.get("start_line") == row.get("end_line") and text.endswith(
+        (CONTINUED_LINE_SUFFIX, CONTINUED_LINE_SUFFIX + "\n")
+    ):
+        return True
+    return has_continuation_note(row, text)
+
+
+async def recover_split_lines(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    chunks: list[dict[str, Any]],
+    *,
+    max_chars: int,
+    budget: Budget | None,
+) -> list[dict[str, Any]]:
+    """Read each marked span once at its indexed revision, within the scan allowance."""
+    missing: dict[tuple[str, int, int], CodeReadRange] = {}
+    prefixes: dict[tuple[str, int, int], list[str]] = {}
+    revisions: dict[str, str] = {}
+    for row in chunks:
+        max_chars -= len(str(row["content"]))
+        if max_chars <= 0:
+            return chunks
+        path = str(row["path"])
+        commit = str(row.get("indexed_commit") or "")
+        if revisions.setdefault(path, commit) != commit:
+            revisions[path] = ""
+        if commit and marked_fragment(row):
+            start, end = int(row["start_line"]), int(row["end_line"])
+            missing[path, start, end] = CodeReadRange(
+                path=path, start_line=start, end_line=end, status="not_indexed"
+            )
+            text = str(row["content"])
+            if has_continuation_note(row, text):
+                prefixes.setdefault((path, start, end), []).append(
+                    text.rpartition(CONTINUED_LINE_PREFIX)[0]
+                )
+    readable = [r for r in missing.values() if revisions[r.path]]
+    if not readable:
+        return chunks
+    await _read_verified(
+        repo, org, ns, readable, revisions, max_chars, budget, stage="split_line_check"
+    )
+    # SQL can count a separator inside a string as a newline. A window from the
+    # right commit but the wrong physical line must keep its coverage warning.
+    for key, expected in prefixes.items():
+        windows = missing[key].windows
+        if windows and any(not windows[0].text.startswith(prefix) for prefix in expected):
+            del missing[key]
+    result = []
+    replaced: set[tuple[str, int, int]] = set()
+    for row in chunks:
+        key = (str(row["path"]), int(row["start_line"]), int(row["end_line"]))
+        span = missing.get(key)
+        if (
+            span
+            and span.status == "complete"
+            and span.windows
+            and row.get("kind") != "class_skeleton"
+        ):
+            if key not in replaced:
+                result.append(dict(row, content=span.windows[0].text, source_from_git=True))
+                replaced.add(key)
+        else:
+            result.append(row)
+    return result
 
 
 def _summary_spans(chunks: list[dict[str, Any]]) -> dict[tuple[str, str, str], tuple[int, int]]:

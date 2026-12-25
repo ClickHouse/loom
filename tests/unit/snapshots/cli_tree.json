@@ -20020,7 +20020,7 @@
         "retention": {
          "prog": "loom sources retention",
          "usage": null,
-         "description": "Change one source's retention: how many days after its own time (a meeting's start, a\ndocument's last change) each document is deleted for good, and what that reaches\n(knowledge.source.set_retention; knowledge.source.inspect reads the source's kind for the\nsummary). Only what is given changes. A change that deletes stored documents is previewed\nfirst: at a terminal without --preview-sha256 the command previews, prints the counts and\nasks for the source's name; elsewhere --dry-run prints the counts and the exact command that\napplies them, with the full hash. A confirmed deletion waits one hour; stop it with\n--cancel-pending and the id it printed. --follow-store deletes the transcripts Zoom has\ndeleted, once a Zoom check (--check-store) has finished. Needs a namespace admin. Exit 0\nwhen the change was applied, made pending, cancelled or previewed, or the check started; 1\nwhen the server refused it (the counts changed since the preview, a change already waits, a\nmissing confirm, no finished check), does not support it yet, or did not answer; 2 for flags\nthat do not go together.\n\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --retention-days 30 \\\n      --confirm board-calls --preview-sha256 <hash>\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --no-retention\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources retention --namespace legal --name board-calls --follow-store --dry-run\n",
+         "description": "Change one source's retention: how many days after its own time (a meeting's start, a\ndocument's last change) each document is deleted for good, and what that reaches\n(knowledge.source.set_retention; knowledge.source.inspect reads the source's kind for the\nsummary). Only what is given changes. A change that deletes stored documents is previewed\nfirst: at a terminal without --preview-sha256 the command previews, prints the counts and\nasks for the source's name; elsewhere --dry-run prints the counts and the exact command that\napplies them, with the full hash. A confirmed deletion waits one hour; stop it with\n--cancel-pending and the id it printed. --follow-store deletes the transcripts Zoom has\ndeleted, once a Zoom check (--check-store) has finished. On a source assigned to a worker,\n--backfill-days and --backfill-all set how far back its first run reads, at once: the\nwindow deletes nothing stored. Needs a namespace admin. Exit 0\nwhen the change was applied, made pending, cancelled or previewed, or the check started; 1\nwhen the server refused it (the counts changed since the preview, a change already waits, a\nmissing confirm, no finished check), does not support it yet, or did not answer; 2 for flags\nthat do not go together.\n\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --retention-days 30 \\\n      --confirm board-calls --preview-sha256 <hash>\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --no-retention\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources retention --namespace legal --name board-calls --follow-store --dry-run\n  loom sources retention --namespace eng --name tickets --backfill-days 730\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -20052,7 +20052,9 @@
             "cancel_pending",
             "follow_store",
             "follow_store",
-            "check_store"
+            "check_store",
+            "backfill_days",
+            "backfill_all"
            ]
           }
          ],
@@ -20069,6 +20071,13 @@
            "dests": [
             "follow_store",
             "follow_store"
+           ]
+          },
+          {
+           "required": false,
+           "dests": [
+            "backfill_days",
+            "backfill_all"
            ]
           }
          ],
@@ -20330,6 +20339,36 @@
            "type": null,
            "required": false,
            "help": "Zoom sources: start a Zoom check of every stored transcript; send it alone",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--backfill-days"
+           ],
+           "dest": "backfill_days",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "on the first run, also read items from up to M days before the source was added; 0 reads only items from after it was added; deletes nothing stored",
+           "metavar": "M"
+          },
+          {
+           "option_strings": [
+            "--backfill-all"
+           ],
+           "dest": "backfill_all",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "read every item on the first run, the default for a source never given a window",
            "metavar": null
           }
          ]
@@ -54235,7 +54274,9 @@
                 "kind_option",
                 "declared_rps",
                 "burst",
-                "class_rps"
+                "class_rps",
+                "tier",
+                "tier_override_reason"
                ]
               }
              ],
@@ -54848,6 +54889,40 @@
                "required": false,
                "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable",
                "metavar": "CLASS=RPS"
+              },
+              {
+               "option_strings": [
+                "--tier"
+               ],
+               "dest": "tier",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "production",
+                "staging",
+                "development"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The source's environment tier; default the deployment's. A tier other than the deployment's needs --tier-override-reason",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier-override-reason"
+               ],
+               "dest": "tier_override_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
+               "metavar": "TEXT"
               }
              ]
             },
@@ -54922,7 +54997,9 @@
                 "dry_run",
                 "apply",
                 "json",
-                "derivation"
+                "derivation",
+                "tier",
+                "tier_override_reason"
                ]
               }
              ],
@@ -55724,6 +55801,41 @@
                "required": false,
                "help": "cancel stops the profile backfill; resume restarts it after a cancel (not --resume, which resumes a paused source). A namespace admin's, given alone.",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier"
+               ],
+               "dest": "tier",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "production",
+                "staging",
+                "development",
+                "inherit"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The source's environment tier, inherit to take the deployment's; given alone. A tier other than the deployment's with no override stops the source's sync",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier-override-reason"
+               ],
+               "dest": "tier_override_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
+               "metavar": "TEXT"
               }
              ]
             },
@@ -56157,6 +56269,8 @@
                 "permission_lag_bound_s",
                 "identity_stream",
                 "identity_kind",
+                "owner_webhook",
+                "derived",
                 "preview_sha256",
                 "dry_run"
                ]
@@ -56298,7 +56412,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The reader the worker runs",
+               "help": "The reader the worker runs; push for a source the owner's own service sends (PushSession in the SDKs), with the push profile digest, --selection listed and the one --item '*'",
                "metavar": null
               },
               {
@@ -56487,6 +56601,39 @@
                "required": false,
                "help": "The entity kind the source's users are recorded as, one the namespace defines. Left out: person for a new source, and an assigned source keeps its own",
                "metavar": "KIND"
+              },
+              {
+               "option_strings": [
+                "--owner-webhook"
+               ],
+               "dest": "owner_webhook",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a table or push source: the webhook_id of a webhook of the namespace that takes source.erasure_notice, told when an erasure removes documents of the source; '' clears it. Left out, the source keeps its own",
+               "metavar": "WEBHOOK_ID"
+              },
+              {
+               "option_strings": [
+                "--derived"
+               ],
+               "dest": "derived",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "true",
+                "false"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a table or push source: true when its documents are produced from Loom reads, so each declares labels or derived_from_run. Left out, the source keeps its own",
+               "metavar": null
               },
               {
                "option_strings": [
@@ -67528,7 +67675,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "auto: send each session's day from its evidence (skipped for rows that carry the ingest minute); none: never send observation_date",
+       "help": "auto: send with each request the earliest day of its part's turns (none when the session's rows carry the ingest minute); none: never send observation_date",
        "metavar": null
       },
       {
@@ -67573,7 +67720,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "List the sessions and dates; post nothing",
+       "help": "List each call with its session, date and class; post nothing",
        "metavar": null
       }
      ]

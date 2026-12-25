@@ -269,7 +269,12 @@ Under any other audience a read also leaves out:
   reason `audience`;
 - the legal hold fields of documents and sources, the holds a source's revocation purge
   names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
-  namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold)).
+  namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold));
+- what the source list, a source's inspect and the catalogue answer to a namespace's
+  administrators or to a platform admin alone, and the email addresses of a meeting's or
+  a chat's participants: each read answers as to a reader who is no administrator
+  ([access follows the source](document-sources.md#access-follows-the-source),
+  [reads](discussion-contract.md#reads)).
 
 The gate decides the audience after the caller, in every form it takes
 (`authz.check_authorized`, `row_reach`, `row_in_scope`, the cached gate). A namespace the
@@ -564,6 +569,10 @@ failed. A live leg whose rows cannot be masked reads `unavailable: reach_unverif
 class is written until every live replica masks ([rolling upgrades](rolling-upgrades.md),
 rule 777). `loom.read.masked_values` counts what was masked, by class and surface.
 
+The stored answer of a keyed write is replayed only to the caller it was built for, whose
+key holds the subject, the pinned end user and each party the call runs through
+([idempotency](../reference/http-api.md#idempotency)).
+
 Limits, each served as it stands:
 
 - a value the text words otherwise than the stored value, a value shorter than three
@@ -844,6 +853,20 @@ the same map. With auth off, which runs no gate, both do.
 A collection's name, not a lookup, decides that it is one, so a namespace that already
 used the `col-` prefix admits only a platform admin after the upgrade; the server logs the
 active ones at boot.
+
+A revoke of `everyone` or `public`, and a move out from under a parent granted to everyone,
+also narrow what other places serve: rows written into them from this collection carry a
+removal of it, which lapses with the grant, and from then on those rows reach only readers
+of the collection, within the same poll interval and with no row rewritten
+([lapsed removals](labels.md#lapsed-removals)). `grants.revoke` with `dry_run: true`
+reports them first and changes nothing: it refuses wherever the revoke would, then lists
+each place the caller reads whose rows the revoke would withhold, with their estimated
+count (`withheld`, at most 200 places, `withheld_truncated` past them). The count is the
+removal summary's estimate of head rows, each with its chunks, embeddings and fields, over
+the place and its derived shadow, so it can include shadow rows the caller cannot read; a
+place with an entry not counted yet is listed with `counted: false`, its count a lower
+bound. A place the caller does not read is left out with no trace. Another subject's dry
+run answers an empty list.
 
 ## Read cost
 

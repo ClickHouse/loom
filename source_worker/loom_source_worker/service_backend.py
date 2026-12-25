@@ -4,11 +4,13 @@ A profile is a JSON file the operator mounts: `{"reader": <name>, ...}`, where t
 other keys are that reader's configuration. Its digest is the SHA-256 of its canonical
 JSON, the `profile_digest` an administrator approves when assigning a source, and the
 worker claims only a source whose digest it holds. What a reader reaches comes from its
-profile alone: the claim names no address, root or credential. A credential is a file
-the profile names, read before each request and sent only to the profile's `origin`.
-A profile may declare a `link_pattern` (`link_pattern.check`), which its digest covers:
-the harness checks it on the recorded fixtures, and the server resolves links through it
-once that check passed.
+profile alone: the claim names no address, root or credential. A credential is sent only
+to the profile's `origin`, as a bearer token: one a file the profile names holds, read
+before each request (`credential_file`), or one the worker mints with the client
+credentials the profile's `credential` block names (`client_credentials`). The profile
+names files only, so its digest covers no secret. A profile may declare a `link_pattern`
+(`link_pattern.check`), which its digest covers: the harness checks it on the recorded
+fixtures, and the server resolves links through it once that check passed.
 """
 
 from __future__ import annotations
@@ -29,11 +31,14 @@ import httpx
 from pydantic import ValidationError
 
 from . import link_pattern
+from ._mcp_transport import resolve_public_address
 from ._startup import read_file, read_token
 from ._syntax import ProfileRefused, canonical, https_origin, loads_once, loopback_http_origin
+from .client_credentials import ClientCredentials, TokenSource
 from .conformance.fake_upstream import NO_FAULTS, Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
+from .page_step import NO_STEP
 from .readers.http_mapped import HttpSite
 from .readers.mapped import Binder, MappedOperation, MappedSite, bound_reader
 from .readers.mcp_mapped import McpBinder, McpSite
@@ -41,7 +46,7 @@ from .readers.sitemap import SitemapSite
 from .readers.table import TableSource
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader
-from .upstream_http import Resolver, Spacing
+from .upstream_http import Resolver, SiteTransport, Spacing
 
 # The profiles one claim names at most, and the reader names.
 MAX_PROFILES = 64
@@ -51,46 +56,59 @@ PROFILE_BYTES = 1024 * 1024
 # A reader's name, as an assignment may spell it.
 _READER = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # The profile's own keys: every other key is its reader's configuration.
-PROFILE_OWN_KEYS = frozenset({"reader", "origin", "credential_file", "conformance", "link_pattern"})
+PROFILE_OWN_KEYS = frozenset(
+    {"reader", "origin", "credential_file", "credential", "conformance", "link_pattern"}
+)
 # The address a recorded origin's name resolves to. A reader asks only a public address,
 # and no request reaches this one: the recorded epoch's transport answers each itself.
 _RECORDED_ADDRESS = ipaddress.IPv6Address("2600::10")
 
 
 class Upstream:
-    """The one way a profile's credential leaves the worker: a GET of a path at the
-    profile's origin. The credential file is read before each request and sent as a
-    bearer token; no redirect is followed and the process's proxy settings are not
-    read, so the credential reaches no other address. A profile without a credential
-    file sends none."""
+    """The one way a profile's credential leaves the worker: a request to the profile's
+    origin. The token is read from the credential file before each request, or minted
+    from the client credentials and kept until its refresh (`TokenSource`), and sent as
+    a bearer token; no redirect is followed and the process's proxy settings are not
+    read, so the credential reaches no other address. A profile without either sends
+    none. `transport` and `resolve` are what a request and a mint are sent with and the
+    token endpoint's name resolved with."""
 
     def __init__(
         self,
         origin: str,
         credential_file: Path | None,
+        credential: ClientCredentials | None = None,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
+        resolve: Resolver = resolve_public_address,
     ) -> None:
+        assert credential_file is None or credential is None  # checked by `parse_profile`
         self.origin = origin
         self._credential_file = credential_file
-        self._transport = transport
+        self._credential = credential
+        self._transport, self._resolve = transport, resolve
         # Built on the first request, so a profile that `--check` or `spec-check` only
         # parses builds no client and leaves nothing to close.
         self._client: httpx.AsyncClient | None = None
+        self._tokens: TokenSource | None = None
+        self._mint_transport = SiteTransport(transport)
 
     @property
     def sends_credential(self) -> bool:
-        """Whether the profile names a credential file."""
-        return self._credential_file is not None
+        """Whether the profile names a credential file or client credentials."""
+        return self._credential_file is not None or self._credential is not None
 
     def over(self, transport: httpx.AsyncBaseTransport) -> Upstream:
         """This origin and credential file, with every request sent through `transport`:
-        the upstream of a reader that reads a recording. The caller closes it."""
+        the upstream of a reader that reads a recording. Client credentials are left out:
+        a recording takes no token, and a mint would reach the token endpoint. The
+        caller closes it."""
         return Upstream(self.origin, self._credential_file, transport=transport)
 
     async def aclose(self) -> None:
         if self._client is not None:
             await self._client.aclose()
+        await self._mint_transport.aclose()
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -102,9 +120,18 @@ class Upstream:
             )
         return self._client
 
-    async def token(self) -> str:
-        """The bearer token the credential file holds now. A file that holds none, and a
-        profile that names none, raise `reconnect_required`."""
+    async def token(self, deadline: float, refused: str = "", /) -> str:
+        """The bearer token for one request that ends by `deadline` (`upstream_http.Token`):
+        the one the credential file holds now, or the client credentials' token, minted
+        again when `refused` is the one held. A file that holds none, and a profile that
+        names neither, raise `reconnect_required`."""
+        if self._credential is not None:
+            if self._tokens is None:
+                # The process's one token source of the client credentials.
+                self._tokens = TokenSource(
+                    self._credential, transport=self._mint_transport.get(), resolve=self._resolve
+                )
+            return await self._tokens(deadline, refused)
         if self._credential_file is None:
             raise ReaderError("reconnect_required")
         try:
@@ -114,13 +141,20 @@ class Upstream:
 
     async def get(self, path: str, *, deadline: float) -> httpx.Response:
         """The answer to a GET of `path`, which starts with one `/`. `deadline` is on
-        the running loop's clock, and the call ends by it. A failure raises
+        the running loop's clock, and the call ends by it. An answer of 401 is asked
+        once more when the token's source then holds another token. A failure raises
         `ReaderError`."""
         if not path.startswith("/") or path.startswith("//") or "\\" in path:
             raise ReaderError("protocol")
-        headers = {}
-        if self._credential_file is not None:
-            headers["Authorization"] = f"Bearer {await self.token()}"
+        bearer = await self.token(deadline) if self.sends_credential else ""
+        answer = await self._get(path, bearer, deadline)
+        if answer.status_code != 401 or not bearer:
+            return answer
+        fresh = await self.token(deadline, bearer)
+        return answer if fresh == bearer else await self._get(path, fresh, deadline)
+
+    async def _get(self, path: str, bearer: str, deadline: float) -> httpx.Response:
+        headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
         left = deadline - asyncio.get_running_loop().time()
         if left <= 0:
             raise ReaderError("timeout")
@@ -147,10 +181,10 @@ class Upstream:
 @dataclass(frozen=True, repr=False)
 class Profile:
     """One approved profile. `config` holds the reader's own keys: the file without
-    `reader`, `origin`, `credential_file`, `conformance` and `link_pattern`. `upstream`
-    is None for a profile that names no origin, `conformance` for one that claims no
-    word; `link_pattern` is '' for one that declares none. `name` is the file it was read
-    from, '' for one read from no directory."""
+    `reader`, `origin`, `credential_file`, `credential`, `conformance` and
+    `link_pattern`. `upstream` is None for a profile that names no origin, `conformance`
+    for one that claims no word; `link_pattern` is '' for one that declares none. `name`
+    is the file it was read from, '' for one read from no directory."""
 
     reader: str
     digest: str
@@ -208,15 +242,33 @@ def reader_classes(
     return {**READERS, **timed}
 
 
-def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:
+def _credential(block: Any) -> ClientCredentials:
+    """The profile's `credential` block; `ProfileRefused` naming the first key at fault,
+    and never a value."""
+    try:
+        return ClientCredentials.model_validate(block)
+    except ValidationError as e:
+        error = e.errors(include_url=False, include_input=False)[0]
+        where = "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in error["loc"])
+        message = error["msg"].removeprefix("Value error, ")
+        raise ProfileRefused(f"a credential block: {message}", f"$.credential{where}") from None
+
+
+def parse_profile(
+    raw: bytes,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    resolve: Resolver = resolve_public_address,
+) -> Profile:
     """The profile `raw` holds. Bytes `loads_once` refuses raise as it raises them, a key
     written twice as `WrittenTwice` at its key path, and JSON that is no profile raises
-    `ProfileRefused`, naming the key."""
+    `ProfileRefused`, naming the key. `transport` and `resolve` are what the upstream's
+    requests and mints are sent with and the token endpoint's name resolved with."""
     document = loads_once(raw.decode("utf-8"))
     if not isinstance(document, dict):
         raise ProfileRefused("a profile is a JSON object", "$")
     reader, origin = document.get("reader"), document.get("origin")
-    credential = document.get("credential_file")
+    credential_file = document.get("credential_file")
     if not isinstance(reader, str) or not _READER.fullmatch(reader):
         raise ProfileRefused("a profile names its reader", "$.reader")
     encrypted = isinstance(origin, str) and https_origin(origin)
@@ -226,13 +278,23 @@ def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = No
         raise ProfileRefused(
             "a profile's origin is https, or http at a loopback address", "$.origin"
         )
-    # A credential file is sent as a bearer token, so never over plain text.
-    if credential is not None and not (
-        isinstance(credential, str) and Path(credential).is_absolute() and encrypted
+    # A credential is sent as a bearer token, so never over plain text.
+    if credential_file is not None and not (
+        isinstance(credential_file, str) and Path(credential_file).is_absolute() and encrypted
     ):
         raise ProfileRefused(
             "a credential file is an absolute path beside an https origin", "$.credential_file"
         )
+    credential = None
+    if "credential" in document:
+        if credential_file is not None:
+            raise ProfileRefused(
+                "a profile names a credential file or a credential block, not both",
+                "$.credential",
+            )
+        if not encrypted:
+            raise ProfileRefused("a credential block sits beside an https origin", "$.credential")
+        credential = _credential(document["credential"])
     conformance = None
     if "conformance" in document:
         try:
@@ -249,7 +311,11 @@ def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = No
     upstream = None
     if origin is not None:
         upstream = Upstream(
-            origin, Path(credential) if credential is not None else None, transport=transport
+            origin,
+            Path(credential_file) if credential_file is not None else None,
+            credential,
+            transport=transport,
+            resolve=resolve,
         )
     config = {key: value for key, value in document.items() if key not in PROFILE_OWN_KEYS}
     digest = hashlib.sha256(canonical(document)).hexdigest()
@@ -356,22 +422,23 @@ class ServiceBackend:
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound profile as the conformance harness qualifies it: over a recorded
         epoch, a new reader of the profile whose requests the epoch answers with no
-        delay or pace between them, bound to the container item the recording lists and,
-        for a mapped profile, reading its clock at the recording's time; live, the
-        reader `bind` answers. A mapped profile's live operations call the recorded
-        epoch through such a reader class, and the upstream itself through the profile's
-        own, at the pace of its readers. A replayed reader's profile has an `upstream`
-        that sends to the recording too, so a reader that sends its credential through
-        it reaches no origin. A tool recording holds the tool calls, not the HTTP
-        exchanges of a session, so an `mcp_mapped` profile's reader and live operations
-        call the recorded tools instead, as a host's qualification does. None for a
-        profile with no `conformance` block, or whose reader this service does not
-        run."""
+        delay or pace between them, bound to the container item the recording lists,
+        asking no failing listing page again and, for a mapped profile, reading its clock
+        at the recording's time; live, the reader `bind` answers. A mapped profile's live
+        operations call the recorded epoch through such a reader class, and the upstream
+        itself through the profile's own, at the pace of its readers. A replayed reader's
+        profile has an `upstream` that sends to the recording too, so a reader that sends
+        its credential through it reaches no origin, and mints no token. A tool recording
+        holds the tool calls, not the HTTP exchanges of a session, so an `mcp_mapped`
+        profile's reader and live operations call the recorded tools instead, as a host's
+        qualification does. The report names the API version a mapped profile's mapping
+        was reviewed against. None for a profile with no `conformance` block, or whose
+        reader this service does not run."""
         profile = self._profiles.get(binding.profile_digest)
-        if profile is None or profile.conformance is None or profile.digest not in self._built:
+        site = self._built.get(binding.profile_digest)
+        if profile is None or profile.conformance is None or site is None:
             return None
         reader_class = self._readers[profile.reader]
-        site = self._built[profile.digest]
         tools = site if isinstance(site, McpSite) else None
         # What the replayed readers hold, closed once the harness is done with them.
         held: list[Upstream | ProfileReader] = []
@@ -393,9 +460,11 @@ class ServiceBackend:
         async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
             if upstream is None:
                 return await self.bind(binding)
-            # The recording lists its own container item.
+            # The recording lists its own container item. A replayed listing asks no
+            # failing page again: the smaller page is not in the recording, and the
+            # harness fails a word on any request the recording does not hold.
             scope = (upstream.scope,) if upstream.scope else binding.items
-            scoped = dataclasses.replace(binding, items=scope)
+            scoped = dataclasses.replace(binding, items=scope, page_step=NO_STEP)
             # A mapped reader reads its clock at the recording's time, as beside a host:
             # a changed-since listing then names the time the recording asked.
             if tools is not None:
@@ -440,6 +509,8 @@ class ServiceBackend:
             make_reader=make_reader,
             credential_mode="service" if service else "none",
             live_ops=live_ops,
+            # A mapped reader names the API version its mapping was reviewed against.
+            api_version=site.api_version if isinstance(site, MappedSite) else "",
             aclose=aclose,
             link_pattern=profile.link_pattern,
         )

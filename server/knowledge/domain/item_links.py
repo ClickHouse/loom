@@ -213,6 +213,15 @@ class ItemRef:
     source_name: str = ""
     # the namespace whose registry and profile govern the item; '' = `namespace`
     registry_namespace: str = ""
+    # the item head's label set and removals, which every row derived from it copies
+    # (docs/architecture/labels.md, "Derived rows")
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
+
+    def label_columns(self) -> dict[str, Any]:
+        """The head's label columns as a link, facet value or derivation record of the item
+        stores them."""
+        return {"label_set_id": self.label_set_id, "reach_removed": list(self.reach_removed)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,6 +415,10 @@ INVALIDS: Final = frozenset(
         "validity",
     }
 )
+# Why a contributor held back a link it read: a target that holds a contact, a person's
+# while `person_edges` is off, or a value that names no link. Counted on the owner's
+# derivation record, never stored.
+HELD_BACK: Final = frozenset({"contact_dropped", "person_edges_off", "field_value"})
 # The derivation record's count of an item whose last derive failed alone, on an error no
 # retry would pass: the sync's catch-up leaves its `pending` record for a while.
 FAILED_ALONE: Final = "failed_alone"
@@ -469,6 +482,9 @@ class LiveRow(NamedTuple):
     actor: str
     source_class: str
     version: int
+    # the owner head's label columns the version was written with
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
     @property
     def key(self) -> OwnedKey:

@@ -32,6 +32,7 @@ import {
 import { retireEffects } from "../lib/deletedDocuments";
 import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
+import { tierRefusal } from "../lib/environmentTiers";
 import { NotAppliedError, notApplied } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
@@ -449,6 +450,9 @@ function SourceRegistration({
   const [error, setError] = useState<string | null>(null);
   // A database's id pasted as an excluded data source: its data sources, to put in its place.
   const [database, setDatabase] = useState<{ database: string; dataSources: string[] } | null>(null);
+  // The deployment's tier, as a check's answer or a tier refusal named it: a tier of the
+  // source's own that differs from it shows the override reason field.
+  const [deploymentTier, setDeploymentTier] = useState("");
   // An add an older server stored without some of the fields it was sent: the source
   // exists, so the dialog says what it lacks and offers Close, never Add again.
   const [addedWithout, setAddedWithout] = useState<NotAppliedError | null>(null);
@@ -662,6 +666,7 @@ function SourceRegistration({
       if (!dryRun && destination) destination.adding.current = namespace;
       const out = await addKnowledgeSource({ org, namespace }, form, dryRun);
       if (!current()) return;
+      if (out.tier_check) setDeploymentTier(out.tier_check.deployment_tier);
       if (dryRun && currentFingerprint.current !== fingerprint) {
         setDropped(true);
         return;
@@ -711,9 +716,13 @@ function SourceRegistration({
       const lines = slack ? slackRefusalLines(e) : null;
       const pasted = notionWorkspace(form) ? databaseNotDataSource(e) : null;
       const said = form.kind === "recording" ? recordingRefusal(e, form) : null;
+      // A tier that differs from the deployment's: the alert names both tiers, and the
+      // override reason field, or the line for a person who is no admin, shows.
+      const tiers = tierRefusal(e);
+      if (tiers) setDeploymentTier(tiers.deploymentTier);
       if (lines) setRefusal(lines);
       else if (pasted) setDatabase(pasted);
-      else setError(said ?? humanizeError(e));
+      else setError(tiers?.text ?? said ?? humanizeError(e));
       if (github) setRefusedChecks(checkLines(e));
     } finally {
       running.current = false;
@@ -822,6 +831,7 @@ function SourceRegistration({
         repos={repos}
         restricted={restricted}
         teamMembers={linearPrivateTeamMembers}
+        deploymentTier={deploymentTier}
         slackPrivate={
           <SlackPrivateChannels
             form={form}

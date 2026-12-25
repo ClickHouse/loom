@@ -1528,33 +1528,46 @@ _HEAD_DOC = f"COALESCE(NULLIF(h.row->>'doc_id', ''), '{NIL_DOC_ID}')"
 
 
 async def purged_heads(
-    org: str, namespace: str, purged: Sequence[tuple[str, str, datetime]]
-) -> dict[str, tuple[int, bool]]:
+    org: str, namespace: str, purged: Sequence[tuple[str, str, int, datetime]]
+) -> dict[str, tuple[int, bool, bool]]:
     """The heads, live or deleted, each one a purged record matches, for the records
-    `purged` (address, document id, when the privacy removal record entered state `purged`),
-    as source to (version, named): `named` for a head that carries the document id a
-    record names at its address, which is the purged document's. A head committed before
-    the record entered the state is answered too, since each text write of the removed
-    document stored another id: it is the purged document's unless ClickHouse holds a row
-    of the address at or above its version, one the purge kept or a later write. A head
-    written since the purge carries another id and was committed later, and is not
-    answered. Postgres reads a head only at an address `purged` names."""
+    `purged` (address, document id, the version of the head the removal read or 0 for a
+    record that holds none, when the privacy removal record entered state `purged`), as
+    source to (version, named, timed). A head is answered when it carries the document
+    id a record names at its address, or was committed before a record of its address
+    entered the state: each text write of the removed document stored another id.
+    `named` for a head that is the purged document's whatever ClickHouse holds: it
+    carries the id a record names, or it was committed before a record entered the state
+    and stands at or below the version that record holds, so, while the address kept a
+    head, it is the head the removal read or an earlier text. `timed` for a head
+    committed before a record that holds no version entered the state: it is the purged
+    document's unless ClickHouse holds a row of the address at or above its version, one
+    the purge kept or a later write. An answered head that is neither was written above
+    the version its record holds, after the removal's read, and is kept. A head written
+    since the purge carries another id and was committed later, and is not answered,
+    whatever its version. Postgres reads a head only at an address `purged` names."""
     if not purged:
         return {}
     rows = await pg.fetch(
-        f"SELECT h.source_uri, h.version, bool_or({_HEAD_DOC} = p.doc_id) AS named "
+        "SELECT h.source_uri, h.version, "
+        f"bool_or({_HEAD_DOC} = p.doc_id "
+        "OR (h.version <= p.below AND h.committed_at < p.purged_at)) AS named, "
+        "bool_or(p.below = 0 AND h.committed_at < p.purged_at) AS timed "
         "FROM loom.knowledge_heads h "
-        "JOIN unnest($3::text[], $4::text[], $5::timestamptz[]) "
-        "AS p(source_uri, doc_id, purged_at) ON h.source_uri = p.source_uri "
+        "JOIN unnest($3::text[], $4::text[], $5::bigint[], $6::timestamptz[]) "
+        "AS p(source_uri, doc_id, below, purged_at) ON h.source_uri = p.source_uri "
         f"AND ({_HEAD_DOC} = p.doc_id OR h.committed_at < p.purged_at) "
         "WHERE h.org = $1 AND h.namespace = $2 GROUP BY h.source_uri, h.version",
         org,
         namespace,
-        [uri for uri, _, _ in purged],
-        [doc_id for _, doc_id, _ in purged],
-        [at for _, _, at in purged],
+        [uri for uri, _, _, _ in purged],
+        [doc_id for _, doc_id, _, _ in purged],
+        [below for _, _, below, _ in purged],
+        [at for _, _, _, at in purged],
     )
-    return {str(r["source_uri"]): (int(r["version"]), bool(r["named"])) for r in rows}
+    return {
+        str(r["source_uri"]): (int(r["version"]), bool(r["named"]), bool(r["timed"])) for r in rows
+    }
 
 
 # The sources of namespace $2 a purge emptied below a version ($3 addresses, $4 versions).

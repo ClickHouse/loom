@@ -1362,6 +1362,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A label set that names a namespace whose grant cannot be read hides the derived
         # shadow rows that carry the set, and marks the request the server's.
         ("server/auth/namespace_labels.py", "_admission", cond),
+        # (a lapse preview's targets, which Loom finds itself: one whose grant cannot be read
+        # leaves no trace in the reply and marks the request the server's)
+        ("server/auth/namespace_labels.py", "lapse_preview", cond),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
@@ -1469,6 +1472,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A write's `derived_from` item or declared namespace whose reach cannot be read
         # refuses the write 503 `derivation_pending`, which is the server's on its own.
         ("server/memory/app/labels.py", "_reaches", never),
+        # A namespace erasure whose reach plan meets an admin check of a reached target, or a
+        # reached shadow's label scope (`shadows_unread`), that cannot be read refuses 503
+        # `grants_unread` before any saga starts, the server's on its own: the saga keeps the
+        # plan, so no target or label set is left out on an unread grant.
+        ("server/memory/app/labels.py", "reach_plan", never),
         # A default label naming a namespace whose reach cannot be read refuses the change
         # 503 `label_reach_unread`, the server's on its own.
         ("server/identity/app/label_settings.py", "_validated", never),

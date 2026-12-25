@@ -386,6 +386,27 @@ class SpeakerReceiptMirror(BaseModel):
     count: int | None = None
 
 
+class OwnerNotice(BaseModel):
+    # A table or push source whose copies the erasure reached, by its name in its own
+    # namespace.
+    source: str
+    namespace: str
+    # How its owner is told: the owner webhook its card names, an email to the account that
+    # assigned it, or `none` when neither reaches anyone.
+    channel: Literal["webhook", "mail", "none"]
+    # `pending` until the saga sends it, `enqueued` while a webhook delivery is under way,
+    # `delivered` once the receiver or the mail server took it, else `failed`.
+    state: Literal["pending", "enqueued", "delivered", "failed"]
+    # Why it failed, '' otherwise: `no_channel`, `webhook_missing` (removed, or it no longer
+    # takes the notice), `webhook_dead` (the delivery was given up), `webhook_unknown` (no
+    # outcome before the delivery records expired), `mail_off` or `mail_refused`.
+    reason: str = ""
+    # The source's copies the erasure reached; None on a receipt whose counts are withheld.
+    documents: int | None = None
+    # The owner keeps the raw records the source copied: Loom erases only its copies.
+    raw_copy: Literal["owner_managed"] = "owner_managed"
+
+
 class ErasureStatusOutput(BaseModel):
     # False for an unknown id and for a saga the caller may not read (the two look alike).
     found: bool
@@ -527,7 +548,10 @@ class ErasureStatusOutput(BaseModel):
     # person's words, by kind. None for other scopes.
     derived_scrubbed: dict[str, int] | None = None
     # A `speaker` erasure's derived rows that quote or name the person outside its reach,
-    # left in place. None for other scopes.
+    # left in place; a `namespace` or `namespace_list` erasure's rows of other namespaces
+    # labelled with an erased name, or carrying a removal of one, that it left in place,
+    # outside its requester's reach, each version its table keeps once merged counted.
+    # None for other scopes.
     derived_outside_scope: int | None = None
     # The derived documents a legal hold keeps from this erasure, in namespaces you
     # administer, until the hold is released.
@@ -569,6 +593,14 @@ class ErasureStatusOutput(BaseModel):
     # A `speaker` erasure's words for what a user erasure erases, which no person erasure
     # does: the same bytes on every person receipt and export, and on `erasure.list`.
     user_erasure_sentence: str | None = None
+    # The owners of the table and push sources whose copies a `namespace`,
+    # `namespace_list` or `speaker` erasure reached, one entry a source, each told the
+    # raw records it keeps are its own to erase; [] when it reached none. A person
+    # receipt lists the sources of the namespaces in your view.
+    owner_notices: list[OwnerNotice] = Field(default_factory=list)
+    # The sources it reached past the 1000 an erasure tells, whose owners were not told;
+    # 0 for none. A person receipt counts those of the namespaces in your view.
+    owner_notices_cut: int = 0
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

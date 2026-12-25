@@ -106,8 +106,18 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
   switch (event_type) {
     case "namespace.register": {
       const ns = s("namespace");
-      const vis = s("visibility") || "private";
-      return `Created namespace ${ns} (${vis})`;
+      // A call that wrote nothing, whether or not the namespace was registered: a dry run, or
+      // a previewed change sent without the dry run's value, which answers `registered: false`.
+      if (subject["dry_run"] === true || subject["registered"] === false) {
+        return `Previewed a registration of namespace ${ns}`;
+      }
+      // `created` says whether the call created the namespace or wrote a registered one's
+      // settings. A row a server stored without it says neither, so it reads as either.
+      const sent = s("visibility");
+      if (subject["created"] === true) return `Created namespace ${ns} (${sent || "private"})`;
+      // The row holds a visibility only when the call sent one; the stored one stays otherwise.
+      const did = subject["created"] === false ? "Changed the settings of" : "Created or changed";
+      return sent ? `${did} namespace ${ns} (${sent})` : `${did} namespace ${ns}`;
     }
     case "namespace.join": {
       const ns = s("namespace");
@@ -243,7 +253,10 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     case "grants.create":
       return `Granted ${s("role")} on ${s("namespace")} to ${s("subject")}`;
     case "grants.revoke":
-      return `Revoked access for ${s("subject")} on ${s("namespace")}`;
+      // A dry run counts what the revoke would withhold and changes nothing.
+      return subject["dry_run"] === true
+        ? `Previewed revoking access for ${s("subject")} on ${s("namespace")}`
+        : `Revoked access for ${s("subject")} on ${s("namespace")}`;
     case "grants.approve": {
       const decision = s("decision");
       const subject = s("subject");

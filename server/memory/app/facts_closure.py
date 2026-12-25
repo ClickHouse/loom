@@ -21,6 +21,7 @@ from server.core.ch import query_step_tag
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import ValidationError
+from server.core.listed_names import quoted_name
 from server.identity.app import namespace_ontology
 from server.identity.domain.ontology_layers import OntologySnapshot
 from server.identity.domain.relation_map import Forms, RelationMap, Resolved, stored_form
@@ -280,7 +281,7 @@ def _left_out_text(
     the form is no verb, two verbs claim it, or one verb reads it both as stated and from
     the other end, which is refused in that verb's name. None for a form no accepted verb
     spells."""
-    ns = shlex.quote(namespace)
+    ns, where = shlex.quote(namespace), quoted_name(namespace)
     if len(stored) < 2:
         # No command helps: the triple writer keeps no fact under such a verb.
         text = f"relation {spelling} stores as no verb, so no fact is stored under it for a "
@@ -292,20 +293,20 @@ def _left_out_text(
     if len(names) > 1:
         claims = [_claim(rmap.defs[n], stored, ns) for n in names]
         text = f"{' and '.join(c for c, _ in claims)} are stored as the same verb {stored} in "
-        text += f"namespace {namespace}, so a closure cannot tell which relation those facts "
+        text += f"namespace {where}, so a closure cannot tell which relation those facts "
         text += "state until all but one of them are taken off it: "
         return text + " or ".join(change for _, change in claims), spelling
     rel = rmap.defs[names[0]]
     if stored_form(rel.name) == stored:
         # `loom ontology set` sends no inverse.
         text = f"relation {rel.name} stores its name and its inverse {rel.inverse} as the same "
-        text += f"verb {stored} in namespace {namespace}, so a closure cannot tell which way "
+        text += f"verb {stored} in namespace {where}, so a closure cannot tell which way "
         text += "its facts read; an admin gives it another inverse "
         return text + "(namespace.register_ontology inverse=<name>)", rel.name
     aliases = [a for a in rel.aliases if stored_form(a) == stored]
     held = " and ".join(aliases)
     text = f"relation {rel.name} stores {held} and its inverse {rel.inverse} as the same verb "
-    text += f"{stored} in namespace {namespace}, so a closure cannot tell which way those facts "
+    text += f"{stored} in namespace {where}, so a closure cannot tell which way those facts "
     text += f"read; an admin removes {held} from its aliases with "
     return text + _remove_aliases(rel.name, aliases, ns), rel.name
 
@@ -313,7 +314,7 @@ def _left_out_text(
 def _claim(rel: RelationDef, stored: str, ns: str) -> tuple[str, str]:
     """(the spellings of `rel` stored as `stored`, what takes the form off `rel`): the
     retire of a relation whose name is stored so, else the removal of its aliases stored
-    so and another inverse when its inverse is. `ns` is quoted."""
+    so and another inverse when its inverse is. `ns` is shell-quoted (`shlex.quote`)."""
     if stored_form(rel.name) == stored:
         retire = f"loom ontology retire {shlex.quote(rel.name)} --kind relation_verb"
         return f"relation {rel.name}", f"`{retire} --namespace {ns} --apply`"
@@ -333,7 +334,8 @@ def _claim(rel: RelationDef, stored: str, ns: str) -> tuple[str, str]:
 
 
 def _remove_aliases(name: str, aliases: list[str], ns: str) -> str:
-    """The command that removes `aliases` from relation `name`; `ns` is quoted."""
+    """The command that removes `aliases` from relation `name`; `ns` is shell-quoted
+    (`shlex.quote`)."""
     remove = " ".join(f"--remove-alias {shlex.quote(a)}" for a in aliases)
     command = f"loom ontology set {shlex.quote(name)} --kind relation_verb {remove}"
     return f"`{command} --namespace {ns} --apply`"
@@ -350,7 +352,7 @@ def _mark(name: str, namespace: str, *, accept: bool = False) -> str:
 
 def _unmarked_text(name: str, namespace: str) -> str:
     """The refusal of a closure over `name`, an accepted relation not marked transitive."""
-    text = f"relation {name} is not marked transitive in namespace {namespace}; "
+    text = f"relation {name} is not marked transitive in namespace {quoted_name(namespace)}; "
     text += f"an admin marks it with {_mark(name, namespace)} "
     return text + "(namespace.register_ontology transitive=true)"
 
@@ -372,22 +374,22 @@ def not_transitive_text(
     accepted = next((d for d in named if d.status == "accepted"), None)
     pending = next((d for d in named if d.status == "pending"), None)
     retired = next((d for d in named if d.status == "tombstoned"), None)
-    ns = shlex.quote(namespace)
+    ns, where = shlex.quote(namespace), quoted_name(namespace)
     if accepted is not None:
         return _unmarked_text(accepted.name, namespace), accepted.name
     if pending is not None:
         # one register accepts and marks it
-        text = f"relation {pending.name} is pending in namespace {namespace}; an admin "
+        text = f"relation {pending.name} is pending in namespace {where}; an admin "
         text += f"accepts and marks it with {_mark(pending.name, namespace, accept=True)} "
         text += "(namespace.register_ontology status=accepted transitive=true)"
         return text, pending.name
     if retired is not None:
         restore = f"loom ontology restore {shlex.quote(retired.name)} --kind relation_verb"
-        text = f"relation {retired.name} is retired in namespace {namespace}; "
+        text = f"relation {retired.name} is retired in namespace {where}; "
         text += f"an admin restores it with `{restore} --namespace {ns} --apply`"
         if not retired.transitive:
             text += f", then marks it with {_mark(retired.name, namespace)}"
         return text, retired.name
     listing = f"`loom ontology list --kind relation_verb --namespace {ns}`"
-    text = f"no relation {sent} in namespace {namespace}; its relations are listed by {listing}"
+    text = f"no relation {sent} in namespace {where}; its relations are listed by {listing}"
     return text, sent

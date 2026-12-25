@@ -88,7 +88,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         (
             links,
             (unresolved_n, ambiguous_n),
-            (scip_paths, marked, stale),
+            (scip_paths, stale, gap),
             unindexed,
         ) = await asyncio.gather(
             link_tests(
@@ -133,7 +133,8 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         seed_paths=[*known_paths, *sorted(unindexed)],
         scip_paths=scip_paths,
         unindexed_paths=unindexed,
-        scip_stale=bool(marked or stale),
+        scip_stale=bool(stale),
+        repair_gap=gap if src_paths else "",
         truncated=links.capped or cut,
     )
     # The graph is never proof that no test runs a definition: the answer is `measured`

@@ -10,8 +10,9 @@ knows is one of the two or is listed in `UNLABELLED_TABLES` with the reason it n
 `memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes
 (`working_memory.set`, `working_memory.append`, `working_memory.replace`) compute their own
 label and store a labelled write in its target's shadow with the label columns
-(`server/memory/app/labels.py`); every other version write carries the columns from the
-row it replaces, so a row keeps its label through rewrites.
+(`server/memory/app/labels.py`); a copy (a copy rule's, `memory.copy_to`,
+`memory.cross_promote`) computes its own from the row it copies; every other version write
+carries the columns from the row it replaces, so a row keeps its label through rewrites.
 
 A read of a labelled or dependent table takes its whole namespace condition from here
 (`where`, `namespaces_sql`, `admits`): the namespaces the request reads, and the rows whose
@@ -20,19 +21,27 @@ whose label set the request may read let in. The request's `LabelScope` comes fr
 loader the platform installs at boot (`namespace_labels.request_scope`); without one, as in
 the CLI and unit tests, a scope is the plain namespace filter. A reply names a served shadow
 row's target, never the shadow (`present`, `present_answer`).
+
+Whether a removal lapsed is one pure rule (`lapsed`) over the facts of its target
+(`grant_facts`), built from the org's grants, collection tree and label state
+(`Primitives`). The same rule over those facts before and after a grant or setting change
+(`with_change`, `newly_lapsed`) names the removals the change would lapse, which a dry run
+reports and which the read predicate applies once the change is made.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple, cast, get_args
 
 from pydantic import BaseModel
 
-from server.core import ch_params, naming, readiness
+from server.core import ch_params, collection_tree, naming, readiness
+from server.core.principals import EVERYONE, PUBLIC
 from server.core.set_ids import pg_int64
 
 # The migration that adds the columns and the label state tables
@@ -54,6 +63,11 @@ WRITE_LABELS_MIGRATION: Final = 394
 # own text when they append to a block stored in the shadow, so a labelled block is stored,
 # and the write-labels capability is enforced, only once every live build runs it.
 LABELLED_BLOCKS_MIGRATION: Final = 408
+# The migration that adds the label columns to the derived tables that carry removals
+# (schemas/migrations/420_derived_label_columns.sql). A derivation writes them, and derives
+# from a row that carries removals, only once every live build runs it: an older build's
+# rewrite of a derived row drops the columns.
+DERIVED_LABEL_MIGRATION: Final = 420
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -82,6 +96,71 @@ DEPENDENT_TABLES: Final = frozenset(
         "loom.chunk_ivf",
     }
 )
+# How a derived table keeps a labelled row's content from a reader outside its label:
+# `resolves_source`, it serves a row only with the source rows it came from, read under
+# the label scope; `carries_removals`, it holds text of its own and carries the removals
+# of its sources (`DEPENDENT_COLUMNS_DDL`), read through `where`. A row derived from heads
+# carries their removals and a `label_set_id` of 0, since a derivation never reads a shadow
+# row (`labels.derivable`); an item's links, facets and derivation record copy the owner
+# head's label columns, its set id included.
+DerivedRule = Literal["resolves_source", "carries_removals"]
+# A derived table another plane adds registers here in its own change
+# (`tests/unit/test_derived_tables.py`).
+DERIVED_TABLES: Final[Mapping[str, DerivedRule]] = MappingProxyType(
+    {
+        # Served only once every source row reads back under the scope
+        # (`summary_sources.current_summary_sources`).
+        "loom.session_summaries": "resolves_source",
+        # Each fact is served with the loom.memory rows it was derived from.
+        "loom.derived_facts": "resolves_source",
+        # The entity graph: a fact is served once a loom.memory row backs it
+        # (`store.graph_support`), and no row with a label or removals feeds it at this
+        # build: the extractor takes none, and a write of one states no relation and
+        # projects no edge (`graph_holders.derives_graph`). A build that does not run
+        # `DERIVED_LABEL_MIGRATION` projected entities and edges from rows that carry
+        # removals, and no graph read tests one, so a request whose scope leaves out rows of
+        # a namespace reads none of its graph (`app.graph_support.withheld`).
+        **dict.fromkeys(
+            (
+                "loom.entity_triples",
+                "loom.entity_edges",
+                "loom.entity_triple_rows",
+                "loom.entity_edge_rows",
+                "loom.entity_triple_memories",
+                "loom.entity_edge_memories",
+                "loom.entity_name_keys",
+                "loom.entity_canonical_map",
+                "loom.entity_type_rows",
+                "loom.entity_vectors",
+                "loom.entity_degree",
+                "loom.entity_decisions",
+            ),
+            "resolves_source",
+        ),
+        # Served with its decision, a loom.memory row read under the scope.
+        "loom.decision_sources": "resolves_source",
+        # Served with its memory row.
+        "loom.memory_code_links": "resolves_source",
+        # Served with the document heads they name, read under the scope.
+        "loom.document_links": "resolves_source",
+        "loom.document_link_targets": "resolves_source",
+        "loom.document_anchors": "resolves_source",
+        "loom.address_aliases": "resolves_source",
+        "loom.link_audit_labels": "resolves_source",
+        # Text of their own: a summary, a community's name, a thread's title.
+        "loom.entity_summaries": "carries_removals",
+        "loom.entity_communities": "carries_removals",
+        "loom.conversation_threads": "carries_removals",
+        # An item's links, facets and derivation record, copied from its head; the link
+        # ends through `item_link_ends_mv`.
+        "loom.item_links": "carries_removals",
+        "loom.item_link_ends": "carries_removals",
+        "loom.document_facets": "carries_removals",
+        "loom.item_derivations": "carries_removals",
+    }
+)
+# The derived tables that carry `label_set_id` and `reach_removed`.
+CARRYING_DERIVED: Final = frozenset(t for t, r in DERIVED_TABLES.items() if r == "carries_removals")
 # A table that holds every version of a head table carries the head columns too.
 LABELLED_HISTORY: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -223,6 +302,7 @@ def copy_widens(row: object, into: str | None) -> bool:
 # every reader of the target reaches it (granted to the public, to everyone in the org, or
 # org-readable code). The removal lapses once its rule no longer holds (`lapsed`).
 RemovalRule = Literal["default_label", "public", "everyone", "org_readable"]
+_RULES: Final = frozenset(get_args(RemovalRule))
 # What a removal entry adds to the namespace it names: its rule.
 _RULE_TAIL: Final = ":[a-z_]+$"
 _RULE_TAIL_RE: Final = re.compile(_RULE_TAIL)
@@ -258,26 +338,84 @@ def removal_holder(entry: str) -> str:
 
 
 def removal_parts(entry: str) -> tuple[str, int, str]:
-    """`(namespace, incarnation, rule)` of a removal entry `<ns>#<inc>:<rule>`."""
+    """`(namespace, incarnation, rule)` of a removal entry `<ns>#<inc>:<rule>`, or of a
+    namespace's label entry `<ns>#<inc>` with the rule ''."""
     holder = removal_holder(entry)
     namespace, incarnation = entry_parts(holder)
     return namespace, incarnation, entry[len(holder) + 1 :]
 
 
 @dataclass(frozen=True, slots=True)
-class GrantFacts:
-    """What holds now for one target's removals: its default label, whether the public
-    reaches it, each removed namespace's incarnation (absent: 0), the removed namespaces
-    granted to the public and to everyone in the org (org-readable code included), and
-    those of the latter that are org-readable code, the rule a write records for them."""
+class SummaryEntry(Removal):
+    """A `label_removals` row whole: its entry, when a count last estimated it
+    (`counted_at`; None when the read did not ask for it) and who wrote it (`actor`)."""
+
+    counted_at: datetime | None = None
+    actor: str = ""
+
+
+# The `label_removals` columns of a `SummaryEntry`, every column but `org` and `version`:
+# what a read of whole entries selects and a write of one sets.
+SUMMARY_COLUMNS: Final = (
+    "namespace",
+    "removed_namespace",
+    "incarnation",
+    "rule",
+    "est_rows",
+    "counted_at",
+    "cleared",
+    "actor",
+)
+
+
+def summary_entry(row: Mapping[str, Any]) -> SummaryEntry:
+    """A `label_removals` row as read, with the columns the read asked for."""
+    return SummaryEntry(
+        target=str(row["namespace"]),
+        namespace=str(row["removed_namespace"]),
+        incarnation=int(row["incarnation"]),
+        rule=cast("RemovalRule", str(row["rule"])),
+        est_rows=int(row.get("est_rows") or 0),
+        cleared=bool(row.get("cleared")),
+        counted_at=row.get("counted_at"),
+        actor=str(row.get("actor") or ""),
+    )
+
+
+def removal_key(entry: str) -> tuple[str, int, RemovalRule] | None:
+    """`removal_parts` of text a row carries in `reach_removed`, its rule one of
+    `RemovalRule`; None for text of another shape."""
+    try:
+        namespace, incarnation, rule = removal_parts(entry)
+    except ValueError:  # an incarnation that is no number
+        return None
+    if "#" in entry and namespace and rule in _RULES:
+        return namespace, incarnation, cast("RemovalRule", rule)
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class TargetGrants:
+    """What the grants and label settings hold now for one target over some namespaces,
+    which a write's removals read: the target's default label, whether the public reaches
+    it, the namespaces granted to the public and to everyone in the org (org-readable code
+    included), and those of the latter that are org-readable code, the rule a write
+    records for them."""
 
     target: str
     default_label: frozenset[str] = frozenset()
     public_reachable: bool = False
-    incarnations: Mapping[str, int] = field(default_factory=dict)
     granted_public: frozenset[str] = frozenset()
     granted_everyone: frozenset[str] = frozenset()
     org_readable: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class GrantFacts(TargetGrants):
+    """What holds now for one target's removals: its `TargetGrants` over the removed
+    namespaces, and each one's incarnation (absent: 0), which a lapse reads too."""
+
+    incarnations: Mapping[str, int] = field(default_factory=dict)
 
 
 def lapsed(entries: Iterable[Removal], facts: GrantFacts) -> frozenset[str]:
@@ -300,6 +438,179 @@ def lapsed(entries: Iterable[Removal], facts: GrantFacts) -> frozenset[str]:
         if gone:
             out.add(r.entry)
     return frozenset(out)
+
+
+# Why a removal lapsed, in the order `lapse_reason` tests them.
+LapseReason = Literal[
+    "namespace_erased",
+    "default_label_narrowed",
+    "audience_public_dropped",
+    "public_revoked",
+    "target_public",
+    "everyone_revoked",
+    "org_readable_cleared",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Primitives:
+    """The org facts the lapse rule reads, from which `grant_facts` builds each target's:
+    each namespace's incarnation (absent: 0); the collections with a live `everyone` or
+    `public` grant of their own; the collection tree (each collection's parent, '' for a
+    root); of the namespaces asked, the code ones, those the directory marks org-readable
+    and those whose audience grants name the public; each namespace's default label, and
+    the working namespaces (`working_for` set)."""
+
+    incarnations: Mapping[str, int] = field(default_factory=dict)
+    everyone_direct: frozenset[str] = frozenset()
+    public_direct: frozenset[str] = frozenset()
+    parent: Mapping[str, str] = field(default_factory=dict)
+    code: frozenset[str] = frozenset()
+    org_readable: frozenset[str] = frozenset()
+    audience_public: frozenset[str] = frozenset()
+    default_label: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    working_for: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class GrantChange:
+    """One change of a grant or setting that a dry run previews: a revoke or a grant of
+    `everyone` or `public` (`subject`) on `namespace`, a move of the collection under
+    `parent` ('' detaches it), whether a repository's audience grants name the public, a
+    code namespace's org-readable flag, or a namespace's new default label with whether
+    it is a working namespace after the change (`working_for`; None leaves it as it is)."""
+
+    kind: Literal["revoke", "grant", "move", "audience", "org_readable", "default_label"]
+    namespace: str
+    subject: str = ""
+    parent: str | None = None
+    audience_public: bool | None = None
+    org_readable: bool | None = None
+    default_label: tuple[str, ...] = ()
+    working_for: bool | None = None
+
+
+def _public(p: Primitives) -> frozenset[str]:
+    """What the public reaches by a grant of its own: a collection granted to it (never its
+    children) and a repository whose audience grants name it."""
+    return p.public_direct | p.audience_public
+
+
+def target_grants(target: str, names: Iterable[str], p: Primitives) -> TargetGrants:
+    """What holds now for `target` over `names` under `p`. A collection is granted to
+    everyone when it or an ancestor holds the grant; org-readable code counts as granted
+    to everyone too. The public reaches the target by a grant of its own, or as a working
+    namespace whose whole default label the public reaches."""
+    wanted = set(names)
+    public = _public(p)
+    org_readable = p.org_readable & wanted
+    everyone = {
+        n
+        for n in wanted
+        if any(a in p.everyone_direct for a in collection_tree.lineage(p.parent, n))
+    }
+    label = p.default_label.get(target, ())
+    reachable = target in public or (
+        target in p.working_for and bool(label) and public.issuperset(label)
+    )
+    return TargetGrants(
+        target=target,
+        default_label=frozenset(label),
+        public_reachable=reachable,
+        granted_public=public & wanted,
+        granted_everyone=frozenset(everyone | org_readable),
+        org_readable=org_readable,
+    )
+
+
+def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
+    """What the lapse rule reads for `target`'s removals of `names` under `p`: their
+    `target_grants`, and each one's incarnation."""
+    wanted = set(names)
+    g = target_grants(target, wanted, p)
+    return GrantFacts(
+        target=g.target,
+        default_label=g.default_label,
+        public_reachable=g.public_reachable,
+        granted_public=g.granted_public,
+        granted_everyone=g.granted_everyone,
+        org_readable=g.org_readable,
+        incarnations=MappingProxyType({n: p.incarnations.get(n, 0) for n in sorted(wanted)}),
+    )
+
+
+def lapse_reason(r: Removal, facts: GrantFacts, p: Primitives) -> LapseReason:
+    """Why the lapsed removal `r` no longer holds: its namespace was erased since, the
+    target's default label dropped it, the public grant it rested on went (a repository's
+    audience grant, for code), the public reaches the target, or the `everyone` grant or
+    the org-readable flag it rested on went."""
+    if r.incarnation != facts.incarnations.get(r.namespace, 0):
+        return "namespace_erased"
+    if r.rule == "default_label":
+        return "default_label_narrowed"
+    if r.rule == "public":
+        return "audience_public_dropped" if r.namespace in p.code else "public_revoked"
+    if facts.public_reachable:
+        return "target_public"
+    return "everyone_revoked" if r.rule == "everyone" else "org_readable_cleared"
+
+
+def with_change(p: Primitives, change: GrantChange) -> Primitives:
+    """`p` with the one fact `change` changes, as a new value: `p` and the maps it holds are
+    never written. A grant of `everyone` changes nothing a lapse reads."""
+    n = change.namespace
+
+    def toggled(held: frozenset[str], on: bool | None) -> frozenset[str]:
+        return held | {n} if on else held - {n}
+
+    if change.kind == "revoke" and change.subject == EVERYONE:
+        return replace(p, everyone_direct=p.everyone_direct - {n})
+    if change.kind == "revoke" and change.subject == PUBLIC:
+        return replace(p, public_direct=p.public_direct - {n})
+    if change.kind == "grant" and change.subject == PUBLIC:
+        return replace(p, public_direct=p.public_direct | {n})
+    if change.kind == "move":
+        return replace(p, parent=MappingProxyType({**p.parent, n: change.parent or ""}))
+    if change.kind == "audience":
+        return replace(p, audience_public=toggled(p.audience_public, change.audience_public))
+    if change.kind == "org_readable":
+        return replace(p, org_readable=toggled(p.org_readable, change.org_readable))
+    if change.kind == "default_label":
+        labels = {**p.default_label, n: tuple(sorted(set(change.default_label)))}
+        working = p.working_for
+        if change.working_for is not None:
+            working = toggled(working, change.working_for)
+        return replace(p, default_label=MappingProxyType(labels), working_for=working)
+    return p
+
+
+def newly_lapsed(
+    entries: Iterable[Removal], before: Primitives, after: Primitives
+) -> dict[str, list[Removal]]:
+    """The entries of `entries` that hold under `before` and lapse under `after`, by
+    target. Cleared entries are kept: a cleared entry still names rows that carry it."""
+    of_target: dict[str, list[Removal]] = {}
+    for r in entries:
+        of_target.setdefault(r.target, []).append(r)
+    out: dict[str, list[Removal]] = {}
+    for target, held in of_target.items():
+        names = {r.namespace for r in held}
+        was = lapsed(held, grant_facts(target, names, before))
+        now = lapsed(held, grant_facts(target, names, after))
+        if gone := [r for r in held if r.entry in now and r.entry not in was]:
+            out[target] = gone
+    return out
+
+
+class Withheld(NamedTuple):
+    """A target a change would hide rows in: the rows its newly lapsed entries hold, as
+    the summary estimates them over the target and its shadow (shadow rows the caller may
+    not read included), and whether every one of those entries was counted; an entry no
+    count has estimated yet adds nothing to `rows`, which is then a lower bound."""
+
+    target: str
+    rows: int
+    counted: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,7 +684,11 @@ class LabelScope:
     read whole. `org` and `admit` (what the request holds) let the term of a shadow past
     `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in SQL over
     `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a term binds
-    the ids the scope holds, and a capped shadow serves only those."""
+    the ids the scope holds, and a capped shadow serves only those. `shadows_unread` says
+    the label sets, or the grant of a namespace one names, could not be read, so `shadows`
+    may lack a set the request reads: a read serves fewer rows, while a caller that keeps
+    the readable sets past the request (an erasure's plan) refuses instead. The condition
+    does not read it, so `cache_key` leaves it out."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -383,6 +698,7 @@ class LabelScope:
     capped: frozenset[str] = frozenset()
     org: str = ""
     admit: AdmitContext | None = None
+    shadows_unread: bool = False
 
     @property
     def narrows(self) -> bool:
@@ -863,6 +1179,17 @@ def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> b
     return bool(entries) and set_admitted(entries, scope.admit)
 
 
+def judged_rows[R: Mapping[str, Any]](rows: Sequence[R], *, deleted_column: str) -> list[R]:
+    """The rows `admits` judges one key or address by, of its newest row under each name
+    it is held under (`naming.key_names`): its live rows, those with no stamp in
+    `deleted_column`, else its newest deleted one, the later in `rows` of two at one
+    version. A tombstone carries the label of the row it replaced, so a row deleted or
+    moved stays hidden from a caller who could not read it, and a live row under the other
+    name outranks it."""
+    live = [row for row in rows if row.get(deleted_column) is None]
+    return live or sorted(rows, key=lambda row: int(row["version"]))[-1:]
+
+
 def present(namespace: str) -> str:
     """The namespace a reply names for a row served from `namespace`: its target, never
     its shadow."""
@@ -1206,15 +1533,9 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         **dict.fromkeys(
             (
-                "loom.item_links",
-                "loom.item_link_ends",
                 "loom.link_target_checks",
-                "loom.address_aliases",
                 "loom.address_alias_owners",
-                "loom.document_facets",
                 "loom.document_facet_items",
-                "loom.item_derivations",
-                "loom.link_audit_labels",
             ),
             _DERIVED_FROM_ITEM,
         ),
@@ -1261,7 +1582,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         **dict.fromkeys(
             (
-                "loom.memory_code_links",
                 "loom.memory_code_link_queue",
                 "loom.memory_event_refs",
                 "loom.memory_instruction_refs",
@@ -1340,26 +1660,9 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.chunk_term_freq",
                 "loom.chunk_terms",
                 "loom.conversation_states",
-                "loom.conversation_threads",
                 "loom.decision_proposals",
-                "loom.decision_sources",
-                "loom.derived_facts",
                 "loom.discussion_turns",
-                "loom.entity_canonical_map",
-                "loom.entity_communities",
-                "loom.entity_decisions",
-                "loom.entity_degree",
-                "loom.entity_edge_memories",
-                "loom.entity_edge_rows",
-                "loom.entity_edges",
-                "loom.entity_name_keys",
                 "loom.entity_pairs",
-                "loom.entity_summaries",
-                "loom.entity_triple_memories",
-                "loom.entity_triple_rows",
-                "loom.entity_triples",
-                "loom.entity_type_rows",
-                "loom.entity_vectors",
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
                 "loom.memory_change_requests",
@@ -1374,7 +1677,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.memory_user_corrections",
                 "loom.query_nodes",
                 "loom.session_brief_marks",
-                "loom.session_summaries",
                 "loom.session_term_freq",
             ),
             _PIPELINE,
@@ -1385,11 +1687,8 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.context_blobs",
                 "loom.dataset_rows",
                 "loom.datasets",
-                "loom.document_anchors",
                 "loom.document_blobs",
                 "loom.document_drafts",
-                "loom.document_link_targets",
-                "loom.document_links",
                 "loom.document_marks",
                 "loom.document_open_marks",
                 "loom.document_parses",
