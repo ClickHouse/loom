@@ -61,6 +61,32 @@ model chooses tools or the cost of the model's reasoning.
 - Use `code.read` with a path and inclusive line bounds. The supplied path earns
   no localization credit. The reply still costs time and tokens.
 
+## Compare the first search across ranking settings
+
+Use one manifest per assignment. Keep the task IDs, checkouts, query text, budgets,
+follow-ups and server settings fixed. Add a `ranking` object to each task for the
+first search only. The two optional keys are `connectivity` and `focus_paths`.
+For example, compare `{"connectivity":"off"}` with `{"connectivity":"support"}`,
+`{"connectivity":"pagerank"}` and `{"connectivity":"weighted"}`. To isolate the
+effect of active files, hold connectivity fixed and repeat with
+`"focus_paths":["src/cart.py"]` in the object. Freeze up to 20 paths from activity
+available before the query. Picking them from the expected edits leaks the answer.
+
+For replay, record the same `ranking` object with the first step alongside `op`,
+`ms` and `reply`. The harness checks this declaration against the task and checks
+the counters under `reply.retrieval_work`. Capture it with the request. A matching
+count alone cannot establish which files were sent. The prediction retains the
+counters and omits the hint list. The summary refuses a mix of assignments.
+
+Read `graph_states` and `focus_states` beside recall and elapsed time. Both
+include `off` and `unobserved`. For example, an exact lookup can skip the graph.
+A successful graph run with candidates counts as `ran`. A completed walk without
+candidates counts as `no_candidates`. The harness counts a completed walk over
+sampled neighbors as `sampled` and an interrupted walk as `partial`. Focus counts
+as `ran` even when `focus_swaps` is zero. Neither counter proves that the first
+file changed. Keep all assigned tasks in the denominator and compare the ranked
+paths for each task, including those where a stage did no work.
+
 ## Optional local run
 
 For an approved run, add `--local` with the loopback URL of a private test server.
