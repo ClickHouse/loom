@@ -1495,6 +1495,14 @@ def governed(src: KnowledgeSource) -> bool:
     return served(src) or mirror_synced(src)
 
 
+def retention_governed(src: KnowledgeSource) -> bool:
+    """Whether a source takes retention: one this build serves, or one assigned to a worker
+    subject whose copies live in the namespace itself, which also takes the first-run
+    backfill window. A mirrored source takes neither: the governance pass reads the
+    source's namespace."""
+    return served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS)
+
+
 def mines(src: KnowledgeSource) -> bool:
     """Whether the sync worker mines `src`'s documents for decisions: a source this
     build serves, with `mine_decisions` on, that is not rolling. A mirrored document is

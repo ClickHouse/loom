@@ -440,6 +440,9 @@ class TurnReport:
     held: bool = False
     # Copies the turn's commits retired.
     retired: int = 0
+    # Listed documents with no copy the turn did not fetch: older than the earliest item
+    # time the server stores a new copy at (the source's retention and first-run window).
+    kept_out: int = 0
     # The reader's own counts for the turn, from a reader that reports them.
     reader_stats: dict[str, int] = field(default_factory=dict)
     # The source's profile digest, and until when on the turn's `now` clock the claims
@@ -703,6 +706,18 @@ def _epoch(text: str) -> float | None:
     return at.timestamp() if at.tzinfo is not None else None
 
 
+# Why a listed document of a mover got no put: the item floor kept it out
+# (`_Turn._unlocated`), beside the counts of `_count_unsent`.
+_KEPT_OUT = "kept_out"
+
+
+def _before(text: str, floor: float | None) -> bool:
+    """Whether `text`, an ISO 8601 time with an offset, is strictly before `floor`
+    (seconds since the epoch); a time that does not read is not."""
+    at = _epoch(text)
+    return floor is not None and at is not None and at < floor
+
+
 async def run_turn(
     loom: LoomOps,
     backend: SyncBackend,
@@ -764,7 +779,7 @@ async def run_turn(
     report = await turn.run()
     log.info(
         "source turn: source=%r reader=%s outcome=%s listing=%s error=%s calls=%s held=%s "
-        "counts=%s failed_reasons=%s retired=%d reader_stats=%s",
+        "counts=%s failed_reasons=%s retired=%d kept_out=%d reader_stats=%s",
         turn.source,
         turn.reader,
         report.outcome,
@@ -775,6 +790,7 @@ async def run_turn(
         report.counts,
         report.failed_reasons,
         report.retired,
+        report.kept_out,
         report.reader_stats,
     )
     pacer = turn.pacer
@@ -892,6 +908,11 @@ class _Turn(_Paced):
         self._excluded = frozenset(
             one for one in _read(source, "excluded", list) if isinstance(one, str)
         )
+        # The earliest item time the server stores a new copy at, in seconds since the
+        # epoch: a listed document older than it with no copy is not fetched. An older
+        # server names none, and its answer to an upload is what keeps one out.
+        self._floor = _epoch(_read(source, "item_floor", str))
+        self._kept_out = 0
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
         # Why the turn's failed documents failed, by reason.
@@ -970,8 +991,8 @@ class _Turn(_Paced):
         # whose absence retires nothing judges only the copies it named.
         self._confirms: ConfirmsAbsence | None = None
         # The listed documents of a mover that hold no copy and got no put, in listing
-        # order, each with the count that stopped its put (`_count_unsent`): where each
-        # lives is asked only when a full listing needs it.
+        # order, each with the count that stopped its put (`_count_unsent`) or
+        # `_KEPT_OUT`: where each lives is asked only when a full listing needs it.
         self._unlocated: list[tuple[str, str]] = []
         # The observations of the page being read, which its commit carries.
         self._observed: list[tuple[str, str]] = []
@@ -1090,6 +1111,7 @@ class _Turn(_Paced):
             failed_reasons=dict(self._failed_reasons),
             held=self._cursor_held,
             retired=self._retired,
+            kept_out=self._kept_out,
             reader_stats=self._reports.counters() if self._reports is not None else {},
             paced_until=(
                 None
@@ -1534,7 +1556,7 @@ class _Turn(_Paced):
                     for held in copies
                     if held not in seen and held not in self._excluded and held != probe
                 }
-                await self._locate(unnamed)
+                await self._locate(reader, unnamed)
                 await self._confirm(unnamed)
                 if unnamed and self._absence_retires and self._now() >= self._deadline:
                     raise _Spent  # no time is left to report them
@@ -1564,18 +1586,40 @@ class _Turn(_Paced):
             self._absence_checked = True
         return "complete"
 
-    async def _locate(self, unnamed: set[str]) -> None:
+    async def _locate(self, reader: SourceReader, unnamed: set[str]) -> None:
         """Drop from `unnamed` each id that a listed document without a put lives at,
-        asking the mover about one document at a time until no id is left. A document
-        the limit kept out that lives at such an id counts `over_cap_moved`: the copy
-        there stays as it was made. Raises `_Spent` at the turn's deadline: each question
-        is a request to the upstream, and their number follows the listing, not what the
-        turn stores."""
+        asking the mover about one document at a time: first those `over_cap` or
+        `over_budget` stopped, then those the item floor kept out, each until no id is
+        left. A move ends where a document is found (`FollowsMoves.moved_to`), so none
+        lives at a copy the upstream reports gone: when the kept-out documents outnumber
+        the ids, the reader is asked first which ids it reports gone, and only the rest
+        are looked for, so a page removed from a source with a window costs one question,
+        not one about each document the floor kept out. Raises `_Spent` at the turn's
+        deadline: each question is a request to the upstream, at most two for each listed
+        document without a put, whatever the turn stores."""
         mover = self._mover
         if mover is None:
             return
-        for listed, unsent in self._unlocated:
-            if not unnamed:
+        await self._ask_moves(mover, [u for u in self._unlocated if u[1] != _KEPT_OUT], unnamed)
+        kept = [u for u in self._unlocated if u[1] == _KEPT_OUT]
+        if not kept or not unnamed:
+            return
+        if len(kept) <= len(unnamed):  # no more questions than asking which ids are gone
+            await self._ask_moves(mover, kept, unnamed)
+            return
+        present = {held for held in sorted(unnamed) if await self._not_gone(reader, held)}
+        searched = set(present)
+        await self._ask_moves(mover, kept, present)
+        unnamed -= searched - present
+
+    async def _ask_moves(
+        self, mover: FollowsMoves, asked: list[tuple[str, str]], wanted: set[str]
+    ) -> None:
+        """Drop from `wanted` each id a document of `asked` lives at, asking about one at
+        a time until no id is left. A document the limit kept out that lives at such an
+        id counts `over_cap_moved`: the copy there stays as it was made."""
+        for listed, unsent in asked:
+            if not wanted:
                 return
             if self._now() >= self._deadline:
                 raise _Spent
@@ -1587,8 +1631,8 @@ class _Turn(_Paced):
                     if e.code not in ONE_DOCUMENT:
                         raise
                     moved = mover.moved_to(listed)
-            if moved in unnamed:
-                unnamed.discard(moved)
+            if moved in wanted:
+                wanted.discard(moved)
                 if unsent == "over_cap":
                     self._counts["over_cap_moved"] += 1
 
@@ -1610,6 +1654,15 @@ class _Turn(_Paced):
             await self._step()
             with self._bound():
                 unnamed -= await confirms.still_held(batch, deadline=self._deadline)
+
+    async def _not_gone(self, reader: SourceReader, document_id: str) -> bool:
+        """Whether the upstream may still have the document at `document_id`: its reader
+        does not report it gone. One step."""
+        if self._now() >= self._deadline:
+            raise _Spent
+        await self._step()
+        with self._bound():
+            return await reader.removed(document_id, deadline=self._deadline) != "gone"
 
     @contextlib.contextmanager
     def _bound(self) -> Iterator[None]:
@@ -1715,6 +1768,14 @@ class _Turn(_Paced):
         if self._current(held, self._revision(item.revision)):
             counts["unchanged"] += 1
             return "", ""
+        if held is None and _before(item.modified_at, self._floor):
+            # The server would store nothing of it. It stays among the listed ids, so the
+            # absence check reports no copy of it, and a mover is asked where it lives as
+            # for a document the turn sends no put.
+            self._kept_out += 1
+            if self._mover is not None:
+                self._unlocated.append((item.id, _KEPT_OUT))
+            return "", ""
         if held is None and (unsent := self._count_unsent(None)):
             # Nothing to compare or retire, and its put would not be sent. A mover's
             # document may live at another id, which a full listing asks for if a copy
@@ -1790,13 +1851,20 @@ class _Turn(_Paced):
         at_moved = None
         if 0 < len(document.id) <= _ID_CHARS:
             at_moved = (await self._stored([document.id])).get(document.id)
+        if held is None and at_moved is None and _before(document.modified_at, self._floor):
+            # The server stores nothing before the window of a document it holds nowhere.
+            self._kept_out += 1
+            return "", document.id
+        # The put names the listed copy, which holds the document for the window.
         await self._put(document, at_moved, retires=item.id if held else "")
         return "", document.id
 
     async def _put(self, document: SyncDocument, held: _Copy | None, retires: str = "") -> None:
         """Upload `document`, whose stored copy is `held`, unless that copy is current
         or the turn sends no such put: by put, or in the next batch. `retires` is the
-        listed id of a document the upstream moved to `document.id` (`_Upload`)."""
+        listed id of a document the upstream moved to `document.id` (`_Upload`), which
+        the upload names as `moved_from`: while the source holds a copy there, the
+        server's first-run window does not keep the document out."""
         counts = self._counts
         if self._current(held, document.revision):
             counts["unchanged"] += 1
@@ -1815,6 +1883,8 @@ class _Turn(_Paced):
         except UnicodeError:  # text that is not UTF-8 is no document
             self._fail(INVALID_TEXT)
             return
+        if retires:
+            entry["moved_from"] = retires
         most = self._limits.max_put_bytes
         # The put's JSON, which only a batch's bound and a channel's cap are measured on.
         measured = self._batching or most is not None
