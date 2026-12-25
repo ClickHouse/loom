@@ -595,9 +595,9 @@ _SERVED_CLASSES = ["", "imported", "imported", "external", "", ""]
 # The parent rows that attest their content, by (session, key). Only `external` rows count:
 # s10's chunk is not held, since the external s12 row of its key attests and the unattested
 # s10 row is Loom's own; the set chunk is held, since its key's external s14 row does not
-# attest, though it names `imported`; the orphan's parent has no row, and every other
-# parent is Loom's own.
-_ATTESTED = {("s12", "shared")}
+# attest, though its imported s11 row does and it names `imported`; the orphan's parent
+# has no row, and every other parent is Loom's own.
+_ATTESTED = {("s12", "shared"), ("s11", "setkey")}
 _SERVED_HELD = [False, True, False, False, False, False]
 
 

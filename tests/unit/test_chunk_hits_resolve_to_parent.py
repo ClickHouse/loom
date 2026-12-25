@@ -101,12 +101,10 @@ class _CH:
         self.calls.append(params or {})
         self.sqls.append(sql)
         if "FROM loom.memory_embeddings FINAL" in sql:
-            # the read of the chunks' parent classes (`with_parent_heads`)
+            # the read of the chunks' parent classes (`with_parent_classes`)
             keys = (params or {})["keys"]
             return [
-                {"memory_key": k, "parent_classes": c, "parent_unattested_external": 0}
-                for k, c in self.classes.items()
-                if k in keys
+                {"memory_key": k, "parent_classes": c} for k, c in self.classes.items() if k in keys
             ]
         return self.rows
 

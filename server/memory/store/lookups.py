@@ -168,17 +168,15 @@ async def find_by_identifier(
 _CHUNK_KEY = "org, namespace, session_id, chunk_index, content_sha256"
 
 
-async def with_parent_heads(
+async def with_parent_classes(
     rows: list[dict[str, Any]], *, org: str, namespace: str, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """`rows`, chunk rows that name their `parent_memory_key`, each with its parent side:
-    `parent_classes`, the classes the live rows of its parent key store under any identity
-    in `namespace` (`provenance.chunk_class`), and `parent_unattested_external`, whether one
-    of them is an `external` row no attestation covers (`verified`), which probation reads
-    for the chunk; `[]` and False for a chunk with no parent key or none the read finds. One
-    keyed read over the parent keys `rows` name, after the chunk reads: the parent keys
-    bound as constants let the `memory_key` skip index prune, where a join keyed by a chunk
-    read's subquery would run its scan of the chunks' text a second time."""
+    """`rows`, chunk rows that name their `parent_memory_key`, each with `parent_classes`:
+    the classes the live rows of its parent key store under any identity in `namespace`
+    (`provenance.chunk_class`), `[]` for a chunk with no parent key or none the read finds.
+    One keyed read over the parent keys `rows` name, after the chunk reads: the parent
+    keys bound as constants let the `memory_key` skip index prune, where a join keyed by a
+    chunk read's subquery would run its scan of the chunks' text a second time."""
     keys = sorted({str(r.get("parent_memory_key") or "") for r in rows} - {""})
     found: list[dict[str, Any]] = []
     if keys:
@@ -187,9 +185,7 @@ async def with_parent_heads(
         names = await label_scope.where(params, org=org, targets=[namespace])
         found = await ch.query_all(
             f"""
-            SELECT memory_key, groupUniqArray(source_class) AS parent_classes,
-                   countIf(source_class = 'external' AND verified = 0) > 0
-                       AS parent_unattested_external
+            SELECT memory_key, groupUniqArray(source_class) AS parent_classes
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
               AND {names}
@@ -199,15 +195,11 @@ async def with_parent_heads(
             """,
             params=params,
         )
-    parents = {
-        str(p["memory_key"]): (list(p["parent_classes"]), bool(p["parent_unattested_external"]))
-        for p in found
-    }
-    out = []
-    for r in rows:
-        classes, held = parents.get(str(r.get("parent_memory_key") or ""), ([], False))
-        out.append({**r, "parent_classes": classes, "parent_unattested_external": held})
-    return out
+    parents = {str(p["memory_key"]): list(p["parent_classes"]) for p in found}
+    return [
+        {**r, "parent_classes": parents.get(str(r.get("parent_memory_key") or ""), [])}
+        for r in rows
+    ]
 
 
 async def find_chunks_by_identifier(
@@ -242,7 +234,7 @@ async def find_chunks_by_identifier(
     the question when a vector is given, else longest first. Rows come back in
     the hit shape the injector reads: `memory_key` is the chunk key
     `chunk:{session}:{idx}`, `content_excerpt` the chunk text, with the chunk's trace
-    (`source_url`) and its `parent_memory_key`, whose classes `with_parent_heads` reads
+    (`source_url`) and its `parent_memory_key`, whose classes `with_parent_classes` reads
     once over every chunk an answer took (`provenance.chunk_class`)."""
     ch = ch or _default_client()
     ids = [str(i).strip().lstrip("@") for i in (identifiers or []) if str(i).strip().lstrip("@")][

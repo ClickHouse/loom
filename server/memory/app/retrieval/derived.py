@@ -16,7 +16,6 @@ from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain import provenance
 from server.memory.domain.pack_rule import PackRule
-from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
@@ -522,7 +521,7 @@ async def fetch_current_state_observation(
             temporal_anchor="",
             valid_at=event_date,
             source="observation",
-            source_class=copied_of(stored),
+            source_class=provenance.copied_of(stored),
             repeats_unattested_external=stored == "external" and not bool(row.get("verified")),
             score_components={"observation_cosine": sim, "rank_score": sim},
         )

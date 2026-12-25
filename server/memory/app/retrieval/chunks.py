@@ -651,8 +651,9 @@ class _ParentHeads:
 
     def fill(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """`rows` (already kept) with their parent key's `parent_classes` and
-        `parent_unattested_external`, and their `temporal_anchor` and `valid_at`: the session digest's
-        date, else their parent key's, as ClickHouse's parent and date joins give them."""
+        `parent_unattested_external`, and their `temporal_anchor` and `valid_at`: the
+        session digest's date, else their parent key's, as ClickHouse's parent and date
+        joins give them."""
         for r in rows:
             parent = self._keys.get(str(r.get("parent_memory_key") or ""), _UNREAD)
             r["parent_classes"] = list(parent.classes)

@@ -19693,25 +19693,32 @@ in ClickHouse as before.
      A memory write that declares no class and whose `source_trace` is exactly
      `okf-import` stores `imported` on N and the op's default on N-1, a downgrade its
      writer could declare on either build; both builds read the stored class as stored.
+     The same reading names a chunk whose `source_url` is exactly `okf-import` `imported`
+     in N's `memory.export_evidence` (`okf_evidence.evidence_class`) whatever memories it
+     is linked to, where N-1 names `""` on one linked to memories of Loom's own alone, so
+     `loom export` writes `imported` in that chunk's `loom:` block from N and `""` from
+     N-1; the `loom export --own` of this release leaves such a chunk home, and an earlier
+     CLI writes it.
      N reads the classes and attestation from columns both builds' schema holds:
      `source_url` of `loom.memory_chunks` in the statements that already read each chunk,
-     and `source_class` and `verified` of `loom.memory_embeddings`, in the date join the
-     chunk leg already runs, the observation leg's statement and the read of a set chunk's
-     row (`pool._set_chunk_rows`) on ClickHouse, or, for
-     `memory.search` under the Postgres authority, of the heads `pg_memory.parent_heads`
-     reads; `memory.ask`'s chunk reads and `memory.get` of a `chunk:` key read them from
-     `loom.memory_embeddings` under both authorities, in one keyed read over every chunk an
-     answer's reads took (`lookups.with_parent_heads`). A digest's attestation comes from
-     the source heads its text is already checked against. N stores nothing, so a rollback
+     and `source_class` and `verified` of `loom.memory_embeddings`. Only the chunk leg of
+     `memory.search` reads its chunks' parent rows elsewhere under the Postgres authority:
+     from the heads `pg_memory.parent_heads` reads, where on ClickHouse it reads them in
+     the date join it already runs. The observation leg's statement and the read of a set
+     chunk's row (`pool._set_chunk_rows`) read `loom.memory_embeddings` under both
+     authorities. `memory.ask`'s chunk reads and `memory.get` of a `chunk:` key read only
+     the parents' classes, from `loom.memory_embeddings` under both authorities, in one
+     keyed read over the chunks they took (`lookups.with_parent_classes`). A digest's
+     attestation comes from the source heads its text is already checked against. N stores nothing, so a rollback
      needs no step. `tests/unit/test_untrusted_fence.py`, `tests/unit/test_memory_ask.py`,
      `tests/unit/test_set_chunk_rows_sql.py`,
      `tests/unit/test_chunk_leg_pg_heads.py`,
      `tests/unit/test_chunk_hits_resolve_to_parent.py`,
      `tests/unit/test_identifier_injection_reads.py`, `tests/unit/test_summary_sources.py`,
      `tests/unit/test_current_state_observation.py`, `tests/unit/test_fold_set_chunks.py`,
-     `tests/unit/test_ask_pool_holds_out_untrusted_rows.py` and
-     `tests/unit/test_provenance.py` check N's side; the mixed-version gate does not check
-     this rule.
+     `tests/unit/test_ask_pool_holds_out_untrusted_rows.py`,
+     `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's side;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

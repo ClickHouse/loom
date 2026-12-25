@@ -3354,11 +3354,7 @@ async def test_a_chunk_of_a_copied_memory_is_fenced_wherever_a_read_serves_it(
     class _Chunks:
         async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
             if "FROM loom.memory_embeddings FINAL" in sql:  # the parent key's classes
-                found = {
-                    "memory_key": "refunds",
-                    "parent_classes": classes,
-                    "parent_unattested_external": 0,
-                }
+                found = {"memory_key": "refunds", "parent_classes": classes}
                 return [found] if classes else []
             return [row, _chunk_row(classes, "", index=1)]
 
@@ -5649,10 +5645,10 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`memory.export_evidence`: a chunk linked to a memory that was ever copied names
-    `imported`, one linked only to memories of Loom's own class names none, and a typed
-    link names `imported`, its table keeping no class of its explanation. No item's text
-    is fenced, by the handler or by a reply that fences copied text: an import takes the
-    bundle back as written."""
+    `imported`, one linked only to memories of Loom's own class names none unless its
+    source is an import's, `okf-import` included, and a typed link names `imported`, its
+    table keeping no class of its explanation. No item's text is fenced, by the handler or
+    by a reply that fences copied text: an import takes the bundle back as written."""
     import server.memory.store as memory_repo
     from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
     from server.memory.app import chunk_links, evidence_transfer
@@ -5665,10 +5661,17 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
             return [
                 {"session_id": "s", "chunk_index": 0, "content": copied_text, "embedding_dim": 2},
                 {"session_id": "s", "chunk_index": 1, "content": "our words", "embedding_dim": 2},
+                {
+                    "session_id": "s",
+                    "chunk_index": 2,
+                    "content": "an imported turn",
+                    "embedding_dim": 2,
+                    "source_url": "okf-import",
+                },
             ]
 
     async def links(_ch: Any, **_: Any) -> dict[tuple[str, int], list[str]]:
-        return {("s", 0): ["copied"], ("s", 1): ["ours"]}
+        return {("s", 0): ["copied"], ("s", 1): ["ours"], ("s", 2): ["ours"]}
 
     async def marks(_org: str, _ns: str, keys: Any, **_: Any) -> Any:
         return memory_repo.EvidenceMarks(set(), {"ours"} & set(keys))
@@ -5687,6 +5690,7 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
     assert [(c.content, c.source_class) for c in got.chunks] == [
         (copied_text, "imported"),
         ("our words", ""),
+        ("an imported turn", "imported"),
     ]
     linked = await evidence_transfer.handle_memory_export_evidence(
         MemoryExportEvidenceInput(**asked, kind="edges")

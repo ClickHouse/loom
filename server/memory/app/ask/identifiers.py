@@ -101,9 +101,10 @@ def _is_chunk_row(row: Any) -> bool:
 
 
 async def _with_chunk_parents(search_input: Any, rows: list[Any]) -> list[Any]:
-    """`rows` with the classes and attestation of every chunk's parent key, read once over
-    all the chunks among them (`with_parent_heads`). A failed read leaves the chunks with
-    no parent named, so each is served as copied text (`provenance.chunk_class`)."""
+    """`rows` with the classes of every chunk's parent key, read once over all the chunks
+    among them (`with_parent_classes`). A failed read leaves the chunks with no parent
+    named, so each is served as copied text (`provenance.chunk_class`). The chunks join the
+    pool after its probation, so no attestation is read for them."""
     import server.memory.store as memory_repo
 
     chunks = [r for r in rows if _is_chunk_row(r)]
@@ -111,7 +112,7 @@ async def _with_chunk_parents(search_input: Any, rows: list[Any]) -> list[Any]:
         return rows
     try:
         read = iter(
-            await memory_repo.with_parent_heads(
+            await memory_repo.with_parent_classes(
                 chunks,
                 org=getattr(search_input, "org", ""),
                 namespace=getattr(search_input, "namespace", ""),
@@ -217,7 +218,6 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
         except Exception as exc:  # noqa: BLE001 — skip a row that won't validate
             degradations.partial("memory.ask", "mention_chunk_dropped", exc)
             continue
-        hit._repeats_unattested_external = bool(r.get("parent_unattested_external"))
         out.append(hit)
     return out
 
@@ -550,8 +550,6 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
             degradations.partial("memory.ask", "identifier_rows_dropped", exc)
             continue
         hit._row_identity = row_identity(r)  # the row read (none for a chunk), for the authority
-        if chunk:
-            hit._repeats_unattested_external = bool(r.get("parent_unattested_external"))
         out.append(hit)
     return out
 
