@@ -117,6 +117,27 @@ def test_a_span_whose_text_its_result_does_not_hold_marks_its_citation_unverifie
     assert answer.support == "unsupported"
 
 
+def test_a_correction_turn_drops_the_spans_of_the_text_it_voids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first text's span fails, so its marker gets a correction turn; the corrected
+    text's span for the same marker holds, and only that span judges it."""
+    turns = [script.Turn(frames=STREAMS["altered_text"]), script.Turn(frames=STREAMS["valid_span"])]
+    answer, events = script.run_answer(
+        monkeypatch,
+        "What is the refund policy?",
+        turns=turns,
+        tools_answer=_search_answer,
+        search_results=True,
+    )
+    objects = [e.get("object") for e in events if isinstance(e, dict)]
+    assert objects.count("loom.text_retry") == 1 and events[-1] == "[DONE]"
+    (cited,) = _citations(events)["citations"]
+    assert (cited["text"], cited["verified"]) == (REFUNDS, True)
+    assert answer.support == "supported"
+    (span,) = answer.state.spans
+
+
 def test_a_span_that_names_no_result_of_its_request_adds_an_unverified_citation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

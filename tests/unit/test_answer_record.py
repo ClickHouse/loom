@@ -79,7 +79,10 @@ def _ticket(**kw: Any) -> runtime.Ticket:
 
 
 def _answer(text: str = TEXT, receipts: list[Receipt] | None = None, **kw: Any) -> runtime.Answer:
-    state = agent.State(receipts=list(RECEIPTS if receipts is None else receipts))
+    read = list(RECEIPTS if receipts is None else receipts)
+    # The record reads the receipts its final text was checked against.
+    checked = evidence.Checked(citations=[], failures=[], unknown_names=[], receipts=tuple(read))
+    state = agent.State(receipts=read, checked=checked)
     return runtime.Answer(run_id=state.run_id, text=[text], state=state, **kw)
 
 

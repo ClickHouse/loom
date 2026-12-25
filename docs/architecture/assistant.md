@@ -137,16 +137,17 @@ reasons. A complete count does not make a shorter top list exhaustive.
 A doc, memory or live citation may end with a quote, after any revision:
 `[doc:guides/refunds.md § Policy | "Refunds take five business days"]`. A marker stays on
 one line: its parts are apart by spaces or tabs, and the quote, words copied from a
-result the answer read, holds no double quote, square bracket or line break. The quote
-verifies only when, folded (NFKC-normalized, Markdown and HTML markup removed, each run
-of whitespace one space, casefolded), it is 20 to 600 characters long and part of the
-folded text of an item that verifies the citation: the text fields and memory value of
-the hit, row or read that names its source and section, or the rows of the one live call
-it names. The first such item holding the quote gives the citation its fields, and a
-quote held only by a hit of another source or section verifies nothing. A quote over
-2,000 characters is no quote: its marker is then no citation, or one of a source the
-answer did not read. `quote` on the citation is the quote as written. Each check ends
-with one reason:
+result the answer read, holds no double quote, square bracket or line break. A document's
+source and section and a help or code path hold no square bracket either, so no part of a
+marker runs into the next one. The quote verifies only when, folded (NFKC-normalized,
+Markdown and HTML markup removed, each run of whitespace one space, casefolded), it is 20
+to 600 characters long and part of the folded text of an item that verifies the citation:
+the text fields and memory value of the hit, row or read that names its source and
+section, or the rows of the one live call it names. The first such item holding the quote
+gives the citation its fields, and a quote held only by a hit of another source or
+section verifies nothing. A quote over 2,000 characters is no quote: its marker is then
+no citation, or one of a source the answer did not read. `quote` on the citation is the
+quote as written. Each check ends with one reason:
 
 | Reason                                                                | When                                                           |
 | --------------------------------------------------------------------- | -------------------------------------------------------------- |
@@ -185,17 +186,24 @@ yet and says a repeated read is refused; otherwise it asks for the answer from w
 model has read. The turn counts against the step, tool, token and cost budgets as any
 turn does.
 
-A correction turn that cannot finish ends the answer with its first text where the
-answer would otherwise be refused. That covers a turn that writes text beside its tool
-requests, asks to read with no turn left to write in, asks for more tool calls than are
-left or repeats a read the answer already ran, each judged before any of its reads runs,
-and a turn whose reads leave the next request no room. The stream then sends
-`loom.text_retry` again, which voids whatever the correction turn streamed, and the
-first text, whose citations stay marked. Otherwise the corrected text streams, and the
+A correction turn that cannot finish ends the answer with its first text. That covers a
+turn that asks to read with no turn left to write in or for more tool calls than are
+left, or sends a request its tool refuses or that repeats a read the answer already ran,
+each judged before any of its reads runs, and a turn whose reads leave the next request
+no room. It also covers a turn the answer would refuse for what the model wrote or a tool
+returned: text beside its tool requests, an empty or cut turn, a tool it was not offered,
+malformed arguments, a namespace outside the answer's set, or a read that fails. A bound
+the turn meets anyway (a step, tool-call, token, context, cost, output or result bound),
+the answer's deadline, a model provider that refuses or fails the request, and a refusal
+of the org's model calls or spend still refuse the answer, as they would any turn. The
+stream then sends `loom.text_retry` again, which voids whatever the correction turn
+streamed, and the first text, whose citations stay marked. The first text keeps the check
+it had: its citations, its support and the answer's record read only the reads that check
+saw, never one the correction turn ran. Otherwise the corrected text streams, and the
 answer's text (the whole response, `assistant.ask`'s `answer`, the SDKs' answers and Ask
-AI's) holds only that text. There is one correction turn at most, and its check is
-final. Its log line carries the run id, the failure names and how many names were
-unknown, never a citation's text.
+AI's) holds only that text. There is one correction turn at most, and its check is final.
+Its log line carries the run id, the failure names and how many names were unknown, never
+a citation's text.
 
 A streamed answer with a correction turn sends its text, `loom.text_retry`, the corrected
 text (or `loom.text_retry` again and the first text), `loom.text_done`, `loom.citations`
@@ -1049,10 +1057,11 @@ read-only database boundary; a model never receives database credentials.
 A build a release behind runs no correction turn and never sends `loom.text_retry`. Its
 `assistant.ask` names `citation_retry` and `require_quotes` in `ignored_args`, and its
 chat route ignores both; both SDKs raise `NotAppliedError` when `require_quotes` was sent
-and the answer carries a doc, memory or live citation without a quote. It parses a quoted
-marker as no citation, and its instructions never teach one. An SDK or a dashboard bundle
-a release behind, reading a current server, shows the voided and the corrected text
-joined until it is updated or reloaded.
+and the answer carries a doc, memory or live citation without a quote. It reads a quoted
+memory or live marker as no citation, and a quoted doc marker as a citation of a source
+or section the answer did not read, marked unverified. Its instructions never teach the
+quote. An SDK or a dashboard bundle a release behind, reading a current server, shows the
+voided and the corrected text joined until it is updated or reloaded.
 
 Migration 408 adds `loom.answer_feedback`; a build N-1 never reads it. Nothing writes the
 table until every live replica runs that migration, since an older replica's erasure has

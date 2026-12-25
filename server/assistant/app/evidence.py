@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 
 def support(
     text: str,
-    receipts: list[Receipt],
+    receipts: Sequence[Receipt],
     citations: list[AssistantCitation],
     *,
     unknown_names: list[str] | None = None,
@@ -247,7 +247,7 @@ def _whole(value: Any, default: int) -> int:
         return default
 
 
-def cited_items(text: str, receipts: list[Receipt], *, home: str) -> tuple[CitedItem, ...]:
+def cited_items(text: str, receipts: Sequence[Receipt], *, home: str) -> tuple[CitedItem, ...]:
     """The memory and document citations of `text` that a receipt verifies, one item per
     (kind, namespace, key, version), at most MAX_CITED_ITEMS, in citation order. A
     document's revision comes from the citation, else from the node that verified it, and
@@ -438,12 +438,14 @@ _QUOTE_RESULTS: Final[Mapping[Failure, str]] = {
 @dataclass(frozen=True)
 class Checked:
     """One check of an answer's text: its citations as checked, the text and failure of
-    each one that failed, in text order, and the names it writes that this build neither
-    serves nor documents."""
+    each one that failed, in text order, the names it writes that this build neither
+    serves nor documents, and the receipts it was checked against. The answer's support
+    and record read those receipts too, never a read that ran after the check."""
 
     citations: list[AssistantCitation]
     failures: list[tuple[str, Failure]]
     unknown_names: list[str]
+    receipts: tuple[Receipt, ...]
 
     @property
     def ok(self) -> bool:
@@ -472,6 +474,7 @@ async def check(
         citations=[cited for cited, _ in pairs],
         failures=[(cited.text, failure) for cited, failure in pairs if failure is not None],
         unknown_names=await citation_names.unknown_names(text),
+        receipts=tuple(receipts),
     )
 
 

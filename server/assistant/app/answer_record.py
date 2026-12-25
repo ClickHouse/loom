@@ -21,9 +21,11 @@ if TYPE_CHECKING:
 
 def finished_answer(ticket: Ticket, answer: Answer) -> FinishedAnswer:
     """What `answer`, run under `ticket`, leaves to record: its set's namespaces, home
-    first, and its audience."""
+    first, the items its text cites that the receipts of its check verify, and its
+    audience."""
     text = "".join(answer.text)
-    receipts = answer.state.receipts if answer.state else []
+    checked = answer.state.checked if answer.state else None
+    receipts = checked.receipts if checked else ()
     return FinishedAnswer(
         org=ticket.org,
         home=ticket.namespace,

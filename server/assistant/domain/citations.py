@@ -17,28 +17,28 @@ from typing import Final, Literal
 # the narrower folded bounds in `quotes`, so one past them is reported, not ignored.
 QUOTE_PARSE_CHARS: Final = 2000
 # A marker never spans lines: its parts are apart by spaces or tabs alone, and no part holds
-# a line break. A quote holds no `"` or square bracket either, so it never holds the start
-# of another marker.
+# a line break. A quote, a document's source and section, and a help or code path hold no
+# square bracket either, so none of them runs into the start of another marker.
 _GAP = r"[ \t]*"
 # Every repeat in a bracket marker but a gap is bounded, and a source or section ends on a
 # character no gap takes, so a run of unterminated markers or of blanks is cheap to reject.
 _QUOTE = rf'(?:{_GAP}\|{_GAP}"(?P<quote>[^"\[\]\n]{{1,{QUOTE_PARSE_CHARS}}})")?'
-_SECTION = rf"(?:{_GAP}§{_GAP}(?P<section>[^\]\n]{{0,511}}?[^\]\s]))?"
+_SECTION = rf"(?:{_GAP}§{_GAP}(?P<section>[^\[\]\n]{{0,511}}?[^\[\]\s]))?"
 # A key may hold `@` (an email): it runs to the last `@v<version>` before the quote or `]`.
 _MEMORY = re.compile(
     r"\[memory:(?P<key>[^\]\s]{1,1024})@v(?P<version>\d{1,20})" + _QUOTE + _GAP + r"\]"
 )
 # An optional `, revision <n>` note follows the section; any other comma is the section's.
 _DOC = re.compile(
-    r"\[doc:(?P<uri>[^\]§\n]{0,2047}?[^\]§\s])"
+    r"\[doc:(?P<uri>[^\[\]§\n]{0,2047}?[^\[\]§\s])"
     + _SECTION
     + rf"(?:{_GAP},{_GAP}revision[ \t]+(?P<revision>\d{{1,20}}))?"
     + _QUOTE
     + _GAP
     + r"\]"
 )
-_HELP = re.compile(r"\[help:(?P<path>[^\]§\s]{1,512}?)" + _SECTION + _GAP + r"\]")
-_CODE = re.compile(r"\[code:(?P<path>[^\]\s]{1,2048}?):(?P<line>\d{1,20})\]")
+_HELP = re.compile(r"\[help:(?P<path>[^\[\]§\s]{1,512}?)" + _SECTION + _GAP + r"\]")
+_CODE = re.compile(r"\[code:(?P<path>[^\[\]\s]{1,2048}?):(?P<line>\d{1,20})\]")
 # Twelve hex digits at least: a shorter marker stays plain text.
 _LIVE = re.compile(r"\[live:(?P<digest>[0-9a-f]{12,64})" + _QUOTE + _GAP + r"\]")
 _SQL = re.compile(r"```sql[ \t]*\n(?P<sql>.*?)\n```", re.DOTALL | re.IGNORECASE)

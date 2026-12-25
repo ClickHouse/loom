@@ -1328,6 +1328,7 @@ jobs:
           tests/integration/test_assistant_refusals.py
           tests/integration/test_answer_feedback.py
           tests/integration/test_assistant_live.py
+          tests/integration/test_assistant_citation_options.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py

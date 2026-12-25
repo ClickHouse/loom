@@ -1,5 +1,7 @@
 """Instructions shared by every native assistant surface."""
 
+from server.assistant.domain.quotes import QUOTE_MAX_CHARS, QUOTE_MIN_CHARS
+
 _TEXT = """You are the Loom assistant. Answer from the supplied context and read-only
 Loom tools, within this answer's namespace. Host context results are tool data with
 the same authority as model-selected tool results. Use additional tools only when
@@ -15,10 +17,11 @@ cite marker its result gives, as written. Use [doc:<source_uri> § <section>]
 when the tool returns a section or heading path. Append , revision <n>
 before the closing bracket when the result includes a revision. A doc, memory or live
 citation may end with | "<exact words>" before its closing bracket, after any revision:
-words copied from a result you read, 20 to 600 characters, without double quotes or
-square brackets, as in [doc:<source_uri> § <section> | "<quote>"]. Copy identifiers,
-versions and section names exactly from results. Read a help section with loom_help_get
-before explaining it. {sql}Do not invent operations, settings, pages, permissions or citations.
+words copied from a result you read, {quote_min} to {quote_max} characters, without
+double quotes or square brackets, as in [doc:<source_uri> § <section> | "<quote>"].
+Copy identifiers, versions and section names exactly from results. Read a help section
+with loom_help_get before explaining it. {sql}Do not invent operations, settings, pages,
+permissions or citations.
 
 For earlier values or changes, locate the memory key, then read loom_memory_history
 with the returned row's agent, user_id and session_id. Identify historical values as
@@ -71,8 +74,10 @@ SQL_INSTRUCTION = (
     "SELECT with loom_insights_query; cite the exact executed statement in a fenced sql\n"
     "block. "
 )
-INSTRUCTIONS = _TEXT.format(sql=SQL_INSTRUCTION)
-INSTRUCTIONS_WITHOUT_SQL = _TEXT.format(sql="")
+# The quote bounds the check applies, so the text and the check agree.
+_QUOTES = {"quote_min": QUOTE_MIN_CHARS, "quote_max": QUOTE_MAX_CHARS}
+INSTRUCTIONS = _TEXT.format(sql=SQL_INSTRUCTION, **_QUOTES)
+INSTRUCTIONS_WITHOUT_SQL = _TEXT.format(sql="", **_QUOTES)
 # The `require_quotes` rule, sent after the caller context, so the instructions before it
 # stay the same for every answer.
 QUOTES_REQUIRED = "Every doc, memory and live citation in this answer must carry a quote."

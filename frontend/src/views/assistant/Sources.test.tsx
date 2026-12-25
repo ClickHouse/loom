@@ -133,10 +133,13 @@ describe("Sources of quoted citations", () => {
   });
 
   it("keeps in the name a suffix the server takes for no quote", () => {
-    // A quote holds no square bracket: the server reads the whole marker as the address.
-    const text = '[doc:billing.md | "Invoices [draft go out monthly"]';
-    const cited = sourceName({ kind: "doc", text, verified: false, reason: "", ref: "" });
-    expect(cited.name).toBe('billing.md | "Invoices [draft go out monthly"');
+    const named = (quote: string) =>
+      sourceName({ kind: "doc", text: `[doc:billing.md | "${quote}"]`, verified: false, reason: "", ref: "" }).name;
+    // A quote is 1 to 2,000 characters: the server reads a marker with an empty or a longer
+    // one whole as the address.
+    expect(named("")).toBe('billing.md | ""');
+    expect(named("a".repeat(2001))).toBe(`billing.md | "${"a".repeat(2001)}"`);
+    expect(named("a".repeat(2000))).toBe("billing.md");
   });
 
   it("shows a verified quote under its row, and never an unverified one", () => {

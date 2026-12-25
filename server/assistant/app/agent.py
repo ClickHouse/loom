@@ -10,7 +10,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.assistant.app import service
 from server.assistant.app.search_results import documents
@@ -19,7 +19,7 @@ from server.assistant.domain import context, corrections
 from server.assistant.domain.instructions import QUOTES_REQUIRED
 from server.code.app.history import holds_tracker_records
 from server.core.ch import set_query_tag
-from server.core.errors import AssistantUpstreamError
+from server.core.errors import ANSWER_BOUNDS, AssistantUpstreamError
 from server.llm import agent as models
 from server.llm import endpoint_posture
 from server.memory.domain.ask_record_keys import record_kind
@@ -30,6 +30,10 @@ if TYPE_CHECKING:
     from server.assistant.app.evidence import Checked
 
 log = logging.getLogger(__name__)
+
+# The refusals a correction turn meets as any turn does: a bound of the answer, or a
+# provider that refuses the request itself. Any other ends the answer on its first text.
+_REFUSES_CORRECTION: Final = frozenset({*ANSWER_BOUNDS, "provider_refused"})
 
 
 @dataclass
@@ -420,22 +424,56 @@ def _void(state: State, checked: Checked) -> dict[str, Any]:
     return _event("loom.text_retry", state)
 
 
-def _repeats(tools: Tools, calls: list[models.ToolCall]) -> bool:
-    """Whether one of a turn's tool calls repeats a completed request or an earlier call of
-    the turn, which `Tools.call` refuses, judged before any of them runs."""
+def _refused(tools: Tools, requests: list[tuple[models.ToolCall, dict[str, Any]]]) -> bool:
+    """Whether `Tools.call` refuses one of a turn's requests before sending it: an input or
+    scope its tool refuses, or a repeat of a completed request or of an earlier request of
+    the turn. Judged before any of them runs."""
     keys = set(tools.seen)
-    for call in calls:
-        try:
-            raw = json.loads(call.arguments)
-        except ValueError:
-            continue
-        key = tools.signature(call.name, raw) if isinstance(raw, dict) else None
-        if key is None:
-            continue
-        if key in keys:
+    for call, args in requests:
+        key = tools.signature(call.name, args)
+        if key is None or key in keys:
             return True
         keys.add(key)
     return False
+
+
+async def _reads(
+    tools: Tools,
+    turn: models.Turn,
+    requests: list[tuple[models.ToolCall, dict[str, Any]]],
+    messages: list[dict[str, Any]],
+    state: State,
+    sends_search_results: bool,
+) -> AsyncGenerator[dict[str, Any]]:
+    """A model turn's `requests` run in order, each followed by its `loom.tool` event, then
+    added to `messages` with their results (`_append`). Refused when no model turn is left
+    to read the results, or once the answer has spent its cost budget."""
+    if state.turns >= settings.assistant_max_steps:
+        raise AssistantUpstreamError(
+            "the answer exhausted its model step budget", reason="step_budget"
+        )
+    receipts = []
+    for call, args in requests:
+        if state.spent >= settings.assistant_answer_ceiling_usd:
+            raise AssistantUpstreamError(
+                "the answer exhausted its tool cost budget", reason="cost_ceiling"
+            )
+        receipt = await _call(tools, call.name, args, origin="model_tool", state=state)
+        receipts.append(receipt)
+        yield _event(
+            "loom.tool",
+            state,
+            operation=receipt.op,
+            origin=receipt.origin,
+            duration_ms=receipt.duration_ms,
+        )
+    _append(
+        messages,
+        turn.calls,
+        receipts,
+        vertex_parts=turn.vertex_parts,
+        sends_search_results=sends_search_results,
+    )
 
 
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
@@ -485,11 +523,13 @@ async def run(
     fails and `citation_retry` is on, the answer gets one correction turn if it has room
     for one (`_room`): `loom.text_retry` voids the text so far and the model writes the
     answer again from a message naming each failure. It may read first when a turn and a
-    tool call are left for that. A correction turn that writes text beside its tool
-    requests, asks to read with no turn left to write in, asks for more tool calls than are
-    left or repeats a read already run, or whose reads leave no room for the next request,
-    ends the answer with its first text. `require_quotes` tells the model every doc, memory
-    and live citation must carry a quote."""
+    tool call are left for that. A correction turn that cannot finish ends the answer with
+    its first text: one that asks to read with no turn left to write in or for more tool
+    calls than are left, whose reads leave no room for the next request, or that the
+    answer would refuse for what the model wrote or a tool returned. A bound it meets
+    anyway or a provider's refusal (`_REFUSES_CORRECTION`) still refuses the answer.
+    `require_quotes` tells the model every doc, memory and live citation must carry a
+    quote."""
     set_query_tag("assistant.native")
     tools = Tools(org, namespace, token, state.run_id, members, ends_at=ends_at)
     state.receipts = tools.receipts
@@ -516,79 +556,70 @@ async def run(
         async for frame in host:
             yield frame
     loop = asyncio.get_running_loop()
+    # The first final text while its correction turn runs.
     voided: _Voided | None = None
-    for _ in range(settings.assistant_max_steps):
-        started = loop.time()
-        turn = models.Turn()
-        async with contextlib.aclosing(
-            _model(state, messages, descriptors, turn, definition)
-        ) as output:
-            async for frame in output:
-                yield frame
-        if not turn.calls:
-            state.checked = checked = await check(turn.text)
-            took = loop.time() - started
-            retry = (
-                []
-                if checked.ok or not citation_retry or voided is not None
-                else _retry(state, tools, turn.text, checked)
-            )
-            if retry and _room(
-                state, messages + retry, descriptors, definition, took=took, ends_at=ends_at
+    try:
+        for _ in range(settings.assistant_max_steps):
+            started = loop.time()
+            turn = models.Turn()
+            async with contextlib.aclosing(
+                _model(state, messages, descriptors, turn, definition)
+            ) as output:
+                async for frame in output:
+                    yield frame
+            if not turn.calls:
+                state.checked = checked = await check(turn.text)
+                took = loop.time() - started
+                retry = (
+                    []
+                    if checked.ok or not citation_retry or voided is not None
+                    else _retry(state, tools, turn.text, checked)
+                )
+                if retry and _room(
+                    state, messages + retry, descriptors, definition, took=took, ends_at=ends_at
+                ):
+                    voided = _Voided(turn.text, checked, took)
+                    yield _void(state, checked)
+                    messages += retry
+                    continue
+                for frame in _end(state, definition):
+                    yield frame
+                return
+            # Every request of the turn is checked before any of them runs.
+            requests = [(call, _arguments(call, offered, call_ids)) for call in turn.calls]
+            # A correction turn that cannot finish leaves the loop before its reads run.
+            if voided is not None and (
+                state.turns >= settings.assistant_max_steps
+                or tools.calls_used + len(requests) > settings.assistant_max_tool_calls
+                or _refused(tools, requests)
             ):
-                voided = _Voided(turn.text, checked, took)
-                yield _void(state, checked)
-                messages += retry
-                continue
-            for frame in _end(state, definition):
-                yield frame
-            return
-        # A correction turn that cannot finish ends on the first text where the answer
-        # would otherwise be refused, judged before any of its reads runs.
-        if voided is not None and (
-            turn.text.strip()
-            or state.turns >= settings.assistant_max_steps
-            or tools.calls_used + len(turn.calls) > settings.assistant_max_tool_calls
-            or _repeats(tools, turn.calls)
-        ):
-            for frame in _restored(state, voided, definition):
-                yield frame
-            return
-        if turn.text.strip():
-            raise AssistantUpstreamError(
-                "the model mixed answer text with tool requests", reason="model_failed"
-            )
-        if state.turns >= settings.assistant_max_steps:
+                break
+            if turn.text.strip():
+                raise AssistantUpstreamError(
+                    "the model mixed answer text with tool requests", reason="model_failed"
+                )
+            async with contextlib.aclosing(
+                _reads(tools, turn, requests, messages, state, sends_search_results)
+            ) as reads:
+                async for frame in reads:
+                    yield frame
+            if voided is not None and not _room(
+                state, messages, descriptors, definition, took=voided.took, ends_at=ends_at
+            ):
+                break
+        else:
             raise AssistantUpstreamError(
                 "the answer exhausted its model step budget", reason="step_budget"
             )
-        receipts = []
-        for call in turn.calls:
-            if state.spent >= settings.assistant_answer_ceiling_usd:
-                raise AssistantUpstreamError(
-                    "the answer exhausted its tool cost budget", reason="cost_ceiling"
-                )
-            args = _arguments(call, offered, call_ids)
-            receipt = await _call(tools, call.name, args, origin="model_tool", state=state)
-            receipts.append(receipt)
-            yield _event(
-                "loom.tool",
-                state,
-                operation=receipt.op,
-                origin=receipt.origin,
-                duration_ms=receipt.duration_ms,
-            )
-        _append(
-            messages,
-            turn.calls,
-            receipts,
-            vertex_parts=turn.vertex_parts,
-            sends_search_results=sends_search_results,
+    except AssistantUpstreamError as e:
+        # A correction turn refused for what the model wrote or a tool returned ends on
+        # the first text too.
+        if voided is None or e.extra["reason"] in _REFUSES_CORRECTION:
+            raise
+        log.info(
+            "assistant correction turn refused: run=%s reason=%s", state.run_id, e.extra["reason"]
         )
-        if voided is not None and not _room(
-            state, messages, descriptors, definition, took=voided.took, ends_at=ends_at
-        ):
-            for frame in _restored(state, voided, definition):
-                yield frame
-            return
-    raise AssistantUpstreamError("the answer exhausted its model step budget", reason="step_budget")
+    # Only a correction turn that cannot finish gets here.
+    assert voided is not None
+    for frame in _restored(state, voided, definition):
+        yield frame

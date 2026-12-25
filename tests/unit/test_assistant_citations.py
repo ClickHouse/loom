@@ -186,6 +186,17 @@ def test_a_quote_holding_a_bracket_a_double_quote_or_a_newline_or_past_its_bound
     assert (memory.key, memory.version, memory.quote) == ("a@b.org", "1712345678901234567", QUOTE)
 
 
+def test_no_document_source_section_or_help_or_code_path_holds_a_square_bracket() -> None:
+    # Each stops at the start of the next marker.
+    for text in (
+        "[doc:a[1.md]",
+        "[doc:a.md § Notes [draft]",
+        "[help:guides/a[1.md]",
+        "[code:src/a[0.py:3]",
+    ):
+        assert parse(text) == [], text
+
+
 def test_a_marker_never_spans_lines() -> None:
     for text in (
         f'[doc:a.md\n| "{QUOTE}"]',
@@ -221,10 +232,14 @@ def test_a_long_unterminated_marker_is_rejected_quickly() -> None:
         "[doc:" + "a" * 100_000,
         "[memory:" + "x@" * 50_000,
         "[live:" + "a" * 100_000,
-        # A run of unclosed markers, as long as an answer's text may be.
+        # A run of unclosed markers, as long as an answer's text may be, and longer.
+        "[doc:" * 4_000,
+        "[doc:" * 20_000,
+        "[doc:a § " * 11_000,
         "[help:" * 3_400,
+        "[help:" * 20_000,
         "[help:a § " * 2_000,
-        "[code:" * 3_400,
+        "[code:" * 20_000,
         "[code:a:1" * 2_200,
         # Runs of blanks, which part a marker's pieces.
         "[doc:a" + " " * 100_000,

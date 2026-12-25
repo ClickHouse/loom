@@ -824,12 +824,13 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
                 "the answer holds a citation without a verified quote",
                 reason="unverified_citation",
             )
-        text = "".join(answer.text)
-        receipts = answer.state.receipts if answer.state else []
         answer.citations, answer.unknown_names = checked.citations, checked.unknown_names
         await citation_rows.fill(ticket.org, ticket.members, answer.citations)
         answer.support = evidence.support(
-            text, receipts, answer.citations, unknown_names=answer.unknown_names
+            "".join(answer.text),
+            checked.receipts,
+            answer.citations,
+            unknown_names=answer.unknown_names,
         )
         steps = {"steps": _steps(answer)}
     finally:

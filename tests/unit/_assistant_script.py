@@ -116,7 +116,7 @@ def citations_of(
 
 async def passing_check(_text: str) -> evidence.Checked:
     """A check every text passes."""
-    return evidence.Checked(citations=[], failures=[], unknown_names=[])
+    return evidence.Checked(citations=[], failures=[], unknown_names=[], receipts=())
 
 
 def _no_results(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:

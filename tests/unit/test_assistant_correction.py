@@ -11,16 +11,18 @@ import asyncio
 from typing import Any
 
 import pytest
+from starlette.responses import JSONResponse, Response
 
 from server.assistant.api.models import AssistantAskInput
-from server.assistant.app import agent, ask, evidence, runtime
+from server.assistant.app import agent, answer_record, ask, evidence, runtime
 from server.assistant.domain import corrections
 from server.assistant.domain.corrections import REASON_TEXT
 from server.assistant.domain.instructions import QUOTES_REQUIRED
 from server.observability import metrics
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
 from server.transport.arg_check import ignored_block
-from tests.unit._assistant_script import ScriptedModel, Turn, run_answer
+from tests.unit._assistant_script import ScriptedModel, ToolAnswer, Turn, run_answer
 from tests.unit.test_assistant_authorization import HEADERS, NS, QUESTION, ROUTE
 from tests.unit.test_assistant_authorization import auth_off as auth_off  # the fixture
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -67,7 +69,7 @@ def _answer(
         monkeypatch,
         ASKED,
         turns=turns,
-        tools_answer=_tools,
+        tools_answer=options.pop("tools_answer", _tools),
         scripted=scripted,
         progress=True,
         **options,
@@ -241,6 +243,85 @@ def test_a_correction_turn_that_writes_beside_its_reads_ends_on_the_first_text(m
     assert "".join(answer.text) == BAD
     assert [c.verified for c in answer.citations] == [False]
     assert _model_reads(answer) == []
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        Turn(),
+        Turn(calls=[("loom_memory_frobnicate", {"query": "store credit"})]),
+        Turn(calls=[(SEARCH, {"query": "store credit", "frobnicate": True})]),
+        Turn(calls=[(SEARCH, {"query": "store credit", "namespace": "elsewhere"})]),
+    ],
+    ids=[
+        "writes-nothing",
+        "asks-for-a-tool-it-was-not-offered",
+        "sends-an-input-outside-the-tool",
+        "names-a-namespace-outside-the-set",
+    ],
+)
+def test_a_correction_turn_the_answer_would_refuse_ends_on_the_first_text(monkeypatch, turn):
+    answer, events, model = _answer(monkeypatch, [BAD, turn])
+    assert len(model.requests) == 2
+    _ended_on_the_first_text(answer, events)
+    assert _model_reads(answer) == []
+
+
+def _second_read(answer: dict[str, Any] | Response) -> ToolAnswer:
+    """The answer's tools, with the correction turn's read (`READ`) answered by `answer`."""
+
+    def tools(name: str, arguments: dict[str, Any]) -> dict[str, Any] | Response:
+        return answer if arguments.get("query") == "refund window" else _tools(name, arguments)
+
+    return tools
+
+
+def test_a_correction_turn_whose_read_fails_ends_on_the_first_text(monkeypatch):
+    failed = _second_read(JSONResponse({}, status_code=500))
+    answer, events, _ = _answer(monkeypatch, [BAD, READ, GOOD], tools_answer=failed)
+    _ended_on_the_first_text(answer, events)
+
+
+def test_a_bound_a_correction_turn_meets_still_refuses_the_answer(monkeypatch):
+    oversized = {"results": [{**HIT, "content": "x" * settings.assistant_max_tool_result_chars}]}
+    _, events, _ = _answer(monkeypatch, [BAD, READ, GOOD], tools_answer=_second_read(oversized))
+    error = events[-1]["error"]
+    assert (error["code"], error["reason"]) == ("ASSISTANT_UPSTREAM_FAILED", "result_bound")
+
+
+def test_a_restored_first_text_is_judged_by_the_reads_its_check_saw(monkeypatch):
+    """The correction turn's read returns the document the first text cited unread. The
+    restored text's citation stays unread, and its support and record leave that read
+    out."""
+    credit = "Store credit is instant and never expires on its own."
+    later = {**HIT, "source_uri": "handbook/credit.md", "section": "Credit", "content": credit}
+    unread = f'Instant [doc:handbook/credit.md § Credit | "{credit}"].'
+    tools = _second_read({"results": [later]})
+    sizes: list[int] = []
+    size = agent._size
+
+    def measured(messages: list[dict[str, Any]], descriptors: list[dict[str, Any]]) -> int:
+        sizes.append(size(messages, descriptors))
+        return sizes[-1]
+
+    monkeypatch.setattr(agent, "_size", measured)
+    _answer(monkeypatch, [unread, READ, GOOD], tools_answer=tools)
+    _, retry, _, read, _ = sizes
+    answer, events, _ = _answer(
+        monkeypatch,
+        [unread, READ, GOOD],
+        tools_answer=tools,
+        assistant_max_context_bytes=(retry + read) // 2,
+    )
+    assert _shape(events) == RESTORED and "".join(answer.text) == unread
+    # The read ran, and returned the cited document.
+    assert _model_reads(answer) == ["knowledge.search"]
+    assert answer.state.receipts[-1].result["results"] == [later]
+    (cited,) = answer.citations
+    assert (cited.verified, cited.reason) == (False, REASON_TEXT["not_read"])
+    assert answer.support == "unsupported"
+    ticket = runtime.Ticket("acme", "acme-handbook", "answer-token", 1, "viewer")
+    assert answer_record.finished_answer(ticket, answer).citations == ()
 
 
 def test_no_correction_turn_runs_when_its_request_would_pass_the_context_bound(monkeypatch):
