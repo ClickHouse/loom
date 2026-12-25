@@ -142,8 +142,8 @@ async def test_without_a_deadline_the_pack_waits_for_a_slow_section(
 
 
 class _Advice:
-    """The pack's advisory sections, each putting its note when the test releases it. One the
-    pack does not ask for returns at once, as the real ones do."""
+    """The pack's advisory sections, each putting its note when the test releases it. One
+    the pack does not ask for returns at once, as the real ones do."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.release = {"namespace_health": asyncio.Event(), "mentor": asyncio.Event()}
@@ -207,8 +207,9 @@ async def test_the_pack_waits_for_an_advisory_section_only_while_its_other_secti
     ]
 
 
+@pytest.mark.parametrize("deadline_ms", [0, 60000], ids=["no_deadline", "deadline"])
 async def test_an_advisory_section_that_finishes_while_the_others_run_is_served(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, deadline_ms: int
 ) -> None:
     legs, advice = _Legs(monkeypatch), _Advice(monkeypatch)
     for released in advice.release.values():
@@ -216,7 +217,7 @@ async def test_an_advisory_section_that_finishes_while_the_others_run_is_served(
     legs.release["procedures"].set()
     asyncio.get_running_loop().call_later(0.05, legs.release["memories"].set)
 
-    out = await handle_context_pack(_advised())
+    out = await handle_context_pack(_advised(deadline_ms=deadline_ms))
 
     assert set(_sections(out)) == {"namespace_health", "mentor", "memories", "procedures"}
     assert advice.stopped == []

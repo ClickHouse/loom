@@ -3018,9 +3018,9 @@ async def _gather_sections(
     # A pack that runs no other section waits for the advisory ones like any section. A
     # section whose scope already failed (`st.failed`) returns at once and does not count.
     runs_others = any(
-        _runs(st.wanted, input, n) and n not in st.failed
-        for n in _PACK_SECTIONS
-        if n not in _ADVISORY
+        _runs(st.wanted, input, name) and name not in st.failed
+        for name in _PACK_SECTIONS
+        if name not in _ADVISORY
     )
     advisory = _ADVISORY if runs_others else ()
     answers, stopped, timed_out = await _await_sections(until, sections, advisory)
