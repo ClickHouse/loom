@@ -56,6 +56,30 @@ describe("AddMemoryDialog", () => {
     useStore.setState({ whoami: null, inspectedMemoryKey: null });
   });
 
+  it("links a writer to the proposal that is waiting for an admin", async () => {
+    vi.mocked(setMemory).mockResolvedValue({ version: 1, pinned: false, namespace: "team", status: "proposed" });
+    const { onAdded, onOpenChange } = await mount();
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(onAdded).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledOnce();
+    const [message, , options] = vi.mocked(toast).mock.calls[0];
+    expect(message).toMatch(/Proposal sent to team.*admin must accept it/);
+    expect(options?.action?.label).toBe("Open proposals");
+    const navigate = vi.spyOn(useStore.getState(), "navigate").mockImplementation(() => {});
+    try {
+      options?.action?.run();
+      expect(navigate).toHaveBeenCalledWith("admin:review_queue", { query: { tab: "proposals", key: "coffee_pref" } });
+    } finally {
+      navigate.mockRestore();
+    }
+  });
+
+  it("confirms a direct shared save", async () => {
+    vi.mocked(setMemory).mockResolvedValue({ version: 1, pinned: false, status: "active" });
+    await mount();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Memory added", "ok"));
+  });
+
   it("closes on a write that committed with only lists and search behind", async () => {
     vi.mocked(setMemory).mockRejectedValue(
       new ApiError({ status: 503, code: "PUBLICATION_PENDING", detail: { retryable: false } }),

@@ -836,6 +836,7 @@ async def _receipt(monkeypatch: pytest.MonkeyPatch, body: MemorySetInput) -> dic
         source_class="first_party",
         verdict="new",
         actor="sa:x",
+        memory_row={},
     )
     (row,) = emitted
     return row
@@ -1024,6 +1025,8 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
             "declaration": "external",
             "derived_from_run": "",
             "derived_from": ["knowledge:c/b.md", "knowledge:r1/d.md"],
+            # Stored in the target with no label set: no row label, and none stored.
+            "row_labels": [],
         }
 
 
