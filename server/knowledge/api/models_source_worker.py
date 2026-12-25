@@ -437,14 +437,27 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     links_invalid: int = Field(
         default=0,
         ge=0,
-        description="Declared links of the turn's uploads not kept with their copy: the "
-        "worker could not read them, or the put found them malformed.",
+        description="Declared links of the turn's uploads not kept with their copy, which "
+        "the worker could not read or the put found malformed, and links of its copies "
+        "whose attribute or address the write found not of its type.",
     )
     facets_invalid: int = Field(
         default=0,
         ge=0,
         description="Declared facet values of the turn's uploads not kept with their copy: "
         "the worker could not read them, or the put found them malformed.",
+    )
+    links_refused: Annotated[dict[_ReaderKey, Annotated[int, Field(ge=0)]], _ReaderKeys] = Field(
+        default_factory=dict,
+        description="Links of the turn's copies the relation registry refused, by reason, "
+        "as the puts answered them.",
+    )
+    facets_dropped: int = Field(
+        default=0,
+        ge=0,
+        description="Facet values of the turn's copies their derive did not store, as the "
+        "puts answered them: a value its rule's type could not read or past a bound, or "
+        "one declared under a field no facet rule's id names.",
     )
 
 
@@ -992,7 +1005,9 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     a namespace source `access` is refused as invalid input. A turn whose `qualify` names
     `revision` puts the access probe alone: any other document is refused as invalid
     input with `reason` `revision_turn`. The well-formed `links` and `facets` are kept
-    with the copy, and the answer counts the others (`links_invalid`, `facets_invalid`)."""
+    with the copy, and the answer counts the others (`links_invalid`, `facets_invalid`)
+    and what the copy's derive did not store (`links_invalid`, `links_refused`,
+    `facets_dropped`)."""
 
     model_config = _PRIVATE
 
@@ -1011,10 +1026,16 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
     # With `access_missing`: `absent`, `too_many_entries` or `checked_at`. Left out of
     # every other answer, so a worker that sends no list reads the answer it read before.
     reason: str = Field(default="", exclude_if=lambda reason: not reason)
-    # The upload's declared links not kept: malformed, or over a bound.
+    # The upload's declared links not kept, malformed or over a bound, and its copy's
+    # links whose attribute or address the write found not of its type.
     links_invalid: int = 0
     # The upload's declared facet values not kept: malformed, or over a bound.
     facets_invalid: int = 0
+    # Its copy's links the relation registry refused, by reason, such as `relation_unknown`.
+    links_refused: dict[str, int] = Field(default_factory=dict)
+    # Its copy's facet values not stored: one its rule's type could not read or past a
+    # bound, or one declared under a field no facet rule's id names.
+    facets_dropped: int = 0
     # With `budget_want_rps`: the turn's renewed share.
     budget: KnowledgeSourceWorkerBudget | None = _share()
 
@@ -1125,10 +1146,16 @@ class KnowledgeSourceWorkerBatchResult(BaseModel):
     error_code: str = ""
     # With `failed`: seconds to wait before sending the entry again; 0 for no wait.
     retry_after_s: int = 0
-    # The entry's declared links not kept: malformed, or over a bound.
+    # The entry's declared links not kept, malformed or over a bound, and its copy's
+    # links whose attribute or address the write found not of its type.
     links_invalid: int = 0
     # The entry's declared facet values not kept: malformed, or over a bound.
     facets_invalid: int = 0
+    # Its copy's links the relation registry refused, by reason, such as `relation_unknown`.
+    links_refused: dict[str, int] = Field(default_factory=dict)
+    # Its copy's facet values not stored: one its rule's type could not read or past a
+    # bound, or one declared under a field no facet rule's id names.
+    facets_dropped: int = 0
 
 
 class KnowledgeSourceWorkerPutBatchOutput(BaseModel):

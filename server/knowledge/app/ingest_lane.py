@@ -75,7 +75,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
     KnowledgeSourceWorkerPutBatchOutput,
 )
-from server.knowledge.app import catalog_tags, extractors, screening, writes
+from server.knowledge.app import catalog_tags, extractors, item_links_write, screening, writes
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
@@ -84,6 +84,7 @@ from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
 from server.knowledge.domain.document_gate import DocumentAdmission, HeldDocument
+from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, AccessRefused
 from server.knowledge.store import documents as documents_repo
@@ -169,8 +170,10 @@ class _Lane:
         self.withheld: list[tuple[int, str]] = []
         self.admitted: list[str] = []  # the documents answered as their puts admit them
         self.held_back: list[HeldDocument] = []  # the one a required suite held
-        # Each checked entry's declared links and facet values its copy does not keep.
+        # Each checked entry's declared links and facet values its copy does not keep, and
+        # the counts of each copy the write derived, by its address.
         self.invalid: dict[int, tuple[int, int]] = {}
+        self.derived: dict[str, WriteCounts] = {}
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
         self._private = private
@@ -213,16 +216,17 @@ class _Lane:
         return self._wanted
 
     def output(self) -> KnowledgeSourceWorkerPutBatchOutput:
-        """One result an entry. An entry answered once its upload was checked counts its
-        declared links and facet values not kept, unless its result is `_UNCOUNTED`, and
-        one answered before (such as `access_missing`) counts none."""
+        """One result an entry. An entry answered once its upload was checked counts what
+        of it its copy does not keep and its copy's derive did not store
+        (`turns.upload_counts`), unless its result is `_UNCOUNTED`, and one answered
+        before (such as `access_missing`) counts none."""
         results = []
         for i, r in enumerate(self.results):
             if r is None or i > self.stop:
                 r = Result(status="not_attempted")
             elif r.status not in _UNCOUNTED and i in self.invalid:
-                links, facets = self.invalid[i]
-                r = r.model_copy(update={"links_invalid": links, "facets_invalid": facets})
+                derived = self.derived.get(r.source_uri)
+                r = r.model_copy(update=turns.upload_counts(*self.invalid[i], derived))
             results.append(r)
         return KnowledgeSourceWorkerPutBatchOutput(results=results)
 
@@ -524,24 +528,25 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                     src.org, lane.home, uris, include_superseded=True
                 )
             }
-        done = await writes.store_source_batch(
-            KnowledgeBulkAddInput(
-                org=src.org, namespace=lane.home, source_class="imported", entries=entries
-            ),
-            writes.SourceBatch(
-                author=src.worker_subject,
-                review_route=turns.WORKER_PUT_BATCH,
-                commit_guard=functools.partial(turns.commit_guard, turn),
-                priors=priors,
-                screens={w.p.uri: w.seen for w in to_write},
-                access_json={
-                    w.p.uri: access_list.to_json(w.p.permissions)
-                    for w in to_write
-                    if w.p.permissions is not None
-                },
-                hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
-            ),
-        )
+        with item_links_write.counts_into(lane.derived):
+            done = await writes.store_source_batch(
+                KnowledgeBulkAddInput(
+                    org=src.org, namespace=lane.home, source_class="imported", entries=entries
+                ),
+                writes.SourceBatch(
+                    author=src.worker_subject,
+                    review_route=turns.WORKER_PUT_BATCH,
+                    commit_guard=functools.partial(turns.commit_guard, turn),
+                    priors=priors,
+                    screens={w.p.uri: w.seen for w in to_write},
+                    access_json={
+                        w.p.uri: access_list.to_json(w.p.permissions)
+                        for w in to_write
+                        if w.p.permissions is not None
+                    },
+                    hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
+                ),
+            )
     except EmbedderInputTooLarge as failure:
         # The provider does not say which window it refused: a smaller batch finds it.
         if len(to_write) > 1:

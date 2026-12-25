@@ -351,21 +351,28 @@ async def test_a_turn_sends_each_rows_links_and_facets_and_counts_what_it_left_o
 ) -> None:
     """Fails when an upload, by put or in a batch, leaves out a row's links or facets,
     carries them for a row that has none, or when the entries the worker or the server
-    left out are not counted."""
+    left out, or the copy's derive did not store, are not counted."""
     link = {"relation": "cites", "target": "https://acme.example.com/a", "attributes": {}}
     rows = _rows(3)
     rows[0].links, rows[0].facets = json.dumps([link, 7]), {"team": ["core", 3]}
     rows[1].links = "not json"
+    # What the server answers for a row with links: one it did not keep, and what the
+    # copy's derive did not store; a count that does not read is not added.
+    refused = {
+        "links_invalid": 1,
+        "links_refused": {"relation_unknown": 2, "self_link": "1"},
+        "facets_dropped": 2,
+    }
 
     class _Refusing(_Held):
         async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
             answer = await super().put(arguments)
-            return {**answer, "links_invalid": 1} if arguments.get("links") else answer
+            return {**answer, **refused} if arguments.get("links") else answer
 
         async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
             answer = await super().put_batch(arguments, key=key)
             results = [
-                {**result, "links_invalid": 1} if entry.get("links") else result
+                {**result, **refused} if entry.get("links") else result
                 for entry, result in zip(arguments["entries"], answer["results"], strict=True)
             ]
             return {"results": results}
@@ -384,7 +391,9 @@ async def test_a_turn_sends_each_rows_links_and_facets_and_counts_what_it_left_o
     assert not {"links", "facets"} & ({*sent["row-2"]} | {*sent["row-3"]})
     # 1 the worker could not read on each of two rows, and 1 the server refused.
     assert (report.counts["links_invalid"], report.counts["facets_invalid"]) == (3, 1)
-    assert loom.sent("commit")[-1]["counts"]["links_invalid"] == 3
+    counted = loom.sent("commit")[-1]["counts"]
+    assert (counted["links_invalid"], counted["facets_dropped"]) == (3, 2)
+    assert counted["links_refused"] == report.counts["links_refused"] == {"relation_unknown": 2}
 
 
 @pytest.mark.parametrize(

@@ -1305,6 +1305,9 @@ _MIRRORED_COUNTS = (
     "copies",
     "reader_stats",
     "fields",
+    "links_invalid",
+    "links_refused",
+    "facets_dropped",
 )
 
 

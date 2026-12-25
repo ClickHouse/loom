@@ -1810,8 +1810,10 @@ was left out in `links_invalid` and `facets_invalid`, and the document is stored
 way; an answer that stores no copy, such as `too_large`, counts none. Under the source's
 profile, the copy's derive states each link as a `declared` link (asserter
 `field:links`, trust origin `entry` and field `links`), checked against the relation
-registry, and reads each facet field by the facet rule of its id
-([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)).
+registry, and reads each facet field by the facet rule of its id. The answer counts what
+that derive did not store too: `links_invalid`, `links_refused` by reason and
+`facets_dropped`, which the worker adds to its turn's counts and the source's sync block
+shows ([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)).
 
 A `put` of new text under an address a
 [required regression suite](regression-suites.md#a-document) covers answers 409
@@ -3249,7 +3251,8 @@ read that fails, leaves both out, and `degraded` names `profile_unread`. A dry r
 apply over a stored row it cannot decode is refused (409 `profile_unreadable`). A source
 worker's own registration takes no profile; a source assigned to a worker subject does,
 with no backfill: each copy takes it when it is next written, with the links and facets
-its row declares
+its row declares. Its put stores the text it was sent, so such a profile refuses strip
+rules and extractors with a key output (`worker_source_rule`)
 ([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)). The
 dashboard edits
 it in a source's details → **Content** → **Link profile**, and the server CLI with

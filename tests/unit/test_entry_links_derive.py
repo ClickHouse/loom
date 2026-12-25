@@ -4,7 +4,9 @@ A defect these fail on: a declared link no derive writes, one written under anot
 asserter, written again when nothing changed, or trusted past its relation's class; a
 link of an unknown relation, a mistyped attribute or a target that is no address stored;
 a declared facet value of no rule, or one its rule's type cannot read, stored or not
-counted; and a copy whose source has no profile, or `link_edges` off, that derives any."""
+counted, or left out of the put's answer; a copy whose source has no profile, or
+`link_edges` off, that derives any; and a worker source's profile that takes a rule no
+put of its copies runs."""
 
 from __future__ import annotations
 
@@ -20,12 +22,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import item_links_write, source_profile
+from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_profile import ProfileAnswer
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.declared_links import ENTRY_LINKS_ASSERTER, entry_links
-from server.knowledge.domain.item_links import Contributor
+from server.knowledge.domain.item_links import Contributor, WriteCounts
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, WorkerSourceHistory
 from tests.unit.test_item_links_write import NS, SID, Store, doc, stored
@@ -172,6 +175,25 @@ async def test_declared_facets_of_a_copy_with_no_profile_are_undeclared(links: S
     assert record["counts"]["facet:undeclared"] == 1
 
 
+async def test_what_a_copys_derive_did_not_store_reaches_its_puts_answer(links: Store) -> None:
+    """Fails when a put's answer leaves out a link the registry refused, one the write
+    found invalid, a facet value its rule dropped or one of a field no rule's id names:
+    the worker adds them to its turn's counts, which the source's sync block shows. An
+    upload no write derived counts what its copy does not keep alone."""
+    owners: dict[str, WriteCounts] = {}
+    declared = [_link("no_such"), _link("tracks", weight="heavy"), _link()]
+    facets = {"priority": ["high", "urgent!"], "team": ["core"]}
+    with item_links_write.counts_into(owners):
+        await _derive(links, _profile(facets=[PRIORITY]), declared=declared, facets=facets)
+    assert turns.upload_counts(1, 2, owners[COPY]) == {
+        "links_invalid": 2,
+        "facets_invalid": 2,
+        "links_refused": {"relation_unknown": 1},
+        "facets_dropped": 2,
+    }
+    assert turns.upload_counts(1, 2, None) == {"links_invalid": 1, "facets_invalid": 2}
+
+
 # ---- the profile of an assigned source ----
 
 ASSIGNED = KnowledgeSource(
@@ -219,6 +241,38 @@ def test_a_profile_change_of_an_assigned_source_is_applied_and_of_a_registration
         asyncio.run(source_ops._set_profile(REGISTERED, body, sent))
     assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
     assert applied == ["helper"]
+
+
+KEYED = {
+    "id": "error_codes",
+    "pattern": r"\berror (?P<code>[0-9]{1,4})\b",
+    "address": {"template": "https://errors.example.com/{code}", "context": "none"},
+    "output": [{"type": "key", "kind": "error_code", "capture": "code"}],
+}
+
+
+@pytest.mark.parametrize(
+    ("keys", "field"),
+    [
+        ({"boilerplate": [{"id": "footer", "pattern": r"\n-- footer"}]}, "profile.boilerplate"),
+        ({"extractors": [KEYED]}, "profile.extractors[0]"),
+    ],
+    ids=["strip rule", "key output"],
+)
+async def test_a_profile_of_a_worker_source_refuses_the_rules_its_put_never_runs(
+    keys: dict[str, Any], field: str
+) -> None:
+    """Fails when a source whose copies a worker uploads, which its apply and its dry
+    run both check, takes a strip rule or a key output that no put of its copies runs,
+    or when a source the server syncs is refused them."""
+    p = _profile(**keys)
+    with pytest.raises(ValidationError) as refused:
+        await source_profile.validate_all("acme", NS, p, kind=ASSIGNED.kind)
+    assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+        "worker_source_rule",
+        field,
+    )
+    await source_profile.validate_all("acme", NS, p, kind="web")
 
 
 async def test_inspect_answers_an_assigned_sources_profile_with_no_re_derivation(

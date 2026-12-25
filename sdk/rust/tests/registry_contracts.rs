@@ -6686,6 +6686,16 @@ fn knowledge_source_worker_put() {
         "knowledge.source.worker.put:facets_invalid"
     );
     assert_eq!(
+        encoded["links_refused"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.source.worker.put:links_refused"
+    );
+    assert_eq!(
+        encoded["facets_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.put:facets_dropped"
+    );
+    assert_eq!(
         encoded["budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker.put:budget"

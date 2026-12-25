@@ -175,7 +175,9 @@ class ValidationError(LoomServerError):
     `extractor_version_reused` for an extractor id and version given to another rule, and
     for its backport rules `backports_kind` on a source of another kind than `github` and
     `backport_rule_invalid` for a rule a derive would not run as written, its `field`
-    naming the rule and its part, such as `profile.backports[2].title`; an update
+    naming the rule and its part, such as `profile.backports[2].title`, and
+    `worker_source_rule` for a strip rule or an extractor with a key output on a source
+    assigned to a worker subject, whose put stores the text it was sent; an update
     answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
     nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`

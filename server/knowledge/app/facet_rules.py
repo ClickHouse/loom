@@ -121,7 +121,7 @@ def _declared(
 def _reads_declared(r: FacetRule) -> FacetRule:
     """`r` reading the values the row declares under its id."""
     path = f"{ENTRY_FACETS_KEY}.{r.id}"
-    return r.model_copy(update={"rule": FieldRule.model_construct(kind="field", path=path)})
+    return r.model_copy(update={"rule": FieldRule(kind="field", path=path)})
 
 
 def _at_stored(v: FacetValue, cuts: tuple[tuple[int, int], ...]) -> FacetValue:

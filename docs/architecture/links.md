@@ -914,7 +914,15 @@ contact or, while `person_edges` is off, names a person, as for a field rule; th
 checks the rest against the registry. The facets contributor reads a declared field by
 the facet rule whose id it names, through a `field` rule over the declared values, and
 counts a field no rule's id names `facet:undeclared`, a value at a time. A copy takes a
-profile change when it is next written: no backfill runs over an assigned source.
+profile change when it is next written: no backfill runs over an assigned source. The
+profile takes no strip rule and no extractor with a key output
+(`source_profile.validate_worker_rules`): the put stores the text and chunks it was
+sent, so neither would run. A put binds `item_links_write.counts_into` around its
+write, and its answer counts what the copy's derive did not store (invalid and refused
+links, dropped and undeclared facet values); the worker sums the answers into its
+turn's counts, which the source's sync block shows as a native source's turn shows its
+`LinkTally`, since the derives of one turn run in many requests and no process sees
+them all.
 
 **Kind rules.** A source kind may ship default rules (`KindSpec.default_profile`), which
 a derive applies under the source's own (`source_profile.with_defaults`, never stored),

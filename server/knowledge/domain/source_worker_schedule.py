@@ -579,8 +579,9 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     retirement the share guard holds with the copies it was measured against (both 0
     when none is held), the turn's counts and the copies it retired as the sync block
     names them, the counts its reader last reported, whether a changed profile is still
-    to be rewritten, what the turn's field profile did (None for nothing), and with
-    `upstream_disabled` what an admin of the upstream does."""
+    to be rewritten, what the turn's field profile did (None for nothing), the links and
+    facet values of its uploads not kept or not stored, and with `upstream_disabled` what
+    an admin of the upstream does."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -614,7 +615,24 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "reader_stats": reader_stats(detail),
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
+        "links_invalid": counts.get("links_invalid", 0),
+        "links_refused": links_refused(detail),
+        "facets_dropped": counts.get("facets_invalid", 0) + counts.get("facets_dropped", 0),
         "disabled": disabled_record(detail) if state.status == UPSTREAM_DISABLED else None,
+    }
+
+
+def links_refused(detail: dict[str, Any]) -> dict[str, int]:
+    """The links of the turn's copies the relation registry refused, by reason, as its
+    counts hold them; a count that is no whole number above 0 is left out."""
+    counts = detail.get("counts")
+    refused = counts.get("links_refused") if isinstance(counts, dict) else None
+    if not isinstance(refused, dict):
+        return {}
+    return {
+        reason: n
+        for reason, n in refused.items()
+        if isinstance(reason, str) and type(n) is int and n > 0
     }
 
 

@@ -79994,6 +79994,18 @@ pub struct KnowledgeSourceWorkerCounts {
         deserialize_with = "present_value"
     )]
     pub facets_invalid: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub links_refused: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub facets_dropped: Option<Integer>,
 }
 impl Default for KnowledgeSourceWorkerCounts {
     fn default() -> Self {
@@ -80022,6 +80034,8 @@ impl KnowledgeSourceWorkerCounts {
             profile_refused: None,
             links_invalid: None,
             facets_invalid: None,
+            links_refused: None,
+            facets_dropped: None,
         }
     }
     pub fn listed(mut self, listed: impl Into<Integer>) -> Self {
@@ -80098,6 +80112,17 @@ impl KnowledgeSourceWorkerCounts {
     }
     pub fn facets_invalid(mut self, facets_invalid: impl Into<Integer>) -> Self {
         self.facets_invalid = Some(facets_invalid.into());
+        self
+    }
+    pub fn links_refused(
+        mut self,
+        links_refused: std::collections::HashMap<String, Integer>,
+    ) -> Self {
+        self.links_refused = Some(links_refused);
+        self
+    }
+    pub fn facets_dropped(mut self, facets_dropped: impl Into<Integer>) -> Self {
+        self.facets_dropped = Some(facets_dropped.into());
         self
     }
 }
@@ -81063,6 +81088,10 @@ pub struct KnowledgeSourceWorkerPutOutput {
     pub links_invalid: Integer,
     #[serde(default = "default_knowledge_source_worker_put_output_facets_invalid")]
     pub facets_invalid: Integer,
+    #[serde(default = "default_knowledge_source_worker_put_output_links_refused")]
+    pub links_refused: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_source_worker_put_output_facets_dropped")]
+    pub facets_dropped: Integer,
     #[serde(default = "default_knowledge_source_worker_put_output_budget")]
     pub budget: Option<KnowledgeSourceWorkerBudget>,
 }
@@ -81324,6 +81353,10 @@ pub struct KnowledgeSourceWorkerBatchResult {
     pub links_invalid: Integer,
     #[serde(default = "default_knowledge_source_worker_batch_result_facets_invalid")]
     pub facets_invalid: Integer,
+    #[serde(default = "default_knowledge_source_worker_batch_result_links_refused")]
+    pub links_refused: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_source_worker_batch_result_facets_dropped")]
+    pub facets_dropped: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168458,6 +168491,13 @@ fn default_knowledge_source_worker_put_output_links_invalid() -> Integer {
 fn default_knowledge_source_worker_put_output_facets_invalid() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_worker_put_output_links_refused(
+) -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_source_worker_put_output_facets_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_worker_put_output_budget() -> Option<KnowledgeSourceWorkerBudget> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -168477,6 +168517,13 @@ fn default_knowledge_source_worker_batch_result_links_invalid() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_worker_batch_result_facets_invalid() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_batch_result_links_refused(
+) -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_source_worker_batch_result_facets_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_worker_put_batch_output_results(

@@ -2018,7 +2018,9 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="The links the last sync pass did not store because an attribute, an "
         "address or the validity was not of its type, or their asserter was outside the "
-        "writer's classes or of no known kind.",
+        "writer's classes or of no known kind. For a source assigned to a worker subject, "
+        "also the links its uploads declared that were malformed or past a bound; 0 for "
+        "one whose copies are in a mirror.",
     )
     links_capped: int = Field(
         default=0,
@@ -2031,7 +2033,8 @@ class KnowledgeSourceSync(BaseModel):
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
         "derived_relation (a derived rule's name, under which no link is stored), "
         "relation_reserved (a decision relation, which only decision lineage writes), "
-        "endpoint_type or self_link. Empty when none was.",
+        "endpoint_type or self_link. Empty when none was, and for a source assigned to a "
+        "worker subject whose copies are in a mirror.",
     )
     facets_written: int = Field(
         default=0,
@@ -2042,7 +2045,9 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="The facet values the last sync pass's facet rules dropped: a value "
         "that did not parse to its type, one past a rule that keeps one value, and one past "
-        "LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX.",
+        "LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX. For a source assigned to a worker subject, also "
+        "the values its uploads declared that were malformed or past a bound, or under a "
+        "field no facet rule's id names; 0 for one whose copies are in a mirror.",
     )
     facet_rules: dict[str, dict[str, int]] = Field(
         default_factory=dict,

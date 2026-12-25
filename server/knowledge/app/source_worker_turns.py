@@ -161,6 +161,7 @@ from server.knowledge.app import (
     coverage_sources,
     document_effects,
     document_gate,
+    item_links_write,
     leak_probe,
     mirrors,
     private_sync,
@@ -198,6 +199,8 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
+from server.knowledge.domain.facets import COUNT_PREFIX, UNDECLARED
+from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_contract import WordResult, check_link_pattern
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
@@ -254,6 +257,8 @@ SOURCE_COPY_LABEL_TEXT = (
 )
 # Why the audit row of a retirement a commit's observations asked for says it happened.
 _REPORTED = retirement_queue.REPORTED
+# A derive's count of the facet values a row declares under a field no rule's id names.
+_UNDECLARED: Final = f"{COUNT_PREFIX}{UNDECLARED}"
 # The word a claim adds to `server_features` once every live process stores the access
 # list a mirrored source's upload carries.
 ACCESS_LISTS_FEATURE = "access_lists"
@@ -2084,6 +2089,23 @@ class Upload(NamedTuple):
     facets_invalid: int
 
 
+def upload_counts(
+    links_invalid: int, facets_invalid: int, derived: WriteCounts | None
+) -> dict[str, Any]:
+    """What an answer counts of an upload: the declared links and facet values its copy
+    does not keep (`Upload.links_invalid`, `.facets_invalid`), and with the counts of its
+    copy's derive (`derived`; None when no write derived it) the links the write found
+    invalid or the relation registry refused, by reason, and the facet values its rules
+    dropped or no rule's id names, which the source's sync block shows once the worker
+    adds them to its turn's counts."""
+    counts: dict[str, Any] = {"links_invalid": links_invalid, "facets_invalid": facets_invalid}
+    if derived is not None:
+        counts["links_invalid"] += derived.invalid
+        counts["links_refused"] = dict(derived.refused)
+        counts["facets_dropped"] = derived.facets_dropped + derived.reasons.get(_UNDECLARED, 0)
+    return counts
+
+
 def checked_upload(input: KnowledgeSourceWorkerDocument) -> Upload:
     """The checked fields of an upload, or invalid input. No message echoes a field."""
     for field in ("document_id", "revision"):
@@ -2239,12 +2261,19 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         # every public metric.
         metrics.record_access_withheld("acl_stale", 1)
     upload = checked_upload(input)
+    derived: dict[str, WriteCounts] = {}
     async with mirror_scope(turn.src, home):
-        answer = await _store_upload(turn, input, upload, text, permissions, home, now, declared)
-    # An answer the upload was checked for counts the declared links and facet values its
-    # copy does not keep; `access_missing` and `too_large`, answered before, count none.
-    answer.links_invalid, answer.facets_invalid = upload.links_invalid, upload.facets_invalid
-    return answer
+        with item_links_write.counts_into(derived):
+            answer = await _store_upload(
+                turn, input, upload, text, permissions, home, now, declared
+            )
+    # An answer the upload was checked for counts what of it its copy does not keep and
+    # its copy's derive did not store; `access_missing` and `too_large`, answered before,
+    # count none.
+    counted = upload_counts(
+        upload.links_invalid, upload.facets_invalid, derived.get(answer.source_uri)
+    )
+    return answer.model_copy(update=counted)
 
 
 async def upload_label(

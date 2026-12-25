@@ -445,6 +445,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "facets_dropped": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "facets_invalid": {
               "default": 0,
               "minimum": 0,
@@ -464,6 +469,14 @@
               "default": 0,
               "minimum": 0,
               "type": "integer"
+            },
+            "links_refused": {
+              "additionalProperties": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxProperties": 16,
+              "type": "object"
             },
             "listed": {
               "default": 0,
@@ -1511,6 +1524,10 @@
           ],
           "default": null
         },
+        "facets_dropped": {
+          "default": 0,
+          "type": "integer"
+        },
         "facets_invalid": {
           "default": 0,
           "type": "integer"
@@ -1518,6 +1535,12 @@
         "links_invalid": {
           "default": 0,
           "type": "integer"
+        },
+        "links_refused": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "type": "object"
         },
         "reason": {
           "default": "",
@@ -1768,6 +1791,10 @@
               "default": "",
               "type": "string"
             },
+            "facets_dropped": {
+              "default": 0,
+              "type": "integer"
+            },
             "facets_invalid": {
               "default": 0,
               "type": "integer"
@@ -1775,6 +1802,12 @@
             "links_invalid": {
               "default": 0,
               "type": "integer"
+            },
+            "links_refused": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
             },
             "reason": {
               "default": "",

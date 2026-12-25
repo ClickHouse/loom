@@ -142,7 +142,8 @@ REQUEST_TIMEOUT_S = 30.0
 # The longest `links` text a row's links are read from, in bytes.
 LINKS_TEXT_BYTES = 65_536
 # The put's bounds on one upload's links, on its facet fields, on a field's values and on
-# the characters of a field's name and of a value: the rest are counted.
+# the characters of a field's name and of a value: the rest are counted. The server's
+# unit tests hold them equal to the put's (`test_worker_put_bounds_parity.py`).
 PUT_LINKS_MAX = 200
 PUT_FACETS_MAX = 32
 PUT_FACET_VALUES_MAX = 50

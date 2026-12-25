@@ -247,9 +247,10 @@ def judge_unique(rows: Sequence[Mapping[str, Any]]) -> Finding:
     if rows_n is None or ids_n is None:
         return Finding("unique_id", "FAIL", "the scope's rows and ids could not be counted")
     if rows_n > ids_n:
-        repeated = f"{rows_n - ids_n} of {rows_n} current rows repeat an id"
-        return Finding("unique_id", "FAIL", repeated)
-    return Finding("unique_id", "PASS", f"{rows_n} rows, each with an id of its own")
+        repeated = rows_n - ids_n
+        verb = "repeats" if repeated == 1 else "repeat"
+        return Finding("unique_id", "FAIL", f"{repeated} of {rows_n} current rows {verb} an id")
+    return Finding("unique_id", "PASS", f"no id repeats among {_rows(rows_n)}")
 
 
 def judge_snapshot(listed: int | None, counted: int | None) -> Finding:
@@ -270,12 +271,19 @@ def judge_freshness(rows: Sequence[Mapping[str, Any]], lag_s: int) -> Finding:
     missing, stale = answered_count(found.get("missing")), answered_count(found.get("stale"))
     if missing is None or stale is None:
         return Finding("access_freshness", "INFO", "the rows' check times could not be counted")
+    have = "has" if missing == 1 else "have"
+    are = "is" if stale == 1 else "are"
     return Finding(
         "access_freshness",
         "INFO",
-        f"{missing} rows have no check time and {stale} are past {lag_s} s; they are served "
-        "to nobody",
+        f"{_rows(missing)} {have} no check time and {stale} {are} past {lag_s} s; they are "
+        "served to nobody",
     )
+
+
+def _rows(n: int) -> str:
+    """`n` with the noun that agrees with it."""
+    return f"{n} row" if n == 1 else f"{n} rows"
 
 
 __all__ = [

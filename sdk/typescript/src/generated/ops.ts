@@ -15401,10 +15401,14 @@ export interface KnowledgeSourceWorkerCounts {
   redactions_drop?: number;
   /** Documents not sent: their record does not have the shape the reader's field profile needs. */
   profile_refused?: number;
-  /** Declared links of the turn's uploads not kept with their copy: the worker could not read them, or the put found them malformed. */
+  /** Declared links of the turn's uploads not kept with their copy, which the worker could not read or the put found malformed, and links of its copies whose attribu */
   links_invalid?: number;
   /** Declared facet values of the turn's uploads not kept with their copy: the worker could not read them, or the put found them malformed. */
   facets_invalid?: number;
+  /** Links of the turn's copies the relation registry refused, by reason, as the puts answered them. */
+  links_refused?: Record<string, number>;
+  /** Facet values of the turn's copies their derive did not store, as the puts answered them: a value its rule's type could not read or past a bound, or one declared */
+  facets_dropped?: number;
 }
 
 export interface KnowledgeSourceWorkerObservation {
@@ -15628,6 +15632,8 @@ export interface KnowledgeSourceWorkerPutOutput {
   reason?: string;
   links_invalid?: number;
   facets_invalid?: number;
+  links_refused?: Record<string, number>;
+  facets_dropped?: number;
   budget?: KnowledgeSourceWorkerBudget | null;
 }
 
@@ -15689,6 +15695,8 @@ export interface KnowledgeSourceWorkerBatchResult {
   retry_after_s?: number;
   links_invalid?: number;
   facets_invalid?: number;
+  links_refused?: Record<string, number>;
+  facets_dropped?: number;
 }
 
 export interface KnowledgeSourceWorkerPutBatchOutput {

@@ -219,6 +219,8 @@ _IDENTITY: Final = ("source_class", "agent", "user_id", "session_id")
 # namespace and name by its id (one read a pass), while a sync turn runs.
 _TALLY: ContextVar[LinkTally | None] = ContextVar("link_tally", default=None)
 _REGISTRY: ContextVar[dict[str, tuple[str, str]] | None] = ContextVar("link_registry", default=None)
+# Each written item's counts by its stored address, while a worker's upload is stored.
+_OWNERS: ContextVar[dict[str, WriteCounts] | None] = ContextVar("link_owners", default=None)
 
 
 def owned_classes() -> tuple[str, ...]:
@@ -293,6 +295,17 @@ def tally_into(tally: LinkTally) -> Iterator[None]:
     finally:
         _REGISTRY.reset(registry)
         _TALLY.reset(token)
+
+
+@contextlib.contextmanager
+def counts_into(owners: dict[str, WriteCounts]) -> Iterator[None]:
+    """Keep the counts of each item the block's link writes wrote, its child tasks'
+    included, in `owners` by the item's stored address: the last write's of each."""
+    token = _OWNERS.set(owners)
+    try:
+        yield
+    finally:
+        _OWNERS.reset(token)
 
 
 # ---- planning a write ----
@@ -817,14 +830,16 @@ async def _write(p: Plan, *, records: RecordState | None, recorded_only: bool = 
 
 
 def _counted(p: Plan) -> None:
-    """The plan's counts into the bound sync tally and the link and extractor metrics,
-    the extractors' by (origin, outcome): `matched`, or the reason a match or output was
-    not asserted."""
-    tally = _TALLY.get()
+    """The plan's counts into the bound sync tally, the bound item counts
+    (`counts_into`) and the link and extractor metrics, the extractors' by (origin,
+    outcome): `matched`, or the reason a match or output was not asserted."""
+    tally, owners = _TALLY.get(), _OWNERS.get()
     written: Counter[tuple[str, str]] = Counter()
     refused: Counter[str] = Counter()
     matches: Counter[tuple[str, str]] = Counter()
     for o in p.owners:
+        if owners is not None:
+            owners[o.entry.item.owner_uri] = o.counts
         if tally is not None:
             tally.add(o.counts)
             tally.add_extractors(o.entry.extractors)
@@ -1256,9 +1271,12 @@ def owner_address(source_uri: str) -> str:
 async def item_source(
     org: str, namespace: str, source_uri: str, tags: Sequence[str]
 ) -> NamedItem | None:
-    """How a derive names a sync's item at `source_uri` with `tags` in `namespace`
-    (`_named`, at revision 0). None for an item no source profile governs: a worker's
-    copy, one with neither tag, and a mirrored copy no active registration holds."""
+    """How a write that keys its chunks names a sync's item at `source_uri` with `tags` in
+    `namespace` (`_named`, at revision 0). None for an item no profile's write rules
+    govern: a worker's copy, whose source's profile holds none, since its put stores the
+    text and chunks it sent (`source_profile.validate_worker_rules`), and its derive
+    reads the profile apart (`_worker_profile`); one with neither tag; and a mirrored copy
+    no active registration holds."""
     if is_copy_address(source_uri):
         return None
     sid = source_id(source_uri, tags)

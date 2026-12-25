@@ -18,7 +18,7 @@ import inspect
 import json
 import logging
 import tracemalloc
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,12 +43,20 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
-from server.knowledge.app import conformance, source_sync, suite_checks
+from server.knowledge.app import (
+    conformance,
+    document_effects,
+    item_links_write,
+    source_sync,
+    suite_checks,
+)
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
+from server.knowledge.app.anchoring import AnchorOutcome
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import access_list, source_contract
@@ -64,6 +72,7 @@ from server.knowledge.domain.assigned_source import (
     encode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
+from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
@@ -1071,9 +1080,11 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "profile_refused",
                 "links_invalid",
                 "facets_invalid",
+                "facets_dropped",
             ),
             0,
-        ),
+        )
+        | {"links_refused": {}},
         "retired": 0,
         "absent_held": 0,
     }
@@ -2304,6 +2315,64 @@ def test_a_put_keeps_the_links_and_facets_it_can_and_counts_the_rest(
             KnowledgeSourceWorkerPutInput(
                 org=ORG, namespace=HOME, name="notes", claim=claim, **_upload(**many)
             )
+
+
+# What the derive of each copy a write stores counts in `_derives`: a link the registry
+# refused, one the write found invalid, a facet value its rule dropped and one of a field
+# no rule's id names.
+DERIVED = WriteCounts(
+    invalid=1,
+    refused={"relation_unknown": 1},
+    facets_dropped=1,
+    reasons={"attribute_type": 1, "relation_unknown": 1, "facet:undeclared": 1},
+)
+
+
+def _derives(monkeypatch: pytest.MonkeyPatch, *, clean: Sequence[str] = ()) -> list[str]:
+    """Each copy a write stores derived, among its effects, as `DERIVED`, or with
+    nothing to count when its address is among `clean`, its counts kept where the
+    write's link writes keep them (`item_links_write.counts_into`); the copies derived,
+    in order."""
+    derived: list[str] = []
+
+    async def effects(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
+        owners = item_links_write._OWNERS.get()
+        for c in ctxs:
+            if owners is not None and c.row is not None:
+                owners[c.source_uri] = WriteCounts() if c.source_uri in clean else DERIVED
+                derived.append(c.source_uri)
+        return [AnchorOutcome() for _ in ctxs]
+
+    monkeypatch.setattr(document_effects, "after_publish_many", effects)
+    return derived
+
+
+def test_a_put_answers_what_its_copys_derive_did_not_store(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a put's answer leaves out what its copy's derive did not store, which
+    the worker adds to its turn's counts, adds it to another answer, or answers it for a
+    put no write derived."""
+    src = world.assign()
+    claim = _claim().claim
+    derived = _derives(monkeypatch)
+    links = [{"relation": "no_such", "target": "https://acme.example.com/a"}, {"relation": ""}]
+    upload = _upload(links=links)
+    answer = _put(claim, upload)
+    assert derived == [assigned_uri(src.source_id, "page-1")]
+    assert (answer.status, answer.links_invalid, answer.links_refused) == (
+        "stored",
+        2,
+        {"relation_unknown": 1},
+    )
+    assert (answer.facets_invalid, answer.facets_dropped) == (0, 2)
+    again = _put(claim, upload)
+    assert (again.status, again.links_invalid, again.links_refused, again.facets_dropped) == (
+        "unchanged",
+        1,
+        {},
+        0,
+    )
 
 
 def _author_callers() -> dict[str, list[str]]:

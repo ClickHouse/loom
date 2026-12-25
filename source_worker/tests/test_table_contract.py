@@ -422,7 +422,7 @@ async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(passwor
     reader = table.reader(profile(password))
     assert await _refused(_listed(reader)) == "protocol"
     assert table.kinds() == ["readonly"]
-    assert reader.kit == KitResult(False, "unique_id", "1 of 4 current rows repeat an id")
+    assert reader.kit == KitResult(False, "unique_id", "1 of 4 current rows repeats an id")
     # A row written twice after the check is skipped, and the listing is not complete.
     table = Table([*_rows(3), Row("row-2", START_MS + 2000)])
     passed = {"meta": [], "data": [{"n": "3", "u": "3"}], "rows": 1}

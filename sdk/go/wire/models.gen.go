@@ -14849,13 +14849,15 @@ type KnowledgeSourceWorkerBatchEntry struct {
 
 // KnowledgeSourceWorkerBatchResult is a model used by Loom operations.
 type KnowledgeSourceWorkerBatchResult struct {
-	Status        string  `json:"status"`
-	SourceURI     *string `json:"source_uri,omitempty"`
-	Reason        *string `json:"reason,omitempty"`
-	ErrorCode     *string `json:"error_code,omitempty"`
-	RetryAfterS   *int64  `json:"retry_after_s,omitempty"`
-	LinksInvalid  *int64  `json:"links_invalid,omitempty"`
-	FacetsInvalid *int64  `json:"facets_invalid,omitempty"`
+	Status        string            `json:"status"`
+	SourceURI     *string           `json:"source_uri,omitempty"`
+	Reason        *string           `json:"reason,omitempty"`
+	ErrorCode     *string           `json:"error_code,omitempty"`
+	RetryAfterS   *int64            `json:"retry_after_s,omitempty"`
+	LinksInvalid  *int64            `json:"links_invalid,omitempty"`
+	FacetsInvalid *int64            `json:"facets_invalid,omitempty"`
+	LinksRefused  *map[string]int64 `json:"links_refused,omitempty"`
+	FacetsDropped *int64            `json:"facets_dropped,omitempty"`
 }
 
 // KnowledgeSourceWorkerBudget is a model used by Loom operations.
@@ -14961,25 +14963,27 @@ type KnowledgeSourceWorkerCommitOutput struct {
 
 // KnowledgeSourceWorkerCounts is a model used by Loom operations.
 type KnowledgeSourceWorkerCounts struct {
-	Listed           *int64 `json:"listed,omitempty"`
-	Uploaded         *int64 `json:"uploaded,omitempty"`
-	Unchanged        *int64 `json:"unchanged,omitempty"`
-	TooLarge         *int64 `json:"too_large,omitempty"`
-	Failed           *int64 `json:"failed,omitempty"`
-	OverCap          *int64 `json:"over_cap,omitempty"`
-	OverCapMoved     *int64 `json:"over_cap_moved,omitempty"`
-	OverBudget       *int64 `json:"over_budget,omitempty"`
-	Absent           *int64 `json:"absent,omitempty"`
-	AccessMissing    *int64 `json:"access_missing,omitempty"`
-	ACLStale         *int64 `json:"acl_stale,omitempty"`
-	WithheldN1       *int64 `json:"withheld_n1,omitempty"`
-	FieldsDropped    *int64 `json:"fields_dropped,omitempty"`
-	RedactionsDomain *int64 `json:"redactions_domain,omitempty"`
-	RedactionsMask   *int64 `json:"redactions_mask,omitempty"`
-	RedactionsDrop   *int64 `json:"redactions_drop,omitempty"`
-	ProfileRefused   *int64 `json:"profile_refused,omitempty"`
-	LinksInvalid     *int64 `json:"links_invalid,omitempty"`
-	FacetsInvalid    *int64 `json:"facets_invalid,omitempty"`
+	Listed           *int64            `json:"listed,omitempty"`
+	Uploaded         *int64            `json:"uploaded,omitempty"`
+	Unchanged        *int64            `json:"unchanged,omitempty"`
+	TooLarge         *int64            `json:"too_large,omitempty"`
+	Failed           *int64            `json:"failed,omitempty"`
+	OverCap          *int64            `json:"over_cap,omitempty"`
+	OverCapMoved     *int64            `json:"over_cap_moved,omitempty"`
+	OverBudget       *int64            `json:"over_budget,omitempty"`
+	Absent           *int64            `json:"absent,omitempty"`
+	AccessMissing    *int64            `json:"access_missing,omitempty"`
+	ACLStale         *int64            `json:"acl_stale,omitempty"`
+	WithheldN1       *int64            `json:"withheld_n1,omitempty"`
+	FieldsDropped    *int64            `json:"fields_dropped,omitempty"`
+	RedactionsDomain *int64            `json:"redactions_domain,omitempty"`
+	RedactionsMask   *int64            `json:"redactions_mask,omitempty"`
+	RedactionsDrop   *int64            `json:"redactions_drop,omitempty"`
+	ProfileRefused   *int64            `json:"profile_refused,omitempty"`
+	LinksInvalid     *int64            `json:"links_invalid,omitempty"`
+	FacetsInvalid    *int64            `json:"facets_invalid,omitempty"`
+	LinksRefused     *map[string]int64 `json:"links_refused,omitempty"`
+	FacetsDropped    *int64            `json:"facets_dropped,omitempty"`
 }
 
 // KnowledgeSourceWorkerDisconnectInput is the request to knowledge.source.worker_disconnect.
@@ -15142,6 +15146,8 @@ type KnowledgeSourceWorkerPutOutput struct {
 	Reason        *string                               `json:"reason,omitempty"`
 	LinksInvalid  *int64                                `json:"links_invalid,omitempty"`
 	FacetsInvalid *int64                                `json:"facets_invalid,omitempty"`
+	LinksRefused  *map[string]int64                     `json:"links_refused,omitempty"`
+	FacetsDropped *int64                                `json:"facets_dropped,omitempty"`
 	Budget        Optional[KnowledgeSourceWorkerBudget] `json:"budget,omitempty"`
 }
 

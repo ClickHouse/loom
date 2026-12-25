@@ -120,7 +120,9 @@ of such a turn carries what the profile dropped and redacted.
 A document's declared links and facets (`SyncDocument.entry_links`, `.entry_facets`)
 ride its upload, by put or in a batch, and the server keeps the well-formed ones with the
 copy. Those the reader could not read and those the server did not keep count
-`links_invalid` and `facets_invalid`. A reader that reads under a table contract
+`links_invalid` and `facets_invalid`, and what the copy's derive did not store, as each
+answer counts it, `links_invalid`, `links_refused` by reason and `facets_dropped`, which
+the source's sync block shows. A reader that reads under a table contract
 (`sync_types.ReportsContract`) has every last commit of the turn carry it as
 `table_contract`, with what the turn's contract checks found, also when they ended the
 turn, unless the turn binds a revision of the spec. An older server ignores all three and
@@ -139,6 +141,7 @@ import json
 import logging
 import random
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -245,9 +248,13 @@ _COUNTS = (
     # Documents with an access list that were not sent to a server that stores none.
     "withheld_n1",
     # The links and facet values of the turn's puts that were not kept with their copy:
-    # the reader could not read them, or the server found them malformed.
+    # the reader could not read them, or the server found them malformed; and the links
+    # the copies' derives found invalid.
     "links_invalid",
     "facets_invalid",
+    # The facet values the copies' derives did not store. The links the relation
+    # registry refused are counted apart, by reason (`_Turn._links_refused`).
+    "facets_dropped",
 )
 # What a put may answer besides `stored`; each is a count of the same name.
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
@@ -359,7 +366,7 @@ class TurnReport:
     # With `done`: the last commit's `listing` and `error`.
     listing: str = ""
     error: str = ""
-    counts: dict[str, int] = field(default_factory=dict)
+    counts: dict[str, Any] = field(default_factory=dict)
     # Copies the turn's commits retired.
     retired: int = 0
     # The reader's own counts for the turn, from a reader that reports them.
@@ -769,6 +776,7 @@ class _Turn(_Paced):
         )
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
+        self._links_refused: Counter[str] = Counter()
         self._puts = 0
         self._retired = 0
         # After the first `over_cap` no new address is sent; after the first
@@ -871,9 +879,12 @@ class _Turn(_Paced):
         self.pacer = pacer
         pacer.take(claimed, features=features)
 
-    def _counted(self) -> dict[str, int]:
-        """The turn's counts, with what a reader's field profile did."""
-        counts = dict(self._counts)
+    def _counted(self) -> dict[str, Any]:
+        """The turn's counts, with the links the relation registry refused, by reason,
+        once there are any, and what a reader's field profile did."""
+        counts: dict[str, Any] = dict(self._counts)
+        if self._links_refused:
+            counts["links_refused"] = dict(self._links_refused)
         if self._profiled is not None:
             done = self._profiled.field_counts
             counts.update(
@@ -1628,8 +1639,8 @@ class _Turn(_Paced):
     def _settle(self, status: Any, one: _Upload, answer: dict[str, Any]) -> None:
         """Count `status`, what the server answered for `one`, put alone or in a batch,
         with the declared links and facet values the reader could not read and those
-        `answer` says the server did not keep, and settle the copy it retires
-        (`_moved`)."""
+        `answer` says the server did not keep or the copy's derive did not store, and
+        settle the copy it retires (`_moved`)."""
         counts = self._counts
         if status == "stored":
             counts["uploaded"] += 1
@@ -1640,8 +1651,14 @@ class _Turn(_Paced):
         else:
             raise LoomError("UNREADABLE")
         for name, unread in zip(("links_invalid", "facets_invalid"), one.unread, strict=True):
-            refused = answer.get(name)
-            counts[name] += unread + (refused if type(refused) is int and refused > 0 else 0)
+            counts[name] += unread + _answered(answer.get(name))
+        counts["facets_dropped"] += _answered(answer.get("facets_dropped"))
+        refused = answer.get("links_refused")
+        if isinstance(refused, dict):
+            # The server's own reasons, which its commit takes back as they are.
+            for reason, n in refused.items():
+                if isinstance(reason, str) and (n := _answered(n)):
+                    self._links_refused[reason] += n
         if self._mirrored and (status == "unchanged" or (one.refresh and status == "stored")):
             # A mirrored turn sends each document whose list is due: the turn's deadline
             # bounds those, and its uploads count only what changed. A put writes such a
@@ -1661,6 +1678,11 @@ class _Turn(_Paced):
             self._observed.append((retires, "gone"))
         elif status == "over_cap":
             self._counts["over_cap_moved"] += 1
+
+
+def _answered(count: object) -> int:
+    """A count a put's answer holds: a whole number above 0, else 0."""
+    return count if type(count) is int and count > 0 else 0
 
 
 def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:

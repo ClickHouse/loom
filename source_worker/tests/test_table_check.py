@@ -100,9 +100,9 @@ def test_a_conforming_per_document_snapshot_table_passes_and_reports_its_freshne
         "PASS columns: 10 mapped columns have admitted types",
         "PASS access_columns: each row carries its own access list",
         "PASS clock: the newest updated_at is within 300 s of the table server's clock",
-        "PASS unique_id: 3 rows, each with an id of its own",
+        "PASS unique_id: no id repeats among 3 rows",
         "PASS snapshot_count: the listing's count and count() agree: 3",
-        "INFO access_freshness: 1 rows have no check time and 1 are past 3600 s; they are "
+        "INFO access_freshness: 1 row has no check time and 1 is past 3600 s; they are "
         "served to nobody",
         "table-check: 9 passed, 0 failed",
     ]
@@ -243,7 +243,7 @@ def test_a_row_ahead_of_the_clock_and_an_id_held_twice_each_fail(
     assert code == 1
     assert lines[6:] == [
         "FAIL clock: the newest updated_at is ahead of the table server's clock by more than 300 s",
-        "FAIL unique_id: 1 of 3 current rows repeat an id",
+        "FAIL unique_id: 1 of 3 current rows repeats an id",
         "PASS snapshot_count: the listing's count and count() agree: 3",
         "table-check: 7 passed, 2 failed",
     ]
@@ -377,4 +377,19 @@ def test_a_snapshot_count_that_cannot_be_read_says_which() -> None:
         "FAIL snapshot_count: the listing's count could not be read",
         "FAIL snapshot_count: count() could not be read",
         "FAIL snapshot_count: the listing's count 3 differs from count() 4",
+    ]
+
+
+def test_a_count_agrees_with_its_rows() -> None:
+    """Fails when a line counts one row as rows, or several as one."""
+    unique = [{"n": n, "u": u} for n, u in ((4, 3), (4, 2), (1, 1))]
+    fresh = [{"missing": m, "stale": s} for m, s in ((1, 1), (2, 0))]
+    assert [table_kit.judge_unique([r]).text for r in unique] + [
+        table_kit.judge_freshness([r], 60).text for r in fresh
+    ] == [
+        "1 of 4 current rows repeats an id",
+        "2 of 4 current rows repeat an id",
+        "no id repeats among 1 row",
+        "1 row has no check time and 1 is past 60 s; they are served to nobody",
+        "2 rows have no check time and 0 are past 60 s; they are served to nobody",
     ]

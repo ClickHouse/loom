@@ -7,7 +7,8 @@ list names, while that list is fresh. The source's row shows the contract its tu
 checked, and a user granted more than reading blocks the source, with the refused grant
 shown to a namespace admin alone. The links and facets a row declares reach its copy
 under the profile its source was given: a link of a known relation is served, one of an
-unknown relation is not, and a facet value the profile's rule reads is found by a filter.
+unknown relation is not and is counted on the source's row, and a facet value the
+profile's rule reads is found by a filter.
 
 Who reads a per-document copy is checked where the server requires sign-in, so that
 case skips elsewhere and runs in CI's auth-on step. That no other principal sees a
@@ -432,7 +433,8 @@ async def test_the_links_and_facets_a_row_declares_reach_its_copy_under_the_prof
     """Fails when a row's declared link of a known relation is not served as a link of
     its copy, one of a relation the namespace does not know is served, a declared facet
     value the source's rule reads is not found by a facet filter, or one the rule cannot
-    read is stored."""
+    read is stored; or when the source's row does not count the refused link by its
+    reason and the dropped value."""
     base = control_plane_url
     org = worker_source_org(unique_org("table-links"))
     records = _Records(ch_client, tmp_path)
@@ -499,7 +501,10 @@ async def test_the_links_and_facets_a_row_declares_reach_its_copy_under_the_prof
 
         try:
             await _until_idle(loom, backend)
-            assert _entry(base, reader, org)["sync"]["status"] == "ok"
+            sync = _entry(base, reader, org)["sync"]
+            assert sync["status"] == "ok"
+            refused = (sync.get("links_refused"), sync.get("facets_dropped"))
+            assert refused == ({"relation_unknown": 1}, 1), sync
             (hit,) = wait_until(lambda: hits(priority="high"), max_wait=60)
             assert hit["facets"] == {"priority": ["high"]}, hit
             copy = hit["source_uri"]

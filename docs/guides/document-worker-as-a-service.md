@@ -1075,7 +1075,7 @@ PASS grants: the user and its roles hold read grants only
 FAIL columns: acl_checked_at (acl_checked_at) is String; admitted: Nullable(DateTime64(3)), DateTime64(3)
 PASS access_columns: each row carries its own access list
 PASS clock: the newest updated_at is within 300 s of the table server's clock
-PASS unique_id: 1200 rows, each with an id of its own
+PASS unique_id: no id repeats among 1200 rows
 PASS snapshot_count: the listing's count and count() agree: 1200
 INFO access_freshness: 3 rows have no check time and 0 are past 3600 s; they are served to nobody
 table-check: 8 passed, 1 failed
@@ -1123,17 +1123,25 @@ change is not read until the revision changes.
 The copy's links and facets take effect under the source's
 [profile](source-profiles.md), which a namespace admin sets on an assigned source with
 `knowledge.source.update` and `profile` alone. Until one is set, a copy derives no link
-and no facet. Once one is, its other rules read the copy too, as they read any source's
-item. Under one with `link_edges` on, each declared link is a `declared` link
-from the copy, asserted as `field:links`, checked against the namespace's relation
-registry: an unknown relation, an attribute of another type or a target that is no
-address is counted on the copy's derivation record and not stored. A trust entry with
-`rule: entry` and `field: links` makes them strong where the relation's class lets it.
-A facet field is read by the profile's facet rule of the same id, which types its
-values; a value the type cannot read is counted `facets_dropped`, and a field no rule's
-id names is counted `facet:undeclared`, a value at a time. A copy takes a new profile
-when it is next written, once its row's revision changes: no backfill derives the
-source's copies again.
+and no facet. Once one is, its field, extractor, facet and block rules read the copy
+too, as they read any source's item. The put stores the text it was sent, so the profile
+of an assigned source refuses strip rules and extractors with a key output
+(`worker_source_rule`). Under one with `link_edges` on, each declared link is a
+`declared` link from the copy, asserted as `field:links`, checked against the
+namespace's relation registry: an unknown relation, an attribute of another type or a
+target that is no address is not stored. A trust entry with `rule: entry` and
+`field: links` makes them strong where the relation's class lets it. A facet field is
+read by the profile's facet rule of the same id, which types its values; a value the
+type cannot read, and each value of a field no rule's id names, is not stored. A copy
+takes a new profile when it is next written, once its row's revision changes: no
+backfill derives the source's copies again.
+
+What the derive did not store is counted on the copy's derivation record, where a value
+of a field no rule names is `facet:undeclared`, and in the answer to its put. The turn
+adds those answers to its counts, and the source's row shows them as the last turn's:
+`links_refused`, by reason, `links_invalid`, beside the links the upload left out, and
+`facets_dropped`, beside the facet values it left out. A source whose copies are in a
+mirror shows none of them.
 
 A server of the release before this one stores neither: a put names `links` and `facets`
 among its ignored fields, a batch drops them from each entry, and the copy is uploaded

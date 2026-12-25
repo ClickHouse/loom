@@ -277,14 +277,25 @@ def test_a_count_of_absent_observations_is_read_for_its_own_turn_alone() -> None
 
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     """Fails when a reader is shown the checkpoint or the turn's id, the counts, the
-    copies the turn retired, the retirement it holds or the reader's own counts land
-    under another name than the sync block's, or the copies a held count was measured
-    against are shown when nothing is held."""
+    copies the turn retired, the retirement it holds, the reader's own counts or the
+    links and facet values its uploads left out land under another name than the sync
+    block's, a refused link's count that does not read is shown, or the copies a held
+    count was measured against are shown when nothing is held."""
     detail = _ended(
         {
             "checkpoint": "cursor-1",
             "turn": "7.ws:abc",
-            "counts": {"listed": 9, "uploaded": 4, "too_large": 1, "over_cap": 2, "failed": 0},
+            "counts": {
+                "listed": 9,
+                "uploaded": 4,
+                "too_large": 1,
+                "over_cap": 2,
+                "failed": 0,
+                "links_invalid": 2,
+                "links_refused": {"relation_unknown": 3, "self_link": "1", "endpoint_type": 0},
+                "facets_invalid": 1,
+                "facets_dropped": 2,
+            },
             "retired": 5,
             "absent_held": 6,
             "copies": 40,
@@ -315,6 +326,9 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
         "profile_changed": False,
         "fields": None,
+        "links_invalid": 2,
+        "links_refused": {"relation_unknown": 3},
+        "facets_dropped": 3,
         "disabled": None,
     }
     waiting = _ended({"copies": 40}, listing="partial", error="access_revoked")

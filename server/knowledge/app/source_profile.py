@@ -516,7 +516,8 @@ async def validate_all(
     and an add run: its field rules, then its extractors and container rule, then its
     facet rules beside the stored ones of a kind this build does not read (`unread`, by
     rule id), against the stored profile `before` (None for a new source), then its block
-    and strip rules, then its backport rules (`validate_backports`), then what its block
+    and strip rules, then the rules a worker's copies never take (`validate_worker_rules`),
+    then its backport rules (`validate_backports`), then what its block
     and dictionary facet rules read, then its unresolvable schemes, which it leaves in
     their stored form (`parse_schemes`). `sent` holds the keys a change sends (None on an
     add, which sends them all): the extractors' own checks run only for a change that
@@ -532,9 +533,35 @@ async def validate_all(
     validate_facets(p, unread=unread, before=before)
     validate_blocks(p, index)
     validate_boilerplate(p)
+    validate_worker_rules(p, specs, kind)
     validate_backports(p, kind, own=sent is None or "backports" in sent)
     await validate_facet_sources(org, namespace, p)
     p.unresolvable_schemes = list(link_checks.parse_schemes(p.unresolvable_schemes))
+
+
+def validate_worker_rules(p: SourceProfile, specs: Sequence[ExtractorSpec], kind: str) -> None:
+    """Refuse, on a source whose copies a worker uploads (`domain.WORKER_KIND`), the
+    rules only a write of Loom's own sync applies: a worker's put stores the text it sent
+    and chunks it with no key, so a strip rule and an extractor with a key output would
+    never run (`worker_source_rule`, naming the field at fault). A derive of the copy
+    reads every other rule (`item_links_write._worker_profile`)."""
+    if kind != domain.WORKER_KIND:
+        return
+    if p.boilerplate:
+        raise _rule_refused(
+            "profile.boilerplate",
+            "worker_source_rule",
+            "a worker's put stores the text it sent, so its copies take no strip rule",
+        )
+    keyed = {s.rule.id for s in specs if s.emits_keys}
+    for i, e in enumerate(p.extractors):
+        if (rule_id := profiles.entry_id(e)) in keyed:
+            raise _extractor_refused(
+                f"profile.extractors[{i}]",
+                rule_id,
+                "a worker's put keys no chunk, so its copies take no key output",
+                "worker_source_rule",
+            )
 
 
 def validate_backports(p: SourceProfile, kind: str, *, own: bool = True) -> None:

@@ -241,6 +241,28 @@ def test_each_answered_entry_counts_the_links_and_facets_its_copy_left_out(
     ]
 
 
+def test_each_stored_entry_answers_what_its_copys_derive_did_not_store(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a batch entry's result leaves out what its copy's derive did not
+    store, answers another entry's, or answers it for an entry no write derived, as a
+    put's answer does not."""
+    src = world.assign()
+    claim = ops._claim().claim
+    copies = [assigned_uri(src.source_id, d) for d in ("page-1", "page-2")]
+    derived = ops._derives(monkeypatch, clean=copies[1:])
+    malformed = _entry("page-1", links=[{"relation": ""}])
+    answer = _batch(claim, malformed, _entry("page-2"))
+    assert derived == copies
+    assert [
+        (r.status, r.links_invalid, r.links_refused, r.facets_dropped) for r in answer.results
+    ] == [("stored", 2, {"relation_unknown": 1}, 2), ("stored", 0, {}, 0)]
+    again = _batch(claim, malformed)
+    assert [
+        (r.status, r.links_invalid, r.links_refused, r.facets_dropped) for r in again.results
+    ] == [("unchanged", 1, {}, 0)]
+
+
 def test_a_batch_sent_again_is_unchanged_and_writes_nothing(
     world: ops._World, lane: ops._Library
 ) -> None:
