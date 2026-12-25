@@ -388,6 +388,8 @@ def test_bare_tools_and_a_mixed_comparison_fail_the_audit():
         ("mcp__", "mcp__second__read"),
         ("mcp__second", "mcp__second_other__read"),
         ("mcp__second__", "mcp__second__"),
+        ("mcp__second__", "mcp__second__read me"),
+        ("mcp__second__", "mcp__second__" + "r" * 148),
     ],
 )
 def test_an_invalid_comparator_prefix_cannot_lose_a_charge(prefix, tool):
@@ -419,3 +421,26 @@ def test_comparator_use_is_separate_from_its_listing_and_local_reads():
     assert group["sessions"] == 3 and group["external_tool_sessions"] == 1
     assert group["no_calls"] == 1 and group["failed"] == 2
     assert group["client_dollars_per_solve"] == 6
+
+
+@pytest.mark.parametrize("count", [0, -1, False, True, 1.0, "1", None])
+def test_only_positive_integer_counts_show_comparator_use(count):
+    prefix = "mcp__second__"
+    tool = prefix + "read"
+    a = dict(session("A", calls=False), listed=["Read"])
+    e = dict(session("E", paid=2), listed=[tool], tool_calls={tool: count}, tool_prefix=prefix)
+    result = cost.report([a, e], "A", "E")
+    assert result["treatment"]["verified"]
+    group = result["groups"]["all"]["candidate"]
+    assert group["no_calls"] == 1 and group["external_tool_sessions"] == 0
+    assert group["dollars"]["sum"] == 2
+
+
+def test_unused_tool_entries_do_not_imply_calls_or_delegation():
+    a = dict(session("A", calls=False), listed=["Read"], tool_calls={"Task": 0})
+    c = session("C", calls=False)
+    c["tool_calls"] = {c["listed"][0]: 0, "Read": 1}
+    result = cost.report([a, c], "A", "C")
+    assert result["treatment"]["verified"]
+    group = result["groups"]["all"]["candidate"]
+    assert group["no_calls"] == 0 and group["pointer_only"] == 1
