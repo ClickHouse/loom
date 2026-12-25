@@ -98,9 +98,9 @@ def test_uncertain_or_unavailable_evidence_never_turns_into_a_window():
         {"edit_targets": [], "ambiguous": True, "candidates": [{"path": "b.py"}]},
     ):
         answer = _answer().model_copy(update=updates)
-        with pytest.raises(ValidationError, match="at least"):
+        with pytest.raises(ValidationError, match="token_budget="):
             pack_edit(answer, "src/cart.py:45", 300)
-    with pytest.raises(ValidationError, match="at least"):
+    with pytest.raises(ValidationError, match="token_budget="):
         pack_edit(_answer(), "src/cart.py:45", 5)
     out = CodeSymbolOutput(
         definitions=[], ambiguous=True, candidates=[{"path": "a"}, {"path": "b"}]
@@ -131,7 +131,7 @@ def test_handler_prices_the_final_envelope(monkeypatch):
     assert out.definitions and out.edit_budget["indexed_commit"] == SHA
     assert out.tokens_returned == estimate_json_tokens(out.model_dump(mode="json")) <= 600
 
-    with pytest.raises(ValidationError, match="at least"):
+    with pytest.raises(ValidationError, match="token_budget="):
         run_edit_context(EditRepo([row]), name="src/cart.py:10", token_budget=600, reply_chars=90)
 
 
@@ -177,3 +177,76 @@ def test_a_shipment_during_source_verification_requires_a_retry(monkeypatch):
             at_commit=SHA,
             token_budget=600,
         )
+
+
+@pytest.mark.parametrize("size", [1024, 1025])
+@pytest.mark.asyncio
+async def test_a_window_must_fit_the_read_input_contract(monkeypatch, size):
+    from server.code.api.models_read import CodeReadInput, CodeReadWindow
+    from server.code.app.symbol.edit_budget import pin_source
+
+    answer = _answer()
+    answer.edit_budget.clear()
+    unit = answer.definitions[0]
+    unit.path = ("a" * 199 + "/") * 5 + "x" * (size - 1003) + ".py"
+
+    async def verify(repo, org, ns, spans):
+        spans[0].status = "complete"
+        spans[0].indexed_commit = SHA
+        spans[0].windows = [CodeReadWindow(start_line=1, end_line=500, text=unit.body)]
+
+    monkeypatch.setattr("server.code.app.read.fill_verified_ranges", verify)
+    await pin_source(answer, EditRepo([]), "o", "n")
+    if size == 1025:
+        assert answer.edit_budget == {"source_unverified": True}
+        with pytest.raises(ValidationError, match="token_budget="):
+            pack_edit(answer, "Cart.checkout", 700)
+    else:
+        out = pack_edit(answer, "Cart.checkout", 700)
+        read = CodeReadInput(
+            path=unit.path,
+            ranges=out.edit_budget["omitted_lines"],
+            expected_commit=out.edit_budget["indexed_commit"],
+        )
+        assert read.path == unit.path and read.expected_commit == SHA
+
+
+def test_error_budget_never_exceeds_the_cost_of_the_full_answer():
+    answer = CodeSymbolOutput(
+        definitions=[
+            CodeUnit(path="a.py", body="def f():\n    return 1\n", start_line=1, end_line=2)
+        ],
+        edit_budget={"indexed_commit": SHA},
+    )
+    full = pack_edit(answer.model_copy(deep=True), "f", 500).tokens_returned
+    with pytest.raises(ValidationError, match=f"token_budget={full}"):
+        pack_edit(answer, "f", full - 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends_with_lf", [True, False])
+async def test_window_uses_the_verified_final_line(monkeypatch, ends_with_lf):
+    from server.code.api.models_read import CodeReadWindow
+    from server.code.app.symbol.edit_budget import pin_source
+
+    answer = _answer()
+    answer.edit_budget.clear()
+    unit = answer.definitions[0]
+    raw = unit.body.removesuffix("\n")
+    unit.body = raw if ends_with_lf else raw + "\n"
+    verified = raw + "\n" if ends_with_lf else raw
+
+    async def verify(repo, org, ns, spans):
+        spans[0].status = "complete"
+        spans[0].indexed_commit = SHA
+        spans[0].windows = [CodeReadWindow(start_line=1, end_line=500, text=verified)]
+
+    monkeypatch.setattr("server.code.app.read.fill_verified_ranges", verify)
+    await pin_source(answer, EditRepo([]), "o", "n")
+    out = pack_edit(answer, "src/cart.py:500", 350)
+    window = out.definitions[0]
+    assert window.granularity == "window" and window.end_line == 500
+    assert (
+        "".join(verified.splitlines(keepends=True)[: window.start_line - 1]) + window.body
+        == verified
+    )

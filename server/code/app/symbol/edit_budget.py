@@ -12,7 +12,9 @@ from server.core.errors import ValidationError
 
 async def pin_source(answer: CodeSymbolOutput, repo: CodeRepo, org: str, ns: str) -> None:
     """An unmoved chunk can predate a file edit. Pin only a verified, matching file."""
-    from server.code.api.models_read import CodeReadRange
+    from pydantic import ValidationError as InvalidRange
+
+    from server.code.api.models_read import CodeReadInput, CodeReadRange
     from server.code.app.read import fill_verified_ranges
 
     unit = answer.definitions[0]
@@ -34,6 +36,23 @@ async def pin_source(answer: CodeSymbolOutput, repo: CodeRepo, org: str, ns: str
         raise ValidationError(
             "The indexed file and retained definition differ. Resolve the edit again."
         )
+    # A stored path or revision can exceed the public read contract.
+    try:
+        CodeReadInput.model_validate(
+            {
+                "path": unit.path,
+                "ranges": [[unit.start_line, unit.end_line]],
+                "expected_commit": span.indexed_commit,
+            }
+        )
+    except InvalidRange:
+        answer.edit_budget["source_unverified"] = True
+        return
+    verified = span.windows[0].text
+    if verified != unit.body:
+        # The chunk can omit a final LF. Windows reassemble the exact verified bytes.
+        unit.body = verified
+        unit.body_hash = ""
     answer.edit_budget["indexed_commit"] = span.indexed_commit
 
 
@@ -100,7 +119,7 @@ def _source_lines(unit: CodeUnit, focus: int, commit: str) -> list[str]:
 
 def _too_small(needed: int) -> ValidationError:
     return ValidationError(
-        f"code.edit_context needs token_budget of at least {needed} for this evidence. "
+        f"code.edit_context can return this evidence with token_budget={needed}. "
         "Narrow the request or raise token_budget and any lower reply_chars limit."
     )
 
@@ -134,10 +153,10 @@ def _restore(answer: CodeSymbolOutput, budget: int, fields: list[tuple[Any, str,
 
 def pack_edit(answer: CodeSymbolOutput, name: str, budget: int) -> CodeSymbolOutput:
     """Protect ambiguity, candidates, registration evidence and the requested line."""
-    if not budget or (needed := _price(answer)) <= budget:
+    if not budget or (full := _price(answer)) <= budget:
         return answer
     if answer.ambiguous or len(answer.definitions) != 1 or answer.edit_targets:
-        raise _too_small(needed)
+        raise _too_small(full)
     source = answer.definitions[0]
     unit = source.model_copy()
     answer.definitions = [unit]
@@ -164,7 +183,7 @@ def pack_edit(answer: CodeSymbolOutput, name: str, budget: int) -> CodeSymbolOut
     if lines:
         _window(answer, source, lines, focus, 0)
     if (needed := _price(answer)) > budget:
-        raise _too_small(needed)
+        raise _too_small(min(full, needed))
     if lines:
         # Keep a few lines of context before trying a test or caller.
         for radius in range(1, 4):
@@ -184,5 +203,5 @@ def pack_edit(answer: CodeSymbolOutput, name: str, budget: int) -> CodeSymbolOut
                 high = mid - 1
         _window(answer, source, lines, focus, low)
     if (needed := _price(answer)) > budget:
-        raise _too_small(needed)
+        raise _too_small(min(full, needed))
     return answer
