@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC
 from typing import Any, Literal, NoReturn, TypeGuard
 
+from server.auth import namespace_labels
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import governance_journal, org_quota, pg
@@ -142,7 +143,8 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
     written. A meeting moved names nobody on the target's attribution opt-out list once
     the rewrite the call starts has run. A live source's schema card, which keeps its
     address in the target, refuses the whole call (`LIVE_CARD_LOCKED`), and so does a
-    labelled document (`LABELLED_COPY_REFUSED`, `_refuse_labelled`)."""
+    labelled document (`LABELLED_COPY_REFUSED`, `_refuse_labelled`). A namespace with a
+    default label moves nothing out (422 `source_labelled`)."""
     # not served: a move copies rows; it serves no text
     from server.auth.authz import Role, row_in_scope
 
@@ -161,6 +163,9 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         raise ValidationError("to_namespace is the namespace the documents are in")
     if not await row_in_scope(input.org, to, Role.WRITER):
         return KnowledgeMoveOutput(found=False)
+    # A moved document keeps its label, which never names the namespace it leaves: one
+    # with a default label moves nothing out.
+    await namespace_labels.refuse_labelled_source(input.org, input.namespace, to)
     # One held document refuses the call, and nothing moves.
     await legal_holds.assert_not_held(input.org, input.namespace, input.source_uris, verb="move")
     # The transport registers the request's namespace; the one written to is this call's,

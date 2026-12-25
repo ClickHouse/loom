@@ -1,7 +1,10 @@
 """memory.cross_promote and memory.copy_to: a memory copied into another
 namespace as a fresh row that names its source, stored with its search document. `copy_one`
 is the write of a copy rule's run: one source memory proposed as the destination's copy of
-it, which the embedding worker embeds."""
+it, which the embedding worker embeds.
+
+A copy is a plain row of its destination and carries no label, so no copy is made out of a
+namespace with a default label into another one (`namespace_labels.refuse_labelled_source`)."""
 
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from server.auth import namespace_labels
 from server.core import pg, pg_lease
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
@@ -355,6 +359,9 @@ async def handle_memory_cross_promote(
                 input.from_org,
                 ns,
             )
+    await namespace_labels.refuse_labelled_source(
+        input.from_org, input.from_namespace, input.to_namespace
+    )
     # A copy starts its target as a first write does, judged once the caller may write it.
     await refuse_new_name(input.from_org, input.to_namespace)
     await gate_row("memory.cross_promote")
@@ -484,6 +491,9 @@ async def handle_memory_copy_to(
             input.from_org,
             input.to_namespace,
         )
+    await namespace_labels.refuse_labelled_source(
+        input.from_org, input.from_namespace, input.to_namespace
+    )
     # A copy starts its target as a first write does, judged once the caller may write it.
     await refuse_new_name(input.from_org, input.to_namespace)
     await gate_row("memory.copy_to")

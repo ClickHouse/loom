@@ -651,21 +651,22 @@ async def test_an_unverified_refusal_in_a_namespace_the_subject_administers_mark
         # Controls: with no default label, each caller is shown what it decides.
         ((Role.WRITER,), False, ["ns-a", "ns-b"]),
         ((Role.ORG_ADMIN,), False, ["ns-a", "ns-b", "lab"]),
+        # `hr`, which the label names, is read by the org admin alone.
         ((Role.WRITER,), True, ["ns-a"]),
-        ((Role.ORG_ADMIN,), True, ["ns-a"]),
+        ((Role.ORG_ADMIN,), True, ["ns-a", "ns-b", "lab"]),
     ],
 )
-async def test_a_namespace_with_a_default_label_is_listed_to_no_one(
+async def test_a_namespace_with_a_default_label_is_listed_only_to_a_holder_of_its_label(
     monkeypatch: pytest.MonkeyPatch, roles: tuple[Role, ...], labelled: bool, listed: list[str]
 ) -> None:
-    """The gate refuses every caller a namespace whose settings carry a default label
-    (`namespace_labels.filter_reach`), so `grants.approve` admits no one there: its
-    request is listed neither to the sign-in of a person who administers it nor to an org
-    admin, and one on such a namespace with no admin is not listed to the org admin
-    either."""
+    """The gate refuses a namespace whose default label the request does not hold
+    (`namespace_labels.filter_reach`), so `grants.approve` admits no one there who does
+    not hold it: its request is not listed to the sign-in of a person who administers it
+    without reading `hr`, and is listed to an org admin, who reads it, one on such a
+    namespace with no admin included."""
     from server.auth import namespace_labels
 
-    hidden = [{"namespace": ns, "default_label": [ns]} for ns in ("ns-b", "lab")]
+    hidden = [{"namespace": ns, "default_label": ["hr"]} for ns in ("ns-b", "lab")]
 
     async def _state(org: str) -> Any:
         return namespace_labels._state_of(hidden if labelled else [])

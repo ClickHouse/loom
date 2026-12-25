@@ -336,7 +336,8 @@ async def test_a_personal_agents_write_with_no_run_is_refused_where_persons_writ
     world: World,
 ) -> None:
     w = world
-    await namespace_labels.put_settings(w.org, C, set_by="admin", label_person_writes=True)
+    person_writes = namespace_labels.NamespaceLabelFacts(label_person_writes=True)
+    await namespace_labels.put_settings(w.org, C, person_writes, set_by="admin")
     for op, change in (
         ("working_memory.set", {"content": "Ship on Friday."}),
         ("working_memory.append", {"addition": "Tag the release."}),

@@ -133,14 +133,18 @@ def org_wide_admin(auth: AuthInfo, org: str) -> bool:
     its claim and grants at the gate, nor a scoped token, whose authority is its
     namespaces, nor a delegated or impersonated token or a third-party client's session.
     It admits to the org, not to what an org-wide read hides from the caller (a
-    restricted namespace without its grant, a repository an org admin's reach does not
-    cover): a request and a namespace-list saga's status decide each name they hold
+    restricted namespace without its grant, a namespace whose default label the caller
+    does not hold, a repository an org admin's reach does not cover): a request and a
+    namespace-list saga's status decide each name they hold
     (`context.org_wide_read_shows`), where an org admin's namespace, session or
     namespace-list erasure is refused as unknown (a platform admin's is not), and an
     export, `erasure.list` and the speaker view read the whole set
     (`context.org_wide_read_hidden`). Nor does it admit to reading the collections the
-    caller may not read (`context.every_namespace_scope`). A user or speaker erasure by it
-    stays complete."""
+    caller may not read (`context.every_namespace_scope`). A user erasure by it stays
+    complete. A speaker erasure's own check (`org_view.org_wide_view` with `erasing`)
+    admits the repositories it names, but neither a restricted namespace hidden from the
+    caller nor a namespace whose default label it does not hold: a caller that holds the
+    label erases there."""
     return is_platform_admin(auth) or org_reach(auth, org)
 
 
@@ -589,7 +593,7 @@ async def _check_authorized_claims(
 ) -> None:
     """The one decision on `auth`'s access to (org, namespace) at `required_role`: the
     caller's own (`_check_caller`), then the request's audience (`_audience_step`), then
-    the namespace's label settings (`namespace_labels.filter_reach`), always last. Every
+    the namespace's default label (`namespace_labels.filter_reach`), always last. Every
     request form reaches it, auth off too; an authority Loom keeps (`claims_reach`) takes
     the caller's alone."""
     await _check_caller(auth, required_role, org, namespace, **kw)
@@ -604,15 +608,22 @@ async def _audience_step(
     does not read, and a personal collection, in the words of a namespace the caller
     cannot read (`AudienceWithheld`), noting it as withheld. Runs after the caller's own
     check, so what it withholds is always something the caller reads."""
-    bound = reach.current()
-    if bound is None or not bound.narrowed or not org or not namespace:
+    if not org or not namespace or not await audience_withholds(org, namespace):
         return
-    if (
+    reach.note_withheld(namespace, reach.AudienceWithheld.reason)
+    raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+
+
+async def audience_withholds(org: str, namespace: str) -> bool:
+    """Whether the request's narrowed audience (`reach`) does not read `namespace`, or it
+    is a personal collection, which no narrowed audience reads; False under no audience."""
+    bound = reach.current()
+    if bound is None or not bound.narrowed:
+        return False
+    return (
         sharing.is_personal(namespace)
         or await reach.audience_role(org, namespace, bound.audience) is None
-    ):
-        reach.note_withheld(namespace)
-        raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+    )
 
 
 def _missing_words(
@@ -2196,6 +2207,7 @@ __all__ = [
     "GRANT_ROLES",
     "CachedGate",
     "Role",
+    "audience_withholds",
     "check_authorized",
     "claim_cap",
     "claims_reach",

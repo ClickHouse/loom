@@ -3309,11 +3309,13 @@ def _render_checked_pack(
 def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     """The pack's coverage in the summary view: one leg per section it lists
     (`_listed`), in pack order (`_pack_leg`); the sources of the namespaces its knowledge
-    section searched; and the copies that section's reads left out for their state and
-    the chunks they left out for the audience (`st.tally`). `empty` says no section
-    rendered anything. When the request lost a namespace to its audience, every leg reads
-    partly searched for it but the knowledge leg, whose reads counted what the audience
-    cost them: that one reads so when part of it went uncounted."""
+    section searched; the copies that section's reads left out for their state and the
+    chunks they left out for the audience (`st.tally`); and the namespaces the request
+    withheld for their default label, counted apart from any copy
+    (`reach.withheld_counts`). `empty` says no section rendered anything. When the request
+    lost a namespace to its audience, every leg reads partly searched for it but the
+    knowledge leg, whose reads counted what the audience cost them: that one reads so when
+    part of it went uncounted."""
     cut = reach.audience_cut()
     legs = [
         audience_marked(
@@ -3328,7 +3330,7 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     return present_coverage(
         legs,
         sources=sources,
-        withheld=st.tally.counts() if served else None,
+        withheld=(st.tally.counts() if served else {}) | reach.withheld_counts(),
         empty=empty,
         view="summary",
         narrowed=reach.narrowed(),

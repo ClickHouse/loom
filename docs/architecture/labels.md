@@ -6,9 +6,9 @@ namespaces it was derived from, each under the incarnation it was read in, and t
 whose own reads it holds. This page describes the storage, the names, the read-side
 guards, how a write's label is computed and how a labelled write is stored and served:
 in its target's derived shadow, only to a reader who holds every namespace it came from
-([storing a labelled write](#storing-a-labelled-write)). The gate refuses a namespace
-whose settings name a default label to every caller (`server/core/label_scope.py`,
-`server/auth/namespace_labels.py`).
+([storing a labelled write](#storing-a-labelled-write)). A namespace whose settings name a
+[default label](#default-label) is served only to a request that reads every namespace the
+label names (`server/core/label_scope.py`, `server/auth/namespace_labels.py`).
 
 ## Derived namespaces
 
@@ -186,37 +186,162 @@ ClickHouse unreachable, such a check answers 503 `label_state_unavailable`, the 
 and writes Postgres serves included. A check of the org's own rows (`-`) or of every
 namespace (`*`) reads nothing ([storage authority](storage-authority.md#failure)).
 
-## A namespace with a default label
+## Default label
 
-This build applies no label, so a namespace whose settings name a default label is
-refused to every read:
+A namespace's `default_label` names the namespaces every row of it is labelled with: a
+request is served the namespace only while it reads each of them too. An org admin sets it
+on a namespace with `namespace.register` and on a collection with
+`collection.settings_set`. `namespace.get` and the collection list answer the settings as
+`label_settings` (`label_settings.settings_out`), and so do both ops when the call sends a
+label field; it is null while every setting holds its default. The names of the label the
+caller cannot read are counted in `default_label_hidden` and never named.
 
-- The gate's last step, `namespace_labels.filter_reach` at the end of
-  `authz._check_authorized_claims`, refuses it to every caller in the words of a name the
-  caller's claim does not cover, and with auth off as a namespace it cannot access. An org
-  admin, a platform admin and a caller with auth off get an empty answer for a name that
-  does not exist, so to them the refusal differs from that answer; neither serves
-  content. Every request form passes through it: `check_authorized`, `row_reach`,
-  `row_in_scope` and the cached gate. With auth off the op gate checks no claim or grant,
-  so it takes the label step alone (`gates.authorize`).
-  The op gate's fallbacks, an agent's own namespace, an owner completing a registration
-  and a repository member's write, never admit it: the caller's own check can refuse
-  before the label step runs, so the op gate takes that step again before any fallback
-  (`member_writes.authorize_op`).
-- An org-wide read leaves it out of its namespaces (`context.every_namespace_scope`, and
-  the org scope with auth off), and so does the caller's fan-out over its own namespaces,
-  `all_mine` searches and `namespace.list_mine` included (`context.resolve_my_namespaces`,
-  collections and auth off too).
-- `namespace.list`, `admin.users` and the unread sources an erasure's status names leave
-  it out by name (`context.listing_hidden_from`). `erasure.export` leaves its rows out by
-  name, with auth off too, and so does the audit log's list of the erasure rows under `-`
-  (`context.org_wide_hidden_names`); the gate refuses a signed-in export of it by name.
-- A copy rule from it stands as restricted, before any grant is read
-  (`copy_rule_standing`).
+### Setting it
+
+A change of `default_label` or `working_for` answers a dry run first and stores nothing.
+Its `label_preview` counts:
+
+- the people who hold a grant on the namespace, directly or through a group (on a
+  collection, a grant on it or on a collection above it); a bot (`sa:`) or an agent
+  (`agent:`) granted there is not one;
+- the people and groups among them who read every namespace of the stored label and not
+  every one of the new label (`persons_losing`, `groups_losing`), each by what its own
+  grants reach: only a namespace added to the label takes reach away, so a change that
+  adds none judges every grant holder (`persons_judged`) and reads nobody's reach. Each
+  person judged for a change that adds one is a read of what they reach, so at most 200
+  are (`persons_judged`): the caller first, then by role, admins first. Past them more
+  people may lose reach, and each granted group is still judged whole;
+- the rows a namespace taken out of the label withholds (`rows_withheld`), the estimated
+  rows of the `default_label` removal entries that lapse;
+- the namespace's admins among the people losing reach, at most 20 by subject, with their
+  total, who lose its administration too;
+- whether the caller keeps reach (`caller_keeps`): false when the caller holds a grant
+  here and loses reach by the same rule, its request judged by the gate's own check
+  (`namespace_labels.holds`). The change is refused unless the caller reads each
+  namespace it adds, so false means the caller's reach changed during the call.
+
+The call has one `preview_sha256` (`settings_preview.sha256`): a call that also changes
+the attribution opt-out lists answers one value for both, and the confirm sends it back.
+The label part hashes the change with the namespace's grants, its stored label and the
+removal entries that would lapse (`widening.decision_hash`), never the counts. A confirm
+whose hash no longer matches is refused 409 `PRECONDITION_FAILED` with reason
+`preview_changed`, and nothing is stored; a call without the hash answers the dry run
+again.
+
+Each refusal comes before any count or write:
+
+- 503 `OVERLOADED` with reason `rollout_incomplete` until every live build reads label
+  settings (`label_scope.LABEL_READER_MIGRATION`);
+- 403 `AUTH_INSUFFICIENT` unless an org admin changes `default_label` or `working_for`,
+  after the namespace's own admin check or the collection's gate;
+- 503 `BACKEND_UNAVAILABLE` with reason `label_reach_unread` (`retry_after_s` 5) when a
+  grant that decides whether the caller reads a namespace the label adds could not be
+  read;
+- 422 `VALIDATION_FAILED`:
+
+| Reason                             | When                                                                                                                                                                   |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `label_namespace_unreadable`       | The label names the namespace itself, a reserved name, or a namespace the caller cannot read, in the same words whether it exists or not; only a name added is checked |
+| `working_for_needs_default_label`  | `working_for` names a bot while the label is empty                                                                                                                     |
+| `working_for_unknown_bot`          | A bot added is not an active bot of the org                                                                                                                            |
+| `declassify_group_collection_only` | `declassify_role` names a group on a namespace that is not a collection                                                                                                |
+| `declassify_group_without_grant`   | The group holds no grant on the collection                                                                                                                             |
+
+A confirmed change of any label setting is written through the governance journal
+(`loom.namespace_label_settings`) and audited as `namespace.label_settings`, with the
+fields it changed, before and after, the counts and the preview hash. It is the last
+write under the namespace's account lock; document rules named in the same call are
+stored after it, once it succeeds. A label write that fails fails the call with the rest
+of what the lock covers stored, a new namespace's admin grant and the opt-out list's
+audit row included, and the list's rewrite started once the lock is released. The call
+sent again stores the label settings, after a new dry run when it also changed the
+opt-out list: a new namespace's dry run hashes the admin grant the call stores, which the
+retry reads back. MCP refuses every label field at field level with `OP_NOT_ON_MCP`, a
+dry run's too: the dashboard's Governance tab and `loom namespace set` carry them.
+
+### Reading a labelled namespace
+
+The gate's last step, `namespace_labels.filter_reach` at the end of
+`authz._check_authorized_claims`, admits a namespace with a default label only when the
+request holds every namespace the label names: its caller reads each by its own reach
+(`authz.claims_reach`), and under a narrowed audience the audience reads it too
+(`authz.audience_withholds`). The default labels of those namespaces are not applied in
+turn, so a cycle refuses nobody. The caller's own check of each runs once per request
+(`namespace_labels.reads_memo`); the audience is asked at every check, since the gate can
+check a namespace before it binds the request's audience. A check whose grant could not be
+read holds nothing and marks the answer as the server's; a namespace the caller does not
+read refuses the label whatever else could not be read.
+
+- A caller who does not read one is refused in the words of a namespace that does not
+  exist.
+- A caller who reads them all while its audience does not is refused as an audience cut
+  (`LabelWithheld`), and the namespace is noted as withheld with reason
+  `labelled_namespace`. The coverage of `memory.search`, `knowledge.search`, the search
+  fan-out and the context pack counts those namespaces under `withheld.labelled_namespace`
+  (`reach.withheld_counts`), apart from the rows a read counts under `withheld.label`, so
+  a namespace and its rows never add up to one number; a namespace the audience alone
+  cuts is not counted, and only marks the legs partly searched.
+
+Every request form passes through the step: `check_authorized`, `row_reach`,
+`row_in_scope` and the cached gate. The op gate's fallbacks, an agent's own namespace, an
+owner completing a registration and a repository member's write, never admit a namespace
+the step refuses: the caller's own check can refuse before the step runs, so the op gate
+takes it again before any fallback (`member_writes.authorize_op`). Every list of names a
+read takes without asking the gate for each one leaves out each labelled namespace the
+request does not hold (`namespace_labels.hidden_names`): the collections a request reads
+(`sharing.readable`), so a member's namespaces, its `all_mine` fan-out and
+`collection.list` too; the names an org-wide read leaves out
+(`context.org_wide_read_hidden`, and `org_wide_read_shows` for one name), which
+`erasure.export` and the audit log's list of the erasure rows under `-` share; an org
+admin's org-wide view (`org_view.org_wide_view`), a speaker erasure's included;
+`namespace.list`, `admin.users` and the unread sources an erasure's status names
+(`context.listing_hidden_from`); `namespace.list_mine`, a member's own grant or request
+included; and `namespace.browse`, before its page's `LIMIT`. Each one the gate would
+refuse at the label step alone is noted as withheld with reason `labelled_namespace`.
+`namespace.join`, which the gate does not check, answers such a namespace in the words of
+one that does not exist, to a member too, as `namespace.list_mine` does not list it.
+Where only a check whose grant could not be read stands in the way
+(`namespace_labels.admits` answers None), the join and an org admin's erasure that names
+the namespace answer the gate's retryable 403 instead, never the answer for a missing
+name. Each
+of these reads the org's label state and is refused 503 when it cannot be read, never
+answered as if no namespace had a label. A label set that names a labelled namespace is
+held only with that namespace's label (`_admission`). With auth off every namespace is
+read, so the step admits each one and reads no label state.
+
+A copy or a fork is stored as a plain row of its destination and carries no label, and a
+moved document keeps its own label, which never names the namespace it leaves. So nothing
+is copied, forked or moved out of a namespace with a default label into another one
+(`namespace_labels.refuse_labelled_source`): `memory.copy_to`, `memory.cross_promote`,
+`procedure.fork`, `skill.fork`, `knowledge.move` and a copy rule's run and preview refuse
+such a source with 422 `VALIDATION_FAILED`, reason `source_labelled`, and a copy rule from
+one stands `restricted`, so a schedule is neither consented to nor run
+([copy rules](copy-rules.md#the-owners-standing)). A copy that stays in the namespace stays
+behind its label and is made. With auth off nothing is refused.
 
 `authz.claims_reach`, which decides an authority Loom keeps for an owner rather than a
 read, does not take the label step. Neither does an erasure's own check: an org admin may
 erase the namespace.
+
+A namespace taken out of the label leaves the removal entries its rows carry in place.
+They lapse at read (`label_scope.lapsed`), so a reader who does not read the removed
+namespace now is no longer served those rows ([reading labelled rows](#reading-labelled-rows)).
+
+## Working for
+
+`working_for` names the registered bots a working namespace works for: such a namespace is
+read, for those bots, as the namespaces its default label names ([writer
+rules](#writer-rules)), so it needs a label. An org admin sets it with the same dry run
+and hash as the label.
+
+## Declassify role
+
+`declassify_role` names who may declassify the namespace's labelled rows: `admin`, its
+admins (the default), or, on a collection only, `group:<name>`, a group granted on it.
+With `declassify_review` on, the labelled rows written there are listed for review by
+them. A namespace admin sets these two and `label_person_writes` ([person
+entries](#person-entries)) without a dry run. The governance journal reads a group as
+widening and `admin` as restrictive.
 
 ## Reading labelled rows
 
@@ -232,8 +357,9 @@ entry lapses once its rule no longer holds (`label_scope.lapsed`): the target's 
 label left the removed namespace, the namespace is no longer granted to the public or to
 everyone in the org, the target became reachable by the public, or the namespace was
 erased since the entry was written. A caller holds a lapsed entry only when the gate
-admits it to the removed namespace now (`authz.row_reach`) at the incarnation the entry
-names. For each target with lapsed entries the caller does not hold, the condition adds
+admits it to the removed namespace now at the incarnation the entry names, decided as
+`authz.row_reach` decides it (`namespace_labels._gate_reads`) and with nothing noted as
+withheld, since the read does not leave that namespace out. For each target with lapsed entries the caller does not hold, the condition adds
 `NOT hasAny(reach_removed, [...])`; with none, it is the plain filter (`namespace = ...`
 for one namespace, `namespace IN [...]` for several, every name but the reserved ones for
 an org-wide read), so a read in an org with no removal entry tests no label column, and a
@@ -802,7 +928,10 @@ account of its label:
   are stored unlabelled; no check finds such an op, so the list is kept by review. An op
   sets at most one mark, and every marked op has an integration case
   (`tests/integration/label_store_cases.py`). An ingest op that names a source declares
-  each item through `labels.source_entry_declaration`.
+  each item through `labels.source_entry_declaration`. The copies (`memory.copy_to`,
+  `memory.cross_promote`, `memory.copy_rule.run`) take no content and write a row read
+  from another namespace: they are listed with the ops that store no computed label, and
+  each refuses a source with a [default label](#reading-a-labelled-namespace).
 - **Workers.** Each row of the worker registry has one row in
   `server/workers/derivation_census.py`: it writes no content row (`no_content`), carries
   the label columns of what it rewrites (`carries`), reads no shadow so writes no
