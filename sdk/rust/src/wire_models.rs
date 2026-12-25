@@ -1496,6 +1496,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("assistant.ask", false, false, &["namespace", "org"], &[]),
+    ("assistant.feedback.submit", true, false, &["org"], &[]),
     (
         "decision.record",
         true,
@@ -12601,6 +12602,10 @@ pub struct AssistantAskOutput {
     pub namespaces_unread_count: Option<Integer>,
     #[serde(default = "default_assistant_ask_output_live")]
     pub live: Option<bool>,
+    #[serde(default = "default_assistant_ask_output_feedback_recorded")]
+    pub feedback_recorded: bool,
+    #[serde(default = "default_assistant_ask_output_feedback_note_chars")]
+    pub feedback_note_chars: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12722,6 +12727,100 @@ impl AssistantAskInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<AssistantAskOutput>, crate::CallFailure> {
         client.call("assistant.ask", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitOutputLabel {
+    #[serde(rename = "correct")]
+    Correct,
+    #[serde(rename = "partly_correct")]
+    PartlyCorrect,
+    #[serde(rename = "wrong")]
+    Wrong,
+    #[serde(rename = "unsure")]
+    Unsure,
+    #[serde(rename = "retracted")]
+    Retracted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitOutputLabelerKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "automation")]
+    Automation,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackSubmitOutput {
+    pub run_id: String,
+    pub label: AssistantFeedbackSubmitOutputLabel,
+    pub labeler_kind: AssistantFeedbackSubmitOutputLabelerKind,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitInputLabel {
+    #[serde(rename = "correct")]
+    Correct,
+    #[serde(rename = "partly_correct")]
+    PartlyCorrect,
+    #[serde(rename = "wrong")]
+    Wrong,
+    #[serde(rename = "unsure")]
+    Unsure,
+    #[serde(rename = "retracted")]
+    Retracted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackSubmitInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub run_id: String,
+    pub label: AssistantFeedbackSubmitInputLabel,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+}
+impl AssistantFeedbackSubmitInput {
+    pub fn new(run_id: impl Into<String>, label: AssistantFeedbackSubmitInputLabel) -> Self {
+        Self {
+            org: None,
+            run_id: run_id.into(),
+            label,
+            note: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AssistantFeedbackSubmitOutput>, crate::CallFailure> {
+        client
+            .call("assistant.feedback.submit", &self, options)
+            .await
     }
 }
 
@@ -121182,6 +121281,12 @@ fn default_assistant_ask_output_namespaces_unread_count() -> Option<Integer> {
 }
 fn default_assistant_ask_output_live() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_ask_output_feedback_recorded() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_assistant_ask_output_feedback_note_chars() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_audit_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

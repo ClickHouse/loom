@@ -139,6 +139,7 @@ _worker_passes: Any = None
 _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
+_answer_record_failures: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _read_audience: Any = None
@@ -1281,7 +1282,7 @@ def _init_live_instruments(meter: Any) -> None:
 
 def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
-    global _assistant_refusals
+    global _assistant_refusals, _answer_record_failures
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1291,6 +1292,13 @@ def _init_assistant_instruments(meter: Any) -> None:
             "Errors the native assistant answered, by reason (the error's detail.reason;"
             " none for no reason, other for one the assistant's table does not name)"
         ),
+        unit="1",
+    )
+    # An answer that streamed whole but left no record to label: no folded asker, a live
+    # replica below the record's migration, a timeout or a failed insert.
+    _answer_record_failures = meter.create_counter(
+        name="loom.answer.record_failures",
+        description="Finished assistant answers whose feedback record was not written",
         unit="1",
     )
 
@@ -1367,6 +1375,17 @@ def record_assistant_refusal(reason: str) -> None:
         return
     try:
         _assistant_refusals.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_answer_record_failure() -> None:
+    """One tick of `loom.answer.record_failures`. Never raises."""
+    if _answer_record_failures is None:
+        return
+    try:
+        _answer_record_failures.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

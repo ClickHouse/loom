@@ -439,6 +439,8 @@ type AssistantAskOutput struct {
 	NamespacesRead        Optional[[]string]   `json:"namespaces_read,omitempty"`
 	NamespacesUnreadCount Optional[int64]      `json:"namespaces_unread_count,omitempty"`
 	Live                  Optional[bool]       `json:"live,omitempty"`
+	FeedbackRecorded      *bool                `json:"feedback_recorded,omitempty"`
+	FeedbackNoteChars     *int64               `json:"feedback_note_chars,omitempty"`
 }
 
 // AssistantCitation is a model used by Loom operations.
@@ -470,6 +472,26 @@ type AssistantCitation struct {
 	ParameterDigest *string                              `json:"parameter_digest,omitempty"`
 	FetchedAt       Optional[string]                     `json:"fetched_at,omitempty"`
 	RowCount        Optional[int64]                      `json:"row_count,omitempty"`
+}
+
+// AssistantFeedbackSubmitInput is the request to assistant.feedback.submit.
+type AssistantFeedbackSubmitInput struct {
+	Org   string  `json:"org"`
+	RunID string  `json:"run_id"`
+	Label string  `json:"label"`
+	Note  *string `json:"note,omitempty"`
+}
+
+// AssistantFeedbackSubmitOutput is the response from assistant.feedback.submit.
+type AssistantFeedbackSubmitOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	RunID       string             `json:"run_id"`
+	Label       string             `json:"label"`
+	LabelerKind string             `json:"labeler_kind"`
+	RecordedAt  string             `json:"recorded_at"`
 }
 
 // AssistantMessage is a model used by Loom operations.

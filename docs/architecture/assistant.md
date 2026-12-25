@@ -856,13 +856,53 @@ native provider and model with a completion price. Provider credentials and gate
 transport use the existing Loom mechanisms. No additional service, ingress peer,
 container image or database is rendered. See [operator steps](../operations/assistant.md).
 
+## Answer feedback
+
+An answer that streamed whole leaves one record in `loom.answer_feedback`, so a person can
+label its run (`assistant.feedback.submit`). The record keeps the SHA-256 of the answer's
+text, the namespaces it read (home first), the memories and documents it cited that one
+of its reads verified (at most 64, each with its version or revision and, for a document
+`knowledge.get` served, the copy's id), its audience, and its asker. It keeps no text of
+the question or the answer. The answer's last event, its whole chat response and
+`assistant.ask` carry `feedback_recorded`, true once the record is stored, and
+`feedback_note_chars`, the characters a note may hold then. A run that reads `false` has
+no record, so a label on it answers as missing. A mirrored answer, an answer whose asker the directory could not
+fold to one person and an answer whose write failed or did not finish within two seconds
+leave no record and read `false`; each but a mirrored answer counts in
+`loom.answer.record_failures`. An answer that failed or was refused is never recorded.
+
+A label is one of `correct`, `partly_correct`, `wrong`, `unsure` and `retracted`, with an
+optional note. Who labels comes from the credential alone, never the body: the person it
+stands for, folded onto one spelling as a knowledge report's reporter is, else the token's
+own principal, stored as `automation`. A directory that ties the token to two accounts
+refuses the label (403); one that cannot be read refuses it with a retry (503). A caller
+may label a run it asked (by the same token's principal, or as the same person with any
+token), a run whose audience holds it, or a run whose home and every namespace it read it
+reads now as a viewer. Any other run, a run of another org, a run past retention and a
+run no record names answer alike, as missing (404). Each labeler keeps one label per run:
+a newer label replaces the earlier one, and `retracted` takes no note. The label copies
+the answer's hash and the namespaces it read, and keeps the fingerprint of the online
+judge's definition in force when it was stored, so a label is read against the answer
+and the judge it saw.
+
+A note is trimmed and bounded by `answer_feedback_note_chars` (default 2,000, at most
+8,000; 0 refuses every note), refused with 422 `note_too_long` and the `limit`. Rows
+expire `answer_feedback_retention_days` after the answer (default 365); every read also
+keeps a row within the live setting, so a lowered one applies at once. A user erasure
+deletes the rows that name the user: their labels and the answers they asked, and an
+answer whose audience is that user. A namespace erasure deletes every answer asked in the
+namespace or reading it, with its labels, so no row keeps an erased namespace's name or
+item keys. MCP does not serve the operation: an agent's label would read as a person's.
+
 ## Stored data and erasure
 
 Live answer state consists of request-owned tasks, bounded messages and receipts. It
 is discarded when the request ends. A disconnected request is not resumable. No live
 cancellable state is put in an analytical table. Existing request and cost ledgers,
-audit and exposure records keep their current storage and erasure rules. This change
-adds no content table, identity database or schema migration.
+audit and exposure records keep their current storage and erasure rules. The one table
+the assistant writes is `loom.answer_feedback`, an answer's record and its labels, which
+holds no text of a question or an answer ([Answer feedback](#answer-feedback)); there is
+no identity database.
 
 Caller-held dashboard history is still managed by its existing protected session
 rules. External chat archives stay outside Loom; the offline history converter checks
@@ -933,8 +973,13 @@ read-only database boundary; a model never receives database credentials.
 
 ## Rolling upgrades
 
-No schema is changed. Historical additive migrations and retained metadata stay
-readable by an older build. Runtime replacement is a capability cutover, not proof
+Migration 408 adds `loom.answer_feedback`; a build N-1 never reads it. Nothing writes the
+table until every live replica runs that migration, since an older replica's erasure has
+no step for it: until then an answer streams with no record (`feedback_recorded` false,
+counted in `loom.answer.record_failures`) and `assistant.feedback.submit` answers 503
+`rollout_incomplete` with a 30-second retry. A build N-1 answers the operation as unknown,
+and a label on a run it answered is missing, as that run has no record. Historical
+additive migrations and retained metadata stay readable by an older build. Runtime replacement is a capability cutover, not proof
 that old and new assistant implementations can share every deployment setting.
 Keep the assistant disabled during a mixed serving fleet until its native path is
 verified. Keep mirrored-source creation unavailable until all serving builds and
@@ -954,6 +999,8 @@ compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts.
+- `server/assistant/app/answer_record.py`, `feedback.py`: an answer's record and its
+  labels.
 - `server/assistant/app/search_results.py`: document reads as provider search results.
 - `server/llm/agent.py`, `agent_http.py`, `agent_bedrock.py`, `agent_vertex.py`:
   streaming model protocol.

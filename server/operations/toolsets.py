@@ -101,6 +101,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Only the person approves a bot reading as them, signed in on the page the bot's
         # link opens: an agent holding the link must not approve it.
         "delegation.grant",
+        # A person labels an answer: an agent's own label would count as a person's.
+        "assistant.feedback.submit",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

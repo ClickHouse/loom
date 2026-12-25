@@ -1326,6 +1326,7 @@ jobs:
           tests/integration/test_own_namespace_recording.py
           tests/integration/test_assistant_history.py
           tests/integration/test_assistant_refusals.py
+          tests/integration/test_answer_feedback.py
           tests/integration/test_assistant_live.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_extraction_status_mine.py

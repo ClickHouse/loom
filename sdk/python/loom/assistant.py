@@ -11,6 +11,9 @@ what that reader may also read, and `live=False` runs no live operation.
             print(event.text, end="")
         else:  # the AssistantAnswer, last
             print(event.support, [c.text for c in event.citations if c.verified])
+
+`feedback` labels an answer's run (`AssistantAnswer.run_id`) once its answer says it takes
+one (`feedback_recorded`).
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ DEFAULT_READ_TIMEOUT_S = 300.0
 _APPLIED = {"namespaces": "namespaces_read", "audience": "audience", "live": "live"}
 # What the answer's last event echoes of what it read.
 _ECHO = ("namespaces_read", "namespaces_unread_count", "audience", "live")
+FEEDBACK_ROUTE = "/v1/assistant.feedback.submit"
 
 
 @dataclass(frozen=True)
@@ -124,7 +128,11 @@ class AssistantAnswer:
     caller (and its `audience`) may read; `namespaces_unread_count`: how many named ones it
     left out, never which; `audience`: the audience it was written for, as sent, or '';
     `live`: the `live` option it applied, None when none was sent. Each is empty from an
-    older server."""
+    older server.
+
+    `feedback_recorded`: whether its run takes a label (`AssistantClient.feedback`); None
+    from a server that does not say, which predates answer feedback. `feedback_note_chars`:
+    the characters a label's note may hold then, 0 when the run takes none."""
 
     text: str
     run_id: str
@@ -140,6 +148,8 @@ class AssistantAnswer:
     namespaces_unread_count: int = 0
     audience: str = ""
     live: bool | None = None
+    feedback_recorded: bool | None = None
+    feedback_note_chars: int = 0
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -161,6 +171,9 @@ class _Reading:
     steps_cut: bool = False
     # What the answer echoed of what it read, as the server sent it.
     echo: dict[str, Any] = field(default_factory=dict)
+    # Whether its run takes a label, None when the server did not say, and the note bound.
+    feedback_recorded: bool | None = None
+    feedback_note_chars: int = 0
 
     def answer(self) -> AssistantAnswer:
         read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
@@ -179,6 +192,8 @@ class _Reading:
             _int(unread),
             str(self.echo.get("audience") or ""),
             live if isinstance(live := self.echo.get("live"), bool) else None,
+            self.feedback_recorded,
+            self.feedback_note_chars,
         )
 
 
@@ -347,6 +362,17 @@ class AssistantClient:
                 return event
         raise AssertionError("unreachable: stream ends with an answer or raises")
 
+    async def feedback(self, run_id: str, label: str, *, note: str | None = None) -> dict[str, Any]:
+        """Label one answer by its run id: `correct`, `partly_correct`, `wrong`, `unsure`, or
+        `retracted` to withdraw your label. The label is stored under the person the token
+        stands for (or acts for), replaces your earlier label on the run, and answers 404 for
+        a run you cannot read."""
+        body: dict[str, Any] = {"org": self._agent.org, "run_id": run_id, "label": label}
+        if note:
+            body["note"] = note
+        out: dict[str, Any] = await self._agent.transport.post(FEEDBACK_ROUTE, body)
+        return out
+
 
 def _read(event: dict[str, Any], reading: _Reading) -> str:
     """Fold one chunk into `reading`; the text it adds."""
@@ -358,6 +384,9 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.steps = _steps(event.get("steps"))
         reading.steps_cut = event.get("steps_cut") is True
         reading.echo = {k: event[k] for k in _ECHO if k in event}
+        recorded = event.get("feedback_recorded")
+        reading.feedback_recorded = recorded if isinstance(recorded, bool) else None
+        reading.feedback_note_chars = _int(event.get("feedback_note_chars"))
         return ""
     if event.get("object") == "loom.step":
         return ""  # the steps so far, while the answer streams: the answer carries them
