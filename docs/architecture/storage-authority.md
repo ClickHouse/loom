@@ -3219,13 +3219,15 @@ documents it compares. A quote is therefore checked against a commit ClickHouse 
 have yet, and a document whose delete is committed answers `missing` before the delete
 is published.
 
-Neither ClickHouse read uses sequential consistency: every write that made a document
-live committed its head, and the head answers for the caller's own write. A source with
-no head (a commit taken back, an erasure, a document written
-before the namespace had heads, a key Postgres cannot store) can only have moved toward
-deleted, absent or an earlier row. So when a read finds such a source live, it reads
-that source again with sequential consistency; the text read does so in the statement
-that already confirms a head ClickHouse does not show.
+Neither read of `loom.documents` uses sequential consistency: every write that made a
+document live committed its head, and the head answers for the caller's own write. A
+source with no head (a commit taken back, an erasure, a document written before the
+namespace had heads, a key Postgres cannot store) can only have moved toward deleted,
+absent or an earlier row. So when a read finds such a source live, it reads that source
+again with sequential consistency; the text read does so in the statement that already
+confirms a head ClickHouse does not show. For a head still owed above ClickHouse's row
+the text read first reads the `purged` privacy removal records at its address, with
+sequential consistency, as `knowledge.get` does (above).
 
 Every document read that must see the caller's own write reads the same way (`own_write`
 in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a
@@ -3242,8 +3244,11 @@ chunks and parse record, and a delete its datasets, with sequential consistency,
 Postgres holds no copy of them. Under the ClickHouse authority each of these reads is
 sequentially consistent.
 
-A namespace costs at most four ClickHouse statements and two Postgres reads. A request
-costs at most 16 ClickHouse statements, 8 of them sequential.
+With no head still owed above ClickHouse's row, a namespace costs at most four
+ClickHouse statements and two Postgres reads, and a request at most 16 ClickHouse
+statements, 8 of them sequential. The read of the records costs a namespace with such a
+head one more sequential ClickHouse statement, and up to two more Postgres reads where a
+record answers.
 
 A source with no head that a lagging replica shows absent is not read again and
 answers `missing`, even when it has an earlier live row, and so does one it shows

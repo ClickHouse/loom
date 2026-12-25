@@ -670,9 +670,11 @@ async def _by_label(
     namespace out; with `both_names`, by its newest rows under `namespace`, a target, and
     under its derived shadow (`label_scope.judged_rows`). Each name is read apart, the
     reads sent at once (`_newest`): one ClickHouse statement, and under the Postgres
-    authority a read of the name's committed heads too, and a second ClickHouse statement
+    authority a read of the name's committed heads too, a second ClickHouse statement
     at sequential consistency for a published head newer than the row ClickHouse showed,
-    or, with `own_write`, for a row no head answers for."""
+    or, with `own_write`, for a row no head answers for, and for a head still owed above
+    that row a read of the `purged` privacy removal records at its address
+    (`_of_purged_documents`)."""
     names = key_names(namespace) if both_names else [namespace]
     if both_names:
         columns = _SOURCE_JUDGED
