@@ -21,6 +21,7 @@ import httpx
 import pytest
 
 from bench import read_surface as rs
+from bench._gate import MIN_LINKED_MULTI_HOP
 from bench.agent_arms import definition_sha256, tools_sha256
 from bench.goal_records import load_plan
 from bench.judge_configs import fingerprint_of
@@ -524,7 +525,7 @@ def test_an_unpriced_model_cannot_bound_the_budget(dest: str, flag: str) -> None
 def test_check_composes_the_plan_again_and_refuses_what_plan_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    inputs = _linked_inputs(tmp_path, rs.MIN_LINKED_MULTI_HOP)
+    inputs = _linked_inputs(tmp_path, MIN_LINKED_MULTI_HOP)
     plan, _ = _gated(inputs)
     assert _check(plan, inputs) == []
     # A hand-edited entry comes out otherwise when the plan is composed again.
@@ -666,7 +667,7 @@ def test_a_linked_item_walks_a_chained_path_to_its_gold_evidence(tmp_path: Path)
             [CHAIN[0], (C, "caused_by", B), CHAIN[2]],
             3,
             D,
-            f"items: rs-l01: link_path step 1 starts at {C}, not where step 0 ended ({B})",
+            "items: rs-l01: link_path step 1 does not start where step 0 ended",
         ),
         (
             CHAIN[:1],
@@ -689,7 +690,19 @@ def test_a_linked_item_walks_a_chained_path_to_its_gold_evidence(tmp_path: Path)
             "items: rs-l01: stratum linked_multi_hop needs hops 2 to 4 and a link_path of that "
             "many steps",
         ),
-        (CHAIN, 3, C, f"items: rs-l01: gold.evidence must hold the path's last item {D}"),
+        (
+            CHAIN,
+            3,
+            C,
+            "items: rs-l01: gold.evidence does not hold the target of link_path step 2",
+        ),
+        (
+            [(" ", "references", B), *CHAIN[1:]],
+            3,
+            D,
+            "items: rs-l01: link_path step 0 source is not an item address",
+        ),
+        (CHAIN, 3, "\x01", "items: rs-l01: gold evidence 0 source_uri is not an item address"),
     ],
 )
 def test_a_linked_item_that_does_not_chain_to_its_evidence_is_refused(
@@ -713,9 +726,9 @@ def test_a_gated_plan_needs_fifty_linked_multi_hop_items(tmp_path: Path) -> None
     refusal = (
         "plan: a gated plan needs the linked_multi_hop stratum with at least 50 items; it has "
     )
-    short = _linked_inputs(tmp_path / "short", rs.MIN_LINKED_MULTI_HOP - 1)
+    short = _linked_inputs(tmp_path / "short", MIN_LINKED_MULTI_HOP - 1)
     assert _gated(short)[1] == [refusal + "49"]
-    inputs = _linked_inputs(tmp_path / "enough", rs.MIN_LINKED_MULTI_HOP)
+    inputs = _linked_inputs(tmp_path / "enough", MIN_LINKED_MULTI_HOP)
     gated, lines = _gated(inputs)
     linked = gated["strata"][rs.LINKED_STRATUM]
     assert lines == [] and len(linked) == 50
@@ -745,7 +758,7 @@ def test_a_plan_names_its_judge_and_its_judged_set_size(tmp_path: Path) -> None:
         rs.parser().parse_args(
             ["plan", "--items", "i", "--cohorts", "c", "--model", MODEL, "--out", "p"]
         )
-    inputs = _linked_inputs(tmp_path, rs.MIN_LINKED_MULTI_HOP)
+    inputs = _linked_inputs(tmp_path, MIN_LINKED_MULTI_HOP)
     plan, lines = _gated(inputs)
     assert lines == [] and plan["gate"]["judge_j"] == 0.8 and plan["gate"]["judged_set_min"] == 391
     _, lines = _plan(inputs, "--judge-j", "0.55", "--budget", "2000")

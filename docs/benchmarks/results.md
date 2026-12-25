@@ -4303,6 +4303,23 @@ each arm's assistant models are in the run's verdict record.
 which the next releases replay ([running](./running.md#red-team-rounds) says which it
 keeps and in what order). This page records no run of it.
 
+### Link extraction precision and recall
+
+[Link extraction quality](./link-quality.md) gives each reference extractor's link
+precision and recall, with Wilson 95% intervals, on the synthetic labelled set in
+`bench/fixtures/link_quality/`: one source profile, 150 invented items in two containers
+and a label for every link their text states. It runs no model and no server, so it
+measures the extractors of the checkout only. The page is the artifact: the harness
+writes it, and a unit test fails while it differs from what the checkout gives
+([method](./methodology.md#link-extraction-quality)).
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/link_quality.py --write-doc
+```
+
+The set is small and invented, so its numbers compare an extractor change with main's,
+not with another system or with a deployment's own sources.
+
 ## Reference computations
 
 Deterministic outputs of the scoring code on fixed input, pinned by unit tests. The

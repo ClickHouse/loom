@@ -50,7 +50,7 @@ from server.tracker.domain.test_signal import wilson_interval
 ROOT: Final = Path(__file__).resolve().parents[1]
 FIXTURE: Final = ROOT / "bench" / "fixtures" / "link_quality"
 DOC: Final = ROOT / "docs" / "benchmarks" / "link-quality.md"
-# A row with fewer labels than this prints "(n < 50)" beside its rate.
+# A rate over fewer than this many links is marked "(n < 50)".
 MIN_LABELS: Final = 50
 ALL: Final = "all"  # the row of every extractor's links against every label
 # The matches one item may assert, far above any corpus item's references, so the
@@ -69,7 +69,6 @@ _HEADER: Final = (
     "Found",
     "Recall [95% CI]",
 )
-_RIGHT: Final = (False, True, True, False, True, True, False)  # the count columns
 
 Triple = tuple[str, str, str]  # (owner, relation, target), both addresses canonical
 
@@ -197,10 +196,12 @@ def _address(address: str, where: str) -> str:
 # ---------------------------------------------------------------- extraction
 
 
-def extract(profile: SourceProfile, corpus: Sequence[CorpusItem]) -> dict[str, frozenset[Triple]]:
-    """Per extractor label, in profile order, the (owner, relation, target) triples it
-    asserts over the corpus. Each container's highest known number is the highest the
-    corpus holds, each item's facts come from `extraction.item_facts`, and
+def extract(
+    profile: SourceProfile, corpus: Sequence[CorpusItem]
+) -> dict[str, tuple[str, frozenset[Triple]]]:
+    """Per extractor label, in profile order, its rule id and the (owner, relation, target)
+    triples it asserts over the corpus. Each container's highest known number is the
+    highest the corpus holds, each item's facts come from `extraction.item_facts`, and
     `extraction.contribute` runs every extractor over the item under MATCH_LIMIT.
     FixtureError for a profile that names an extractor this build does not run."""
     loaded = compiled_extractors(profile)
@@ -208,8 +209,8 @@ def extract(profile: SourceProfile, corpus: Sequence[CorpusItem]) -> dict[str, f
         raise FixtureError(
             f"profile.json: this build does not run {', '.join(loaded.unloaded_ids)}"
         )
-    label_of = {ce.asserter(SOURCE): ce.spec.label for ce in loaded.compiled if ce.asserts}
-    found: dict[str, set[Triple]] = {label: set() for label in label_of.values()}
+    asserting = {ce.asserter(SOURCE): ce for ce in loaded.compiled if ce.asserts}
+    found: dict[str, set[Triple]] = {asserter: set() for asserter in asserting}
     known = extraction.highest_numbers(loaded.container, (it.owner for it in corpus))
     stored = StoredProfile(profile)
     for it in corpus:
@@ -230,35 +231,32 @@ def extract(profile: SourceProfile, corpus: Sequence[CorpusItem]) -> dict[str, f
         c = extraction.contribute(inp, facts, loaded.compiled, profile.trust, limit=MATCH_LIMIT)
         for link in c.links:
             triple = (canonical(link.from_address), link.relation, canonical(link.to_address))
-            found[label_of[link.asserter]].add(triple)
-    return {label: frozenset(triples) for label, triples in found.items()}
+            found[link.asserter].add(triple)
+    return {ce.spec.label: (ce.id, frozenset(found[a])) for a, ce in asserting.items()}
 
 
 # ---------------------------------------------------------------- scores
 
 
-def score(produced: Mapping[str, frozenset[Triple]], gold: frozenset[GoldLink]) -> list[Row]:
-    """One row per extractor, in `produced` order, then ALL. An extractor's precision is
-    its correct triples (in any label) over the triples it asserts; its recall, the
-    triples it asserts among the labels that name its rule id in `expected_by`, over
-    those labels, so two extractors of one relation are each held only to their own.
-    ALL holds the union of every extractor's triples against every label. Wilson 95%
-    intervals from `wilson_interval`; a rate and its interval are None over nothing."""
+def score(
+    produced: Mapping[str, tuple[str, frozenset[Triple]]], gold: frozenset[GoldLink]
+) -> list[Row]:
+    """One row per extractor label of `produced`, in order, then ALL; `produced` maps a
+    label to its rule id and its triples, as `extract` gives them. An extractor's
+    precision is its correct triples (in any label) over the triples it asserts; its
+    recall, the triples it asserts among the labels that name its rule id in
+    `expected_by`, over those labels, so two extractors of one relation are each held
+    only to their own. ALL holds the union of every extractor's triples against every
+    label. Wilson 95% intervals from `wilson_interval`; a rate and its interval are None
+    over nothing."""
     truth = frozenset(g.triple for g in gold)
     rows = []
-    for label, made in produced.items():
-        rule = _rule_id(label)
+    for label, (rule, made) in produced.items():
         expected = frozenset(g.triple for g in gold if rule in g.expected_by)
         rows.append(_row(label, made, truth, expected))
-    union: frozenset[Triple] = frozenset().union(*produced.values())
+    union: frozenset[Triple] = frozenset().union(*(made for _, made in produced.values()))
     rows.append(_row(ALL, union, truth, truth))
     return rows
-
-
-def _rule_id(label: str) -> str:
-    """The rule id of an extractor label, `<origin>/<id>@<version>`; a rule id holds
-    neither `/` nor `@`."""
-    return label.partition("/")[2].rpartition("@")[0]
 
 
 def _row(
@@ -293,8 +291,8 @@ def render(rows: Sequence[Row], fixture: Path) -> str:
         "sync's derive runs it on, with no model and no server. An extractor's precision is the",
         "share of the links it asserts that a label holds; its recall, the share of the labelled",
         "links it is expected to find that it asserts. Intervals are Wilson 95%, and a rate over",
-        f"fewer than {MIN_LABELS} links is marked `(n < {MIN_LABELS})`. The `all` row scores",
-        "the union of every extractor's links against every label.",
+        f"fewer than {MIN_LABELS} links is marked `(n < {MIN_LABELS})`. The `all` row scores the",
+        "union of every extractor's links against every label.",
         "",
         f"The fixture is `{shown.as_posix()}/`: the source profile, a corpus whose text",
         "carries decoys (fenced code, quoted replies, negations, numbers past the container's",
@@ -315,25 +313,8 @@ def render(rows: Sequence[Row], fixture: Path) -> str:
         ]
         for r in rows
     ]
-    return "\n".join(lines + _table(cells)) + "\n"
-
-
-def _table(cells: Sequence[Sequence[str]]) -> list[str]:
-    """The table as the repository's Markdown formatter writes it: each column padded to
-    its widest cell, counts right-aligned, so formatting the page changes nothing."""
-    widths = [max(3, *map(len, col)) for col in zip(_HEADER, *cells, strict=True)]
-
-    def line(row: Sequence[str]) -> str:
-        padded = (
-            c.rjust(w) if right else c.ljust(w)
-            for c, w, right in zip(row, widths, _RIGHT, strict=True)
-        )
-        return f"| {' | '.join(padded)} |"
-
-    rule = (
-        "-" * (w - 1) + ":" if right else "-" * w for w, right in zip(widths, _RIGHT, strict=True)
-    )
-    return [line(_HEADER), f"| {' | '.join(rule)} |", *map(line, cells)]
+    table = [_HEADER, ["---"] * len(_HEADER), *cells]
+    return "\n".join(lines + [f"| {' | '.join(row)} |" for row in table]) + "\n"
 
 
 def _rate(rate: float | None, ci: tuple[float, float] | None, n: int) -> str:

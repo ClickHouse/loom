@@ -42,7 +42,7 @@ Each harness keeps its source's category labels, so a result reads per category.
 | Labelled by use                 | `relied_on_set.py` → `bench/datasets/relied_on/`                                                     | A search whose returned keys an agent later relied on (`used` / `used_cited` events) inside a short window                         | Joined by time, not id; favours what the current ranking already surfaced      |
 | Mined from merged PRs           | `bench/fixtures/code_intel_mined_*.jsonl`, `code_intel_history.jsonl`, `code_plane_ablation.py mine` | Query = issue or PR title; gold = changed `src/` files. Rows whose text names a gold path stem are dropped, and the share reported | The index contains every fix: absolutes are an upper bound, read paired deltas |
 | Model-authored, model-verified  | `bench/fixtures/code_intel_oss.jsonl`                                                                | A third-party corpus whose queries and paths a model wrote and a model judge checked                                               | A miss may be the label's; `secondary` paths are never credited                |
-| Labelled links                  | `bench/fixtures/link_quality/`                                                                       | Synthetic items with decoys, one label per link their text states ([method](#link-extraction-quality))                             | Small and invented: holds an extractor change to main, never an absolute       |
+| Labelled links                  | `bench/fixtures/link_quality/`                                                                       | Synthetic items with decoys, one label per link their text states ([method](#link-extraction-quality))                             | Small and invented: compares an extractor change with main's numbers only      |
 
 Structural code gold (`symbol_def`, `callers`) is exact but was written from knowledge of
 the upstream repository. After every fresh backfill, run once without gates, read the
@@ -1034,8 +1034,9 @@ from one item to the next. It walks 2 to 4 links (`hops`), and its `link_path` l
 in order, each as `{source, relation, target}` with a registered relation, each starting
 at the item where the one before ended. Its gold record is required, and its evidence
 holds the item the last link reaches; addresses compare in canonical form. Only this
-stratum's items have a `link_path`. Their rows are scored as linked multi-hop questions,
-apart from the questions of other strata that walk two links or more.
+stratum's items have a `link_path`. Their rows carry the hop class `linked_multi`: the
+linked multi-hop failure rate reads them alone, and the multi-hop failure rate reads them
+with every other question that walks two links or more.
 
 **Hold-out.** Each stratum's items take a seeded order, and its first 30%, rounded up, are
 frozen as the hold-out.

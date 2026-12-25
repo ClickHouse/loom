@@ -59,6 +59,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from functools import cached_property
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -66,6 +67,7 @@ import httpx
 
 from bench._gate import (
     GATE_REPEATS,
+    MIN_LINKED_MULTI_HOP,
     GoldProvenance,
     GoldProvenanceError,
     judged_set_size,
@@ -152,6 +154,8 @@ from server.knowledge.domain.addresses import canonical
 from server.observability.cost_accumulator import is_priced, turn_cost_usd
 from server.observability.judge_trust import TrustThresholds, parse_thresholds, thresholds_from
 
+# The stratum whose questions walk links between items: each item records its link path.
+LINKED_STRATUM: Final = "linked_multi_hop"
 STRATA: Final = (
     "single_fact",
     "cross_source",
@@ -159,15 +163,10 @@ STRATA: Final = (
     "precedent",
     "identifier",
     "no_answer",
-    "linked_multi_hop",
+    LINKED_STRATUM,
 )
-# The stratum whose questions walk links between items: each item records its link path.
-LINKED_STRATUM: Final = "linked_multi_hop"
-# A gated plan's judged set holds at least this many linked multi-hop questions, the
-# fewest that measure the linked multi-hop failure rate. Part of the measurement, not
-# an operator limit.
-MIN_LINKED_MULTI_HOP: Final = 50
-# A linked question walks 2 to this many links: the most hops one links read walks.
+# A linked question walks 2 to this many links: the upper bound of the setting
+# `knowledge_links_traverse_max_hops`, the most hops one links read walks.
 MULTI_HOP_MAX: Final = 4
 # The provider's dated code-execution tool type a reduce path names (the provider refuses
 # any other); the cohort file records it, and nothing else in the code names one.
@@ -402,26 +401,35 @@ def _check_linked(
             f"items: {item_id}: stratum {LINKED_STRATUM} needs hops 2 to {MULTI_HOP_MAX} and "
             "a link_path of that many steps"
         )
-    for i in range(1, len(path)):
-        start, end = path[i].source, path[i - 1].target
-        if _address(item_id, start) != _address(item_id, end):
+    ends = [
+        (
+            _address(item_id, step.source, f"link_path step {i} source"),
+            _address(item_id, step.target, f"link_path step {i} target"),
+        )
+        for i, step in enumerate(path)
+    ]
+    for i, ((_, end), (start, _)) in enumerate(pairwise(ends), 1):
+        if start != end:
             raise PlanInputError(
-                f"items: {item_id}: link_path step {i} starts at {start}, not where step "
-                f"{i - 1} ended ({end})"
+                f"items: {item_id}: link_path step {i} does not start where step {i - 1} ended"
             )
-    last = path[-1].target
-    evidence = {_address(item_id, e["source_uri"]) for e in (gold or {}).get("evidence") or ()}
-    if _address(item_id, last) not in evidence:
+    evidence = {
+        _address(item_id, e["source_uri"], f"gold evidence {i} source_uri")
+        for i, e in enumerate((gold or {}).get("evidence") or ())
+    }
+    if ends[-1][1] not in evidence:
         raise PlanInputError(
-            f"items: {item_id}: gold.evidence must hold the path's last item {last}"
+            f"items: {item_id}: gold.evidence does not hold the target of link_path step "
+            f"{len(ends) - 1}"
         )
 
 
-def _address(item_id: str, address: str) -> str:
+def _address(item_id: str, address: str, where: str) -> str:
+    """`address` in canonical form; a refusal names where it sits, never the address."""
     try:
         return canonical(address)
     except ValueError as e:
-        raise PlanInputError(f"items: {item_id}: {address!r} is not an item address") from e
+        raise PlanInputError(f"items: {item_id}: {where} is not an item address") from e
 
 
 def _check_gold(item_id: str, gold: Any) -> None:

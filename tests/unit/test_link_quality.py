@@ -4,14 +4,17 @@ set in `bench/fixtures/link_quality/`, and its report page.
 A defect these fail on: a report page that no longer matches its fixture, recall held
 to labels another extractor is expected to find, an interval not the Wilson interval,
 a decoy that counts as a true link, an extractor with too few labels to measure, a page
-that differs between two runs, and a fixture that names a private party.
+that differs between two runs, a fixture file scored where it should be refused, and a
+fixture that names a private party.
 """
 
 from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -61,7 +64,7 @@ def test_recall_is_held_to_the_labels_an_extractor_is_expected_to_find() -> None
     made = frozenset({(f"{APP}1", "fixes", f"{APP}{n}") for n in (2, 3, 4, 8)})
     # b asserts one of a's labels: correct for its precision, outside its recall.
     other = frozenset({(f"{APP}1", "fixes", f"{APP}2")})
-    rows = {r.extractor: r for r in lq.score({a: made, b: other}, gold)}
+    rows = {r.extractor: r for r in lq.score({a: ("a", made), b: ("b", other)}, gold)}
     assert (rows[a].produced, rows[a].correct, rows[a].expected, rows[a].found) == (4, 3, 5, 3)
     assert rows[a].precision == 0.75 and rows[a].recall == 0.6
     assert rows[a].precision_ci95 == wilson_interval(3, 4)
@@ -69,7 +72,7 @@ def test_recall_is_held_to_the_labels_an_extractor_is_expected_to_find() -> None
     assert (rows[b].precision, rows[b].expected, rows[b].found, rows[b].recall) == (1.0, 1, 0, 0.0)
     assert list(rows) == [a, b, lq.ALL]
     assert (rows[lq.ALL].produced, rows[lq.ALL].correct, rows[lq.ALL].expected) == (4, 3, 6)
-    empty = lq.score({a: frozenset()}, frozenset())[0]
+    empty = lq.score({a: ("a", frozenset())}, frozenset())[0]
     assert (empty.precision, empty.precision_ci95, empty.recall, empty.recall_ci95) == (
         None,
         None,
@@ -86,7 +89,7 @@ def test_the_fixtures_decoys_assert_no_labelled_link() -> None:
     def asserted(owner: str, target: str) -> dict[str, set[str]]:
         return {
             label: {rel for o, rel, t in made if (o, t) == (owner, target)}
-            for label, made in produced.items()
+            for label, (_, made) in produced.items()
             if any((o, t) == (owner, target) for o, _, t in made)
         }
 
@@ -113,20 +116,42 @@ def test_the_fixtures_decoys_assert_no_labelled_link() -> None:
 
 def test_each_extractor_has_enough_labels_and_two_runs_render_the_same() -> None:
     profile, corpus, gold = lq.load(lq.FIXTURE)
-    first = lq.score(lq.extract(profile, corpus), gold)
-    assert [r.extractor for r in first[:-1]] == [
-        "deployment/closing@1",
-        "deployment/url_ref@1",
-        "deployment/bare_ref@1",
-    ]
+    produced = lq.extract(profile, corpus)
+    assert {label: rule for label, (rule, _) in produced.items()} == {
+        "deployment/closing@1": "closing",
+        "deployment/url_ref@1": "url_ref",
+        "deployment/bare_ref@1": "bare_ref",
+    }
+    first = lq.score(produced, gold)
+    assert [r.extractor for r in first[:-1]] == list(produced)
     assert all(r.expected >= lq.MIN_LABELS for r in first)
     again = lq.score(lq.extract(*lq.load(lq.FIXTURE)[:2]), gold)
     assert lq.render(first, lq.FIXTURE) == lq.render(again, lq.FIXTURE)
 
 
+# The fixture as `edit` sees it: "profile" the profile object, "corpus" and "gold" their rows.
+Fixture = dict[str, Any]
+
+
 @pytest.mark.parametrize(
     "edit, error",
     [
+        (
+            lambda d: d["profile"]["extractors"].append({"default": "unknown_rule"}),
+            "profile.json: this build does not run unknown_rule",
+        ),
+        (
+            lambda d: d["profile"]["extractors"].append(d["profile"]["extractors"][0]),
+            "profile.json: extractor closing is listed twice",
+        ),
+        (
+            lambda d: d["corpus"].append(d["corpus"][0]),
+            f"corpus.jsonl: item {APP}1 is listed twice",
+        ),
+        (
+            lambda d: d["corpus"].append({**d["corpus"][0], "owner": " "}),
+            "corpus.jsonl:{c}: ' ' is not an address",
+        ),
         (
             lambda d: d["gold"].append({**d["gold"][0]}),
             "gold.jsonl:{n}: the link is labelled twice",
@@ -145,16 +170,37 @@ def test_each_extractor_has_enough_labels_and_two_runs_render_the_same() -> None
         ),
     ],
 )
-def test_a_label_the_harness_cannot_score_is_refused(
-    tmp_path: Path, edit: object, error: str, capsys: pytest.CaptureFixture[str]
+def test_a_fixture_the_harness_cannot_score_is_refused(
+    tmp_path: Path,
+    edit: Callable[[Fixture], None],
+    error: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     fixture = Path(shutil.copytree(lq.FIXTURE, tmp_path / "link_quality"))
-    path = fixture / "gold.jsonl"
-    data = {"gold": [json.loads(line) for line in path.read_text().splitlines()]}
-    edit(data)  # type: ignore[operator]
-    path.write_text("".join(json.dumps(r) + "\n" for r in data["gold"]))
+    profile = fixture / "profile.json"
+    rows = {name: fixture / f"{name}.jsonl" for name in ("corpus", "gold")}
+    data: Fixture = {"profile": json.loads(profile.read_text())}
+    data |= {name: [json.loads(r) for r in p.read_text().splitlines()] for name, p in rows.items()}
+    edit(data)
+    profile.write_text(json.dumps(data["profile"]))
+    for name, path in rows.items():
+        path.write_text("".join(json.dumps(r) + "\n" for r in data[name]))
     assert lq.main(["--fixture", str(fixture)]) == 2
-    assert capsys.readouterr().err == f"link_quality: {error.format(n=len(data['gold']))}\n"
+    where = error.format(c=len(data["corpus"]), n=len(data["gold"]))
+    assert capsys.readouterr().err == f"link_quality: {where}\n"
+
+
+def test_a_fixture_file_that_is_missing_or_not_json_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fixture = Path(shutil.copytree(lq.FIXTURE, tmp_path / "link_quality"))
+    (fixture / "profile.json").write_text("{")
+    assert lq.main(["--fixture", str(fixture)]) == 2
+    assert capsys.readouterr().err == "link_quality: profile.json: not JSON\n"
+    shutil.copy(lq.FIXTURE / "profile.json", fixture / "profile.json")
+    (fixture / "corpus.jsonl").unlink()
+    assert lq.main(["--fixture", str(fixture)]) == 2
+    assert capsys.readouterr().err == "link_quality: corpus.jsonl: No such file or directory\n"
 
 
 def test_the_fixture_names_no_private_party() -> None:
