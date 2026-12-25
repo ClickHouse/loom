@@ -242,14 +242,15 @@ Each operation names whose credential it is sent with:
 Whom a call reads as is the caller's: each person reads with their own account, and the
 call sends nothing when the caller may not read as one:
 
-- A `connected` call runs only in the person's own sign-in session. Any other request
-  that carries a person, such as a token they minted or a bot reading for them under a
-  delegation or acting for them, reads `skipped: owner`, and a request with no person
-  behind it, such as a bot's own token, reads `skipped: identity`.
-- An `obo` call runs in the person's own sign-in session, and for a bot holding the
-  person's delegation, which the grant names as acting for them. A bot alone, another
-  token of the person, or a bot acting for a person without a delegation, reads
-  `skipped: identity`.
+- A `connected` call runs only in the person's own sign-in session, or under the
+  personal agent token they minted for their own agent with `live_accounts`. Any other
+  request that carries a person, such as another token they minted or a bot reading for
+  them under a delegation or acting for them, reads `skipped: owner`, and a request with
+  no person behind it, such as a bot's own token, reads `skipped: identity`.
+- An `obo` call runs in the person's own sign-in session, under their personal agent
+  token with `live_accounts`, and for a bot holding the person's delegation; the grant
+  names the agent or the bot as acting for them. A bot alone, another token of the
+  person, or a bot acting for a person without a delegation, reads `skipped: identity`.
 - A person with no active account on the account profile, or whose account the worker
   says needs connecting again, reads `skipped: identity`.
 - A request cut to an audience reads `skipped: audience`: an account reads as one person,
