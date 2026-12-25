@@ -177,7 +177,7 @@ async def test_a_restatement_keeps_the_capture_timer(
         else:
             # The first entry merges with a peer. Its expiry must not reach the second.
             peer = dict(memory_key="peer", value=before["value"], memory_type="semantic")
-            await a.call("memory.set", dict(peer, classify=False))
+            await a.call("memory.set", dict(peer, classify=False, wait_for_verdict=True))
             first = dict(peer, memory_key=key, ttl_seconds=60)
             batch = await a.memory.bulk_set([first, entry])
             assert batch["written"][0]["conflict_verdict"] == "merge"

@@ -1844,6 +1844,8 @@
            "dests": [
             "help",
             "namespace",
+            "prefix",
+            "merges_only",
             "weekly",
             "questions",
             "post",
@@ -1860,6 +1862,14 @@
           }
          ],
          "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "prefix",
+            "merges_only",
+            "weekly"
+           ]
+          },
           {
            "required": false,
            "dests": [
@@ -1907,6 +1917,36 @@
            "required": true,
            "help": "a shared memory namespace",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--prefix"
+           ],
+           "dest": "prefix",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "review only proposals and expiry candidates whose keys start with KEY",
+           "metavar": "KEY"
+          },
+          {
+           "option_strings": [
+            "--merges-only"
+           ],
+           "dest": "merges_only",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "check this agent's merge groups only (may call the model)",
+           "metavar": "AGENT"
           },
           {
            "option_strings": [
@@ -22408,7 +22448,7 @@
     "live": {
      "prog": "loom live",
      "usage": null,
-     "description": "`loom live`: connect a live source and run one of its named operations.\n\n  loom live source add --namespace analytics --name events host=ch.example.com \\\n      login=loom_reader 'objects:=[\"logs.events\"]' --credential-env LIVE_PASSWORD\n  loom live source set-spec --namespace analytics --name events --spec-file spec.json\n  loom live source approve --namespace analytics --name events --digest <digest>\n  loom live source list --namespace analytics\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `loom live source`\nregisters, checks, rotates and removes a live source and stores and approves its spec, as\na namespace admin; its `list` and `loom live query` need a reader of the namespace. A\ncredential is read from a file, standard input or an environment variable, never from an\nargument. Each command prints the server's own words for a refusal and the fix it names.\n",
+     "description": "`loom live`: connect a live source and run one of its named operations.\n\n  loom live source add --namespace analytics --name events host=ch.example.com \\\n      login=loom_reader 'objects:=[\"logs.events\"]' --credential-env LIVE_PASSWORD\n  loom live source set-spec --namespace analytics --name events --spec-file spec.json\n  loom live source approve --namespace analytics --name events --digest <digest>\n  loom live source list --namespace analytics\n  loom live catalogue confirm --namespace analytics --name events --operation services\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `loom live source`\nregisters, checks, rotates and removes a live source and stores and approves its spec, and\n`loom live catalogue confirm` confirms a held partition of one of its entity catalogues, as\na namespace admin; `loom live source list` and `loom live query` need a reader of the\nnamespace. A\ncredential is read from a file, standard input or an environment variable, never from an\nargument. Each command prints the server's own words for a refusal and the fix it names.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -22520,7 +22560,7 @@
             "add": {
              "prog": "loom live source add",
              "usage": null,
-             "description": "Register a live source, or re-add one to change it (live.source.add). Loom runs its\nchecklist before it stores anything; a failing check prints `failed: <item>: <sentence>`,\nwhat failed and the statement that fixes it, and nothing is stored. The connection is\nfield tokens: host=…, login=…, port:=8443, 'objects:=[\"logs.events\"]',\n'limits:={\"max_execution_s\": 20}'. The credential is read from --credential-file PATH\n(- reads standard input) or --credential-env NAME; --credential or a credential=… token\nexits 2 with nothing sent, the value shown nowhere, and so does any argument that is no\noption of this command and no field of the op, a misspelt one included, since it may be\nthe credential. A re-add that keeps the host and the login may leave the credential out.\nA mapped source (--engine mapped, with worker_id=… and profile_digest=…) holds no\ncredential in Loom: a credential option for it exits 2 with nothing read or sent. Needs a\nnamespace admin.\n\n  loom live source add --namespace analytics --name events host=ch.example.com \\\n      login=loom_reader 'objects:=[\"logs.events\"]' --credential-file -\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A credential given as an argument, or an argument that\nis no option and no field, also exits 2.\n",
+             "description": "Register a live source, or re-add one to change it (live.source.add). Loom runs its\nchecklist before it stores anything; a failing check prints `failed: <item>: <sentence>`,\nwhat failed and the statement that fixes it, and nothing is stored. The connection is\nfield tokens: host=…, login=…, port:=8443, 'objects:=[\"logs.events\"]',\n'limits:={\"max_execution_s\": 20}'. The credential is read from --credential-file PATH\n(- reads standard input) or --credential-env NAME; --credential or a credential=… token\nexits 2 with nothing sent, the value shown nowhere, and so does any argument that is no\noption of this command and no field of the op, a misspelt one included, since it may be\nthe credential. A re-add that keeps the host and the login may leave the credential out.\nA mapped source (--engine mapped, with worker_id=… and profile_digest=…) holds no\ncredential in Loom: a credential option for it exits 2 with nothing read or sent.\n--tier names the source's environment tier (inherit takes the deployment's); a tier\nother than the deployment's needs --tier-override-reason. A re-add with --tier and no\ncredential option changes the tier alone: every field it leaves out keeps its stored\nvalue. Needs a namespace admin.\n\n  loom live source add --namespace analytics --name events host=ch.example.com \\\n      login=loom_reader 'objects:=[\"logs.events\"]' --credential-file -\n  loom live source add --namespace analytics --name events --tier inherit\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A credential given as an argument, or an argument that\nis no option and no field, also exits 2.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": false,
@@ -22553,6 +22593,8 @@
                 "server",
                 "profile",
                 "engine",
+                "tier",
+                "tier_override_reason",
                 "credential_file",
                 "credential_env",
                 "credential"
@@ -22688,6 +22730,41 @@
                "required": false,
                "help": "the database engine (default: the server's)",
                "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--tier"
+               ],
+               "dest": "tier",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "production",
+                "staging",
+                "development",
+                "inherit"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the source's environment tier, inherit to take the deployment's (default: the stored one, on a first add the deployment's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier-override-reason"
+               ],
+               "dest": "tier_override_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "a namespace admin's reason the source serves a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
+               "metavar": "TEXT"
               },
               {
                "option_strings": [
@@ -23198,7 +23275,7 @@
             "list": {
              "prog": "loom live source list",
              "usage": null,
-             "description": "List the namespace's live sources (live.source.list): each with its engine, whether it\nserves and when its checks last passed, its host and login to a namespace admin, and each\noperation you may call with its probe state. A namespace admin also reads the spec a\nsource waits to approve: who set it, what approving it changes and the command that\napproves it.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
+             "description": "List the namespace's live sources (live.source.list): each with its engine, whether it\nserves and when its checks last passed, its environment tier where it has one or the\ndeployment checks tiers, its host and login to a namespace admin, each operation you may\ncall with its probe state, and each entity catalogue with its state, its records and when\nits last run was accepted. A namespace admin also reads each catalogue's last failure and\nheld partitions, with the command that reviews one, and the spec a source waits to\napprove: who set it, what approving it changes and the command that approves it. A `TIER`\nline names each source whose tier does not match the deployment's, which serves no call,\nwith the command that sets its tier.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -23731,6 +23808,265 @@
           }
          ]
         },
+        "catalogue": {
+         "prog": "loom live catalogue",
+         "usage": null,
+         "description": "An entity catalogue refreshes the records of one entity kind from an operation of a live\nsource's approved spec. A refresh that returns fewer of a partition's rows than the keep\nratio of its last accepted count holds that partition: its previous records stay current\nuntil a namespace admin confirms the new count.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "catalogue_cmd"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "catalogue_cmd",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "confirm": {
+             "prog": "loom live catalogue confirm",
+             "usage": null,
+             "description": "Confirm a held partition of a live source's entity catalogue (live.catalogue.confirm).\nWithout --preview-sha256 it prints the partition's accepted and proposed rows, about how\nmany records the next refresh retires, and the command that confirms, and changes nothing;\nwith the hash that preview printed it confirms, and the next refresh applies the new count.\nLeave --partition out for a catalogue that declares no partition column. Needs a namespace\nadmin.\n\n  loom live catalogue confirm --namespace analytics --name events --operation services \\\n      --partition eu\n\nExit 0 when the server answered, or when the partition is not held (already confirmed, or\nits count recovered); 1 when it refused, the preview changed since it was printed (the new\none is printed), it did not answer, or it did not apply a field the command sent; 2,\nbefore any request, for a flag it does not know or one it needs and was not given.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "command": "loom live catalogue confirm"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "name",
+                "operation",
+                "partition",
+                "preview_sha256",
+                "namespace",
+                "json",
+                "org",
+                "server",
+                "profile"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the live source's name",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--operation"
+               ],
+               "dest": "operation",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the catalogue's operation",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--partition"
+               ],
+               "dest": "partition",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the held partition; leave it out for a catalogue with no partition column",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--preview-sha256"
+               ],
+               "dest": "preview_sha256",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the hash the preview printed",
+               "metavar": "H"
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its namespace (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "confirm": "loom live catalogue confirm"
+           },
+           "choices_help": [
+            {
+             "dest": "confirm",
+             "help": "review and confirm a held partition",
+             "metavar": "confirm"
+            }
+           ]
+          }
+         ]
+        },
         "query": {
          "prog": "loom live query",
          "usage": null,
@@ -23937,6 +24273,7 @@
        },
        "aliases_of": {
         "source": "loom live source",
+        "catalogue": "loom live catalogue",
         "query": "loom live query"
        },
        "choices_help": [
@@ -23944,6 +24281,11 @@
          "dest": "source",
          "help": "register, approve, check, list, rotate and remove a live source",
          "metavar": "source"
+        },
+        {
+         "dest": "catalogue",
+         "help": "confirm a held partition of a live source's entity catalogue",
+         "metavar": "catalogue"
         },
         {
          "dest": "query",
@@ -57215,7 +57557,7 @@
                 "status": {
                  "prog": "loom knowledge source push status",
                  "usage": null,
-                 "description": "Print a source's notification setup: its status, its callback address, its generation, its channels' expiry and the last notification that started a sync (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
+                 "description": "Print a source's notification setup: its status, its signing scheme, its callback address, its generation, its channels' expiry, the last notification that started a sync and the share of written documents the notifications' syncs wrote (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
                  "epilog": null,
                  "formatter_class": "argparse:HelpFormatter",
                  "add_help": true,
@@ -57389,7 +57731,7 @@
                 "enable": {
                  "prog": "loom knowledge source push enable",
                  "usage": null,
-                 "description": "Start a new notification setup for a gdrive, notion or linear source and print its status, the address to give the provider and the next step (knowledge.source.push_configure). A source that has a setup gets a new one: its address changes, and a notion or linear source is confirmed again.",
+                 "description": "Start a new notification setup and print its status, the address to give the sender and the next step (knowledge.source.push_configure): signed by the provider's own scheme (source kinds gdrive, linear, notion), or with --scheme standard_webhooks (source kinds github, linear, recording, slack). A source that has a setup gets a new one: its address changes, and a setup other than gdrive's is confirmed again.",
                  "epilog": null,
                  "formatter_class": "argparse:HelpFormatter",
                  "add_help": true,
@@ -57415,7 +57757,8 @@
                     "token",
                     "profile",
                     "name",
-                    "json"
+                    "json",
+                    "scheme"
                    ]
                   }
                  ],
@@ -57542,13 +57885,31 @@
                    "required": false,
                    "help": "Print the answer as JSON",
                    "metavar": null
+                  },
+                  {
+                   "option_strings": [
+                    "--scheme"
+                   ],
+                   "dest": "scheme",
+                   "action": "_StoreAction",
+                   "default": "provider",
+                   "const": null,
+                   "choices": [
+                    "provider",
+                    "standard_webhooks"
+                   ],
+                   "nargs": null,
+                   "type": null,
+                   "required": false,
+                   "help": "How the sender signs each notification: the provider's own scheme (default) or Standard Webhooks",
+                   "metavar": null
                   }
                  ]
                 },
                 "confirm": {
                  "prog": "loom knowledge source push confirm",
                  "usage": null,
-                 "description": "Activate the pending setup of a notion or linear source (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint and a linear one --signing-secret-file: the secret itself is never an argument.",
+                 "description": "Activate the pending setup of a notion or linear source, or a Standard Webhooks setup (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint; a linear or Standard Webhooks one --signing-secret-file, whose file holds the signing secret (a whsec_ value for Standard Webhooks): the secret itself is never an argument.",
                  "epilog": null,
                  "formatter_class": "argparse:HelpFormatter",
                  "add_help": true,
@@ -57754,7 +58115,7 @@
                    "nargs": null,
                    "type": null,
                    "required": false,
-                   "help": "linear: the file holding the webhook's signing secret; - reads it from stdin",
+                   "help": "linear or Standard Webhooks: the file holding the signing secret; - reads it from stdin",
                    "metavar": "FILE"
                   }
                  ]
@@ -57928,17 +58289,17 @@
                "choices_help": [
                 {
                  "dest": "status",
-                 "help": "Print a source's notification setup: its status, its callback address, its generation, its channels' expiry and the last notification that started a sync (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
+                 "help": "Print a source's notification setup: its status, its signing scheme, its callback address, its generation, its channels' expiry, the last notification that started a sync and the share of written documents the notifications' syncs wrote (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
                  "metavar": "status"
                 },
                 {
                  "dest": "enable",
-                 "help": "Start a new notification setup for a gdrive, notion or linear source and print its status, the address to give the provider and the next step (knowledge.source.push_configure). A source that has a setup gets a new one: its address changes, and a notion or linear source is confirmed again.",
+                 "help": "Start a new notification setup and print its status, the address to give the sender and the next step (knowledge.source.push_configure): signed by the provider's own scheme (source kinds gdrive, linear, notion), or with --scheme standard_webhooks (source kinds github, linear, recording, slack). A source that has a setup gets a new one: its address changes, and a setup other than gdrive's is confirmed again.",
                  "metavar": "enable"
                 },
                 {
                  "dest": "confirm",
-                 "help": "Activate the pending setup of a notion or linear source (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint and a linear one --signing-secret-file: the secret itself is never an argument.",
+                 "help": "Activate the pending setup of a notion or linear source, or a Standard Webhooks setup (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint; a linear or Standard Webhooks one --signing-secret-file, whose file holds the signing secret (a whsec_ value for Standard Webhooks): the secret itself is never an argument.",
                  "metavar": "confirm"
                 },
                 {
@@ -74935,7 +75296,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "undo the pre-copy: empty its Postgres copy, then delete its ClickHouse marker; repeatable after a stop",
+           "help": "undo the pre-copy, and --apply's freeze and fence before the switch: empty its Postgres copy, give Loom's ClickHouse user back the hosts it could connect from, record clickhouse again, delete its ClickHouse marker; repeatable after a stop",
            "metavar": null
           },
           {

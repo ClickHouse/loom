@@ -414,15 +414,17 @@ async def test_a_plain_save_over_a_note_meets_the_pins_of_its_own_scope(team: _T
 async def test_a_note_is_judged_beside_its_own_teams_notes_only(team: _Team) -> None:
     """The same text as a memory of the home is no duplicate of it, and notes of two teams
     that contradict each other are both served."""
-    await team.ok("ann", "memory.set", **_note(private=False, namespace=HOME, memory_key="own"))
+    judged = {"wait_for_verdict": True}
+    own = _note(private=False, namespace=HOME, memory_key="own")
+    await team.ok("ann", "memory.set", **own, **judged)
     at = {"namespace": HOME, "owner_email": ANN, "conflict_threshold": 0.5}
     await team.ok("ann", "namespace.register", **at)
-    same = await team.note(memory_key="for-payments")
-    other = await team.note(memory_key="for-audit", value=CLOSE, namespace="audit")
+    same = await team.note(memory_key="for-payments", **judged)
+    other = await team.note(memory_key="for-audit", value=CLOSE, namespace="audit", **judged)
     assert (same["conflict_verdict"], other["conflict_verdict"]) == ("clear", "clear")
     for key in ("own", "for-payments", "for-audit"):
         assert (await team.head(HOME, key)).status == "active"
-    beside = await team.note(memory_key="also-payments", value=CLOSE)
+    beside = await team.note(memory_key="also-payments", value=CLOSE, **judged)
     assert beside["conflict_verdict"] == "conflict"
 
 
@@ -651,7 +653,7 @@ async def test_a_text_the_team_holds_for_another_repository_stands_for_no_note(
     """Automatic recall leaves the team's memory out in the note's repository, so the note is
     not retired behind it; under another key both are served."""
     elsewhere = _note(private=False, agent="b", tags=["repo:aaaaaaaaaa"])
-    await team.ok("bob", "memory.set", **elsewhere)
+    await team.ok("bob", "memory.set", **elsewhere, wait_for_verdict=True)
     await team.note(tags=["repo:bbbbbbbbbb"])
     await team.refused("ann", "memory.move_to_team", 409, "KEY_TAKEN", memory_key=KEY)
     assert (await team.head(HOME)).tombstoned_at is None
@@ -705,7 +707,8 @@ async def test_the_same_text_under_another_key_stands_for_the_note_while_it_is_s
     team: _Team,
 ) -> None:
     """The conflict check judges an ended memory too, which the team is not served."""
-    await team.ok("bob", "memory.set", **_note(private=False, memory_key="style", agent="b"))
+    theirs = _note(private=False, memory_key="style", agent="b", wait_for_verdict=True)
+    await team.ok("bob", "memory.set", **theirs)
     await team.note()
     out = await team.ok("ann", "memory.move_to_team", memory_key=KEY)
     assert (out["already_there"], out["memory_key"]) == (True, "style")
@@ -817,6 +820,7 @@ async def test_a_note_older_than_the_teams_fact_does_not_retire_it(team: _Team) 
         agent="b",
         value="The payments team deploys on Tuesday",
         valid_at="2026-03-02T00:00:00Z",
+        wait_for_verdict=True,  # the move's check reads its search document
     )
     await team.ok("bob", "memory.set", **later)
     await team.note(value="The payments team deploys on Monday", valid_at="2026-01-05T00:00:00Z")
@@ -826,9 +830,8 @@ async def test_a_note_older_than_the_teams_fact_does_not_retire_it(team: _Team) 
 
 
 async def test_a_move_marks_a_conflict(team: _Team) -> None:
-    theirs = await team.ok(
-        "bob", "memory.set", **_note(private=False, memory_key="style", agent="b")
-    )
+    judged = _note(private=False, memory_key="style", agent="b", wait_for_verdict=True)
+    theirs = await team.ok("bob", "memory.set", **judged)
     await team.note(value=CLOSE)
     await team.ok("ann", "memory.move_to_team", memory_key=KEY)
     row, peer = await team.head(TEAM), await team.head(TEAM, "style", agent="b")

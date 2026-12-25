@@ -133,6 +133,8 @@ _org_identity_stale: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_pass_records: Any = None
+_source_hint_events: Any = None
+_source_hint_turns: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
 _mode_advice: Any = None
@@ -225,6 +227,7 @@ _live_cache: Any = None
 _live_check_failures: Any = None
 _live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
+_live_registrations_tier_held: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
 _fetch_fresh: Any = None
@@ -856,7 +859,7 @@ def _init_catalog_instruments(meter: Any) -> None:
     """The instruments of the source card lint, the catalogue's reads, its clocks and its
     mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
-    global _mode_advice, _source_pass_records
+    global _mode_advice, _source_pass_records, _source_hint_events, _source_hint_turns
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -871,7 +874,19 @@ def _init_catalog_instruments(meter: Any) -> None:
     _source_pass_records = meter.create_counter(
         name="loom.source.pass_records",
         description="Records of document source passes, by result (written, waiting while "
-        "a replica runs an older build, or failed)",
+        "a replica runs an older build, failed, or unfolded: a lapsed worker turn whose "
+        "counts its claim could not fold into the listing)",
+        unit="1",
+    )
+    _source_hint_events = meter.create_counter(
+        name="loom.source.hint_events",
+        description="Deliveries to Standard Webhooks push setups, by result (verified, "
+        "refused, duplicate, joined or unavailable)",
+        unit="1",
+    )
+    _source_hint_turns = meter.create_counter(
+        name="loom.source.hint_turns",
+        description="Sync requests a change notification recorded or made full",
         unit="1",
     )
     _source_qualification = meter.create_counter(
@@ -1849,7 +1864,8 @@ def _init_live_instruments(meter: Any) -> None:
     never a registration, a source name or an org. A leg or transition under private
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
-    global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
+    global _live_check_failures, _live_registrations_unsafe, _live_registrations_tier_held
+    global _live_owner_notices
     global _live_verifies, _live_cancels, _live_handle_refusals, _fetch_fresh
     _live_legs = meter.create_counter(
         name="loom.live.legs",
@@ -1893,6 +1909,13 @@ def _init_live_instruments(meter: Any) -> None:
         name="loom.live.registrations_unsafe",
         description="Live sources that do not serve: refused by their last checklist run, or "
         "ready with no passing run within live_registration_check_max_age_s",
+        unit="{registration}",
+    )
+    # Set beside it: a changed deployment tier stops every source of another tier at once.
+    _live_registrations_tier_held = meter.create_gauge(
+        name="loom.live.registrations_tier_held",
+        description="Live sources whose environment tier differs from the deployment's with "
+        "no override for the pair, so they serve no call",
         unit="{registration}",
     )
     _live_owner_notices = meter.create_counter(
@@ -3058,10 +3081,23 @@ def set_live_registrations_unsafe(count: int) -> None:
         pass
 
 
-def clear_live_registrations_unsafe() -> None:
-    """`loom.live.registrations_unsafe` at 0: this process runs no more check passes, and
-    a gauge keeps exporting its last value. Never raises."""
+def set_live_registrations_tier_held(count: int) -> None:
+    """`loom.live.registrations_tier_held`, as the check worker's pass counted it. Never
+    raises."""
+    if _live_registrations_tier_held is None:
+        return
+    try:
+        _live_registrations_tier_held.set(int(count))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_live_registration_gauges() -> None:
+    """`loom.live.registrations_unsafe` and `loom.live.registrations_tier_held` at 0: this
+    process runs no more check passes, and a gauge keeps exporting its last value. Never
+    raises."""
     set_live_registrations_unsafe(0)
+    set_live_registrations_tier_held(0)
 
 
 def record_live_owner_notice(*, kind: str) -> None:
@@ -3537,11 +3573,33 @@ def record_catalog_request(result: str) -> None:
 
 @public_only
 def record_source_pass_records(result: str, count: int) -> None:
-    """Add `count` records of document source passes. `result`: written, waiting or
-    failed. No org, namespace or source. Never raises."""
+    """Add `count` records of document source passes. `result`: written, waiting,
+    failed, or unfolded (a lapsed worker turn whose fold failed, so the listing misses its
+    counts and no record is written). No org, namespace or source. Never raises."""
     try:
         if _source_pass_records is not None and count > 0:
             _source_pass_records.add(count, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_hint_event(result: str) -> None:
+    """Add one delivery to a Standard Webhooks push setup. `result`: verified, refused,
+    duplicate, joined or unavailable. No org, namespace or source. Never raises."""
+    try:
+        if _source_hint_events is not None:
+            _source_hint_events.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_hint_turn() -> None:
+    """Add one sync request a change notification recorded. Never raises."""
+    try:
+        if _source_hint_turns is not None:
+            _source_hint_turns.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

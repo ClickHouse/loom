@@ -571,6 +571,35 @@ Causes and remedies:
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
 
+## LoomCatalogueHeld
+
+An entity catalogue partition has been held by the removal guard for an hour (gauge
+`loom.knowledge.entity_catalog_held_partitions`, one series for the deployment). A refresh
+returned fewer rows for the partition than `knowledge_entity_catalog_partition_keep_ratio`
+of its last accepted count, or no row at all. Loom does not apply such a refresh to the
+partition: its previous records stay current, so an operation that answers short (an
+upstream outage, a narrowed view, a lost grant) does not retire records that still exist
+upstream. The other partitions of the catalogue apply as usual.
+
+First step: `ops.incidents` lists the held partitions in `sources.catalogues_held_sample`,
+each with its namespace, live source, operation, last accepted count and proposed count.
+`loom live source list --namespace <namespace>` prints each held partition by name under
+its live source, with the dry-run command that reviews the confirmation.
+
+Causes and remedies:
+
+- **The upstream system lost rows it still holds.** A failing view, a credential that
+  reads less than it did, or an operation edited to filter more. Fix the upstream system
+  or the operation; the next refresh that returns the whole partition is accepted and the
+  hold clears with no confirmation.
+- **The partition really shrank.** A namespace admin confirms it on the dashboard
+  (Library → Sources → Live → Confirm) or with `loom live catalogue confirm`, which shows
+  the accepted and proposed counts first. The next refresh applies the partition; its
+  missing records retire and keep resolving for `knowledge_entity_catalog_history_days`.
+- **Shrinks that should apply on their own.** Set
+  `knowledge_entity_catalog_auto_confirm_runs` so that that many later refreshes agreeing
+  with the proposed count confirm it, or lower the keep ratio (0 never holds).
+
 ## LoomUnshareBoundMissed
 
 A `notion` source that holds its own token is past its unshare bound
@@ -690,8 +719,11 @@ longest gaps between readings have passed, ten minutes at least, so the series s
 between readings. Jobs in a mirror are left out. A job that waits is
 never dropped: it runs once a transcriber answers. A job of a namespace past its daily
 audio quota or its spend share waits on purpose, and keeps that wait while the route is
-down; a job of an org the passes refuse (suspended, being deleted or deleted) waits for
-the org. Neither is in the age, so a short route restart beside them pages no one.
+down. So does a source's media job whose source is paused or held by its environment tier
+(`source_busy`); one whose source's credential checkout did not answer waits `source_busy`
+until its next run. A job of an org the passes refuse (suspended, being deleted or
+deleted) waits for the org. None of them is in the age while it waits, so a short route
+restart beside them pages no one.
 
 First steps:
 
@@ -1046,7 +1078,7 @@ Then the settings that bound each leg:
   `knowledge.vector_search_set` stored, else `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`
   ([document vector search method](../features/document-vector-search.md)). A brute-force
   read scores every vector the namespace holds, in `loom.chunks` or in its complete coded
-  copy; a codes-first read's shortlist is `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`
+  copy; a codes-first read's shortlist is `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_DOCUMENTS`
   times the page. `hnsw`, which a namespace may set once it holds
   `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks, reads a graph. An `ivf` copy is
   clustered past `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, and a search then
@@ -1057,7 +1089,8 @@ Then the settings that bound each leg:
 - `knowledge_literal`: a `contains` or every-word filter, or the literal leg, reads the
   chunks that hold the literal; a literal that most chunks hold reads most of them.
 - `memory_vector`: the fact leg scans a scope's vectors, codes first with a shortlist of
-  `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` times the page, and
+  `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_MEMORY` times the page, or at full precision when
+  `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` is `exact` or its table holds patch parts, and
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` pins its threads.
 - `memory_lexical`: the lexical pool reads the scope's rows that hold a query word.
 
@@ -1860,8 +1893,13 @@ failing item with its fix. The `live.source.notice` audit rows name the sources 
 worker's runs turned refused. Fix the item on the target, then run `live.source.check` for
 the source, which answers the new verdict. A source that stays `stale` while its runs
 never finish within 40 seconds has a slow target or too many objects; the
-`loom.live.check_failures` counter reads `reason="timeout"` for it. Remove a source that
-should not serve any more with `live.source.remove`.
+`loom.live.check_failures` counter reads `reason="timeout"` for it. A source held for
+its environment tier (`tier_check.state` `mismatch`) is not counted here but in
+`loom.live.registrations_tier_held`: the hold is a namespace admin's to lift, by setting
+its tier or recording an override reason with `live.source.add`, or an operator's, when
+`LOOM_ENVIRONMENT_TIER` changed by mistake
+([environment tiers](../architecture/security.md#environment-tiers)).
+Remove a source that should not serve any more with `live.source.remove`.
 
 ## LoomLiveProbeFailing
 

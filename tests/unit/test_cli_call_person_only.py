@@ -1,11 +1,12 @@
 """`loom call` sends a person's act only from a person's terminal: an agent's shell may
 hold the person's stored session.
 
-A defect these fail on: a protection change, a draft decision or a confirm of a protected
-document or one under Agent drafts, a decision on a change an agent asked for or a change
-of who may change protected memories sent from a shell without a terminal, by op name or
-by its /v1 path, an ordinary call asked about, a decline that sends the call anyway, or a
-decision that does not record the CLI as its channel."""
+A defect these fail on: a protection change, a draft decision, a grant to public or a
+confirm of a protected document or one under Agent drafts, a decision on a change an
+agent asked for or a change of who may change protected memories sent from a shell
+without a terminal, by op name or by its /v1 path, an ordinary call asked about, a
+decline that sends the call anyway, or a decision that does not record the CLI as its
+channel."""
 
 from __future__ import annotations
 
@@ -56,6 +57,18 @@ def test_person_only_fields_name_what_the_call_does() -> None:
     )
     assert reason("knowledge.update_metadata", {"title": "x", "protected": None}) == ""
     assert reason("knowledge.upsert", {"protected": True}) == ""
+    # A grant to public goes from a terminal under any spelling, its dry run too, which
+    # is asked as a preview; a confirm is never asked as one.
+    previews = "it previews opening a collection to anyone"
+    public, hashed = {"subject": "public"}, {"subject": "public", "preview_sha256": "ab"}
+    assert reason("grants.create", {**public, "dry_run": True}) == previews
+    assert reason("grants.create", public) == previews
+    assert reason("grants.create", {**hashed, "dry_run": True}) == previews
+    opens = "it opens a collection to anyone"
+    assert reason("grants.create", {"subject": " Public ", "preview_sha256": "ab"}) == opens
+    assert reason("grants.create", {**hashed, "dry_run": "false"}) == opens
+    assert reason("grants.create", {"subject": "everyone"}) == ""
+    assert reason("grants.revoke", {"subject": "public"}) == ""
 
 
 async def test_a_confirm_an_agent_would_be_refused_needs_a_terminal() -> None:

@@ -289,7 +289,8 @@ be written ([Cline hooks](../../cline/README.md#off-the-record)).
   the key `said_<slug>_<8 hex>`, which the text determines. A resend under the
   same identity restates the same row. The request carries the session's id,
   run id and capture tags (`captureTags`), plus `work:<name>` when bound,
-  `source_role:user` and `save:<id>`. A text `redactSecrets`
+  `source_role:user` and `save:<id>`, and waits for the write's verdict
+  (`wait_for_verdict`). A text `redactSecrets`
   would change is not sent. The answer names the key and the first 60
   characters with how to delete it, says it waits for review when the server
   stored it as a proposal, names the key that already holds a merged text with

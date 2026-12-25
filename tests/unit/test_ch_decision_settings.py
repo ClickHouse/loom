@@ -68,10 +68,10 @@ from server.auth.reader_identity import ReaderIdentity
 from server.cli import doctor_rollback, instance_export, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
-from server.code.app import person_rows, pr_history_source, repo_admin
+from server.code.app import person_rows, repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.code.store.index import CodeRepo, code_repo_audience, pr_history
+from server.code.store.index import code_repo_audience
 from server.core import (
     backup_points,
     ch,
@@ -132,12 +132,17 @@ from server.erasure.store.speaker_items import (
     key_text,
 )
 from server.erasure.store.steps_held import ReleaseKeys
-from server.identity.app import direct_roles, namespace_classification, namespace_kinds
+from server.identity.app import (
+    direct_roles,
+    namespace_classification,
+    namespace_kinds,
+    public_grant,
+)
 from server.identity.domain import relations
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
-from server.identity.store import instance_transfers, namespace_census
+from server.identity.store import instance_transfers, namespace_census, public_previews
 from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
@@ -180,6 +185,7 @@ from server.knowledge.store import (
     document_purge,
     document_removals,
     documents,
+    entity_catalog_state,
     held_items,
     ingestions,
     item_links,
@@ -256,8 +262,6 @@ from server.tracker.app import loom_gate
 from server.tracker.app import registry_sources as tracker_registry
 from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
-from tests.unit.claims_fake import held_leases
-from tests.unit.code_fixtures import repo_config
 
 OFF = {"use_query_condition_cache": 0}
 # Kept before the unit suite's stand-in replaces it for every read of withheld sources.
@@ -674,7 +678,7 @@ async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
     }
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", _answering(client, answers, read))
-        patch.setattr(person_rows, "of_history", lambda _org, _ns, read: read("acme/app"))
+        patch.setattr(person_rows, "citation_repositories", lambda org: {sw.NS: "acme/app"})
         await speaker_saga._record_decisions(_speaker_run(uri), sw.NS)
     # The selection first, then the listed page's two loads, the edges citing the document
     # with no head, the late edges, the changes the person authored and the edges reading
@@ -683,27 +687,6 @@ async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
     assert sum("FROM loom.documents" in r for r in read) == 2, read
     assert sum("FROM loom.decision_sources" in r for r in read) == 3, read
     assert any("loom.code_pr_history" in r for r in read), read
-
-
-async def _other_history_deletion(client: _SettingsRecorder) -> None:
-    """The step that deletes the pull request history an entry read from another
-    repository, under its lease: whether it has run, the edges whose author it keeps, and
-    the count of each table's rows, which decides whether the table's are deleted. A
-    lagging replica's answer is no answer either: each reads in order."""
-    cfg = repo_config(repo="org/app", git_remote="https://github.com/fork/app.git")
-    with pytest.MonkeyPatch.context() as patch:
-        held_leases(patch)
-        patch.setattr(pr_history_source, "settled", AsyncMock(return_value=False))
-        patch.setattr(pr_history_source, "repo_for_namespace", lambda _org, _ns: cfg)
-        patch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
-        patch.setattr(pr_history_source.machines, "fleet_at", AsyncMock(return_value=True))
-        patch.setattr(pr_history_source, "get_client", lambda: client)
-        patch.setattr(pr_history_source.run_links, "get_client", lambda: client)
-        patch.setattr(CodeRepo, "set_state", AsyncMock())  # the record: past the reads
-        assert await pr_history_source.settle(cfg, CodeRepo(client)) == ""
-    counts = [sql for sql, _ in client.sent if "count() AS n" in sql]
-    assert len(counts) == len(pr_history._HISTORY_TABLES)
-    assert all(sent["select_sequential_consistency"] == 1 for _, sent in client.sent)
 
 
 async def _speaker_gone_judgement(client: _SettingsRecorder) -> None:
@@ -917,6 +900,8 @@ async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
         "kind": "decision",
         "basis": "quotes",
         "label_set_id": 0,
+        "per_item": 0,
+        "mirror_line": "",
         "person_sha256": [],
         "runs_sha256": [],
         "recorded_at": sw.WHEN,
@@ -2624,6 +2609,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("team", "events", _SPEC)],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which entity catalogues run, and which ones no approved spec declares any more.
+    "live approved catalogues": lambda c: live_specs.approved_catalogues(ch=c),  # type: ignore[arg-type]
+    # The state an entity catalogue's commit, failure or removal rewrites.
+    "entity catalogue state": lambda c: entity_catalog_state.read_state(
+        "acme", "team", "events:services", ch=c
+    ),  # type: ignore[arg-type]
     # Which stored pages of a cut live result a caller is served, and whether the org may
     # store another.
     "live handle pages": lambda c: live_handles.pages("acme", _HANDLE, "p" * 64, 0, 1000, ch=c),  # type: ignore[arg-type]
@@ -2774,6 +2765,43 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "team",
         "service",
         ["billing"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A key-ordered page of an origin's live records decides what a catalogue's snapshot
+    # retires; the whole rows of the keys it retires decide what each retired version
+    # copies; the keys retired before the history window decide what is deleted; and
+    # whether any retired record is left decides that a removed catalogue is done.
+    "entity records of an origin": lambda c: entity_records.live_of_origin(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records retired": lambda c: entity_records.retire(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        ["billing"],
+        datetime(2026, 1, 1),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records expired": lambda c: entity_records.expired(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        history_days=180,
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records retired left": lambda c: entity_records.retired_left(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
         ch=c,  # type: ignore[arg-type]
     ),
     # The gate's label step decides every request on the first; a label check on the second.
@@ -3073,7 +3101,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "export plain label sets": lambda c: instance_export._plain_label_sets(
         c, "acme", "docs~derived"
     ),
-    "history of another repository": _other_history_deletion,
+    # A grant of a collection to the public confirms only its caller's own dry run, and
+    # never a collection whose directory row says restricted.
+    "public grant dry run": lambda c: public_previews.recorded(
+        "acme",
+        "col-launch",
+        "a" * 64,
+        "human:ana",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "public grant classification": lambda c: public_grant.stored_restricted("acme", "col-launch"),
+    # The confirm's hash: the collection's grants, label settings and lapsing removals.
+    "public grant hash": lambda c: public_grant.stored_hash("acme", "col-launch"),
 }
 
 

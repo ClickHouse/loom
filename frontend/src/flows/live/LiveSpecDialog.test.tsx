@@ -206,6 +206,76 @@ describe("setting a spec", () => {
   });
 });
 
+describe("a spec's entity catalogues", () => {
+  const declaration = {
+    operation: "accounts",
+    entity_kind: "instance",
+    columns: { key: "id", names: ["name"], aliases: [], match_keys: {}, attributes: { region: "region" } },
+    partition_column: null,
+    identity_attributes: ["region"],
+  };
+
+  // Fails when a spec that only adds a catalogue reads as one with no change to approve.
+  it("shows a catalogue the spec adds when no operation changes", async () => {
+    await stepTwo(
+      answer({
+        added: [],
+        changed: [],
+        changes: [],
+        catalogue_changes: [
+          {
+            operation: "accounts",
+            change: "added",
+            fields: Object.keys(declaration),
+            before: null,
+            after: declaration,
+          },
+        ],
+      }),
+    );
+    const changes = screen.getByRole("list", { name: "Changes" });
+    expect(
+      within(changes).getByText(
+        "New catalogue: accounts -> instance · key id · names name · attributes region=region · one partition",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(NO_OPERATION_CHANGES)).toBeNull();
+  });
+
+  it("shows a pending spec's changed catalogue before Approve", () => {
+    dialog(
+      liveRow({
+        active_spec: ACTIVE,
+        pending_spec: DIGEST,
+        pending: pending({
+          diff: {
+            added: [],
+            changed: [],
+            removed: [],
+            changes: [],
+            header: null,
+            catalogue_changes: [
+              {
+                operation: "accounts",
+                change: "changed",
+                fields: ["partition_column"],
+                before: { partition_column: "region" },
+                after: { partition_column: "zone" },
+              },
+            ],
+          },
+        }),
+      }),
+      true,
+    );
+    const changes = screen.getByRole("list", { name: "Changes" });
+    expect(within(changes).getByText("Changed catalogue: accounts")).toBeInTheDocument();
+    expect(within(changes).getByText("partition_column: region -> zone")).toBeInTheDocument();
+    const approveButton = screen.getByRole("button", { name: `Approve spec ${DIGEST.slice(0, 12)}` });
+    expect(changes.compareDocumentPosition(approveButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
 describe("approving a spec", () => {
   // Fails when Approve drops the focus mid-check, or a lost answer reads as a failure when
   // the spec was approved.

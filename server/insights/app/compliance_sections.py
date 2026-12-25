@@ -78,8 +78,18 @@ PAGE_CANARIES = 1000  # not a setting: canary rows per keyset read
 NAMESPACE_READS = 4
 # The live source fields a governance row is built from, so the listing reads no
 # operation, breaker, rate or pending spec. A field a live row gains reaches the
-# governance file only once it is named here and in `ALLOWLIST["governance"]`.
-LIVE_FIELDS: Final = ("name", "source_id", "engine", "credential_mode", "host")
+# governance file only once it is named here and in `ALLOWLIST["governance"]`. `tier`
+# and `tier_check` as `live.source.list` serves them: an override's reason to a
+# namespace admin alone.
+LIVE_FIELDS: Final = (
+    "name",
+    "source_id",
+    "engine",
+    "credential_mode",
+    "host",
+    "tier",
+    "tier_check",
+)
 # The transport a restricted namespace's access row names for a read the pack makes.
 PACK_TRANSPORT: Final = "compliance.pack"
 SCOPE_UNREAD: Final = "the namespaces of org {org} the caller reads could not be told"
@@ -203,7 +213,8 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
     ),
     "credentials.uses": frozenset({"kind", "namespace", "name", "role"}),
     # Sources and live registrations with their upstream host, the tracker sources, and
-    # the legal holds; `tier` and `tier_check` as `knowledge.source.list` serves them.
+    # the legal holds; `tier` and `tier_check` as `knowledge.source.list` and
+    # `live.source.list` serve them.
     "governance": frozenset(
         {
             "namespace",

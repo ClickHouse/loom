@@ -2554,8 +2554,8 @@ async def test_the_receipt_reads_back_every_field_of_a_saga_with_a_mirror(world:
         "matched_ids": [],
         # INTERVIEW's head rewritten, PLANNING's version below its head purged
         "mirror_lines": [
-            {"code": MIRROR, "choice": "include", "count": 2},
-            {"code": OTHER_MIRROR, "choice": "leave", "count": None},
+            {"code": MIRROR, "choice": "include", "count": 2, "derived": None},
+            {"code": OTHER_MIRROR, "choice": "leave", "count": None, "derived": None},
         ],
         "upstream_holders": ["recording"],
         "held_outside": list(HELD_OUTSIDE),

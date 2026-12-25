@@ -904,6 +904,8 @@ class World:
                     tuple(sorted(person)),
                     tuple(sorted(r.runs_sha256)),
                     r.label_set_id,
+                    per_item=r.per_item,
+                    mirror_line=r.mirror_line,
                 )
 
         async def for_person(

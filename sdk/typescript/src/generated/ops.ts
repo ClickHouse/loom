@@ -3402,6 +3402,7 @@ export interface WithheldTarget {
   namespace: string;
   rows: number;
   counted?: boolean;
+  by_rule?: Record<string, number>;
 }
 
 export interface RepoAudienceCounts {
@@ -5136,6 +5137,8 @@ export interface ContextPackInput {
   /** 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller t */
   namespace_scope?: "taken_up" | null;
   mode?: "startup" | "task" | "debug" | "handoff";
+  /** In a startup pack without a query, load only pins in memories and private notes. Use only_sections to choose which sections to receive. */
+  startup_pins_only?: boolean;
   include_knowledge?: boolean;
   include_conversations?: boolean;
   history_cue?: boolean;
@@ -7283,6 +7286,7 @@ export interface ErasureListRow {
   derived_erased?: Record<string, number> | null;
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
+  mirror_lines?: SpeakerReceiptMirror[] | null;
 }
 
 export interface WaitingOnHold {
@@ -7290,6 +7294,13 @@ export interface WaitingOnHold {
   namespace: string;
   documents: number;
   turns?: number;
+}
+
+export interface SpeakerReceiptMirror {
+  code: string;
+  choice: "include" | "leave";
+  count?: number | null;
+  derived?: number | null;
 }
 
 export interface ErasureListOutput {
@@ -7529,6 +7540,7 @@ export interface SpeakerMirrorLine {
   sources: string[];
   retiring?: string[];
   count?: number | null;
+  derived?: number | null;
 }
 
 export interface SpeakerDerivedRow {
@@ -7625,12 +7637,6 @@ export interface SpeakerReceiptId {
   kind: string;
   id_sha256: string;
   step: string;
-}
-
-export interface SpeakerReceiptMirror {
-  code: string;
-  choice: "include" | "leave";
-  count?: number | null;
 }
 
 export interface HeldDerived {
@@ -8147,6 +8153,44 @@ export interface GrantsCreateInput {
   field_classes?: string[] | null;
   expires_at?: string | null;
   reason?: string;
+  dry_run?: boolean;
+  preview_sha256?: string;
+}
+
+export interface PublicGrantPreview {
+  items_without_removals: number;
+  feeding_sources?: FeedingSource[];
+  feeding_sources_truncated?: boolean;
+  items_readable: number;
+  rows_readable: number;
+  lapsed_withheld?: WithheldTarget[];
+  lapsed_withheld_truncated?: boolean;
+  shadow_rows_withheld: number;
+  preview_sha256: string;
+}
+
+export interface FeedingSource {
+  name: string;
+  kind: string;
+  sync_status: string;
+  last_synced_at?: string | null;
+}
+
+export interface PublicGrantOpened {
+  items_without_removals: number;
+  feeding_sources?: FeedingSource[];
+  feeding_sources_truncated?: boolean;
+}
+
+export interface PublicGrantCounts {
+  items_without_removals: number;
+  feeding_sources?: FeedingSource[];
+  feeding_sources_truncated?: boolean;
+  items_readable: number;
+  rows_readable: number;
+  lapsed_withheld?: WithheldTarget[];
+  lapsed_withheld_truncated?: boolean;
+  shadow_rows_withheld: number;
 }
 
 export interface GrantsCreateOutput {
@@ -8154,9 +8198,13 @@ export interface GrantsCreateOutput {
   namespace: string;
   subject: string;
   role: "viewer" | "writer" | "admin";
-  granted_at: string; // date-time
+  granted?: boolean;
+  granted_at?: string | null;
   field_classes?: string[];
   expires_at?: string | null;
+  preview?: PublicGrantPreview | null;
+  previewed?: PublicGrantOpened | null;
+  applied?: PublicGrantCounts | null;
 }
 
 export interface GrantsInviteInput {
@@ -13794,6 +13842,10 @@ export interface KnowledgeSourceSync {
   last_full_at?: string;
   /** When the source's first complete listing ended, ISO UTC: set once and never changed; empty until then. */
   first_full_at?: string;
+  /** When a change notification (set up with `knowledge.source.push_configure`) last recorded a sync request for the source, ISO UTC. Answered to a namespace admin a */
+  last_hint_at?: string;
+  /** Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes w */
+  hint_share?: number | null;
   /** Only for a source assigned to a worker subject: how many copies its last full listing no longer named and did not retire, because they were more than the share  */
   absent_held?: number;
   /** With `absent_held` above 0: the copies the source held when that listing was measured. 0 otherwise. */
@@ -14760,6 +14812,14 @@ export interface OrgSourceRow {
   probe?: ProbeOut | null;
   /** Seconds since the source's last successful sync pass, or since it was registered when none has succeeded: a failing source's age runs from its last successful p */
   last_success_age_s?: number | null;
+  /** When the source's first complete listing ended, ISO UTC, as knowledge.source.list's `sync.first_full_at` shows it; empty until then, and for a source whose `syn */
+  first_full_at?: string;
+  /** When a listing of every document last completed, ISO UTC, as knowledge.source.list's `sync.last_full_at` shows it; empty when none has, and for a source whose ` */
+  last_full_at?: string;
+  /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
+  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
+  last_good_pass?: KnowledgeSourcePass[];
 }
 
 export interface OrgLiveRow {
@@ -14873,6 +14933,8 @@ export interface KnowledgeSourcePushConfigureInput {
   name: string;
   /** Enable a fresh setup; false disables push. */
   enabled?: boolean;
+  /** How deliveries are signed: `provider`, the provider's own scheme (gdrive, linear, notion), or `standard_webhooks` (github, linear, recording, slack); default pr */
+  scheme?: "provider" | "standard_webhooks";
   /** The configuring agent, default '-'. */
   agent?: string;
   /** The configuring user, default '-'. */
@@ -14885,6 +14947,8 @@ export interface PushStatusOutput {
   enabled?: boolean;
   status?: string;
   provider?: string;
+  /** How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. */
+  scheme?: string;
   generation?: string;
   callback_url?: string;
   provider_id?: string;
@@ -14894,6 +14958,8 @@ export interface PushStatusOutput {
   expires_at?: number;
   /** When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty  */
   last_delivery_at?: string;
+  /** Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes w */
+  hint_share?: number | null;
 }
 
 export interface KnowledgeSourcePushConfirmInput {
@@ -14907,7 +14973,7 @@ export interface KnowledgeSourcePushConfirmInput {
   generation: string;
   /** The inspected Notion challenge's SHA-256 fingerprint; empty for Linear. */
   challenge_fingerprint?: string;
-  /** The Linear webhook signing secret; empty for Notion. */
+  /** The Linear webhook signing secret, or the `whsec_` secret of a Standard Webhooks setup; empty for Notion. */
   signing_secret?: string;
 }
 
@@ -15735,7 +15801,7 @@ export interface KnowledgeSourceWorkerTableContract {
   kind?: "table" | "push";
   /** Who reads the copies: every reader of the namespace, or each copy's own access list. */
   access: "namespace" | "per_document";
-  /** How a document goes: a row marked deleted, a row no longer in the table, or a document a complete listing no longer names. */
+  /** How a document goes: a row marked deleted, or private under a profile without allow_private; a row no longer in the table; or a document a complete listing no l */
   deletion_mode: "column" | "snapshot" | "listing";
   /** With per_document access: the seconds after a row's access list was read upstream that it is sent with it. */
   permission_lag_s?: number | null;
@@ -17295,6 +17361,31 @@ export interface LearningsReviewOutput {
   report_id?: string;
 }
 
+export interface LiveCatalogueConfirmInput {
+  org: string;
+  namespace: string;
+  /** The live source whose spec declares the catalogue. */
+  source_name: string;
+  /** The catalogue's operation in that spec. */
+  operation: string;
+  /** The held partition; '' for a catalogue that declares no partition column. */
+  partition?: string;
+  /** The preview_sha256 a dry run of this confirmation answered; without it the call is that dry run and confirms nothing. */
+  preview_sha256?: string;
+}
+
+export interface LiveCatalogueConfirmOutput {
+  source_name: string;
+  operation: string;
+  partition: string;
+  accepted_rows: number;
+  proposed_rows: number;
+  would_retire: number;
+  preview_sha256: string;
+  confirmed: boolean;
+  refresh_requested: boolean;
+}
+
 export interface LiveCallIn {
   id?: string | null;
   op?: string | null;
@@ -17515,6 +17606,10 @@ export interface LiveSourceAddInput {
   account_profile_digest?: string | null;
   /** The values of a mapped operation's placement column whose rows the source returns; with none declared, an operation with a placement column returns no rows. */
   placement_values?: string[] | null;
+  /** The source's environment tier: production, staging or development, or '' to take the deployment's. Left out, a first add takes the deployment's and a re-add kee */
+  tier?: "" | "production" | "staging" | "development" | null;
+  /** Why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when and shown to namespace admins; used only  */
+  tier_override_reason?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -17578,6 +17673,7 @@ export interface LiveSpecDiff {
   removed?: string[];
   changes?: LiveOpChange[];
   header?: LiveHeaderChange | null;
+  catalogue_changes?: LiveCatalogueChange[];
 }
 
 export interface LiveOpChange {
@@ -17593,6 +17689,52 @@ export interface LiveHeaderChange {
   fields?: string[];
   before?: Record<string, unknown>;
   after?: Record<string, unknown>;
+}
+
+export interface LiveCatalogueChange {
+  operation: string;
+  change: "added" | "changed" | "removed";
+  fields?: string[];
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+}
+
+export interface LiveCatalogueState {
+  operation: string;
+  entity_kind: string;
+  state?: string;
+  rows?: number;
+  last_accepted_at?: string;
+  last_run_at?: string;
+  failures?: number;
+  partitions?: LiveCataloguePartition[];
+  last_error?: string;
+  last_error_text?: string;
+  dropped?: Record<string, number>;
+  columns?: CatalogueColumns | null;
+  partition_column?: string;
+}
+
+export interface LiveCataloguePartition {
+  name: string;
+  rows: number;
+  accepted_at: string;
+  held?: HeldView | null;
+}
+
+export interface HeldView {
+  accepted: number;
+  proposed: number;
+  first_held_at: string;
+  agreeing_runs: number;
+}
+
+export interface CatalogueColumns {
+  key: string;
+  names?: string[];
+  aliases?: string[];
+  match_keys?: Record<string, unknown>;
+  attributes?: Record<string, unknown>;
 }
 
 export interface LiveSourceRow {
@@ -17613,6 +17755,8 @@ export interface LiveSourceRow {
   pending_spec?: string;
   operations?: LiveOperationCard[];
   ad_hoc_sql?: boolean;
+  tier?: string | null;
+  tier_check?: TierCheckView | null;
   checks?: LiveCheckItem[] | null;
   host?: string | null;
   login?: string | null;
@@ -17639,6 +17783,7 @@ export interface LiveSourceRow {
   outcomes_24h?: Record<string, number> | null;
   org_cap?: number | null;
   rate?: KnowledgeSourceRate | null;
+  catalogues?: LiveCatalogueState[];
 }
 
 export interface LiveSourceApproveInput {
@@ -17735,6 +17880,7 @@ export interface LiveSourceSetSpecOutput {
   removed?: string[];
   changes?: LiveOpChange[];
   header?: LiveHeaderChange | null;
+  catalogue_changes?: LiveCatalogueChange[];
   hosts_added?: string[];
 }
 
@@ -21150,6 +21296,8 @@ export interface MemorySetInput {
   char_limit?: number | null;
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
+  /** Wait for the conflict verdict, `peers` and `older`; default false: an unpinned new key may answer `pending`. A call over MCP waits unless it sends false. */
+  wait_for_verdict?: boolean;
   /** Store as a proposal, searchable once an admin of the namespace accepts it; default false. */
   proposed?: boolean;
   /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
@@ -21157,6 +21305,14 @@ export interface MemorySetInput {
   /** Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. Default none. */
   derived_from?: string[] | null;
   include_per_item?: boolean | "own" | null;
+}
+
+export interface OlderNote {
+  memory_key: string;
+  excerpt: string;
+  stated: string;
+  by?: string;
+  source_class?: string;
 }
 
 export interface MemorySetOutput {
@@ -21180,6 +21336,7 @@ export interface MemorySetOutput {
   retyped_from?: string;
   conflict_verdict?: string;
   peers?: MemorySetPeer[];
+  older?: OlderNote[];
   next?: string;
   noop?: boolean;
   dry_run?: boolean;
@@ -23629,6 +23786,7 @@ export interface EntitySpec {
   tie_rule?: TieRule;
   suggest_min_score?: number;
   person?: boolean;
+  live?: LiveBinding | null;
 }
 
 export interface MatchKeySpec {
@@ -23639,6 +23797,12 @@ export interface MatchKeySpec {
 export interface TieRule {
   context?: string | null;
   window_s?: number;
+}
+
+export interface LiveBinding {
+  registration: string;
+  operation: string;
+  key_param: string;
 }
 
 export interface OntologyDerivedRule {
@@ -24774,6 +24938,8 @@ export interface OpsIncidentSources {
   sample?: OpsFailingSource[];
   notice_waiting?: number;
   notice_waiting_sample?: OpsNoticeWaiting[];
+  catalogues_held?: number;
+  catalogues_held_sample?: OpsHeldCatalogue[];
   read?: "read" | "not_permitted" | "unread";
 }
 
@@ -24791,6 +24957,16 @@ export interface OpsNoticeWaiting {
   channel_name: string;
   waiting_since: string;
   status?: "source_notice_waiting";
+}
+
+export interface OpsHeldCatalogue {
+  namespace: string;
+  source_name: string;
+  operation: string;
+  accepted_rows: number;
+  proposed_rows: number;
+  held_since: string;
+  status?: "catalogue_held";
 }
 
 export interface OpsObjective {
@@ -29772,6 +29948,7 @@ export type OpName =
   | "learnings.list"
   | "learnings.quality"
   | "learnings.review"
+  | "live.catalogue.confirm"
   | "live.query"
   | "live.source.add"
   | "live.source.approve"
@@ -30385,6 +30562,7 @@ export interface OpMap {
   "learnings.list": { input: LearningsListInput; output: LearningsListOutput };
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
+  "live.catalogue.confirm": { input: LiveCatalogueConfirmInput; output: LiveCatalogueConfirmOutput };
   "live.query": { input: LiveQueryInput; output: LiveQueryOutput };
   "live.source.add": { input: LiveSourceAddInput; output: LiveSourceRow };
   "live.source.approve": { input: LiveSourceApproveInput; output: LiveSourceRow };
@@ -30954,7 +31132,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.list_org", group: "knowledge", method: "sourceListOrg", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false, appliedFields: {"kinds": "", "states": ""} },
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false },
+  { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false, appliedFields: {"scheme": ""} },
   { name: "knowledge.source.push_confirm", group: "knowledge", method: "sourcePushConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, replays: false },
   { name: "knowledge.source.push_status", group: "knowledge", method: "sourcePushStatus", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.remove", group: "knowledge", method: "sourceRemove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
@@ -30998,8 +31176,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
+  { name: "live.catalogue.confirm", group: "live", method: "catalogueConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "live.query", group: "live", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, clientTimeoutMs: 130000, appliedFields: {"audience": "audience"} },
-  { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"audience": "audience"} },
+  { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "live.source.approve", group: "live", method: "sourceApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 65000, audit: true, readOnly: false, clientTimeoutMs: 90000, appliedFields: {"audience": "audience"} },
   { name: "live.source.check", group: "live", method: "sourceCheck", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"audience": "audience"} },
   { name: "live.source.list", group: "live", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

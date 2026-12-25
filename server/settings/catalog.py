@@ -1375,9 +1375,39 @@ class ClickHouseSettings(BaseModel):
     # would be created plain: a plain table is coded only by a rebuild with every writer
     # stopped. Off, they are created plain where the Quantized codec cannot be on.
     vector_codec_required: bool = False
-    # Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code
-    # distance, stage 2 rescores. Only read when the codes setting is sent.
-    vector_search_quantized_fetch_multiplier: float = 3.0
+    # Shortlist of a codes-first scan of document chunks, 1 to 100: the codes keep
+    # LIMIT × this rows, at least vector_search_quantized_min_shortlist, which are
+    # rescored at full precision. A leg that sends its own shortlist keeps it.
+    vector_codes_first_multiplier_documents: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of memories, 1 to 100, as for documents.
+    vector_codes_first_multiplier_memory: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of a code branch's chunks, summaries and answers,
+    # 1 to 100, as for documents.
+    vector_codes_first_multiplier_code: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of conversations and session summaries, 1 to 100,
+    # as for documents.
+    vector_codes_first_multiplier_conversations: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of entities, 1 to 100, as for documents.
+    vector_codes_first_multiplier_entities: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of tracker items, 1 to 100, as for documents.
+    vector_codes_first_multiplier_tracker: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of categories and query nodes, 1 to 100, as for
+    # documents.
+    vector_codes_first_multiplier_other: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
     # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
     # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
     vector_search_quantized_min_shortlist: Annotated[int, LIVE] = Field(default=90, ge=0, le=1000)
@@ -3467,14 +3497,15 @@ class KnowledgeSettings(BaseModel):
     # is as fast, and a dry run of `hnsw` warns `below_min_size`.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
     # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
-    # `ivf` (`ivf` once every live process serves it). Reported only: a search reads the
-    # namespace's `method` row, brute force with none, and no build begins from it.
+    # `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no
+    # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it.
     vector_method_default_documents: Annotated[
         Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
     ] = "hnsw"
     # The default vector search method of memories: `exact` or `codes_first` (exact on a
-    # table without a codec). Only the write-time conflict check's candidate read takes
-    # it, for a namespace with no `method` row; no search reads it.
+    # table without a codec). The main fact leg reads codes first unless it is `exact`,
+    # and the write-time conflict check's candidate read takes it for a namespace with
+    # no `method` row.
     vector_method_default_memory: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
     # The default vector search method of a code branch's chunks, summaries and answers:
     # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
@@ -3540,6 +3571,24 @@ class KnowledgeSettings(BaseModel):
     vector_method_threshold_other: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
+    # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
+    # asks for more candidates keeps that many.
+    vector_hnsw_ef_search: Annotated[int, LIVE] = Field(default=256, ge=16, le=10_000)
+    # Candidates a search through an HNSW graph, or through an `ivf` namespace's
+    # clusters, asks for per row it serves, 1 to 100, and at least 60, each rescored at
+    # full precision.
+    vector_hnsw_rescore_multiplier: Annotated[float, LIVE] = Field(default=8.0, ge=1.0, le=100.0)
+    # Share of a namespace's graph rows, above 0 and at most 1, that a search's filters
+    # and the label removals it does not hold must leave for the graph to serve it; a
+    # smaller share is ranked by the namespace's scan.
+    vector_filter_postfilter_min_share: Annotated[float, LIVE] = Field(default=0.3, gt=0.0, le=1.0)
+    # How many times its candidates, 1 to 100, a graph read under a filter, or under label
+    # removals counted to hide rows, asks for.
+    vector_filter_fetch_multiplier: Annotated[float, LIVE] = Field(default=10.0, ge=1.0, le=100.0)
+    # Most candidates a search asks of an HNSW graph, 100 to 10,000; a filtered read asks
+    # for at most this many. A search whose page needs more is ranked by the scan, and
+    # reads no `ivf` namespace's clusters and no namespace's coded copy either.
+    vector_index_candidate_ceiling: Annotated[int, LIVE] = Field(default=1000, ge=100, le=10_000)
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
     # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.
@@ -4190,6 +4239,21 @@ class KnowledgeSettings(BaseModel):
     # Days a retired entity record still resolves its address, 1 to 3,650; a record
     # retired longer ago reads as absent.
     knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
+    # Seconds between refreshes of each entity catalogue a live source's approved spec
+    # declares, 300 to 86,400. The worker checks every minute which catalogues are due, so
+    # a change applies at the next check; a failed run also waits this long.
+    knowledge_entity_catalog_refresh_s: Annotated[int, LIVE] = Field(
+        default=3600, ge=300, le=86_400
+    )
+    # A catalogue partition whose refreshed row count falls below this share of its last
+    # accepted count is held: its previous records stay current until a namespace admin
+    # confirms the new count (`live.catalogue.confirm`) or agreeing runs do. 0 never holds.
+    knowledge_entity_catalog_partition_keep_ratio: Annotated[float, LIVE] = Field(
+        default=0.5, ge=0.0, le=1.0
+    )
+    # Later refreshes that agree with a held partition's proposed count (within 1% or one
+    # row) and confirm it without an admin, 0 to 10. 0: only a namespace admin confirms.
+    knowledge_entity_catalog_auto_confirm_runs: Annotated[int, LIVE] = Field(default=0, ge=0, le=10)
     # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
     # open suggestion is dropped and counted.
     knowledge_entity_suggestions_max: Annotated[int, LIVE] = Field(
@@ -4722,6 +4786,15 @@ class MemorySettings(BaseModel):
     # Nearest vectors a write's conflict check reads before it reads their rows; it never
     # reads more. At least the 10 peers it weighs; a higher value costs both reads more.
     memory_conflict_candidates_max: Annotated[int, LIVE] = Field(default=50, ge=10, le=1000)
+    # Earlier notes near a new one that a memory.set waiting for its verdict (every call over
+    # MCP) lists in `older`, for an agent to update those the new note makes untrue. 0: none,
+    # and their read is not sent.
+    memory_set_older_max: Annotated[int, LIVE] = Field(default=5, ge=0, le=5)
+    # How many writes of new keys a process may have answered, or be storing, before their
+    # verdict under ClickHouse alone: each counts from before its insert until its check
+    # ends. A write past it waits for its verdict, so a writer faster than the checks is
+    # slowed. 0: every write waits.
+    memory_set_verdict_steps_max: Annotated[int, LIVE] = Field(default=64, ge=0)
     # The conflict resolver: a leader-only worker that judges each write marked for it
     # (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
     # flagged `conflicted`) against its nearest peers in one LLM call, then retires,
@@ -5374,7 +5447,8 @@ class MemorySettings(BaseModel):
     # stamps it failed and moves on.
     memory_entity_extract_parse_fail_max: Annotated[int, LIVE] = Field(default=3, ge=1)
     # Seconds facts.traverse waits, when it starts, for the graph projections of its
-    # namespace still in flight in this process and the others.
+    # namespace still in flight in this process and the others, and for the conflict
+    # verdicts this process reaches after its memory.set answers.
     memory_facts_projection_wait_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
     # Seconds after which a failed namespace-health lookup is retried (never later than
     # namespace_health_ttl_seconds), so the context pack does not re-run failing reads on
@@ -6104,18 +6178,6 @@ class MemorySearchSettings(BaseModel):
     # Which cosine the abstain gate reads: "first" = the fused rank-1 row,
     # "window" = the best cosine among returned rows.
     memory_search_abstain_top_sim_scope: Annotated[str, LIVE] = "first"
-    # Codes-first main fact leg (`vector_search_use_quantized_codes = 1`),
-    # safe only while loom.memory_embeddings has no patch part (ClickHouse
-    # skips the lazy rescore under patch parts). "auto" follows a 60 s
-    # system.parts probe (gauge loom.memory_embeddings.patch_parts); "on" /
-    # "off" pin it. The setting ships only where
-    # the replica probe finds it.
-    memory_search_fact_codes_first: Annotated[Literal["auto", "on", "off"], CaseFolded, LIVE] = (
-        "auto"
-    )
-    # Over-fetch of the codes pass on the main leg; x1 is too low (it changes the
-    # top-10 on a quarter of queries).
-    memory_search_fact_codes_fetch_multiplier: Annotated[float, LIVE] = 3.0
     # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
     # takes its fact rows codes first, where that table's fact reads are codes first; 0 = off.
     memory_search_bm25_codes_min_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
@@ -8253,10 +8315,11 @@ class RuntimeSettings(BaseModel):
     # Deployed git commit, stamped at image build (ARG LOOM_BUILD_COMMIT) and
     # shown in /v1/health. Empty in a source run.
     build_commit: str = ""
-    # This deployment's environment tier. A document source of another tier needs a
-    # namespace admin's override reason to be added, and does not sync while its tier and
-    # this one differ without an override for the pair. '' runs no check, which each
-    # source's tier_check reports (docs/architecture/security.md#environment-tiers).
+    # This deployment's environment tier. A document source or a live source of another
+    # tier needs a namespace admin's override reason to be added; a document source does
+    # not sync, and a live source serves no call, while its tier and this one differ
+    # without an override for the pair. '' runs no check, which each source's tier_check
+    # reports (docs/architecture/security.md#environment-tiers).
     environment_tier: Annotated[Literal["", "production", "staging", "development"], LIVE] = ""
 
     # Flush cadence of the loom.events queue (budget violations); also the
@@ -10310,6 +10373,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 60 s bound, then the namespace's claim, a second head, the approved spec's read,
     # the erasure ledger and two waited inserts.
     "live.source.approve": 65000,
+    # The registration's head and its approved spec, the catalogue's state lease (waiting
+    # up to 15 s for a refresh's commit), its state read, then for a confirmation one
+    # waited audit row and one insert.
+    "live.catalogue.confirm": 300,
     "memory.agents_list": 80,
     # One JSONExtract query over loom.memory FINAL; budget covers large group-by
     # cardinality.

@@ -584,6 +584,11 @@ _INSTEAD: dict[str, str] = {
         "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
+    "live.catalogue.confirm": person_decision(
+        "a namespace admin confirms a held catalogue partition in the dashboard (Library → "
+        "Sources → Live → Confirm)",
+        "with the CLI's `loom live catalogue confirm`",
+    ),
     "knowledge.composite.approve": person_decision(
         "on the dashboard's Library → Sources → Catalogue → Approve, which shows the "
         "composite's parts, its lint findings and the digest first",
@@ -772,6 +777,15 @@ _BOT_THREADS = (
     "CLI): the rule replaces the stored one. Tell the user which channels and authors to "
     f"keep. {_NO_WORKAROUND}"
 )
+_PUBLIC_GRANT = (
+    "A collection admin who is also an org admin, or a platform admin, grants a collection "
+    "to public, as viewer, after a dry run: in the dashboard (Documents → the collection → "
+    "Share → Grant readable outside the org…) or with the SDK CLI: `loom call grants.create "
+    "org=<org> namespace=<collection> subject=public role=viewer dry_run=true` prints what "
+    "the grant opens and its preview_sha256, then the same call with `preview_sha256=<hash>` "
+    "in place of `dry_run=true` grants it. Tell the user which collection to open. "
+    f"{_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
@@ -892,8 +906,10 @@ _PERSON_FIELD_INSTEAD = {
     ),
 }
 # The texts of a field whose refusal says something else on one op, by (op, field): an
-# export's `scope_type` is refused only for a person's words and items.
+# export's `scope_type` is refused only for a person's words and items, and a grant's
+# `subject` only for `public`.
 _OP_FIELD_INSTEAD = {
+    ("grants.create", "subject"): _PUBLIC_GRANT,
     ("erasure.export", "scope_type"): (
         "Only the speaker scope is refused here: a person previews a person's words and "
         "items and exports them on the Erasures tab of Holds and erasures in the dashboard "

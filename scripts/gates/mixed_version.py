@@ -66,6 +66,11 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
   and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
   its inspect answers it (skipped where N-1 carries the migration);
+- while N-1 serves without a live source's tier columns, N answers a `live.source.add`
+  that sends a tier with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry
+  before its checklist runs, and N-1 takes the add as it takes one without the tier;
+  once N-1 has stopped, N's add reaches the checklist (skipped where N-1 carries the
+  migration);
 - while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
   it (beside an N-1 with the store, at once);
@@ -146,6 +151,10 @@ Then it writes from each build and reads from the other, and checks:
   N-1 carries the entity pairs migration); an N-1 that refuses entity addresses refuses
   them with a 422 `entity_address_unsupported` and no retry, and another N-1's answer is
   printed;
+- while N-1 serves, N refuses a `namespace.register_ontology` that sets an entity kind's
+  `live` binding with a 503, a 30-second retry and reason `rollout_incomplete`, and
+  registers the same kind without the binding (skipped where N-1 carries the entity
+  catalogue gate migration, or has no entity records);
 - an N-1 that does not switch a tracker's store refuses `store` on
   `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry, before
   it reads the binding, and N reads the field (another N-1's answer is printed);
@@ -382,6 +391,14 @@ Then it writes from each build and reads from the other, and checks:
   a removal of the collection, which each build serves to a reader of the place alone;
   once N revokes `everyone`, each build withholds the row from that reader within a
   grant poll and still serves it to a reader of the collection;
+- a grant of a collection to `public` is refused by a base build without its write path
+  as a grant to the reserved subject, 422 `public_reserved`, and its dry run with a 422;
+  while a base build without the audience gate serves, N refuses the dry run with a 503
+  `rollout_incomplete` and a 30-second retry; beside a base build that carries the gate,
+  N grants the collection after its dry run, and the base build serves it, and never its
+  child, to a read for the audience `public`, and answers the dry run's record in
+  `audit.list` with no place and no count the caller's reach, read scope or removal
+  entries decide, and not the hash N answered (rule 867);
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -1233,6 +1250,7 @@ class Scenario:
         self.reads_as_across()
         self.run_reads_wait_for_the_fleet()
         self.entity_address_decisions_wait_for_the_fleet()
+        self.live_bindings_wait_for_the_fleet()
         self.tracker_store_switch_across()
         self.grant_field_classes_across()
         self.audience_across()
@@ -1290,6 +1308,7 @@ class Scenario:
         self.assignment_preview_unknown_to_base()
         self.revoke_dry_run_across()
         self.removal_lapse_across()
+        self.public_grant_across()
         self.qualification_across()
         self.declared_contract_across()
         self.table_contract_across()
@@ -1311,6 +1330,7 @@ class Scenario:
         self.write_labels_across()
         self.facets_across()
         self.source_tier_across()
+        self.live_tier_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -1576,7 +1596,9 @@ class Scenario:
         text = f"the gate keeps {uuid.uuid4().hex[:8]} spare gaskets in the east locker"
         uri, key = "doc://mixed-version-gaskets", "facts/gaskets"
         self.call("N", "knowledge.add", {**scope, "content": text, "source_uri": uri})
-        self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": text})
+        # Waits for the vector the reads below find the memory by.
+        fact = {**self.ident, "memory_key": key, "value": text, "wait_for_verdict": True}
+        self.call("N", "memory.set", fact)
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         recorded = any(migrations.glob("*_read_receipts.sql"))
         beside = self.receipts_beside_base()
@@ -3097,6 +3119,41 @@ class Scenario:
                 f"N refuses entity.decide on entity addresses (dry_run {dry_run}) while N-1 "
                 f"serves {refused}",
             )
+
+    def live_bindings_wait_for_the_fleet(self) -> None:
+        """An entity kind's live binding on a mixed fleet, in a namespace of its own. While
+        N-1 serves, N refuses a `namespace.register_ontology` that sets `entity.live` with
+        a 503, a 30-second retry and reason `rollout_incomplete`, before it checks the
+        binding or stores anything: N-1 would rewrite the kind without it. The same kind
+        without the binding is registered, so the refusal is the binding's. A spec's
+        `catalogues` wait on the same migration; the gate's servers reach no live source,
+        so the unit suite checks that refusal. Skipped where N-1 carries the entity
+        catalogue gate, or has no entity records, whose own gate would refuse first."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_entity_catalog_gate.sql")):
+            print("  skip  live bindings: N-1 carries the entity catalogue gate")
+            return
+        if not any(migrations.glob("*_entity_records.sql")):
+            print("  skip  live bindings: N-1 has no entity records")
+            return
+        ns = f"binding-{uuid.uuid4().hex[:6]}"
+        token = mint(self.org, ns)
+        spec = {"key_pattern": "[a-z][a-z0-9-]{1,62}"}
+        body = {"org": self.org, "namespace": ns, "kind": "entity_type", "name": "instance"}
+        live = {"registration": "inventory", "operation": "instance", "key_param": "id"}
+        status, detail = self.answer(
+            "N", "namespace.register_ontology", {**body, "entity": {**spec, "live": live}}, token
+        )
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses an entity kind's live binding with a 503 and a 30-second retry while "
+            f"N-1 serves ({status} {detail.get('reason')})",
+        )
+        plain, _ = self.answer("N", "namespace.register_ontology", {**body, "entity": spec}, token)
+        self.check(
+            plain == 200, f"N registers the kind without a binding while N-1 serves ({plain})"
+        )
 
     def tracker_store_switch_across(self) -> None:
         """An N-1 that does not switch a tracker's store refuses `store` on
@@ -6544,8 +6601,10 @@ class Scenario:
         override, in a phase of an `ivf` build; a base build that predates the blocks
         its flat `brute_force` method. A `brute_force` set through N writes the class's
         scan over `ivf`, which a base build that compares the request with `hnsw` alone
-        would answer as no change, and the base build then searches by the scan. A base
-        build with no vector search method is checked for nothing here."""
+        would answer as no change, and the base build then searches by the scan. A search
+        that sends `brute_force` names `brute_force` in `vector_methods` on either build,
+        whatever scan ranked it. A base build with no vector search method is checked for
+        nothing here."""
         from server.core.vectors.index.classes import VECTOR_CLASSES
 
         org = f"mixed-methods-{uuid.uuid4().hex[:8]}"
@@ -6612,7 +6671,8 @@ class Scenario:
             self.check(
                 bool(hits(served))
                 and hits(served) == hits(exact)
-                and (served or {}).get("vector_methods") == ["brute_force"],
+                and (served or {}).get("vector_methods") == ["brute_force"]
+                and (exact or {}).get("vector_methods") == ["brute_force"],
                 f"{label} searches a namespace whose stored method is ivf by the scan",
             )
             scans[label] = hits(exact)
@@ -7066,6 +7126,139 @@ class Scenario:
                 served(label, holding) is True,
                 f"{label} still serves the row to a reader of the collection",
             )
+
+    def public_grant_across(self) -> None:
+        """A grant of the collection `p` to `public`. A base build without its write path
+        refuses it as a grant to the reserved subject, 422 `public_reserved`, and its dry
+        run with a 422, and writes no grant; one that answers the dry run itself is
+        printed, not judged. While a base build without the audience gate serves, N refuses
+        the dry run 503 `rollout_incomplete` with a 30-second retry: that build would serve
+        a child of a collection granted to `public` under it. Beside a base build that
+        carries the gate, N grants `p` after its dry run, and a read for the audience
+        `public` on the base build serves `p` within `GRANT_WAIT_S` and never its child
+        `c`. The base build answers every reader of `p` the dry run's record as stored, so
+        its `audit.list` of it holds no place and no count the caller's reach, read scope
+        or removal entries decide, and not the hash N answered, which covers the removal
+        entries of the caller's places (rule 867 of `docs/architecture/rolling-upgrades.md`)."""
+        tag = uuid.uuid4().hex[:6]
+        p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
+        owner = mint(
+            self.org, "*", role=["admin", "org_admin"], subject=f"gate-owner-{tag}", person=True
+        )
+        uris = {p: f"gate://public-{tag}/p", c: f"gate://public-{tag}/c"}
+        grant = {"org": self.org, "namespace": p, "subject": "public", "role": "viewer"}
+
+        def post(build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            """The status `build` answers `op` with for the owner, and its JSON body."""
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/{op}",
+                json=body,
+                headers={"Authorization": f"Bearer {owner}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            answer: Any = None
+            with contextlib.suppress(ValueError):
+                answer = r.json()
+            return r.status_code, answer if isinstance(answer, dict) else {}
+
+        def refusal(answer: dict[str, Any]) -> dict[str, Any]:
+            detail = answer.get("detail")
+            return detail if isinstance(detail, dict) else {}
+
+        try:
+            self.call("N", "collection.create", {"org": self.org, "namespace": p}, owner)
+            child = {"org": self.org, "namespace": c, "parent": p}
+            self.call("N", "collection.create", child, owner)
+            for namespace, uri in uris.items():
+                text = "The harbour master posts the tide table at dawn."
+                document = {"org": self.org, "namespace": namespace, "source_uri": uri}
+                self.call("N", "knowledge.upsert", {**document, "content": text}, owner)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N makes a collection and its child, each with a document")
+            return
+        status, answer = post("N-1", "grants.create", grant)
+        if status == 200 and answer.get("granted") is False:
+            print("  skip  public grant: N-1 answers a grant to public with its dry run")
+            return
+        reason = refusal(answer).get("reason")
+        self.check(
+            (status, reason) == (422, "public_reserved"),
+            f"N-1 refuses a grant to public as the reserved subject ({status} {reason})",
+        )
+        status, answer = post("N-1", "grants.create", {**grant, "dry_run": True})
+        self.check(
+            status == 422,
+            f"N-1 refuses a dry run of a grant to public ({status} {refusal(answer).get('code')})",
+        )
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if not any(migrations.glob("*_audience_gate.sql")):
+            status, answer = post("N", "grants.create", {**grant, "dry_run": True})
+            detail = refusal(answer)
+            got = (status, detail.get("reason"), detail.get("retry_after_s"))
+            self.check(
+                got == (503, "rollout_incomplete", 30),
+                f"N refuses a grant to public while N-1 serves {got}",
+            )
+            return
+        try:
+            preview = self.call("N", "grants.create", {**grant, "dry_run": True}, owner)
+            confirm = {**grant, "preview_sha256": preview["preview"]["preview_sha256"]}
+            self.call("N", "grants.create", confirm, owner)
+        except (AssertionError, KeyError, TypeError) as e:
+            print(f"  {e}")
+            self.check(False, "N grants the collection to public after its dry run")
+            return
+
+        def served(namespace: str) -> bool | None:
+            """Whether N-1 serves the namespace's document to a read for the audience
+            `public`; None for an answer that is neither a result list nor a refusal."""
+            body = {
+                "org": self.org,
+                "namespace": namespace,
+                "query": "harbour tide table",
+                "search_mode": "lexical",
+                "namespace_scope": "this",
+                "audience": "public",
+            }
+            status, answer = post("N-1", "knowledge.search", body)
+            if status in (403, 404):
+                return False
+            if status != 200:
+                return None
+            return uris[namespace] in {hit.get("source_uri") for hit in answer.get("results") or []}
+
+        deadline = time.monotonic() + GRANT_WAIT_S
+        while (opened := served(p)) is not True and time.monotonic() < deadline:
+            time.sleep(1)
+        self.check(opened is True, "N-1 serves a collection N granted to public to its audience")
+        self.check(
+            served(c) is False,
+            "N-1 does not serve the child of a collection N granted to public to its audience",
+        )
+
+        def recorded() -> list[str]:
+            """The subjects of the dry run records on `p` N-1's `audit.list` answers."""
+            body = {"org": self.org, "namespace": p, "event_type": "grants.public_preview"}
+            rows = post("N-1", "audit.list", body)[1].get("rows")
+            return [str(r.get("subject")) for r in rows] if isinstance(rows, list) else []
+
+        deadline = time.monotonic() + GRANT_WAIT_S
+        while not (subjects := recorded()) and time.monotonic() < deadline:
+            time.sleep(1)
+        reach = (
+            "items_readable",
+            "rows_readable",
+            "lapsed_withheld",
+            "shadow_rows_withheld",
+            confirm["preview_sha256"],
+        )
+        told = [s for s in subjects if any(field in s for field in reach)]
+        self.check(
+            bool(subjects) and not told,
+            "N-1 answers N's dry run record with no place and no count the caller's reach,"
+            f" read scope or removal entries decide {told}",
+        )
 
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:
         """The `server_features` N-1's claim answer lists, asked with a digest no source
@@ -9102,6 +9295,72 @@ class Scenario:
                 base.start()
         finally:
             asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
+
+    def live_tier_across(self) -> None:
+        """A live source's environment tier on a mixed fleet (rule 864 of
+        `docs/architecture/rolling-upgrades.md`): N-1 holds no live source, and its rewrite
+        of a live source row drops the tier, so N stores none while N-1 serves. N answers
+        an add that names one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
+        retry before its checklist runs, while the same add without the tier reaches the
+        checklist, which refuses a host that does not resolve: the wait is the tier's.
+        N-1 serves `tier` and `tier_override_reason` as fields it does not know: its add
+        that sends them reaches the checklist as the add without them does (it names
+        them in `ignored_args` on a stored add, which needs a target the gate does not
+        run). Once N-1 has stopped, N's tiered add reaches the checklist too. Nothing is
+        stored. A base build that carries the migration, or has no live sources, is no
+        such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_live_source_tier.sql")):
+            print("  skip  a live source tier: N-1 stores one")
+            return
+        if not any(migrations.glob("*_live_sources.sql")):
+            print("  skip  a live source tier: N-1 has no live sources")
+            return
+        source = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "name": "gate-tiered",
+            "host": "gate.invalid",
+            "login": "gate_reader",
+            "credential": "gate-not-a-secret",
+            "objects": ["logs.events"],
+        }
+        tiered = {**source, "tier": "production"}
+        sent = {**tiered, "tier_override_reason": "a mixed-version gate check"}
+        old = [self.answer("N-1", "live.source.add", body) for body in (sent, source)]
+        shapes = [(status, detail.get("code"), detail.get("reason")) for status, detail in old]
+        self.check(
+            shapes[0] == shapes[1] and shapes[0][0] not in (200, 503),
+            f"N-1 checks a live source that sends a tier as one that sends none {shapes}",
+        )
+        status, detail = self.answer("N", "live.source.add", tiered)
+        refused = (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+        self.check(
+            refused == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            f"N stores no live source tier while N-1 serves {refused}",
+        )
+        status, _ = self.answer("N", "live.source.add", source)
+        self.check(
+            status != 503, f"N checks a live source with no tier while N-1 serves ({status})"
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while (status := self.answer("N", "live.source.add", tiered)[0]) == 503:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(2)
+            self.check(
+                status != 503, f"N checks a tiered live source once N-1 has stopped ({status})"
+            )
+            listed = self.call(
+                "N", "live.source.list", {"org": self.org, "namespace": source["namespace"]}
+            )
+            names = [row.get("name") for row in listed.get("sources") or []]
+            self.check(source["name"] not in names, "N stores no live source its checklist refused")
+        finally:
+            base.start()
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

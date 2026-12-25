@@ -1799,6 +1799,20 @@ class KnowledgeSourceSync(BaseModel):
         description="When the source's first complete listing ended, ISO UTC: set once and "
         "never changed; empty until then.",
     )
+    last_hint_at: str = Field(
+        default="",
+        description="When a change notification (set up with "
+        "`knowledge.source.push_configure`) last recorded a sync request for the source, "
+        "ISO UTC. Answered to a namespace admin alone; empty for anyone else, and when none "
+        "has.",
+    )
+    hint_share: float | None = Field(
+        default=None,
+        description="Since a notification first requested a sync pass: of the documents "
+        "that notifications' passes and scheduled passes wrote, the share that "
+        "notifications' passes wrote, 0 to 1. Answered to a namespace admin alone; null for "
+        "anyone else, and until one of them wrote a document.",
+    )
     absent_held: int = Field(
         default=0,
         description="Only for a source assigned to a worker subject: how many copies its "
@@ -2517,8 +2531,9 @@ class KnowledgeSourceTableContract(BaseModel):
     # Who reads the copies: `namespace` (every reader of the namespace) or `per_document`
     # (each copy's own access list).
     access: str
-    # How a document goes: `column` (a row marked deleted), `snapshot` (a row no longer in
-    # the table) or `listing` (a document a complete listing no longer names).
+    # How a document goes: `column` (a row marked deleted, or private under a profile
+    # without `allow_private`), `snapshot` (a row no longer in the table) or `listing` (a
+    # document a complete listing no longer names).
     deletion_mode: str
     # With `per_document`: the seconds after a row's access list was read upstream that
     # it is sent with it.

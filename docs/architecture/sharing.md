@@ -210,6 +210,12 @@ and none of that collection's children, and at most to read: a `public` grant ab
 its login handle. A person's grant ranks a row under `public` as no grant of theirs,
 and revoking a person never takes the public principal's rows.
 
+The public's grant stops at its collection because a person decided it on that
+collection's dry run, which counts that collection alone. A child created or moved under
+it later was never counted, and would otherwise reach anyone a reply goes to with no org
+admin's confirm. Everyone in the org is a bounded set of people, so `everyone` keeps
+walking the tree; the public is not, so each collection it reads is granted on its own.
+
 **An agent's files** go in a collection of its own (say `col-agent-<id>`) granted to
 `agent:<id>`: whoever the service signs in with that agent reads them. An agent's search
 and listing name its collections explicitly (`knowledge.search` and `knowledge.list` with
@@ -221,6 +227,58 @@ files; a chat's attachments go in the user's `@me` with the conversation as thei
 admin. The group lands in that org; a member is a user id, held as `user:<id>`.
 Membership is read by Loom on every request, never claimed by a token, so removing a
 member takes effect within the consistency window below.
+
+### Public grants
+
+`grants.create` of `public` is its own path (`server/identity/app/public_grant.py`). It is
+refused unless the collection is shared and not restricted, the role is `viewer`, the
+grant lists no field class (one would unmask its fields to anyone), and the caller is an
+admin of the collection (the op's role) and an org admin (`authz.org_wide_admin`); then,
+until every live replica runs the audience migration, it
+refuses with 503 `OVERLOADED`, `reason: "rollout_incomplete"`, and a 30-second retry
+(`machines.require_fleet`), so no older build serves a child of the collection under
+`public`. A dry run counts what the grant opens and what stays withheld, over what the
+caller reads, and writes what every reader may be told of it in an audit row of its own
+(`grants.public_preview`), waited for. The confirm sends back the dry run's hash, which
+covers the collection's live grants, its label settings and the removal entries the grant
+would lapse (`namespace_labels.lapse_entries`), never a count: the hash computed again
+must match (else 409 `preview_changed`), and the caller's own record with that hash must
+exist from the last day (else 409 `preview_required`). A dry run hashes before it counts,
+so a change that lands while it counts makes the confirm's hash differ and the person
+never confirms counts the hash does not stand for; one read of the entries the grant
+lapses gives the hash its entries and the counts their places. A confirm first finds its
+caller's record, which never changes once written, and counts, since a count of a large
+collection could outlast the claim's bound; then under the collection's account claim it
+reads the directory row's classification as stored, past the process's snapshot (else 422
+`public_grant_restricted`), computes the hash again and writes: a change of the directory
+row holds the same claim, so a restriction that lands first refuses the grant, and two
+confirms never pass the same check. The hash computed again reads the label state, the
+grants and the collection tree the lapse rule rests on from the store, past the process's
+caches (`grant_cache.stored_reads`), so a change another replica committed first refuses
+the confirm before this one polls the watermark. The confirm writes the row as any grant
+(`store_grant` with `public_grant`), whose governance journal record widens. Over MCP the
+subject `public` is a field only a person gives (`Operation.person_fields`), so an agent's
+call is refused with `OP_NOT_ON_MCP`.
+
+The counts are taken over what the dry run's caller reads, and every reader of the
+collection reads its audit rows, which every build answers as stored. So the dry run's
+record and the confirm's row keep only what the grant opens that no read scope or removal
+entry narrows (`PublicGrantOpened`): the collection's own documents that carry no removal
+entry, which every reader of it reads (`own_document_counts` counts them in the same scan
+as the caller's), and its feeding sources. The documents the caller reads are counted
+under its removal entries and its memory rows inside its read scope, and what stays
+withheld names the places of the caller's reach and counts the label sets its scope
+admits, so these are answered to the caller and never stored, and the confirm answers them
+as counted again (`applied`), over the removal entries its hash pins. The hash covers
+those entries, so both rows hold it keyed with the root secret (`preview_hmac`), and the
+confirm keys the hash it is sent the same way to find its record: a reader without the key
+cannot test a guessed place against the stored value.
+
+`collection.move` is journalled by its effect on who reads the collection: each side's
+reach is that of the collection's lineage under the parent (`sharing.reach_map`), the
+collection first, where a public grant counts on the collection alone. A move under a
+collection granted to the public so records no widening for the public, which reads the
+moved collection no more than before.
 
 ## Reading for an audience
 
@@ -556,6 +614,14 @@ table by a computed name (a table function or a dictionary), so a statement read
 only by spelling its name, and only an escape in a quoted identifier spells it otherwise.
 The text is not lexed, so a quote or comment form that ClickHouse reads otherwise than a
 scan (a Unicode quote, a `$` inside a name) hides nothing.
+`knowledge.dedup_list`, and the list and a release or purge without its confirm of
+`knowledge.source.held`, refuse the same way where a class of the namespace is hidden from
+the request, as from an admin's read run through a bot or narrowed to an audience that
+does not read it: their answers name documents' titles, and the held list the text around
+a value, and none is masked. A release or purge sent with its confirm is not refused this
+way. A 403 `field_class_not_granted` names the class and the grants that may lack it (the
+caller's, that of a bot the read runs through and that of the audience it is narrowed
+to), never which of them does.
 A read of a
 [tracker binding on Loom's store](../features/tracker/loom-store.md#who-reads-what)
 serves no item where a class is hidden from the request in a read namespace it reads, as

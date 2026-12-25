@@ -43,9 +43,9 @@ retires it, for good.
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
 not exist: `none` by claim, CLAIM_LOST by the others. The others name their namespace,
-so the transport requires the writer role there first. A claim names none: across the
-org it starts a turn only where the caller holds that role, so it hands out no turn
-its caller cannot commit.
+so the transport requires the writer role there first. A claim skips the gate's
+namespace check: across the org it starts a turn only where the caller holds that
+role, so it hands out no turn its caller cannot commit.
 
 A put a required regression suite refuses is recorded in the source's sync state
 (`domain.source_worker_held`), so the source's status lists the address and the hash
@@ -754,11 +754,7 @@ def _tier_held(src: KnowledgeSource, waiting: list[KnowledgeSourceWorkerAttentio
     the sources that wait for a namespace admin."""
     if not source_tiers.held(src):
         return False
-    waiting.append(
-        KnowledgeSourceWorkerAttention(
-            namespace=src.namespace, name=src.name, status=schedule.BLOCKED, reason=TIER_MISMATCH
-        )
-    )
+    waiting.append(_blocked(src, TIER_MISMATCH))
     return True
 
 
@@ -816,7 +812,8 @@ async def _under_lease(
     qualification it runs and the spec it binds, which the worker's `features` and the
     digests it `held` decide; None when that state is not `claimable`, for a source whose
     exclusion list or controls cannot be read, or whose stale access probe unread legal
-    holds keep back, which joins `waiting`, and once the claim no longer holds the lease.
+    holds or a hold placed since the read keep back, which joins `waiting`, and once the
+    claim no longer holds the lease.
     The qualification is judged at the lease's taking, the instant the turn's last commit
     records as its claim, so a request made since waits for the next turn there too. A
     qualification with an access probe or bound to a revision is recorded in the sync
@@ -858,9 +855,12 @@ async def _under_lease(
             try:
                 await _qualify_noted(src, claim, stale, qualify, digest, claimed_at=claimed_at)
             except HoldsUnreadableError:
-                # The stale probe stays named for a later claim; the holds of this
-                # source's home alone may be unread, so the other sources go on.
-                log.warning("source %s: legal holds unread, stale access probe kept", src.source_id)
+                # The stale probe stays named for a later claim; only the holds of this
+                # source's home keep it back (unread, or one placed since the read), so
+                # the other sources go on.
+                log.warning(
+                    "source %s: legal holds kept the stale access probe back", src.source_id
+                )
                 waiting.append(_blocked(src, HOLDS_UNREADABLE))
                 return None
         with sequential_reads():  # a replica behind the last turn's uploads
@@ -968,10 +968,10 @@ async def _qualify_noted(
     place of the records an earlier turn left, whose access probe (`stale`) is retired
     first: the copy a last commit keeps named, or the probe of a claim that was lost or a
     turn that timed out. A retirement that fails raises before the write, so the probe
-    stays named for the next claim: HoldsUnreadableError when unread legal holds keep it
-    back, which skips the source (`_under_lease`). One write under the sources lease, on
-    the state read again there, which a commit writes under the same lease, so neither
-    loses the other's keys."""
+    stays named for the next claim: HoldsUnreadableError when unread legal holds or a hold
+    placed since the read keep it back, which skips the source (`_under_lease`). One
+    write under the sources lease, on the state read again there, which a commit writes
+    under the same lease, so neither loses the other's keys."""
     if stale_id := _canary_id(stale):
         turn = await current(src.org, src.namespace, src.name, claim)
         await _retire_uris(turn, [copy_uri(turn.src, stale_id)])
@@ -1084,7 +1084,10 @@ async def _write_identities(
 
 
 def _blocked(src: KnowledgeSource, reason: str) -> KnowledgeSourceWorkerAttention:
-    """A source no turn starts on until a person writes what could not be read."""
+    """A source this claim starts no turn on, named with `reason`: what could not be read
+    (its exclusion list, its controls, or legal holds unread or a hold placed since the
+    read) is read again at the next claim, and a tier hold lasts until a namespace admin
+    sets the source's tier, or an override for that tier and this deployment's."""
     return KnowledgeSourceWorkerAttention(
         namespace=src.namespace, name=src.name, status=schedule.BLOCKED, reason=reason
     )
@@ -1106,8 +1109,9 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
     without its last commit, into its listing, where one runs, and record its pass as
     failed; the state then names no turn its counts are (`COUNTS_TURN`), so they are
     folded once. The new turn holds the lease, so that turn commits nothing more. Under
-    the sources lease, its state read again there. Never raises: the listing then misses
-    the turn's counts."""
+    the sources lease, its state read again there. Never raises: a fold that fails is
+    counted as an `unfolded` pass record, and the listing then misses the turn's counts,
+    so its documents and pages can fall."""
     src = found.src
     try:
         async with source_ops.sources_lease(src.org, src.namespace):
@@ -1143,6 +1147,7 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
         )
     except Exception as e:  # noqa: BLE001 — a lapsed turn's progress must not fail the claim
         log.warning("source worker: folding a lapsed turn failed: %s", type(e).__name__)
+        metrics.record_source_pass_records("unfolded", 1)
         return
     await source_passes.record(recorded)
 
@@ -1563,9 +1568,10 @@ async def _commit(
         )
         answer.absent_held = absent.held
         # Before the checkpoint: a commit never moves the cursor past a removal it did
-        # not apply, so a retirement that fails, or that unread holds keep back, fails
-        # the commit.
-        answer.retired = await _retire_observed(turn, input, absent_held=absent.held > 0)
+        # not apply.
+        observed, answer.retired = await _retire_observed(
+            turn, input, absent_held=absent.held > 0, revoked=revoked
+        )
         qualified, probe = await _canary_probed(turn, input, turn.config.profile_digest)
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
@@ -1647,7 +1653,7 @@ async def _commit(
             _verified(src)
             await _turn_ended(turn, after, answer, interval=interval, now=now, keep_lease=revoked)
     answer.retired += await _past_lease(
-        turn, input, recorded, held=held, revoked=revoked, whole=whole
+        turn, input, recorded, held=held, revoked=revoked, whole=whole, observed=observed
     )
     return turn, answer
 
@@ -2058,16 +2064,17 @@ async def _past_lease(
     held: int,
     revoked: bool,
     whole: bool,
+    observed: Sequence[str],
 ) -> int:
     """What a commit does outside the sources lease, which every write of the namespace's
     sources waits for: the records of the pass its last commit ended (`recorded`), first,
-    so a retirement that fails loses none; a revoked turn's retirement, whose entry is
-    queued and state written, so the retirement worker finishes whatever this request's
-    bound leaves; and after the last commit of a whole listing, the fields of the copies
-    it left, read beside the request (`catalog_probe.record_fields`). The copies it
-    retired."""
+    so a retirement that fails loses none; a revoked turn's retirement, `observed` among
+    it, whose entry is queued and state written, so the retirement worker finishes
+    whatever this request's bound leaves; and after the last commit of a whole listing,
+    the fields of the copies it left, read beside the request
+    (`catalog_probe.record_fields`). The copies it retired."""
     await source_passes.record(recorded)
-    retired = await _retire_revoked(turn, held) if revoked else 0
+    retired = await _retire_revoked(turn, held, observed) if revoked else 0
     if input.done and whole:
         catalog_probe.record_fields(turn.src, read=input.counts.listed)
     return retired
@@ -2206,23 +2213,23 @@ def _absent_state(absent: _Absent, turn_id: str, *, clears: bool) -> dict[str, A
 
 
 async def _retire_observed(
-    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, absent_held: bool
-) -> int:
-    """Retire the source's copies of the documents `input.observations` name, the rule
-    for `absent` already passed, under the turn's lease, proved again first: the copies
-    past the source's retention that no hold keeps through the retention funnel
-    (`_retire_past_retention`), the rest by one bulk delete. With `absent_held` the
-    `absent` ones are left out: over the share nothing a listing lacks is retired. A
-    document the source holds no copy of is ignored. How many were retired. An open
-    media job of a retired address is asked to stop (`_cancel_media_jobs`)."""
-    uris = [
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, absent_held: bool, revoked: bool
+) -> tuple[list[str], int]:
+    """The addresses of the copies `input.observations` report the upstream no longer
+    serves, less the `absent` ones with `absent_held` (over the share nothing a listing
+    lacks is retired), and how many of them the commit retired before its checkpoint
+    (`_retire_uris`): a retirement that fails, or that unread holds keep back, refuses
+    the commit. A `revoked` last commit retires none here: they go past the lease with
+    every other copy (`_retire_revoked`), so unread holds do not refuse it. Either way
+    their open media jobs are asked to stop (`_cancel_media_jobs`)."""
+    observed = [
         copy_uri(turn.src, seen.document_id)
         for seen in input.observations
         if not (absent_held and seen.kind == observations.ABSENT)
     ]
-    retired = await _retire_uris(turn, uris)
-    await _cancel_media_jobs(turn, uris)
-    return retired
+    retired = 0 if revoked else await _retire_uris(turn, observed)
+    await _cancel_media_jobs(turn, observed)
+    return observed, retired
 
 
 async def _cancel_media_jobs(turn: Turn, uris: Sequence[str]) -> None:
@@ -2276,12 +2283,13 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
 async def _retire_past_retention(turn: Turn, uris: list[str]) -> list[str]:
     """Retire the copies at `uris` whose item time is past the source's retention, and
     that no legal hold keeps, through the retention funnel, for good, as the governance
-    pass would; answer the others. A held copy is answered too: the reported path's
-    deferral retires it once the hold is released, whatever the retention says then,
-    since the upstream reported it gone. Every copy is answered when the source takes no
-    retention, or its controls, the copies' heads or the holds cannot be read. The
-    controls are read here, not from the turn's cache: a retention cleared or lengthened
-    is in force at once."""
+    pass would; answer the others, left to the caller's retirement. A held copy is
+    answered too, and that retirement keeps it until the hold is released, then retires
+    it whatever the retention says then: the reported path's deferral, since the upstream
+    reported it gone, or a revoked commit's queue entry. Every copy is answered when the
+    source takes no retention, or its controls, the copies' heads or the holds cannot be
+    read. The controls are read here, not from the turn's cache: a retention cleared or
+    lengthened is in force at once."""
     src = turn.src
     if not domain.retention_governed(src):
         return uris
@@ -2308,8 +2316,12 @@ async def _retire_past_retention(turn: Turn, uris: list[str]) -> list[str]:
         }
         if not past:
             return uris
-    except Exception as e:  # noqa: BLE001 — an unread state leaves every copy to the reported path
-        log.warning("source %s: retention unread, copies retired as reported: %s", src.source_id, e)
+    except Exception as e:  # noqa: BLE001 — an unread state leaves every copy to the caller's retirement
+        log.warning(
+            "source %s: retention unread, copies left to the caller's retirement: %s",
+            src.source_id,
+            e,
+        )
         return uris
     out = await document_removals.privacy_remove(
         src.org,
@@ -2346,12 +2358,16 @@ async def _queue_revoked(turn: Turn) -> int:
     return await source_retirements.copies_left(_retirement(turn, retirement_queue.REVOKED))
 
 
-async def _retire_revoked(turn: Turn, before: int) -> int:
+async def _retire_revoked(turn: Turn, before: int, observed: Sequence[str]) -> int:
     """Retire the source's copies, `before` of them when the entry was queued, for at
     most REVOKED_RETIRE_SECONDS under the turn's own lease, then give that lease back
     for the retirement worker, to the end even when the request is cancelled. How many
-    went. A page or a count that fails is no error: the commit is recorded, the entry
-    is queued and the retirement worker finishes."""
+    went. First the copies at `observed`, which the commit reported gone, go through the
+    retention funnel for good when they are past the source's retention and no hold
+    keeps them (`_retire_past_retention`), as on any other commit, since the revocation
+    retires a copy restorably; controls, heads or holds that cannot be read leave them
+    to the revocation. A page or a count that fails is no error: the commit is recorded,
+    the entry is queued and the retirement worker finishes."""
     src = turn.src
     note_budget_shape("revoked")  # the request retires copies before it answers
     item = _retirement(turn, retirement_queue.REVOKED)
@@ -2359,6 +2375,8 @@ async def _retire_revoked(turn: Turn, before: int) -> int:
     deadline = time.monotonic() + REVOKED_RETIRE_SECONDS
     try:
         try:
+            if observed and (copies := await source_retirements.copies_at(item, list(observed))):
+                await _retire_past_retention(turn, copies)
             await source_retirements.retire_copies(
                 item,
                 lambda: time.monotonic() >= deadline,
@@ -2368,7 +2386,9 @@ async def _retire_revoked(turn: Turn, before: int) -> int:
             left = await source_retirements.copies_left(item)
     except Exception as e:  # noqa: BLE001 — the entry is queued; the worker retires the rest
         log.warning(
-            "knowledge.source.worker: retiring revoked copies stopped: %s", type(e).__name__
+            "knowledge.source.worker: retiring revoked copies of source %s stopped: %s",
+            src.source_id,
+            type(e).__name__,
         )
     finally:
         await shielded(
@@ -2572,12 +2592,14 @@ def upload_counts(
 
 
 # The answers of a put, and the results of a put_batch entry, that count the declared links
-# and facet values of their upload (`upload_counts`): a copy stored, kept, or refused once
-# its text was read, and an audio or video original queued, whose copy is derived when its
-# transcript is written. Any other counts none: one that stores no copy for them, such as
-# `too_large`, `no_extractor`, `extraction_failed` or `object_mismatch`; one answered before
-# the upload is checked, such as `access_missing`; and one sent again, which counts them
-# then: `failed`, `not_attempted`, `upload_required` and `extractor_unavailable`.
+# and facet values of their upload (`upload_counts`): what the copy's write answered
+# (CopyStatus), or queued, for an audio or video original whose copy is derived when its
+# transcript is written. `over_cap` and `over_budget` store no copy yet still count, and an
+# original's `over_cap` is answered before extraction. Any other counts none: one that
+# stores no copy for them, such as `too_large`, `no_extractor`, `extraction_failed` or
+# `object_mismatch`; one answered before the upload is checked, such as `access_missing`;
+# and one sent again, which counts them then: `failed`, `not_attempted`, `upload_required`
+# and `extractor_unavailable`.
 COUNTED_ANSWERS: Final = frozenset({"stored", "unchanged", "queued", "over_cap", "over_budget"})
 
 
@@ -2950,7 +2972,7 @@ async def _upload_permissions(
 
 
 async def with_mirror(turn: Turn, *, latched: bool = False) -> Turn:
-    """The turn its uploads with a list are stored under: for a mirrored source with no
+    """The turn a write into the source's home runs under: for a mirrored source with no
     mirror yet, its namespace's mirror made, under the turn proved again, and named the
     turn's home; for one whose mirror the turn already found, the mirror latch set before
     it is written (`mirrors.latch_before_write`), unless the call already set it

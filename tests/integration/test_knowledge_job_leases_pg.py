@@ -4,9 +4,9 @@ renewal and a release name the take's token, a lapsed lease goes to the next tak
 next token, the queue reads one org a statement, the orgs in turn, offering no leased job,
 each lane (ingest, transcribe) its own jobs and namespaces in the order of its own service,
 the transcribe lane's open jobs counted and its oldest found on its own index, mirrors,
-quota and spend waits and refused orgs left out of the oldest, the open jobs with a
-cancel are read a page at a time, and a source's latest media jobs a page at a time on
-their own index, its open media items counted on the open jobs' index
+quota, spend and `source_busy` waits and refused orgs left out of the oldest, the open
+jobs with a cancel are read a page at a time, and a source's latest media jobs a page at a
+time on their own index, its open media items counted on the open jobs' index
 (`server/knowledge/store/pg_jobs.py`, `JobLease`, `due`, `running_in_lane`,
 `open_in_lane`, `oldest_open`, `cancelled_open`, `latest_media_jobs` and
 `open_media_items`)."""
@@ -536,8 +536,9 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
     """An erasure's count of a scope's transcriptions takes its open audio and video jobs,
     the mirror's too, and no job whose transcript is stored, ended or expired; the queue's
     age, by org, leaves out an older mirror job, older jobs their namespace's quota or spend
-    share holds back while the wait lasts, and a refused org's job. Both read
-    `knowledge_jobs_transcribe_open` among many open documents' jobs."""
+    share or their source (`source_busy`) holds back while the wait lasts, and a refused
+    org's job. Both read `knowledge_jobs_transcribe_open` among many open documents'
+    jobs."""
     from server.core.naming import new_mirror_name
     from server.knowledge.store import pg_jobs
     from server.knowledge.store.ingestions import Lane
@@ -562,7 +563,7 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
         updated_at=now - timedelta(days=31),
     )
     await _job("acme", source_uri="up://other", format="audio", namespace="wiki")
-    for code in ("over_quota", "over_budget"):
+    for code in ("over_quota", "over_budget", "source_busy"):
         await _job(
             "acme",
             source_uri=f"up://{code}",

@@ -19,8 +19,8 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import authority_copy, cell_ch, governance_journal, pg
-from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS, sequential_quorum_insert_settings
+from server.core import authority_copy, cell_ch, ch_writes, governance_journal, pg
+from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.erasure.app import saga_steps
 from server.erasure.store import census, memory_names, predicates, steps_pg
@@ -965,12 +965,26 @@ async def test_a_process_without_the_copys_postgres_fails_the_step(
 
 
 class _MarkerCH:
-    def __init__(self, n: int) -> None:
-        self.n = n
+    """A ClickHouse marking `n` copies, whose marker table has `replicas` replicas, and
+    `held` quorum entries in Keeper."""
+
+    def __init__(self, n: int, replicas: int = 2, held: int = 0) -> None:
+        self.n, self.replicas, self.held = n, replicas, held
         self.asked = 0
         self.inserted: list[Any] = []
+        self.counted: list[Any] = []  # the parameters of each count of the replicas
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+        if "FROM system.replicas" in sql:
+            self.counted.append(params)
+            return {
+                "total_replicas": self.replicas,
+                "engine": "ReplicatedMergeTree",
+                "zookeeper_path": "/z",
+            }
+        if "FROM system.zookeeper" in sql:
+            self.counted.append(params)
+            return {"n": self.held}
         self.asked += 1
         # Every copy it names, however many first passes raced.
         assert sql.startswith(
@@ -1017,18 +1031,38 @@ async def test_the_marker_counts_only_under_the_clickhouse_authority(
 
 
 @pytest.mark.asyncio
-async def test_the_marker_is_written_with_a_quorum() -> None:
-    """Fails when the marker is written so that a sequentially consistent read on
-    another replica can miss it, or so that its wait is unbounded."""
-    ch = _MarkerCH(0)
+@pytest.mark.parametrize(("replicas", "quorum"), [(1, 1), (2, "auto")])
+async def test_the_marker_is_written_with_a_quorum(replicas: int, quorum: Any) -> None:
+    """Fails when the marker is written so that a sequentially consistent read on another
+    replica can miss it, so that its wait is unbounded, or with `insert_quorum = 'auto'` on
+    a table with one replica, which fails once `insert_quorum_timeout` passes
+    (`quorum_insert_settings`)."""
+    ch = _MarkerCH(0, replicas)
     await authority_copy.mark(ch, COPY)
     [(table, rows, written)] = ch.inserted
     assert table == authority_copy.MARKER
     assert rows == [{"deployment_id": DEPLOYMENT, "copy_id": COPY.copy_id}]
-    assert written == sequential_quorum_insert_settings()
-    assert written["async_insert"] == 0 and written["insert_quorum"] == "auto"
-    assert written["insert_quorum_parallel"] == 0
-    assert written["insert_quorum_timeout"] == QUORUM_INSERT_TIMEOUT_MS
+    assert written == {
+        "async_insert": 0,
+        "wait_for_async_insert": 1,
+        "insert_quorum": quorum,
+        "insert_quorum_parallel": 0,
+        "insert_quorum_timeout": QUORUM_INSERT_TIMEOUT_MS,
+    }
+    assert ch.counted == [{"d": "loom", "t": "authority_copy"}] + (
+        [{"p": "/z/quorum"}] if replicas == 1 else []
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_marker_a_sequentially_consistent_read_would_miss_is_not_written() -> None:
+    """Fails when the marker is written to a table with one replica whose Keeper holds a
+    quorum insert's state: every erasure's sequentially consistent read would miss it, and
+    each pass would mark again and refuse its read-back."""
+    ch = _MarkerCH(0, replicas=1, held=1)
+    with pytest.raises(ch_writes.QuorumUnseen, match="^loom.authority_copy has one replica"):
+        await authority_copy.mark(ch, COPY)
+    assert ch.inserted == []
 
 
 def _no_marker(monkeypatch: pytest.MonkeyPatch) -> None:

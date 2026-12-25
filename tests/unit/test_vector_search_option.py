@@ -913,7 +913,7 @@ async def test_the_scope_serves_the_graph_when_the_read_path_does(
 
     scope = _scope(await _status())
 
-    assert (scope.serving == "hnsw") is (NS in plan.indexed) is (reason == "")
+    assert (scope.serving == "hnsw") is (plan.leg(NS).method == "hnsw") is (reason == "")
     assert (scope.reason, scope.phase) == (reason, phase)
     assert scope.detail == rules.detail(reason, serving=scope.serving, limit=over.get("limit", ""))
     assert scope.budget_limit == over.get("limit", "")

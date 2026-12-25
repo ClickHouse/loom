@@ -163,6 +163,7 @@ value:
 | `tie_rule`            | `context`, one of the context attributes, and `window_s`, the lead in seconds the newest tied record needs to win. |
 | `suggest_min_score`   | The lowest name score a suggestion is made at, 0.5 to 1.                                                           |
 | `person`              | The kind's records are people.                                                                                     |
+| `live`                | `registration`, `operation` and `key_param`: the live operation a read of a record carries as the call to make.    |
 
 A register checks the whole spec and answers 422 with the first refusal's `reason` and `field`
 and every refusal in `refusals`: `key_pattern_invalid`, `field_name_invalid`, `duplicate_name` (a
@@ -177,6 +178,30 @@ so a changed spec reaches another replica's writes and reads once that time has 
 `(org, namespace, kind, key)`. A record's address is `entity:<kind>/<key>`
 (`server/knowledge/domain/addresses.py`). One origin owns each key: a catalogue's operation
 (`catalog:<source>/<operation>`) or an identity stream (`stream:<source>`).
+
+A catalogue's origin is an [entity catalogue](../features/knowledge.md#entity-catalogues): a
+live source's approved spec declares which columns of one of its operations hold a record's
+key, names, aliases, match keys and identity attributes, and the `entity_catalog` worker
+(`server/knowledge/workers/entity_catalog.py`) runs it under the registration's service
+identity. A run keeps only the declared columns of its live call's rows, builds the records
+with `record_input` and writes them through `put_records` as the pipeline actor
+`process:entity-catalog`, holding a lease per catalogue across the live call and its commit.
+Its state (counts per partition, the last failure's code, the times of the last attempt and
+the last accepted run) is a `loom.code_index_state` row keyed
+`entity_catalog:<source>:<operation>`. A second lease spans the commit: the state row read
+again with sequential reads, the removal guard, the records write and the state row write. A
+failed live call changes no record; a write that fails part way may leave some of its chunks of
+records written and the state as it was, which the next accepted run completes. Either failure
+waits for the next refresh. The removal guard judges each partition's count against its last
+accepted one: a partition that shrank past `LOOM_KNOWLEDGE_ENTITY_CATALOG_PARTITION_KEEP_RATIO`
+is held, and the run applies only the partitions it accepted, retiring their records it no
+longer returned ([a held partition](../features/knowledge.md#a-held-partition)). A kind's `live`
+binding is checked against the registration's approved spec when a register sets or changes it
+(an operation with an `audience`, or whose key parameter is not a string, is refused, since every
+reader of a record is handed it with the key); a register that sends the stored binding again,
+or a spec without `live`, keeps it unchecked. A later spec that gives the bound operation an
+`audience` is refused, and `entity_read.describe` carries the binding with the record's key as
+the parameter, never running it.
 
 The caller builds each record with `record_input`, after loading the entity hash key: the key,
 trimmed, matches `key_pattern` and holds no contact (`contact_in_clear`); attributes are the
@@ -222,6 +247,32 @@ keeps out of the namespace (an active keep-out entry names its email hash) is co
 its lease answers 503 with a 60-second retry hint and writes nothing. A key given twice in one batch
 is counted as `duplicate_key`. The answer counts what was written, what was unchanged, what was
 refused by reason (`foreign_origin` included) and what was dropped.
+
+### Retired records
+
+A catalogue's write names the partitions it applies. Under the kind's lease, once its rows are
+written, it reads the origin's live records in key order, 50,000 at a time (key and partition,
+with decision settings), and retires each one stored in an applied partition whose key
+the snapshot no longer holds in any of its partitions: a new version of its row with
+`state = 'retired'` and `retired_at`. Its version comes from the application's clock, as
+every live version does, and passes the live row's, so it replaces the row under `FINAL`
+whatever ClickHouse's clock says. A key that moved to another partition stays live, and a
+held partition's records are left as they are, however many the other partitions gain. A
+retired record stays readable for
+`LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days (default 180), so an old mention still
+resolves, and a record the snapshot returns again is written live with its first sighting.
+
+A catalogue no approved spec declares any more is marked removed and its live records retire at
+once, in pages under the kind's lease, with the removal time as their `retired_at`, so no record
+outlasts the catalogue's window. After the run that applied, and on the worker's pass for
+a removed catalogue, the records of the origin retired before the history window go, in batches
+of 2,000 keys under the kind's lease: the alias rows each record owns are tombstoned up to its
+retired version by the link writer, as the catalogue actor, and a lightweight delete takes every
+version of each key up to that version. Every write of the kind holds the same lease, so no key
+is written again between the read and the delete, and a version past a key's own cut would stay
+all the same. A pass that removes nothing marks the removed catalogue `purged`, never read
+again, only once the origin holds no retired record at all, in the window or past it: the window
+ends on ClickHouse's clock, which may lag the worker's.
 
 ## The entity hash key
 

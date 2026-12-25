@@ -186,8 +186,13 @@ async def test_a_move_that_restates_a_third_row_redirects_the_source_to_that_row
     restates a third row merges into it, so the old key redirects to that row and the
     value is stored once. Fails when the move is exempt from the whole check (a second
     row holds the value) or when the merge answers anything but the third row."""
+    # Waiting stores its search document before the move's check reads the documents.
     third = await space.call(
-        "memory.set", memory_key="facts/third", memory_type="semantic", value=_FACT
+        "memory.set",
+        memory_key="facts/third",
+        memory_type="semantic",
+        value=_FACT,
+        wait_for_verdict=True,
     )
     source = await space.call("memory.set", memory_key=_FROM, memory_type="semantic", value=_OTHER)
     assert (third["status"], source["status"]) == ("active", "active")

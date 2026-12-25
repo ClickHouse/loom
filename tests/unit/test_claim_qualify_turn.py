@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import LoomServerError
+from server.core.errors import LegalHoldError, LoomServerError
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimInput,
     KnowledgeSourceWorkerCommitInput,
@@ -510,19 +510,22 @@ def test_a_lost_turns_probe_is_retired_at_the_next_claim(
     assert len(probe.retired) == 2
 
 
+@pytest.mark.parametrize("kept", ["holds_unread", "hold_placed_since"])
 def test_a_probe_the_holds_keep_back_stays_named_and_skips_only_its_source(
     world: ops._World,
     mirror: Any,
     library: ops._Library,
     probe: _Probe,
     monkeypatch: pytest.MonkeyPatch,
+    kept: str,
 ) -> None:
-    """Fails when an access probe whose retirement unread holds kept back is forgotten (a
-    claim that drops the record anyway leaves a copy nothing names again), or when those
-    holds refuse the worker's whole claim: the source waits longest, so every later poll
-    would meet it first and no other source of the worker would start a turn. The last
-    commit stands with the copy named, the claim skips that source alone and names it
-    blocked, and the claim after the holds answer retires the copy."""
+    """Fails when an access probe whose retirement the holds kept back, because they could
+    not be read or a hold placed since the read refused the delete, is forgotten (a claim
+    that drops the record anyway leaves a copy nothing names again), or when those holds
+    refuse the worker's whole claim: the source waits longest, so every later poll would
+    meet it first and no other source of the worker would start a turn. The last commit
+    stands with the copy named, the claim skips that source alone and names it blocked,
+    and the claim after the holds let the delete through retires the copy."""
     monkeypatch.setattr(turns, "_retire_uris", _RETIRE_URIS)
     src = _mirrored(world)
     mirror.live = MIRROR
@@ -535,7 +538,13 @@ def test_a_probe_the_holds_keep_back_stays_named_and_skips_only_its_source(
     async def unread(org: str, namespace: str, uris: list[str]) -> dict[str, tuple[int, ...]]:
         raise HoldsUnreadable("the holds did not answer")
 
-    monkeypatch.setattr(legal_holds, "held_documents", unread)
+    async def refused(input: Any, **_: Any) -> None:
+        raise LegalHoldError("held", namespace=MIRROR, held=[uri])
+
+    if kept == "holds_unread":
+        monkeypatch.setattr(legal_holds, "held_documents", unread)
+    else:
+        monkeypatch.setattr(ops.kh, "handle_knowledge_bulk_delete", refused)
     done = ops._done(answer.claim, qualification=_passing(), canary_put=True)
     assert done.qualification == "stored" and world.leases == {}
     named = {"canary": canary.model_dump()}
@@ -559,6 +568,7 @@ def test_a_probe_the_holds_keep_back_stays_named_and_skips_only_its_source(
     ]
     assert world.detail()[conformance.TURN_KEY] == named and lease not in world.leases
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    monkeypatch.setattr(ops.kh, "handle_knowledge_bulk_delete", library.bulk_delete)
     assert ops._claim(namespace=ops.HOME, name=src.name).status == "claimed"
     assert uri not in library.docs and library.deletes == [[uri]]
     assert conformance.TURN_KEY not in world.detail()

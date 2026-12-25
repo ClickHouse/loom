@@ -821,10 +821,11 @@ async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world
         "sources": ["Team Drive", "Wiki"],
         "retiring": ["Wiki"],
         "count": None,
+        "derived": None,
     }
     world.admin_of = {"eng"}
     out = await _preview(world, caller=PLATFORM_ADMIN)
-    assert out.namespaces[0].mirrors[0].count == 37
+    assert (out.namespaces[0].mirrors[0].count, out.namespaces[0].mirrors[0].derived) == (37, 0)
 
 
 async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_checked(

@@ -516,7 +516,7 @@ class GrantChange:
     working_for: bool | None = None
 
 
-def _public(p: Primitives) -> frozenset[str]:
+def public_reach(p: Primitives) -> frozenset[str]:
     """What the public reaches by a grant of its own: a collection granted to it (never its
     children) and a repository whose audience grants name it."""
     return p.public_direct | p.audience_public
@@ -528,7 +528,7 @@ def target_grants(target: str, names: Iterable[str], p: Primitives) -> TargetGra
     to everyone too. The public reaches the target by a grant of its own, or as a working
     namespace whose whole default label the public reaches."""
     wanted = set(names)
-    public = _public(p)
+    public = public_reach(p)
     org_readable = p.org_readable & wanted
     everyone = {
         n
@@ -632,11 +632,13 @@ class Withheld(NamedTuple):
     """A target a change would hide rows in: the rows its newly lapsed entries hold, as
     the summary estimates them over the target and its shadow (shadow rows the caller may
     not read included), and whether every one of those entries was counted; an entry no
-    count has estimated yet adds nothing to `rows`, which is then a lower bound."""
+    count has estimated yet adds nothing to `rows`, which is then a lower bound. `by_rule`
+    splits `rows` by the rule each entry rested on."""
 
     target: str
     rows: int
     counted: bool
+    by_rule: Mapping[str, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -875,7 +877,8 @@ class LabelScope:
 
     def leaves_out(self, target: str) -> bool:
         """Whether the condition leaves out rows of `target` itself, beyond its name: a
-        vector index read, which filters only the rows its graph returned, scans it."""
+        read through a namespace's clusters, whose probed clusters are the query's nearest
+        whatever the reader may see in them, scans it."""
         return self.summary_unread or bool(self.unheld.get(target))
 
     @property
@@ -1086,15 +1089,38 @@ def namespaces_sql(
                 )
         condition = " OR ".join(alternatives) or "0"
     if scope.summary_unread:
-        unread = f"empty({a}reach_removed)"
-        if scope.allowed:
-            params[f"{prefix}_a"] = sorted(scope.allowed)
-            unread = (
-                f"({unread} OR arrayAll(e -> has({{{prefix}_a:Array(String)}},"
-                f" replaceRegexpOne(e, '{_RULE_TAIL}', '')), {a}reach_removed))"
-            )
-        condition = f"({condition}) AND {unread}"
+        condition = f"({condition}) AND {_unread_sql(scope, params, a, prefix)}"
     return f"({condition})"
+
+
+def removals_and(
+    scope: LabelScope, target: str, params: dict[str, Any], *, prefix: str = "lr"
+) -> str:
+    """The part of `scope`'s condition that leaves out rows of `target` or its shadow by
+    the removal entries they carry, as one `AND …` clause to append to a WHERE ('' when it
+    leaves out none), each value bound in `params` under a name that starts with
+    `prefix`: for a read that picks those rows by another key, such as a shadow's rows by
+    label set, and admits only what `namespaces_sql` would."""
+    terms = []
+    if entries := scope.unheld.get(target):
+        params[f"{prefix}_u"] = list(entries)
+        terms.append(f"NOT hasAny(reach_removed, {{{prefix}_u:Array(String)}})")
+    if scope.summary_unread:
+        terms.append(_unread_sql(scope, params, "", prefix))
+    return "".join(f" AND {t}" for t in terms)
+
+
+def _unread_sql(scope: LabelScope, params: dict[str, Any], a: str, prefix: str) -> str:
+    """While the removals are unread, a row is kept only when every entry it carries is
+    one the request holds (`allowed`)."""
+    unread = f"empty({a}reach_removed)"
+    if scope.allowed:
+        params[f"{prefix}_a"] = sorted(scope.allowed)
+        unread = (
+            f"({unread} OR arrayAll(e -> has({{{prefix}_a:Array(String)}},"
+            f" replaceRegexpOne(e, '{_RULE_TAIL}', '')), {a}reach_removed))"
+        )
+    return unread
 
 
 def _shadow_term(

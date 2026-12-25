@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 # The days back a source's last good pass is read from (`source_passes.GOOD_WINDOW`).
-GOOD_WINDOW_DAYS = 7
+GOOD_WINDOW_DAYS = 7  # not a setting: `last_good_pass`'s wire description states it
 PROGRESS_DESCRIPTION = (
     "How far the source's current listing has come, as the caller may see it; null from a "
     "build that does not report it."
@@ -25,7 +25,9 @@ LAST_GOOD_DESCRIPTION = (
 
 class KnowledgeSourceProgress(BaseModel):
     """The source's current listing: a full one while it backfills. Its documents and
-    pages only rise within one listing; its items are as its last turn left them, so
+    pages only rise within one listing, unless a claim fails to fold a lapsed worker
+    turn's counts into it: they then fall by that turn's, and `loom.source.pass_records`
+    counts the fold as `unfolded`. Its items are as its last turn left them, so
     `items_done` can fall, as when a finished channel's walk starts again, and
     `rate_per_hour` covers the last hour. A source whose counts not every reader of its
     namespace may see shows anyone but a platform admin only the documents they may read

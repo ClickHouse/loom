@@ -59,9 +59,7 @@ def test_the_first_cell_is_limited_with_headroom_and_clickhouse_only_names_its_l
         "--apply`, not available in this build" in capacity
     )
     status = re.sub(r" {2,}", " ", _text("docs/architecture/authority-migration.md"))
-    assert (
-        "| `--apply` (freeze, fence, delta, switch) and `--abort` after a freeze | no |" in status
-    )
+    assert "| `--apply` as a command (the fence wait, delta, switch) | no |" in status
 
 
 def test_the_routers_go_first_for_the_release_that_places_created_orgs_on_later_cells() -> None:

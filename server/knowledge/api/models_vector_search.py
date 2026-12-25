@@ -12,6 +12,15 @@ The classes are `documents`, `memory`, `code`, `conversations`, `entities`, `tra
 and `other`. Each has a default method, a platform setting, and each scope of it an
 override. The status lists a class's scopes only where the namespace holds its vectors
 or set its method.
+
+A search ranks a document namespace with no `method` row by the documents default, and
+`hnsw` or `ivf` there by the scan: a graph or clusters are built only for a namespace
+set to one. A filtered search reads a namespace's `hnsw` index while its filters keep at
+least `vector_filter_postfilter_min_share` of the namespace's rows, and its scan
+otherwise. An `exact` memory default turns the codes-first read of a memory search's
+main fact leg off, and the memory default sets the method of a write's conflict check
+candidate read in a namespace with no `method` row. No search reads the other classes'
+defaults.
 """
 
 from __future__ import annotations

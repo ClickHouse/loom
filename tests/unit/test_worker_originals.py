@@ -1212,6 +1212,40 @@ def test_a_commit_that_retires_a_document_stops_its_open_transcription_in_one_re
     assert queue["cancelled"] == ["job-9"]
 
 
+def test_a_revoked_last_commit_stops_the_open_transcription_of_a_document_it_reports_gone(
+    world: ops._World,
+    library: ops._Library,
+    queue: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a last commit that reports revoked access, which leaves the copies its
+    observations report gone to the revocation's retirement, keeps their open
+    transcriptions running."""
+    src = world.assign()
+    claim = ops._claim().claim
+    reads: list[list[str]] = []
+
+    async def open_media_items(org: str, ns: str, source_id: str) -> int:
+        return 1
+
+    async def open_at(org: str, ns: str, uris: list[str]) -> list[dict[str, Any]]:
+        reads.append(list(uris))
+        return [{"ingestion_id": "job-9", "sha256": _sha(AUDIO)}]
+
+    monkeypatch.setattr(turns.ingest_jobs, "open_media_items", open_media_items)
+    monkeypatch.setattr(turns.ingest_jobs, "open_at", open_at)
+    library.seed(src.source_id, "page-1")
+    answer = ops._done(
+        claim,
+        error="access_revoked",
+        listing="partial",
+        observations=[{"document_id": "page-1", "kind": "gone"}],
+    )
+    assert answer.retired == 1 and library.copies(src.source_id) == []
+    assert reads == [[media.job_uri(src.source_id, copy_uri(src, "page-1"))]]
+    assert queue["cancelled"] == ["job-9"]
+
+
 # -- a transcript -------------------------------------------------------------------------
 
 

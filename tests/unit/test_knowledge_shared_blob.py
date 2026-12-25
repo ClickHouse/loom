@@ -113,7 +113,9 @@ def _prior(**over: object) -> documents_repo.DocumentRow:
 
 
 def test_replacing_bytes_leaves_the_prior_original_to_the_sweep(store) -> None:
-    path, *_ = asyncio.run(kh._resolve_blob(_add(), _prior(), uploader="-"))
+    body = _add()
+    fresh = kh._fresh_original(body)
+    path, *_ = asyncio.run(kh._resolve_blob(body, _prior(), uploader="-", fresh=fresh))
     assert path == "new" and store.put_calls == 1
 
 
@@ -226,9 +228,11 @@ def test_a_write_is_classed_by_the_original_it_stores(
 
     sent = KnowledgeAddInput(org="o", namespace="n", source_uri="doc-a", content="x", **body)
     carried = kh._original_of(_prior(**prior), {"user_id": "u-2"})
-    got = kh.shape_of(sent, carried)
+    fresh = kh._fresh_original(sent)
+    got = kh.shape_of(sent, carried, fresh=fresh)
     assert (got.mime_type, got.name) == shape
-    _, _, media, name = asyncio.run(kh._resolve_blob(sent, carried, uploader="u-2"))
+    blob = kh._resolve_blob(sent, carried, uploader="u-2", fresh=fresh)
+    _, _, media, name = asyncio.run(blob)
     stored = {"source_uri": "doc-a", "blob_content_type": media, "original_filename": name}
     assert stored_shape(stored) == got
 
@@ -303,7 +307,7 @@ def test_bad_base64_is_a_validation_error(store) -> None:
         org="o", namespace="n", source_uri="doc-a", content="x", original_bytes_b64="not base64!"
     )
     with pytest.raises(ValidationError):
-        asyncio.run(kh._resolve_blob(bad, None, uploader="-"))
+        asyncio.run(kh._resolve_blob(bad, None, uploader="-", fresh=kh._fresh_original(bad)))
 
 
 def test_an_end_user_s_upload_is_recorded_before_its_bytes() -> None:

@@ -166,7 +166,7 @@ function actions() {
     onAddBranch: vi.fn(),
     onRefresh: vi.fn(),
     onRemove: vi.fn(),
-    onDocumentsChanged: vi.fn(),
+    onReread: vi.fn(),
   };
   const record: RecordActionProps = {
     onOpen: vi.fn(),
@@ -1105,6 +1105,58 @@ describe("RepositoryCard: the tracker line", () => {
   });
 });
 
+describe("RepositoryCard: the trunk's audience grants, for every reader", () => {
+  const trunk = {
+    primary_namespace: "code-clickhouse",
+    trunk_namespace: "code-clickhouse",
+    my_status: "member",
+    my_role: "viewer",
+  } as const;
+
+  it("lists the trunk's grants outside Settings, and none from a branch row", () => {
+    mount(
+      [
+        branch({ ...trunk, audience_grants: ["group:eng"], audience_grants_source: "op" }),
+        branch({ ...trunk, namespace: "code-clickhouse-26-8", branch: "26.8", audience_grants: ["group:ops"] }),
+      ],
+      [],
+    );
+    const grants = screen.getByRole("group", { name: "Audience grants" });
+    expect(within(grants).getByText("group:eng")).toBeInTheDocument();
+    expect(within(grants).queryByText("group:ops")).toBeNull();
+    expect(screen.queryByText("Settings")).toBeNull();
+  });
+
+  it("finds the trunk the server names, not the primary namespace", () => {
+    // A primary namespace registered before its trunk names none: the branch named the trunk
+    // holds the list a save may change.
+    mount(
+      [
+        branch({ ...trunk, trunk_namespace: "", audience_grants: ["group:eng"] }),
+        branch({
+          ...trunk,
+          namespace: "code-clickhouse-main",
+          branch: "main",
+          trunk_namespace: "code-clickhouse-main",
+          audience_grants: ["group:ops"],
+        }),
+      ],
+      [],
+    );
+    const grants = screen.getByRole("group", { name: "Audience grants" });
+    expect(within(grants).getByText("group:ops")).toBeInTheDocument();
+    expect(within(grants).queryByText("group:eng")).toBeNull();
+  });
+
+  it("shows no section where the server sends no grants, or names no trunk", () => {
+    const { unmount } = mount([branch(trunk)], []);
+    expect(screen.queryByRole("group", { name: "Audience grants" })).toBeNull();
+    unmount();
+    mount([branch({ ...trunk, trunk_namespace: undefined, audience_grants: ["group:eng"] })], []);
+    expect(screen.queryByRole("group", { name: "Audience grants" })).toBeNull();
+  });
+});
+
 describe("RepositoryCard: Settings, for maintainers", () => {
   it("is folded; opened it holds the access and the details — source, host, database, origin, branch namespaces — and passes axe", async () => {
     const user = userEvent.setup();
@@ -1339,7 +1391,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
       set_at: SAVED_AT,
     });
     await user.click(toggle());
-    await waitFor(() => expect(out.code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(out.code.onReread).toHaveBeenCalledOnce());
     return { ...out, reread, toggle };
   }
 
@@ -1676,7 +1728,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     // attached-documents list says where the files went.
     expect(await within(section()).findByLabelText("Paths")).toHaveValue("docs/**/*.md\nREADME.md");
     expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
-    expect(code.onDocumentsChanged).toHaveBeenCalledOnce();
+    expect(code.onReread).toHaveBeenCalledOnce();
     expect(toast).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining("brings its Markdown files over as documents"),
       "ok",
@@ -1715,7 +1767,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
       "Not applied by this server: Excluded paths. Try again after the upgrade.",
     );
     expect(toast).not.toHaveBeenCalled();
-    expect(code.onDocumentsChanged).toHaveBeenCalledOnce();
+    expect(code.onReread).toHaveBeenCalledOnce();
     expect(within(section()).getByRole("switch", { name: "Automatic anchors" })).not.toBeChecked();
     expect(within(section()).getByLabelText("Excluded paths")).toHaveValue(" docs/archive/** \n");
     expect(within(section()).getByRole("button", { name: "Save" })).toBeEnabled();
@@ -1869,7 +1921,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section, reread, code } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledOnce());
     // The row says what was saved; then the option is turned off elsewhere.
     reread(ON);
     reread({ ...ON, enabled: false });
@@ -1886,7 +1938,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section, reread, code } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledOnce());
     // One process answers with the saved option; another still serves the status it cached before.
     reread(ON);
     reread(OFF);
@@ -1900,7 +1952,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     await user.click(within(section()).getByLabelText("Link template"));
     await user.paste(TEMPLATE);
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledTimes(2));
     reread(OFF);
     expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
     expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
@@ -1913,7 +1965,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     await user.click(within(section()).getByLabelText("Paths"));
     await user.paste("README.md");
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledTimes(3));
     reread({ ...ON, link_template: TEMPLATE });
     expect(within(section()).getByLabelText("Paths")).toHaveValue("README.md");
   });
@@ -2020,7 +2072,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
     expect(within(section()).getByLabelText("Link template")).toHaveValue("http://example.com/{path}");
     expect(within(section()).getByRole("button", { name: "Save" })).toBeEnabled();
-    expect(code.onDocumentsChanged).not.toHaveBeenCalled();
+    expect(code.onReread).not.toHaveBeenCalled();
     expect(screen.queryByRole("region", { name: "Documents" })).toBeNull();
     // The next save clears the message while it runs.
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ link_template: "" }));
@@ -2069,7 +2121,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const toggle = within(section()).getByRole("switch", { name: "Markdown files as documents" });
     await user.click(toggle);
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledOnce());
     // Save is disabled on the clean form and cannot hold the focus it had.
     expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
     expect(toggle).toHaveFocus();
@@ -2091,7 +2143,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const more = screen.getByRole("button", { name: "More actions for ClickHouse/ClickHouse" });
     more.focus();
     settle(stored({}));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onReread).toHaveBeenCalledOnce());
     await waitFor(() => expect(section()).not.toHaveAttribute("aria-busy"));
     expect(more).toHaveFocus();
   });
