@@ -99,6 +99,20 @@ FacetPersonGroupingField = Annotated[
     ),
 ]
 
+# Whether people's writes here are labelled from their runs' reads, set by
+# namespace.register and collection.settings_set: a person's decision, refused on MCP
+# (`person_fields`).
+LabelPersonWritesField = Annotated[
+    bool | None,
+    Field(
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Label people's writes in this namespace or collection from their runs' reads "
+            "too. Default unchanged (off)."
+        ),
+    ),
+]
+
 
 class NamespaceTypeConfig(BaseModel):
     """Per-(org, namespace, memory_type) configuration.
@@ -401,15 +415,7 @@ class NamespaceRegisterInput(BaseModel):
     facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
-    # A person's decision about people's writes, refused on MCP (`person_fields`).
-    label_person_writes: bool | None = Field(
-        default=None,
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Label people's writes in this namespace from their run's reads too. Default "
-            "unchanged (off)."
-        ),
-    )
+    label_person_writes: LabelPersonWritesField = None
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -664,6 +670,10 @@ class NamespaceGetOutput(AudienceEcho):
     # here (a stored value this build does not know reads as deny), else `allow`; None
     # when not found.
     facet_person_grouping: GroupingPolicy | None = None
+    # Whether people's writes here are labelled from their runs' reads
+    # (`label_person_writes`); None when not found, or when the label settings could not
+    # be read.
+    label_person_writes: bool | None = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).

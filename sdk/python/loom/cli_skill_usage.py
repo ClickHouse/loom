@@ -8,7 +8,9 @@ revision, and the stale codes. `--by-subject` adds who fetched each revision, wh
 server answers to an administrator of the namespace and refuses to anyone else.
 
 A count is a lower bound, and a fetch is a request for the skill's text: the command
-never says what a session did with it.
+never says what a session did with it. A read the dashboard, the assistant or an
+inspection command made is a look: the server lists it with the fetches, and its line
+says "looked at".
 
 Exit 0 when the report was printed, 2 when the server does not serve `skill.usage`.
 """
@@ -19,7 +21,7 @@ import argparse
 import json
 from typing import Any
 
-from loom.cli_skill import _action, _ask, _caller_flags, _print_notes, _shown
+from loom.cli_skill import INSPECT_CONSUMER, _action, _ask, _caller_flags, _print_notes, _shown
 
 USAGE_OP = "skill.usage"
 
@@ -34,7 +36,8 @@ A fetch is a request for a published revision's text that the server's request l
 holds. Every count is a lower bound: the ledger can drop a row, and a copy pulled to a
 folder is read without a fetch. A look from the dashboard, the assistant or
 `loom skill show` is counted apart. The report lists the skills you can list in the
-namespace; --by-subject names who fetched each revision and needs admin on it.
+namespace; --by-subject names who fetched each revision, with a look listed there as
+"looked at", and needs admin on it.
 
 What the server did not apply or could not read is printed on standard error; with
 --json it is in ignored_args and degraded.
@@ -47,6 +50,8 @@ _OVER = {"mcp": "over MCP", "http": "over HTTP (the command, an SDK or a job)"}
 # Who made a read that carries no subject, as a server with sign-in off records it: the
 # dashboard's words.
 NO_SUBJECT = "no sign-in"
+# The server's inspectors; tests/unit/test_inspector_consumers.py holds this copy to them.
+INSPECTOR_CONSUMERS = frozenset({"loom-ui", "loom-assistant", INSPECT_CONSUMER})
 
 
 def add_parsers(actions: Any) -> None:
@@ -72,11 +77,13 @@ def _revision_line(entry: dict[str, Any]) -> str:
 
 
 def _subject_line(entry: dict[str, Any]) -> str:
+    """One principal's reads of one revision. An inspector's are looks, and say so."""
     who = entry.get("subject") or NO_SUBJECT
     transport = str(entry.get("transport") or "")
     over = _OVER.get(transport, f"over {transport}")
+    read = "looked at" if str(entry.get("consumer")) in INSPECTOR_CONSUMERS else "fetched"
     return (
-        f"    {who} fetched revision {entry.get('revision')} between {entry.get('first_at')} "
+        f"    {who} {read} revision {entry.get('revision')} between {entry.get('first_at')} "
         f"and {entry.get('last_at')}, {over}, as {entry.get('consumer')}"
     )
 

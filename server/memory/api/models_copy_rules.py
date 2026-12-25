@@ -186,10 +186,12 @@ class CopyRuleRow(BaseModel):
     # copy it; `failed`: the write failed and the next run tries it again.
     status: Literal["would_apply", "applied", "noop", "refused", "failed"]
     # Why the memory is `noop` (`pending`, `diverged`, `deferred`, `stopped_matching`),
-    # `refused` (`collision`, `removed`, `rejected`, `pending_review`, `not_served`,
-    # `sensitive`, `redacted`, `type_not_copied`, `is_a_copy`, `changed`, `blacklisted`,
-    # `held`) or `failed` (the error's code in lower case); blank for `would_apply` and
-    # `applied`.
+    # `refused` (`labelled`, `collision`, `removed`, `rejected`, `pending_review`,
+    # `not_served`, `sensitive`, `redacted`, `type_not_copied`, `is_a_copy`, `changed`,
+    # `blacklisted`, `held`, `labelled_copy_refused`) or `failed` (the error's code in
+    # lower case); blank for `would_apply` and `applied`. `labelled`: written from reads
+    # of other namespaces or carrying a removal, which a copy would serve wider;
+    # `labelled_copy_refused`: the write found it so after the evaluation.
     reason: str = ""
     # The id of this memory's copy in the destination, a deleted one included; blank
     # when the destination holds none.

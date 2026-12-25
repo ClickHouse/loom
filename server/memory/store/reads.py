@@ -71,7 +71,7 @@ from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
-    PINNED_KEYS_CAP,
+    INDEX_SET_CAP,
     PROCEDURE_GUIDANCE_FIELDS,
     SERVED_VALUE,
     _is_full_row,
@@ -894,9 +894,10 @@ async def heads_by_ids_for_write(
 
     No head is left out by the request's label scope: a write path rewrites every head it
     names, each carrying its label columns into the version written. A read that serves
-    rows calls `heads_by_ids`. On ClickHouse, a statement per slice of ids locates their
-    keys and one per slice of keys reads those keys' heads under FINAL, instead of two per
-    id."""
+    rows calls `heads_by_ids`. A person erasure's added rows read through it too
+    (`id_namespace.heads_with_admission`), which judges each head's admission itself. On
+    ClickHouse, a statement per slice of ids locates their keys and one per slice of keys
+    reads those keys' heads under FINAL, instead of two per id."""
     canonical: dict[str, str] = {}  # each spelling given -> the id
     for mid in map(str, memory_ids):
         try:
@@ -2508,7 +2509,7 @@ def _content_where(
     """The content filters `list_by_namespace` and `count_by_namespace` share, added to
     `where` and `params`, so a page and its count match the same rows. `pinned_only` reads
     the statement's `org` parameter and the names of `label`, and its statement ends with
-    `PINNED_KEYS_CAP`."""
+    `INDEX_SET_CAP`."""
     if memory_type is not None:
         where.append("memory_type = {mt:String}")
         params["mt"] = memory_type
@@ -2693,7 +2694,7 @@ async def list_by_namespace(
         where.append("memory_type NOT IN {xmt:Array(String)}")
         params["xmt"] = list(exclude_memory_types)
 
-    tail = PINNED_KEYS_CAP if pinned_only else ""
+    tail = INDEX_SET_CAP if pinned_only else ""
     order_clause = _LIST_ORDER.get(order_by)
     if order_clause is None:
         raise ValueError(
@@ -3049,7 +3050,7 @@ async def count_by_namespace(
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since
-    tail = PINNED_KEYS_CAP if pinned_only else ""
+    tail = INDEX_SET_CAP if pinned_only else ""
     row = await ch.query_one(
         f"SELECT count() AS n FROM loom.memory FINAL WHERE {' AND '.join(where)} {tail}",
         params=params,

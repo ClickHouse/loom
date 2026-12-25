@@ -17,6 +17,9 @@ export interface HeldBatch {
   toastId: number;
   /** A write that failed: its draft gets its buttons back. */
   failed: (p: TuneProposal, e: unknown) => void;
+  /** A write the server answered, with its answer. A reject sent as the page goes tells
+   *  nobody: the page is gone. */
+  landed?: (p: TuneProposal, answer: { ignored_args?: string[] }) => void;
   /** Its send, once started: a later send, and a read of its card, wait for it. */
   sending?: Promise<void>;
 }
@@ -64,7 +67,7 @@ async function sendEach(batch: HeldBatch): Promise<void> {
     while (batch.drafts.length > 0) {
       const p = batch.drafts[0];
       try {
-        if (p.reject) await decideOntologyDraft(p.reject);
+        if (p.reject) batch.landed?.(p, await decideOntologyDraft(p.reject));
       } catch (e) {
         batch.failed(p, e);
       }

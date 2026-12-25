@@ -677,7 +677,11 @@ naming it by `address_sha256`, never by title or upstream id.
 Finished records (`purged`, `cancelled`, a `restorable` record in `removed`, and a
 `restorable` `candidate`, which only a retirement that stopped between its two inserts
 leaves) are deleted by key, every version, 120 days after `changed_at`, past the 89-day
-restore window. The table has no TTL: a TTL merge could leave an older version of a key
+restore window.
+A knowledge delivery a publication parked for a `purged` record stays parked after the
+record is deleted, by its own `last_error`
+([parked deliveries](../operations/postgres.md#what-the-boot-checks)).
+The table has no TTL: a TTL merge could leave an older version of a key
 the `FINAL` winner, and a resurfaced privacy `removed` record would purge a document
 written again at the address.
 

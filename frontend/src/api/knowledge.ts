@@ -486,6 +486,8 @@ export async function listKnowledge(
     fields?: string[];
     /** Only documents whose source_uri starts with one of these. */
     uriPrefix?: string[];
+    /** Match a literal part of the document address in any case. */
+    uriContains?: string;
     /** Also the documents of these namespaces, each read-checked. */
     namespaces?: string[];
     /** Newest first by upload (`ingested`, the default) or by the document's date at its
@@ -530,6 +532,7 @@ export async function listKnowledge(
     include_superseded: opts.include_superseded || false,
     limit: opts.limit || 100,
     ...(opts.uriPrefix?.length ? { uri_prefix: opts.uriPrefix } : {}),
+    ...(opts.uriContains ? { uri_contains: opts.uriContains } : {}),
     // The default order is sent as no key: the request a build without `order` reads.
     ...(opts.order && opts.order !== "ingested" ? { order: opts.order } : {}),
     ...(opts.since ? { since: opts.since } : {}),

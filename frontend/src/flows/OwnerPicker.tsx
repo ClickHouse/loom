@@ -15,6 +15,7 @@ type Owner = { subject: string; role: string; self: boolean; viewer: boolean };
 export function OwnerPicker({
   org,
   namespace,
+  allowGroup,
   value,
   error,
   disabled,
@@ -22,6 +23,7 @@ export function OwnerPicker({
 }: {
   org: string;
   namespace: string;
+  allowGroup: boolean;
   value: string;
   error: string | null;
   disabled: boolean;
@@ -67,7 +69,9 @@ export function OwnerPicker({
     },
     [org, namespace, me],
   );
-  const matches = people.filter((p) => p.subject.toLowerCase().includes((query ?? "").trim().toLowerCase()));
+  const term = (query ?? "").trim().toLowerCase();
+  const matches = people.filter((p) => p.subject.toLowerCase().includes(term));
+  const group = value.trim().toLowerCase().startsWith("group:");
   const expanded = query !== null && !disabled;
   const open = expanded && matches.length > 0;
   const close = () => {
@@ -161,7 +165,7 @@ export function OwnerPicker({
                 pick(item);
               }}
               onMouseEnter={() => setActive(index)}
-              className={`flex justify-between gap-2 px-3 py-2 ${item.viewer ? "cursor-not-allowed text-text-muted" : "cursor-pointer"} ${index === active ? "bg-surface-2" : ""}`}
+              className={`flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2 ${item.viewer ? "cursor-not-allowed text-text-muted" : "cursor-pointer"} ${index === active ? "bg-surface-2" : ""}`}
             >
               <span className="wrap-anywhere">
                 {item.subject}
@@ -171,13 +175,24 @@ export function OwnerPicker({
             </li>
           ))}
       </ul>
-      {expanded && (status || !matches.length) && (
+      {expanded && !group && (status || !matches.length) && (
         <p role="status" className="mt-1 text-xs text-text-muted">
           {status || "No matching members. Check the account or add a writer under Members."}
         </p>
       )}
-      <p id="steward-hint" className="mt-1.5 text-xs text-text-muted">
-        People with a writer or admin grant on this namespace can review. Manage access under Members.
+      <p id="steward-hint" aria-live="polite" className="mt-1.5 text-xs text-text-muted">
+        {group ? (
+          allowGroup ? (
+            "A group names a team. Only the backup owner sees this item under Mine. Choose a person for direct follow-up."
+          ) : (
+            "Choose a person as the backup owner."
+          )
+        ) : (
+          <>
+            Choose a writer or admin from Members.
+            {allowGroup && " For a synced group, enter group:<id>."}
+          </>
+        )}
       </p>
     </div>
   );
