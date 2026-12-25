@@ -15,6 +15,7 @@ import pytest
 
 from server.core import request_work
 from server.insights.app import mentor, mentor_rules
+from server.knowledge.app import knowledge_search
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import context_pack
@@ -258,6 +259,30 @@ async def test_a_pack_whose_other_section_does_not_run_waits_for_the_advice(
     assert _legs(out) == [
         ("namespace_health", "searched", None),
         ("knowledge", "skipped", "no_query"),
+    ]
+
+
+async def test_a_pack_whose_other_section_failed_its_scope_waits_for_the_advice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    advice = _Advice(monkeypatch)
+    asyncio.get_running_loop().call_later(0.05, advice.release["namespace_health"].set)
+
+    async def no_scope(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("scope read failed")
+
+    monkeypatch.setattr(knowledge_search, "resolve_search", no_scope)
+    asked = ["namespace_health", "knowledge"]
+    out = await asyncio.wait_for(
+        handle_context_pack(_advised(*asked, include_knowledge=True)),
+        10,
+    )
+
+    assert _sections(out) == ["namespace_health"]
+    assert advice.stopped == []
+    assert [leg[:2] for leg in _legs(out)] == [
+        ("namespace_health", "searched"),
+        ("knowledge", "unavailable"),
     ]
 
 

@@ -2668,16 +2668,18 @@ async def _await_sections(
         tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
     try:
         held = {task for name, task in tasks.items() if name not in advisory}
+        timed_out = False
         while held:
             left = None if until is None else max(0.0, until - loop.time())
             done, held = await asyncio.wait(held, timeout=left, return_when=asyncio.FIRST_COMPLETED)
             if not done:
+                timed_out = True
                 break
             if any(task.cancelled() for task in done):
                 raise asyncio.CancelledError
         stopped = [name for name, task in tasks.items() if not task.done()]
         answers = [task.result() if task.done() else None for task in tasks.values()]
-        return answers, stopped, bool(held)
+        return answers, stopped, timed_out
     finally:
         for task in tasks.values():
             task.cancel()
@@ -2786,8 +2788,13 @@ async def _gather_sections(
     }
     if not input.reviewed_only:
         sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
-    # A pack that runs no other section waits for the advisory ones like any section.
-    runs_others = any(_runs(st.wanted, input, n) for n in _PACK_SECTIONS if n not in _ADVISORY)
+    # A pack that runs no other section waits for the advisory ones like any section. One
+    # whose scope already failed (`st.failed`) answers at once and does not count.
+    runs_others = any(
+        _runs(st.wanted, input, n) and n not in st.failed
+        for n in _PACK_SECTIONS
+        if n not in _ADVISORY
+    )
     advisory = _ADVISORY if runs_others else ()
     answers, stopped, timed_out = await _await_sections(until, sections, advisory)
     if timed_out:
