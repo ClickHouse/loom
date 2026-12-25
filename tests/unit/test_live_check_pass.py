@@ -7,8 +7,8 @@ engine this build does not serve are left alone; under `enforce` a pass checks n
 before the process reads the approved live hosts, unless the implicit listing is off,
 where it writes an approved source the allowlist omits as refused; the unsafe gauge
 counts refused and stale registrations; and sources held for their environment tier take
-no place in a pass, nor in the gauge, and one held after the pass read it counts as no
-check."""
+no place in a pass, nor in the unsafe gauge but in the held one, and one held after the
+pass read it counts as no check."""
 
 from __future__ import annotations
 
@@ -64,8 +64,14 @@ _PASSING = [
 @pytest.fixture
 def run(store: Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The pass's surroundings: an adapter whose checklist sleeps on the slow host, the
-    failures the pass notes, the timeouts counted and the gauge set."""
-    seen: dict[str, Any] = {"failures": [], "timeouts": 0, "gauge": None, "checked": []}
+    failures the pass notes, the timeouts counted and the gauges set."""
+    seen: dict[str, Any] = {
+        "failures": [],
+        "timeouts": 0,
+        "gauge": None,
+        "held": None,
+        "checked": [],
+    }
 
     async def checklist_of(c: checklist.Candidate, secret: str, *, principal: str) -> Any:
         seen["checked"].append(c.host)
@@ -90,6 +96,9 @@ def run(store: Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(handlers.metrics, "record_live_check_failure", timeout)
     monkeypatch.setattr(
         worker.metrics, "set_live_registrations_unsafe", lambda n: seen.__setitem__("gauge", n)
+    )
+    monkeypatch.setattr(
+        worker.metrics, "set_live_registrations_tier_held", lambda n: seen.__setitem__("held", n)
     )
     monkeypatch.setattr(
         pass_context, "note_failure", lambda e, what="": seen["failures"].append(type(e).__name__)
@@ -295,7 +304,8 @@ async def test_sources_held_for_their_tier_leave_the_pass_to_the_others(
 ) -> None:
     """Fails when held sources, which no check renews, take the pass's page ahead of a
     source that serves, are claimed and counted as checked, keep the pass from going idle,
-    or count as unsafe for a hold, a tier configuration rather than a failing check."""
+    or count as unsafe for a hold, a tier configuration rather than a failing check, rather
+    than in the held gauge."""
     monkeypatch.setattr(settings, "environment_tier", "staging")
     monkeypatch.setattr(worker, "_DUE_MAX", 2)
     claims: list[str] = []
@@ -319,7 +329,7 @@ async def test_sources_held_for_their_tier_leave_the_pass_to_the_others(
         )
     _due(store, "quick", "db.example.com", datetime(2026, 1, 9), check_ok_at=naive_utc_now_ms())
     assert await worker.run_pass() == {"checked": 1, "refused": 0} | _NO_PROBES
-    assert run["checked"] == ["db.example.com"] and run["gauge"] == 0
+    assert run["checked"] == ["db.example.com"] and (run["gauge"], run["held"]) == (0, 3)
     assert [c for c in claims if c.startswith("live.check/")] == ["live.check/acme/team/quick"]
     for n in range(3):
         assert _head(store, f"held{n}")["checked_at"] == datetime(2026, 1, 1 + n)

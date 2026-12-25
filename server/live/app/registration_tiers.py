@@ -5,10 +5,12 @@ An add of a source whose tier differs from the deployment's needs a namespace ad
 override reason, which binds to that pair of tiers. A source whose tier and the
 deployment's differ with no override for the pair is held: the broker answers each of
 its legs `unavailable` with reason `tier_mismatch` before any budget, credential or
-upstream request, the check worker neither checks nor probes it and leaves it out of its
-gauges (`server.live.store.sources.TIER_SERVES`), a cards run reads no value from it, and
-an admin's check, a rotate or an approval is refused before it reaches the upstream.
-Nothing is rewritten when the deployment's tier changes: every leg checks again.
+upstream request, a search leaves it out of its source cap and row budget, the check
+worker neither checks nor probes it and counts it in its held gauge alone
+(`server.live.store.sources.TIER_SERVES`), its catalogue card reads `not_syncing`, a cards
+run reads no value from it, and an admin's check, a rotate or an approval is refused
+before it reaches the upstream. Nothing is rewritten when the deployment's tier changes:
+every leg checks again.
 """
 
 from __future__ import annotations

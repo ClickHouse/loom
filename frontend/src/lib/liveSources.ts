@@ -122,7 +122,11 @@ export function reapproving(row: Pick<LiveSourceRow, "pending_spec" | "active_sp
  *  who sees no checks, reads who can. */
 export function stateLine(row: LiveSourceRow, admin: boolean): string {
   // A source held for its tier serves nothing whatever its checks say.
-  if (row.tier_check?.state === "mismatch") return tierLine(row.tier_check, "registration");
+  const tier = row.tier_check;
+  if (tier?.state === "mismatch")
+    return admin
+      ? tierLine(tier, "registration")
+      : `Not serving: tier ${tier.tier} does not match this ${tier.deployment_tier} deployment; a namespace admin sets its tier`;
   switch (row.serving) {
     case "ready":
       return "Ready";

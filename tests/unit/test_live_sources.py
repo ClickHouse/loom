@@ -266,12 +266,13 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
 
     async def unsafe_counts(
         max_age_s: int, *, deployment_tier: str, ch: Any = None
-    ) -> tuple[int, int]:
+    ) -> tuple[int, int, int]:
         cutoff = naive_utc_now_ms() - timedelta(seconds=max_age_s)
         heads = serving_heads(deployment_tier)
         refused = sum(h["check_state"] == "refused" for h in heads)
         stale = sum(h["check_state"] == "ready" and h["check_ok_at"] < cutoff for h in heads)
-        return refused, stale
+        live = sum(len(s.heads(org, ns)) for org, ns in s.namespaces())
+        return refused, stale, live - len(heads)
 
     async def fleet_at(ch: Any, migration: int) -> bool:
         return s.fleet

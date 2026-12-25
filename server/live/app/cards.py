@@ -895,7 +895,10 @@ def _state(row: SourceRow, ops: Sequence[ActiveOp]) -> CardState:
     """A registration's state as a catalogue card names it: a ready one serving is
     current, or failed while one of its active operations `ops`, whether or not the reader
     is shown it, failed its scheduled probe `probes.PROBE_FAILURES_FAILED` times in a row; a
-    pending one unknown, and a refused or stale one not syncing."""
+    pending one unknown, and a refused or stale one, or one held for its environment tier,
+    not syncing."""
+    if registration_tiers.held(row):
+        return "not_syncing"
     serving, _ = registrations.serving_state(row, utc_now())
     if serving != "ready":
         return "unknown" if serving == "pending" else "not_syncing"

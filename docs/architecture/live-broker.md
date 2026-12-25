@@ -1096,11 +1096,11 @@ nothing and `live.source.check` answers `BACKEND_UNAVAILABLE` with a 30 s wait
 ([approved live hosts](security.md#approved-live-hosts)). A registration held for its
 environment tier is not run: the check reaches the target the hold keeps Loom from, so
 it writes nothing and `live.source.check` refuses it with 422 `tier_mismatch`. The
-worker's re-check and probe reads and both of its gauges leave it out
+worker's re-check and probe reads and its unsafe and probe gauges leave it out
 (`sources.TIER_SERVES`), so held registrations never take a pass's places from the
-others. Its passing check then ages, so a registration held past
-`live_registration_check_max_age_s` lists `stale`, and serves again after the first check
-that passes once the tiers agree.
+others; `loom.live.registrations_tier_held` counts them. Its passing check then ages, so
+a registration held past `live_registration_check_max_age_s` lists `stale`, and serves
+again after the first check that passes once the tiers agree.
 
 Two rules decide whether a registration serves, and the broker's classify step and
 `live.source.list` read both. The first is its environment tier
@@ -1293,10 +1293,11 @@ source's search is in none of them, and its `live.leg` rows hold no outcome. The
 metrics count callers' legs alone: a probe, Loom's own leg, is in neither
 `loom.live.legs` nor `loom.live.leg_duration`. The check
 pass counts `loom.live.check_failures` {`reason`} and `loom.live.owner_notices` {`kind`},
-and sets the gauge `loom.live.registrations_unsafe` on the workers-lease holder, which
+and sets the gauges `loom.live.registrations_unsafe`, which
 `LoomRemoteRegistrationUnsafe` reads
-([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
-lease sets it to 0, since a gauge keeps exporting its last value. Its probes set
+([alerts](../operations/alerts.md#loomremoteregistrationunsafe)), and
+`loom.live.registrations_tier_held` on the workers-lease holder; a process that loses the
+lease sets both to 0, since a gauge keeps exporting its last value. Its probes set
 `loom.live.probe_failing_operations`, which `LoomLiveProbeFailing` reads
 ([alerts](../operations/alerts.md#loomliveprobefailing)).
 `loom.live.handle_refusals` {`reason`: `org_bytes`, `fleet`} counts the results not

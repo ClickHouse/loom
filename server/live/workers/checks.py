@@ -1,10 +1,10 @@
 """Probe each approved operation of a ready live source with its golden parameters every
 `source_probe_interval_seconds`, then run each live source's checklist again every
 `live_registration_recheck_s`, the longest unchecked first. Gauges count the live sources
-that do not serve (refused, or past their check's age) and the operations whose last
-probe failed. A live source held for its environment tier (`registration_tiers.held`) is
-not probed, checked or counted: the pass's reads leave it out (`sources.TIER_SERVES`), so
-held sources never fill a page.
+that do not serve (refused, or past their check's age), those held for their environment
+tier, and the operations whose last probe failed. A live source held for its tier
+(`registration_tiers.held`) is not probed, checked or counted among the others: the
+pass's reads leave it out (`sources.TIER_SERVES`), so held sources never fill a page.
 
 The probes run first, so slow re-checks never keep a pass from them. A pass starts at most
 `PROBES_PER_PASS`, the longest unprobed first, at most `PROBES_AT_ONCE` registrations at
@@ -87,10 +87,11 @@ async def run_pass() -> dict[str, int]:
         refused=refused_orgs,
         limit=_DUE_MAX,
     )
-    refused, stale = await sources.unsafe_counts(
+    refused, stale, held = await sources.unsafe_counts(
         settings.live_registration_check_max_age_s, deployment_tier=tier
     )
     metrics.set_live_registrations_unsafe(refused + stale)
+    metrics.set_live_registrations_tier_held(held)
     with record_pass("live_registration_check") as rec:
         rec.outcome = result
         any_due = await _probe_phase(refused_orgs, result)

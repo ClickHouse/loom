@@ -4775,14 +4775,16 @@ the same way (`server/live/app/registration_tiers.py`):
   deployment's is refused with 422 `tier_mismatch` without a reason, before the checklist
   contacts the target. A re-add without `tier` keeps the stored tier and its override, and
   `''` takes the deployment's.
-- **Holds.** A held live source serves no call. The broker answers each of its legs
-  `unavailable` with reason `tier_mismatch` (a `live.query` call, a search's live leg, a
-  probe, a catalogue refresh) before any budget draw, credential or upstream request; the
+- **Holds.** A held live source serves no call. Each of its legs answers `unavailable`
+  with reason `tier_mismatch` (a `live.query` call, a search's live leg, a probe, a
+  catalogue refresh) before any budget draw, credential or upstream request, and a
+  search's leg takes no place under its source cap and no share of its rows; the
   `live_registration_check` worker neither checks nor probes it, writes nothing for it and
-  leaves it out of its gauges; a cards run reads no value; and `live.source.check`,
-  `live.source.rotate` and `live.source.approve`, whose checks would reach the target, are
-  refused with the same 422. Its catalogue card stays: the card names what exists in the
-  namespace, and each call says why it serves nothing.
+  counts it in `loom.live.registrations_tier_held` alone; a cards run reads no value; and
+  `live.source.check`, `live.source.rotate` and `live.source.approve`, whose checks would
+  reach the target, are refused with the same 422. Its catalogue card stays, its state
+  `not_syncing`: the card names what exists in the namespace, and each call says why it
+  serves nothing.
 - **One override per deployment.** A row holds one override, bound to one pair of tiers.
   Two deployments of different tiers that share a store read the same row, so at most one
   of them runs it on an override: register one live source per deployment instead.

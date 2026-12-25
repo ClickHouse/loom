@@ -1,7 +1,8 @@
 """The check worker's registration reads (`sources.due_for_check`, `sources.unsafe_counts`)
 on clickhouse-local against the production table: a registration held for its
-environment tier, which no check renews, is neither due nor counted, so held ones that
-are the longest unchecked never fill the page ahead of one that serves; an override for
+environment tier, which no check renews, is neither due nor counted as unsafe, so held
+ones that are the longest unchecked never fill the page ahead of one that serves, and is
+counted apart; an override for
 the deployment's pair serves, one for another pair or one the broker cannot read holds,
 as `registration_tiers.held` decides, and a deployment with no tier holds nothing."""
 
@@ -101,10 +102,12 @@ def test_a_deployment_with_no_tier_checks_every_registration() -> None:
     assert len(_due(len(_SOURCES), tier="")) == len(_SOURCES)
 
 
-def test_the_unsafe_counts_leave_held_registrations_out() -> None:
+def test_the_unsafe_counts_count_held_registrations_apart() -> None:
     """Fails when a hold, a tier configuration rather than a failing check, counts as a
-    refused or stale registration."""
+    refused or stale registration, or goes uncounted, so a changed deployment tier that
+    stops every source of another tier shows in no gauge."""
     counts = asyncio.run(sources.unsafe_counts(7200, deployment_tier=_TIER, ch=_CH))  # type: ignore[arg-type]
-    assert counts == (1, 3)  # refused; overridden, matched, inherited
+    # refused; overridden, matched, inherited; the nine whose tier holds them
+    assert counts == (1, 3, 9)
     every = asyncio.run(sources.unsafe_counts(7200, deployment_tier="", ch=_CH))  # type: ignore[arg-type]
-    assert every == (2, 7 + len(_UNREAD))
+    assert every == (2, 7 + len(_UNREAD), 0)

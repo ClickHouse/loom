@@ -69,8 +69,8 @@ _KEY = "org = {org:String} AND namespace = {ns:String} AND source_name = {name:S
 # `environment_tier.override_from_json` reads (a reason, an actor and a time) for their
 # pair. A time ClickHouse parses but `datetime.fromisoformat` refuses still serves here
 # and holds in Python; `override_json` never writes one. The check worker's queues and
-# gauges leave a held one out: nothing checks or probes it, so its check and probe times
-# never move.
+# its other gauges leave a held one out, which `unsafe_counts` counts apart: nothing
+# checks or probes it, so its check and probe times never move.
 TIER_SERVES: Final = (
     "(tier = '' OR {dep:String} = '' OR tier = {dep:String} "
     "OR (JSONExtractString(tier_override, 'tier') = tier "
@@ -232,19 +232,21 @@ async def due_for_check(
 
 async def unsafe_counts(
     max_age_s: int, *, deployment_tier: str, ch: _CHClient | None = None
-) -> tuple[int, int]:
-    """How many registrations their last check refused, and how many ready ones no check
-    passed within `max_age_s`: (refused, stale). One held for its tier on a deployment of
-    `deployment_tier` (TIER_SERVES) counts in neither: a tier configuration, not a failing
-    check, which no check renews."""
+) -> tuple[int, int, int]:
+    """How many registrations their last check refused, how many ready ones no check
+    passed within `max_age_s`, and how many are held for their tier on a deployment of
+    `deployment_tier` (not TIER_SERVES): (refused, stale, held). A held one counts as held
+    alone: a tier configuration, not a failing check, which no check renews."""
     row = await (ch or _default_client()).query_one(
-        "SELECT countIf(check_state = 'refused') AS refused, "
-        "countIf(check_state = 'ready' "
-        "AND check_ok_at < now64(3) - toIntervalSecond({max_age:UInt32})) AS stale "
-        f"FROM {TABLE} FINAL WHERE deleted = 0 AND {TIER_SERVES}",
+        f"WITH {TIER_SERVES} AS serves "
+        "SELECT countIf(serves AND check_state = 'refused') AS refused, "
+        "countIf(serves AND check_state = 'ready' "
+        "AND check_ok_at < now64(3) - toIntervalSecond({max_age:UInt32})) AS stale, "
+        "countIf(NOT serves) AS held "
+        f"FROM {TABLE} FINAL WHERE deleted = 0",
         params={"max_age": max_age_s, "dep": deployment_tier},
     )
-    return (int(row["refused"]), int(row["stale"])) if row else (0, 0)
+    return (int(row["refused"]), int(row["stale"]), int(row["held"])) if row else (0, 0, 0)
 
 
 async def approved_hosts(*, ch: _CHClient | None = None) -> dict[str, frozenset[str]]:

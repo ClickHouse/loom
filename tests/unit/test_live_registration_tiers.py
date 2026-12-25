@@ -261,6 +261,22 @@ async def test_an_override_is_stored_with_who_gave_it_and_audited_as_a_digest(
     assert subject["tier_override"]["reason"]["chars"] == len("a read-only replica")
 
 
+async def test_a_reason_sent_while_the_tiers_agree_stores_nothing(
+    store: Store, staging: None
+) -> None:
+    """Fails when a reason sent with a tier that matches the deployment's is stored or
+    audited as an override, so an admin's words outlive any need for them."""
+    add = _first(tier="staging", tier_override_reason="a read-only replica")
+    out = await handlers.handle_add(add)
+    [row] = store.rows
+    assert (row["tier"], row["tier_override"]) == ("staging", "")
+    assert out.tier_check is not None and out.tier_check.state == "match"
+    assert out.tier_check.override is None
+    subject = handlers.audit_subject(add, out.model_dump())
+    assert subject["tier_check"] == "match" and "tier_override" not in subject
+    assert "a read-only replica" not in json.dumps(subject, default=str)
+
+
 async def test_a_readd_without_a_tier_keeps_the_tier_and_its_override(
     store: Store, staging: None
 ) -> None:
@@ -285,14 +301,23 @@ async def test_an_empty_tier_takes_the_deployment_s_and_drops_the_override(
 
 
 async def test_a_tier_waits_for_every_process_to_run_the_migration(
-    store: Store, staging: None
+    store: Store, staging: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a tier or override is stored while an older build, whose rewrite of the
     row drops both, may still serve; an add that keeps both waits for nothing."""
-    store.fleet = False
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        return migration != registration_tiers.LIVE_TIER_MIGRATION
+
+    monkeypatch.setattr(registration_tiers.machines, "fleet_at", fleet_at)
     e = await _refusal(handlers.handle_add(_first(tier="staging")))
     assert isinstance(e, OverloadedError) and e.extra["reason"] == "rollout_incomplete"
     assert store.connects == [] and store.rows == []
+    store.seed(tier="production", tier_override=stored_override())
+    await handlers.handle_add(_add(objects=["db.events"]))
+    head = store.newest("acme", "team", "events")
+    assert head is not None and head["version"] == 2
+    assert (head["tier"], head["tier_override"]) == ("production", stored_override())
 
 
 async def test_an_untiered_add_waits_for_no_tier_migration(
@@ -381,7 +406,7 @@ async def test_an_override_stays_while_the_deployment_sets_no_tier(store: Store)
 
 
 async def test_the_list_shows_each_tier_and_the_reason_to_admins_alone(
-    store: Store, staging: None, monkeypatch: pytest.MonkeyPatch
+    store: Store, staging: None
 ) -> None:
     store.seed(tier="production", tier_override=stored_override())
     store.seed(source_name="other", source_id="src-2", tier="development")

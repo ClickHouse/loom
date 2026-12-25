@@ -66,18 +66,21 @@ describe("stateLine", () => {
     expect(stateLine(liveRow({ serving: "ready" }), false)).toBe("Ready");
   });
 
-  // Fails when a source held for its tier reads Ready, which the broker never serves, or
-  // its line leaves out either tier.
+  // Fails when a source held for its tier reads Ready, which the broker never serves, its
+  // line leaves out either tier, or a reader below namespace admin is told to set the
+  // tier, which only a namespace admin may.
   it("says a source held for its tier is not serving, whatever its checks say", () => {
     const held = liveRow({
       serving: "ready",
       tier: "production",
       tier_check: { state: "mismatch", tier: "production", deployment_tier: "staging" },
     });
-    for (const admin of [true, false])
-      expect(stateLine(held, admin)).toBe(
-        "Not serving: tier production does not match this staging deployment. Set the tier, or have a namespace admin record an override reason.",
-      );
+    expect(stateLine(held, true)).toBe(
+      "Not serving: tier production does not match this staging deployment. Set the tier, or have a namespace admin record an override reason.",
+    );
+    expect(stateLine(held, false)).toBe(
+      "Not serving: tier production does not match this staging deployment; a namespace admin sets its tier",
+    );
     const matched = liveRow({ tier_check: { state: "inherited", tier: "staging", deployment_tier: "staging" } });
     expect(stateLine(matched, false)).toBe("Ready");
   });

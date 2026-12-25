@@ -225,6 +225,7 @@ _live_cache: Any = None
 _live_check_failures: Any = None
 _live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
+_live_registrations_tier_held: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
 _fetch_fresh: Any = None
@@ -1849,7 +1850,8 @@ def _init_live_instruments(meter: Any) -> None:
     never a registration, a source name or an org. A leg or transition under private
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
-    global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
+    global _live_check_failures, _live_registrations_unsafe, _live_registrations_tier_held
+    global _live_owner_notices
     global _live_verifies, _live_cancels, _live_handle_refusals, _fetch_fresh
     _live_legs = meter.create_counter(
         name="loom.live.legs",
@@ -1893,6 +1895,13 @@ def _init_live_instruments(meter: Any) -> None:
         name="loom.live.registrations_unsafe",
         description="Live sources that do not serve: refused by their last checklist run, or "
         "ready with no passing run within live_registration_check_max_age_s",
+        unit="{registration}",
+    )
+    # Set beside it: a changed deployment tier stops every source of another tier at once.
+    _live_registrations_tier_held = meter.create_gauge(
+        name="loom.live.registrations_tier_held",
+        description="Live sources whose environment tier differs from the deployment's with "
+        "no override for the pair, so they serve no call",
         unit="{registration}",
     )
     _live_owner_notices = meter.create_counter(
@@ -3058,10 +3067,23 @@ def set_live_registrations_unsafe(count: int) -> None:
         pass
 
 
-def clear_live_registrations_unsafe() -> None:
-    """`loom.live.registrations_unsafe` at 0: this process runs no more check passes, and
-    a gauge keeps exporting its last value. Never raises."""
+def set_live_registrations_tier_held(count: int) -> None:
+    """`loom.live.registrations_tier_held`, as the check worker's pass counted it. Never
+    raises."""
+    if _live_registrations_tier_held is None:
+        return
+    try:
+        _live_registrations_tier_held.set(int(count))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_live_registration_gauges() -> None:
+    """`loom.live.registrations_unsafe` and `loom.live.registrations_tier_held` at 0: this
+    process runs no more check passes, and a gauge keeps exporting its last value. Never
+    raises."""
     set_live_registrations_unsafe(0)
+    set_live_registrations_tier_held(0)
 
 
 def record_live_owner_notice(*, kind: str) -> None:
