@@ -5705,6 +5705,7 @@ d9a9b49ab646	SELECT chunk_id, path, scope, kind, start_line, end_line, content, 
 d9aa419d2fc6	SELECT groupUniqArray(cid) AS cids FROM loom.chunk_ivf WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND cid != ? AND (user_id = {uid:String} AND (cityHash6
 d9b044f15577	WITH ( SELECT groupArray((entity_a, entity_b)) FROM ( SELECT DISTINCT entity_a, entity_b FROM loom.entity_edge_memories WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {k:String}
 d9b16651542c	ALTER TABLE loom.entity_edge_memories DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync
+d9b861815174	SELECT t.session_id AS session_id, t.agent AS agent, t.user_id AS user_id, groupUniqArray(v.source_class) AS classes FROM ( SELECT evidence_id, session_id, agent, user_id FROM loom.memory_evidence WHE
 d9ba59ba0937	SELECT namespace, count() AS n FROM loom.documents FINAL WHERE org = {org:String} AND (namespace IN {ls_g0:Array(String)}) AND superseded_at IS NULL GROUP BY namespace LIMIT {lim:UInt32}
 d9bf5d828cc2	WITH splitByNonAlpha(lowerUTF8(content)) AS words, length(arrayFilter(t -> length(t) >= ?, words)) AS dl SELECT namespace, thread_id AS session_id, msg_id, cityHash64(content) AS h, toString(role) AS
 d9bfdef1abeb	SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS id, max(version) AS head, countIf(redacted_at IS NOT NULL) AS redacted, uniqExact(version) AS versions, arrayMax(arrayMap( (a, b)
