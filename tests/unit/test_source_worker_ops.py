@@ -29,7 +29,13 @@ import pytest
 
 from server.auth import authz, machines, service_accounts
 from server.core import grant_cache, leases, ratelimit, shielded
-from server.core.errors import LoomServerError, ModelCallRefused, OverloadedError
+from server.core.errors import (
+    HoldsUnreadableError,
+    LegalHoldError,
+    LoomServerError,
+    ModelCallRefused,
+    OverloadedError,
+)
 from server.core.hashing import sha256_document_text
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -64,6 +70,7 @@ from server.knowledge.domain.assigned_source import (
     encode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
@@ -2794,6 +2801,48 @@ def test_a_commit_never_moves_the_checkpoint_past_a_removal_it_did_not_apply(
     assert (after["checkpoint"], after["turn_seq"], after["turn_done"]) == ("before", 1, False)
     assert uri in library.docs and world.leases  # the turn goes on
     # The same commit again, once the store answers, applies both.
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", library.bulk_delete)
+    again = _commit(claim, 2, checkpoint="after", done=True, observations=gone)
+    assert again.retired == 1 and uri not in library.docs
+    assert world.detail()["checkpoint"] == "after"
+
+
+@pytest.mark.parametrize("kept", ["holds_unread", "delete_holds_unread", "hold_placed_since"])
+def test_a_reported_retirement_the_holds_keep_back_refuses_the_commit(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch, kept: str
+) -> None:
+    """Fails when a commit whose reported copy stayed live, because the holds could not be
+    read or a hold placed since the read refused the delete, counts it retired or stores
+    its checkpoint: a reported copy has no queue entry, so nothing would retire it."""
+    src = world.assign()
+    claim = _claim().claim
+    uri = library.seed(src.source_id, "page-1")
+    gone = [{"document_id": "page-1", "kind": "gone"}]
+    assert _commit(claim, 1, checkpoint="before").status == "ok"
+
+    async def unread(org: str, namespace: str, uris: list[str]) -> dict[str, tuple[int, ...]]:
+        raise HoldsUnreadable("the holds did not answer")
+
+    async def refused(input: Any, **_: Any) -> None:
+        if kept == "hold_placed_since":
+            raise LegalHoldError("held", namespace=HOME, held=list(input.source_uris))
+        raise HoldsUnreadableError("unread")
+
+    held_documents = cleanup.legal_holds.held_documents
+    if kept == "holds_unread":
+        monkeypatch.setattr(cleanup.legal_holds, "held_documents", unread)
+    else:
+        monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", refused)
+    error = _refused(
+        lambda: _commit(claim, 2, checkpoint="after", done=True, observations=gone),
+        "HOLDS_UNREADABLE",
+    )
+    assert error.status_code == 503
+    after = world.detail()
+    assert (after["checkpoint"], after["turn_seq"], after["turn_done"]) == ("before", 1, False)
+    assert uri in library.docs and library.deletes == [] and world.leases
+    # The same commit again, once the holds answer and keep nothing, applies both.
+    monkeypatch.setattr(cleanup.legal_holds, "held_documents", held_documents)
     monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", library.bulk_delete)
     again = _commit(claim, 2, checkpoint="after", done=True, observations=gone)
     assert again.retired == 1 and uri not in library.docs

@@ -1186,10 +1186,14 @@ the Postgres authority a copy whose newest commit still waits on its publication
 held. The copies are retired in one bulk delete under the turn's
 lease, with one `knowledge.delete` audit row that carries the source id, the count and
 the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
-removal that was not applied. The answer's `retired` is the number of copies retired,
-and the source's `sync.removed` is the total its turn's commits retired. A worker
-reader whose upstream marks each document it deletes sends no `absent` observation at
-all, so a copy its listing no longer names stays: a table profile with
+removal that was not applied. A copy a legal hold covers is kept, with a deferral the
+hold's release runs. A reported copy has no retirement queue entry, so when the holds
+cannot be read, or a hold placed since the read refuses the delete, the commit is
+refused with 503 `HOLDS_UNREADABLE` before its checkpoint is written, and the next turn
+reads again from the checkpoint before it. The answer's `retired` is the number of
+copies retired, and the source's `sync.removed` is the total its turn's commits retired.
+A worker reader whose upstream marks each document it deletes sends no `absent`
+observation at all, so a copy its listing no longer names stays: a table profile with
 `deletion_mode: column` ([the table reader](source-mapping.md#the-table-reader)). One
 with `deletion_mode: snapshot` reports absence only after a listing whose row counts held
 while it was read, under the share below.

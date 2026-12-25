@@ -15,7 +15,9 @@ Inside the turn `stored` lists the source's copies (ids, revisions and hashes, n
 text), all of them or those of the documents a call names, `put` writes one document
 as the source's copy at the source's own address (`copy_uri`), and a commit's
 `observations` retire the copies of documents the upstream no longer serves
-(`domain.source_worker_observations`). A copy is the sync's document: its actor is
+(`domain.source_worker_observations`). Such a copy has no retirement queue entry, so a
+commit whose retirement unread legal holds keep back is refused (503 HOLDS_UNREADABLE)
+and stores no checkpoint. A copy is the sync's document: its actor is
 `SYNC_WORKER_ACTOR`, set here from the proved turn, its metadata names the calling
 subject, and it carries its card's tags beside the worker's own (`card_tags.stamp`).
 
@@ -125,6 +127,7 @@ from server.core.errors import (
     ChecksRequiredError,
     ClaimLostError,
     DerivedFromMirrorError,
+    HoldsUnreadableError,
     LabelTooWideError,
     ModelCallDeferred,
     ModelCallRefused,
@@ -217,7 +220,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.facets import UNDECLARED_COUNT
 from server.knowledge.domain.item_links import HELD_BACK, WriteCounts
-from server.knowledge.domain.legal_holds import source_names_of
+from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
 from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
 from server.knowledge.domain.source_controls import (
     RETENTION_UNREADABLE,
@@ -911,9 +914,10 @@ async def _qualify_noted(
     revision `digest` (`REVISION_TURN_KEY`, and the claim as the revision's try), in
     place of the records an earlier turn left, whose access probe (`stale`) is retired
     first: the copy a last commit keeps named, or the probe of a claim that was lost or a
-    turn that timed out. One write under the sources lease, on the state read again
-    there, which a commit writes under the same lease, so neither loses the other's
-    keys."""
+    turn that timed out. A retirement that fails, or that unread holds keep back, refuses
+    the claim before the write, so the probe stays named for the next claim. One write
+    under the sources lease, on the state read again there, which a commit writes under
+    the same lease, so neither loses the other's keys."""
     if stale_id := _canary_id(stale):
         turn = await current(src.org, src.namespace, src.name, claim)
         await _retire_uris(turn, [copy_uri(turn.src, stale_id)])
@@ -1447,7 +1451,8 @@ async def _commit(
         )
         answer.absent_held = absent.held
         # Before the checkpoint: a commit never moves the cursor past a removal it did
-        # not apply, so a retirement that fails fails the commit.
+        # not apply, so a retirement that fails, or that unread holds keep back, fails
+        # the commit.
         answer.retired = await _retire_observed(turn, input, absent_held=absent.held > 0)
         qualified, probe = await _canary_probed(turn, input, turn.config.profile_digest)
         # What the source's readers are shown as removed: the turn's total so far.
@@ -1656,7 +1661,8 @@ async def _probe_retired(turn: Turn, qualified: Mapping[str, Any]) -> None:
     write of the last commit that judged it landed, through the steps that retire an
     observed copy: a last commit that failed before that write is sent again, and its
     probe reads the same copy. That write keeps the copy named, so a retirement that
-    fails leaves it, whose list admits no reader, to the source's next claim."""
+    fails, or that unread holds keep back, leaves it, whose list admits no reader, to the
+    source's next claim."""
     document_id = _canary_id(qualified)
     if not document_id:
         return
@@ -1976,8 +1982,12 @@ async def _retire_observed(
 async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
     """Retire the turn's copies at the addresses `uris` under the turn's lease, proved
     again first: the copies past the source's retention that no hold keeps through the
-    retention funnel (`_retire_past_retention`), the rest by one bulk delete. An address
-    the source holds no copy at is ignored. How many were retired."""
+    retention funnel (`_retire_past_retention`), the rest by one bulk delete, a held one
+    kept with a deferral the release leg retires. An address the source holds no copy at
+    is ignored. How many were retired. HoldsUnreadableError when the holds cannot be
+    read, or a hold placed since the read refuses the delete: such a copy has no queue
+    entry, so the caller is refused, and the call that is sent again retires it or
+    defers it under that hold."""
     if not uris or not turn.home:
         return 0
     src = turn.src
@@ -1988,9 +1998,10 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
     await _still_current(turn)
     if reported := await _retire_past_retention(turn, held):
         decided = source_retirements.decided_of(item, src)
-        await source_retirements.retire_listed(
+        if not await source_retirements.retire_listed(
             item, reported, decided=decided, records=source_retirements.Deferrals.of(item, decided)
-        )
+        ):
+            raise HoldsUnreadableError(unreadable_message("remove"))
     return len(held)
 
 

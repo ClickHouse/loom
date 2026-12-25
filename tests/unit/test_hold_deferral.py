@@ -233,7 +233,8 @@ def test_a_held_copy_is_deferred_by_its_reason(
     decided = source_retirements.decided_of(item, None)
     memo = source_retirements.Deferrals.of(item, decided)
     uris = ["kb://eng/a.md", "kb://eng/b.md"]
-    asyncio.run(source_retirements.retire_listed(item, uris, decided=decided, records=memo))
+    # Settled: one copy retired, the held one deferred.
+    assert asyncio.run(source_retirements.retire_listed(item, uris, decided=decided, records=memo))
     assert copies["sent"] == [["kb://eng/a.md"]]
     (call,) = records.deferrals
     assert (call["cause"], call["change_id"], call["docs"], call["decided"]) == (
@@ -242,6 +243,26 @@ def test_a_held_copy_is_deferred_by_its_reason(
         {"kb://eng/b.md": (7,)},
         Decided(mechanism),  # type: ignore[arg-type]
     )
+
+
+def test_unread_holds_keep_every_listed_copy_and_say_so(
+    copies: dict[str, Any], records: Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page whose holds cannot be read deletes a copy, writes a deferral or
+    answers settled: a reported copy has no queue entry, so its caller must refuse."""
+
+    async def unread(*_: Any) -> dict[str, tuple[int, ...]]:
+        raise HoldsUnreadable("the holds did not answer")
+
+    monkeypatch.setattr(legal_holds, "held_documents", unread)
+    item = retirement(queue.REPORTED)
+    decided = source_retirements.decided_of(item, None)
+    memo = source_retirements.Deferrals.of(item, decided)
+    uris = ["kb://eng/a.md", "kb://eng/b.md"]
+    settled = asyncio.run(
+        source_retirements.retire_listed(item, uris, decided=decided, records=memo)
+    )
+    assert not settled and copies["sent"] == [] and records.deferrals == []
 
 
 def test_an_excluded_copy_writes_no_record() -> None:
