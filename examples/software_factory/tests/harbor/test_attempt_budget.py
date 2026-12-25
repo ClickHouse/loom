@@ -1,6 +1,6 @@
 """The launcher's per-attempt cap reaches the frozen plan and every live solver session,
 and a session it stops is graded, kept as an agent error, recorded as budget-stopped,
-leaves its tokens unknown and counts only the tools that ran."""
+leaves its session token totals unknown and counts only the tools that ran."""
 
 import io
 import json
@@ -151,7 +151,7 @@ class AttemptBudget(TestCase):
         self.assertEqual(result["status"], "agent_error")
         self.assertTrue(result["harbor_reward_valid"])
 
-    def test_budget_stop_is_recorded_and_leaves_its_tokens_unknown(self):
+    def test_budget_stop_is_recorded_and_leaves_its_session_token_totals_unknown(self):
         # The fixture came from the pinned version; a new pin needs a new capture.
         solver = json.loads((ROOT / "examples/software_factory/harbor/agent.json").read_text())
         self.assertEqual(solver["version"], "2.1.326")
@@ -218,6 +218,7 @@ class AttemptBudget(TestCase):
                 recorded = summarize(trial)["calls"]
             # Both requests stay in the per-call diagnostics and request metrics.
             self.assertEqual([entry["tool_call_id"] for entry in recorded], ["ran", "asked"])
+            self.assertEqual([entry["call_counted"] for entry in recorded], [True, calls == 2])
             self.assertEqual(row["parallel_tool_groups_main"], 1)
             self.assertEqual(row["tool_total_requests"], calls)
             self.assertEqual(row["loom_tool_calls"], calls)

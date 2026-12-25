@@ -197,6 +197,7 @@ def summarize(trial):
             ("mcp__loom__", "mcp__plugin_clickhouse-loom_loom__", "mcp__plugin_loom_loom__")
         )
         result_event, reply = replies.get(identifier, (None, None))
+        call_counted = identifier not in unrun
         content = reply.get("content") if reply else None
         chars = (
             len(content)
@@ -208,15 +209,15 @@ def summarize(trial):
         observed = {
             **call,
             "result_observed": reply is not None,
-            "call_counted": identifier not in unrun,
+            "call_counted": call_counted,
             "result_event": result_event,
             "is_error": bool(reply.get("is_error", False)) if reply else None,
             "result_chars": chars,
         }
         groups[call["model_response_id"]] += 1
         summary["tool_result_chars_main"] += chars or 0
-        summary["tool_discovery_calls_main"] += name == "ToolSearch" and identifier not in unrun
-        if loom and identifier not in unrun:
+        summary["tool_discovery_calls_main"] += name == "ToolSearch" and call_counted
+        if loom and call_counted:
             summary["loom_calls_main"] += 1
             summary["loom_errors_main"] += observed["is_error"] is True
             summary["loom_result_chars_main"] += chars or 0
