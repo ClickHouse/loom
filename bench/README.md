@@ -451,6 +451,11 @@ External harnesses with loom plugged in live in their own folders:
   outside the decision rule. `--check` regenerates the report byte for byte and fails on
   any difference. Synthetic records in `fixtures/goal_report/`
   ([method](../docs/benchmarks/methodology.md#the-measured-goal-report)).
+- **`link_quality.py`** — each reference extractor of a source profile against a labelled
+  link set, with no model and no server: precision and recall per extractor with Wilson
+  95% intervals, written to `docs/benchmarks/link-quality.md` (`--write-doc`), which a
+  unit test keeps current (`--check-doc`). Synthetic set in `fixtures/link_quality/`
+  ([method](../docs/benchmarks/methodology.md#link-extraction-quality)).
 
 ## Workload
 

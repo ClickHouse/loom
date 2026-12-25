@@ -42,6 +42,7 @@ Each harness keeps its source's category labels, so a result reads per category.
 | Labelled by use                 | `relied_on_set.py` → `bench/datasets/relied_on/`                                                     | A search whose returned keys an agent later relied on (`used` / `used_cited` events) inside a short window                         | Joined by time, not id; favours what the current ranking already surfaced      |
 | Mined from merged PRs           | `bench/fixtures/code_intel_mined_*.jsonl`, `code_intel_history.jsonl`, `code_plane_ablation.py mine` | Query = issue or PR title; gold = changed `src/` files. Rows whose text names a gold path stem are dropped, and the share reported | The index contains every fix: absolutes are an upper bound, read paired deltas |
 | Model-authored, model-verified  | `bench/fixtures/code_intel_oss.jsonl`                                                                | A third-party corpus whose queries and paths a model wrote and a model judge checked                                               | A miss may be the label's; `secondary` paths are never credited                |
+| Labelled links                  | `bench/fixtures/link_quality/`                                                                       | Synthetic items with decoys, one label per link their text states ([method](#link-extraction-quality))                             | Small and invented: holds an extractor change to main, never an absolute       |
 
 Structural code gold (`symbol_def`, `callers`) is exact but was written from knowledge of
 the upstream repository. After every fresh backfill, run once without gates, read the
@@ -1021,11 +1022,20 @@ prompts above unchanged. An ablation arm offers `b`'s tools, but for `b_fanout`'
 listing, so the model never sees a switch.
 
 **Items and strata.** Each item names its cohort and one stratum: `single_fact`,
-`cross_source`, `live_investigation`, `precedent`, `identifier` or `no_answer`. It carries
-a gold record (an answer, nuggets or `no_answer`, and its evidence, each with a source
-URI), a bootstrap cluster and the number of links the question walks. An item without a
-gold record, such as an identifier question, is not judged. An item id is a declared id
-of at most 64 characters, so each trial's `<run>:<item>:<arm>:<trial>` id stays one.
+`cross_source`, `live_investigation`, `precedent`, `identifier`, `no_answer` or
+`linked_multi_hop`. It carries a gold record (an answer, nuggets or `no_answer`, and its
+evidence, each with a source URI), a bootstrap cluster and the number of links the
+question walks. An item without a gold record, such as an identifier question, is not
+judged. An item id is a declared id of at most 64 characters, so each trial's
+`<run>:<item>:<arm>:<trial>` id stays one.
+
+**Linked multi-hop questions.** A `linked_multi_hop` item is answered by following links
+from one item to the next. It walks 2 to 4 links (`hops`), and its `link_path` lists them
+in order, each as `{source, relation, target}` with a registered relation, each starting
+at the item where the one before ended. Its gold record is required, and its evidence
+holds the item the last link reaches; addresses compare in canonical form. Only this
+stratum's items have a `link_path`. Their rows are scored as linked multi-hop questions,
+apart from the questions of other strata that walk two links or more.
 
 **Hold-out.** Each stratum's items take a seeded order, and its first 30%, rounded up, are
 frozen as the hold-out.
@@ -1074,6 +1084,9 @@ holds. Every line prints together, and the exit code is 2.
 - `b_fanout` planned on a cohort whose recorded listing has no `live` on `loom_search` or
   no `calls` on `loom_query`.
 - A goal cohort the cohort file lacks.
+- A gated plan, one with `--judge-j`, with fewer than 50 `linked_multi_hop` items, or
+  whose strata leave that stratum out: the linked multi-hop failure rate is measured
+  on no fewer.
 - At `check` only: a plan flag given with another value than the plan's; any entry that
   comes out otherwise when the plan is composed again from its own arguments at this
   checkout and on these inputs (a hand edit, or a changed prompt, price, item, listing,
@@ -1260,6 +1273,37 @@ of its budget is left, and that shrinks over a run. Each hook of `irrelevant` th
 starts a shell and a second Node process, so its seconds are a little higher than those of `program`
 for the same work. The container is on the server's Docker network. The agent's token names one
 session's namespace and the chain's code.
+
+## Link extraction quality
+
+`bench/link_quality.py` measures each reference extractor of a source profile on a
+labelled link set, with no model and no server. The extractors run over every item of a
+corpus on the path a sync's derive runs them on (`extraction.item_facts`, then
+`extraction.contribute`), and every link the corpus states is labelled, so a link an
+extractor asserts that no label holds is a false positive:
+
+- **precision**: the share of an extractor's links that a label holds;
+- **recall**: the share of the labels that name the extractor as expected to find them
+  that it asserts, so two extractors of one relation are each held only to their own;
+- the `all` row: the union of every extractor's links against every label.
+
+Each rate carries a Wilson 95% interval, and one over fewer than 50 links is marked.
+Addresses compare in canonical form on both sides.
+
+The committed set, `bench/fixtures/link_quality/`, is synthetic: a profile with a closing
+reference, a full-address reference and a bare `#<n>` reference resolved in the item's
+own container, and items whose text carries decoys. A label is one link the text states:
+
+- `fixes` where the text says it closes, fixes or resolves an item, in any form of the
+  verb, named by `#<n>` or by its address; a list such as `Closes #3, #4` fixes each;
+- `references` where the text names an item that exists, by its address or by `#<n>`,
+  written alone or straight after a word (`issue#12`); a negated mention still
+  references it;
+- none in fenced or inline code, a quoted reply or an HTML comment, none for a number no
+  item has, none for the item itself, and none for `#<n>` used as an ordinal.
+
+The report page, [link extraction quality](./link-quality.md), is generated, and a unit
+test fails when it no longer matches the fixture, so each release carries it.
 
 ## The measured-goal report
 

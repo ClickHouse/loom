@@ -84,6 +84,23 @@ def _check(
     return rs.check(plan, given or {}, items, cohorts, live)
 
 
+def _linked_inputs(tmp_path: Path, n: int) -> Path:
+    """A copy of the fixture inputs whose items hold `n` linked multi-hop items: copies of
+    the fixture's linked item under ids of their own, in place of the fixture's two."""
+    inputs = _inputs(tmp_path)
+    rows = [json.loads(line) for line in (inputs / "items.jsonl").read_text().splitlines()]
+    linked = next(r for r in rows if r["stratum"] == rs.LINKED_STRATUM)
+    rows = [r for r in rows if r["stratum"] != rs.LINKED_STRATUM]
+    rows += [{**linked, "id": f"rs-l{i:02d}"} for i in range(n)]
+    (inputs / "items.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return inputs
+
+
+def _gated(inputs: Path, *extra: str) -> tuple[dict[str, Any], list[str]]:
+    """A gated plan (judge J 0.8) on `inputs`, under a budget that holds its estimate."""
+    return _plan(inputs, "--judge-j", "0.8", "--budget", "2000", *extra)
+
+
 def _ok_plan() -> dict[str, Any]:
     plan, lines = _plan()
     assert lines == []
@@ -109,7 +126,7 @@ def test_plan_writes_plan_and_ids_and_holds_out_a_share_of_each_stratum(
     assert plan_sha256(plans[0]) == plan_sha256(plans[1])
     assert f"sha256 {plan_sha256(plans[0])}" in capsys.readouterr().out
     plan = plans[0]
-    assert len(plan["items"]) == 12 and plan["arms"] == ["a0", "a5", "b"]
+    assert len(plan["items"]) == 14 and plan["arms"] == ["a0", "a5", "b"]
     assert plan["trials"] == 3 and plan["gate"]["repeats"] == 3 and plan["gate"]["margin_pp"] == 7
     assert plan["judge"] == {
         "harness": "longmemeval",
@@ -125,7 +142,7 @@ def test_plan_writes_plan_and_ids_and_holds_out_a_share_of_each_stratum(
         assert held == ids[: math.ceil(0.3 * len(ids))]
     assert plan["aa_items"] == []
     with_aa, _ = _plan(FIXTURES, "--arms", "a0,a5,b,aa")
-    assert with_aa["aa_items"] == with_aa["items"][:3]  # 0.2 of 12, rounded up
+    assert with_aa["aa_items"] == with_aa["items"][:3]  # 0.2 of 14, rounded up
     # A plan this checkout wrote passes its check.
     assert _check(plan) == []
 
@@ -505,29 +522,30 @@ def test_an_unpriced_model_cannot_bound_the_budget(dest: str, flag: str) -> None
 
 
 def test_check_composes_the_plan_again_and_refuses_what_plan_refuses(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan, _ = _plan(FIXTURES, "--judge-j", "0.8")
-    assert _check(plan) == []
+    inputs = _linked_inputs(tmp_path, rs.MIN_LINKED_MULTI_HOP)
+    plan, _ = _gated(inputs)
+    assert _check(plan, inputs) == []
     # A hand-edited entry comes out otherwise when the plan is composed again.
     for key, value in (
         ("hold_out", []),
         ("aa_items", plan["items"][:3]),
         ("estimate_usd", [0.0, 1.0]),
     ):
-        assert _check({**plan, key: value}) == [_moved(key)]
+        assert _check({**plan, key: value}, inputs) == [_moved(key)]
     # The refusals of `plan` apply to the plan's own entries.
-    lines = _check({**plan, "budget_usd": 1.0})
+    lines = _check({**plan, "budget_usd": 1.0}, inputs)
     assert len(lines) == 1 and lines[0].endswith(
         " is above the budget $1.00; raise --budget or plan fewer items, arms or trials"
     )
-    assert _check({**plan, "gate": {**plan["gate"], "judge_j": 0.55}}) == [
+    assert _check({**plan, "gate": {**plan["gate"], "judge_j": 0.55}}, inputs) == [
         _moved("gate"),
         "plan: judge J 0.55 is below the 0.6 floor: no gate runs below it",
     ]
     # A model the price table no longer has.
     monkeypatch.setattr(rs, "is_priced", lambda model: False)
-    assert _check(plan) == [_unpriced(flag, MODEL) for flag in ("--model", "--judge-model")]
+    assert _check(plan, inputs) == [_unpriced(flag, MODEL) for flag in ("--model", "--judge-model")]
 
 
 def test_a_plan_with_no_item_of_a_cohort_in_the_file_is_refused(tmp_path: Path) -> None:
@@ -599,14 +617,138 @@ def test_the_identifier_stratum_is_no_judged_gold(tmp_path: Path) -> None:
     assert rs.judged_gold(items) is None
 
 
+A = "https://wiki.example.com/pages/a"
+B = "https://tickets.example.com/OPS-2"
+C = "https://tickets.example.com/OPS-3"
+D = "https://tickets.example.com/OPS-4"
+
+
+def _linked_row(path: list[tuple[str, str, str]], hops: int, evidence: str = D) -> dict[str, Any]:
+    gold = {
+        "answer": "a",
+        "evidence": [{"namespace": "n", "source_uri": evidence}],
+        "provenance": "person_written",
+    }
+    steps = [{"source": s, "relation": r, "target": t} for s, r, t in path]
+    return {
+        "id": "rs-l01",
+        "cohort": "c",
+        "stratum": rs.LINKED_STRATUM,
+        "question": "q",
+        "hops": hops,
+        "link_path": steps,
+        "gold": gold,
+    }
+
+
+def _load_row(tmp_path: Path, row: dict[str, Any]) -> list[rs.Item]:
+    path = tmp_path / "items.jsonl"
+    path.write_text(json.dumps(row) + "\n")
+    return rs.load_items(path)
+
+
+CHAIN = [(A, "references", B), (B, "caused_by", C), (C, "blocked_by", D)]
+
+
+def test_a_linked_item_walks_a_chained_path_to_its_gold_evidence(tmp_path: Path) -> None:
+    # Addresses compare in canonical form: a web address's host case does not matter.
+    path = [*CHAIN[:2], (C.replace("tickets", "TICKETS"), "blocked_by", D)]
+    (item,) = _load_row(tmp_path, _linked_row(path, 3))
+    assert item.hops == 3 and [s.target for s in item.link_path] == [B, C, D]
+    assert item.link_path[2] == rs.LinkStep(path[2][0], "blocked_by", D)
+    assert rs.hop_of(item) == "linked_multi"
+
+
+@pytest.mark.parametrize(
+    "path, hops, evidence, error",
+    [
+        (
+            [CHAIN[0], (C, "caused_by", B), CHAIN[2]],
+            3,
+            D,
+            f"items: rs-l01: link_path step 1 starts at {C}, not where step 0 ended ({B})",
+        ),
+        (
+            CHAIN[:1],
+            1,
+            B,
+            "items: rs-l01: stratum linked_multi_hop needs hops 2 to 4 and a link_path of that "
+            "many steps",
+        ),
+        (
+            [*CHAIN, (D, "references", A), (A, "references", B)],
+            5,
+            B,
+            "items: rs-l01: stratum linked_multi_hop needs hops 2 to 4 and a link_path of that "
+            "many steps",
+        ),
+        (
+            CHAIN,
+            2,
+            D,
+            "items: rs-l01: stratum linked_multi_hop needs hops 2 to 4 and a link_path of that "
+            "many steps",
+        ),
+        (CHAIN, 3, C, f"items: rs-l01: gold.evidence must hold the path's last item {D}"),
+    ],
+)
+def test_a_linked_item_that_does_not_chain_to_its_evidence_is_refused(
+    tmp_path: Path, path: list[tuple[str, str, str]], hops: int, evidence: str, error: str
+) -> None:
+    with pytest.raises(rs.PlanInputError) as caught:
+        _load_row(tmp_path, _linked_row(path, hops, evidence))
+    assert str(caught.value) == error
+
+
+def test_only_a_linked_item_has_a_link_path(tmp_path: Path) -> None:
+    row = {**_linked_row(CHAIN, 3), "stratum": "single_fact"}
+    with pytest.raises(rs.PlanInputError) as caught:
+        _load_row(tmp_path, row)
+    assert str(caught.value) == "items: rs-l01: only linked_multi_hop items have a link_path"
+    (item,) = _load_row(tmp_path, {**row, "link_path": []})
+    assert rs.hop_of(item) == "multi" and rs.hop_of(dataclasses.replace(item, hops=1)) == "single"
+
+
+def test_a_gated_plan_needs_fifty_linked_multi_hop_items(tmp_path: Path) -> None:
+    refusal = (
+        "plan: a gated plan needs the linked_multi_hop stratum with at least 50 items; it has "
+    )
+    short = _linked_inputs(tmp_path / "short", rs.MIN_LINKED_MULTI_HOP - 1)
+    assert _gated(short)[1] == [refusal + "49"]
+    inputs = _linked_inputs(tmp_path / "enough", rs.MIN_LINKED_MULTI_HOP)
+    gated, lines = _gated(inputs)
+    linked = gated["strata"][rs.LINKED_STRATUM]
+    assert lines == [] and len(linked) == 50
+    # The check applies the floor to the plan's own entries.
+    fewer = {**gated, "strata": {**gated["strata"], rs.LINKED_STRATUM: linked[:49]}}
+    assert _check(fewer, inputs) == [_moved("strata"), refusal + "49"]
+    # Strata that leave the linked stratum out are refused in a gated plan only.
+    six = ",".join(s for s in rs.STRATA if s != rs.LINKED_STRATUM)
+    assert _gated(inputs, "--strata", six)[1] == [refusal + "0"]
+    ungated, lines = _plan(FIXTURES)
+    assert lines == [] and ungated["strata"][rs.LINKED_STRATUM] == ["rs-f07", "rs-c07"]
+
+
+def test_the_items_hash_covers_each_link_step() -> None:
+    items = rs.load_items(FIXTURES / "items.jsonl")
+    linked = next(i for i in items if i.stratum == rs.LINKED_STRATUM)
+    moved = rs.LinkStep(linked.link_path[0].source, "mentions", linked.link_path[0].target)
+    edited = [
+        dataclasses.replace(i, link_path=(moved, *i.link_path[1:])) if i is linked else i
+        for i in items
+    ]
+    assert rs.items_sha256(edited) != rs.items_sha256(items)
+
+
 def test_a_plan_names_its_judge_and_its_judged_set_size(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         rs.parser().parse_args(
             ["plan", "--items", "i", "--cohorts", "c", "--model", MODEL, "--out", "p"]
         )
-    plan, lines = _plan(FIXTURES, "--judge-j", "0.8")
+    inputs = _linked_inputs(tmp_path, rs.MIN_LINKED_MULTI_HOP)
+    plan, lines = _gated(inputs)
     assert lines == [] and plan["gate"]["judge_j"] == 0.8 and plan["gate"]["judged_set_min"] == 391
-    _, lines = _plan(FIXTURES, "--judge-j", "0.55")
+    _, lines = _plan(inputs, "--judge-j", "0.55", "--budget", "2000")
     assert lines == ["plan: judge J 0.55 is below the 0.6 floor: no gate runs below it"]
 
 

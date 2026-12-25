@@ -105,6 +105,10 @@ final's run reads it there.
 
 ## Cutting the release
 
+A release's link extraction precision and recall, per extractor, are
+[link extraction quality](../benchmarks/link-quality.md): the unit suite fails while that
+page is stale, so no release step runs its harness.
+
 For the first release after 1.4, whose upgrade is a full stop, check one more thing first: a
 target that contains `code.paths_ingest` also contains the rest of the shipped index: the
 `code_paths_apply` worker, the freshness rule that labels an entry stale while a shipment is

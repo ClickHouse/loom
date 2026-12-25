@@ -2386,13 +2386,13 @@ sha256, each cohort's listing and arm B hashes, the estimate and the budget. Its
 flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample, and `b_rank`, `b_table`,
 `b_evidence`, `b_snippet`, `b_fanout` or `b_decision_fields` for an ablation arm),
 `--goal-cohorts` (none; comma-separated cohorts the report gates whatever their spend
-share, such as `decision_questions`), `--strata` (all six), `--trials` (3), `--hold-out`
+share, such as `decision_questions`), `--strata` (all seven), `--trials` (3), `--hold-out`
 (0.3), `--seed` (0), `--judge-j` (the judge's measured J, which records the judged-set
-size) and `--time-sd` (the log-ratio standard deviation of time to answer that the
-baseline decomposition measured). `check` prints
-`plan: ok <sha256>` or every refusal line and exits 2. With `--base-url <server>` it opens
-one MCP session per cohort, mounted as the cohort's client mounts Loom, and compares the
-listing it fetches with the recorded one; the token comes from `LOOM_API_KEY`, or from
+size, and needs at least 50 `linked_multi_hop` items) and `--time-sd` (the log-ratio
+standard deviation of time to answer that the baseline decomposition measured). `check`
+prints `plan: ok <sha256>` or every refusal line and exits 2. With `--base-url <server>` it
+opens one MCP session per cohort, mounted as the cohort's client mounts Loom, and compares
+the listing it fetches with the recorded one; the token comes from `LOOM_API_KEY`, or from
 the variable `--token-env` names.
 
 `run` replays the plan against a bench server that holds the cohorts' corpus. It reads
@@ -2443,6 +2443,26 @@ answers nor writes rows: those stay the run's.
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic
 fixtures. A refusal names an input by its name, hash and count, never by its content.
+
+### Link extraction quality
+
+`bench/link_quality.py` scores each reference extractor of the profile in
+`bench/fixtures/link_quality/` against its labelled links
+([method](./methodology.md#link-extraction-quality)). It calls no model and no server,
+so it is free to run:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/link_quality.py
+PYTHONPATH=$PWD .venv/bin/python bench/link_quality.py --check-doc
+```
+
+With no flag it prints the table. `--write-doc` writes
+[the report page](./link-quality.md), and `--check-doc` writes nothing and exits 1 when
+the page differs from what the checkout renders; `tests/unit/test_link_quality.py` runs
+the check, so a change to an extractor, the profile or the labels writes the page again
+in the same pull request. `--fixture <dir>` scores another labelled set in the same
+three files, and `--out <file>` writes the rows as JSON. A fixture file the harness
+cannot read exits 2, naming the file and line.
 
 ### Measured-goal report
 
