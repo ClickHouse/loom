@@ -671,7 +671,11 @@ async def extract_document(
         from server.settings import settings
 
         meta = doc.metadata or {}
-        profile = dx.profile_for(_item_type(meta))
+        # Only `pr_decision_extract` builds a pull request's source: a document whose
+        # metadata names that item type reads as a design document.
+        profile: dx.Profile = (
+            "discussion" if dx.profile_for(_item_type(meta)) == "discussion" else "design_doc"
+        )
         categories: tuple[str, ...] = ()
         if profile == "discussion":
             try:
@@ -776,7 +780,10 @@ def _item_type(meta: Mapping[str, Any]) -> str:
     """The discussion item a document holds: the writer's stated item type when it is a
     discussion's (an issue or an email thread included), else `item_type_of`'s."""
     stated = meta.get(ITEM_TYPE_KEY)
-    return str(stated) if stated in dx.DISCUSSION_ITEM_TYPES else item_type_of(meta)
+    # Metadata is free-form: a list or a map there is no item type, and is not hashed.
+    if isinstance(stated, str) and stated in dx.DISCUSSION_ITEM_TYPES:
+        return stated
+    return item_type_of(meta)
 
 
 async def _located(org: str, namespace: str, source_uri: str, doc: Any) -> Located:
@@ -1611,10 +1618,12 @@ async def _read_window(
     *,
     deadline: float | None = None,
     categories: Sequence[str] | None = None,
+    recorded: Sequence[tuple[str, str]] = (),
 ) -> list[dx.Candidate] | None:
     """The model's candidates for one window, sent as `body` (`_Sent`), or None when the
     read is lost (`_call`) or its reply is unreadable, a dropped line marked `refused`
-    under `section`. A conversation's reply is read with its `categories`."""
+    under `section`. A conversation's reply is read with its `categories` and the
+    decisions `recorded` from it (`dx.parse_candidates`)."""
     from server.llm.json_text import strip_code_fence
 
     # Read once per call: the override is live, and a cut reply names the cap it used.
@@ -1632,7 +1641,7 @@ async def _read_window(
     if got is None:
         return None
     text, stop = got
-    cands = dx.parse_candidates(strip_code_fence(text), categories)
+    cands = dx.parse_candidates(strip_code_fence(text), categories, recorded)
     if cands is None:
         report.dropped.append(
             Dropped(section, _unread_reply(stop, cap, "decision_extract"), refused=True)
@@ -1859,11 +1868,17 @@ async def _candidates(
     shown = deleted[: settings.memory_decision_extract_known_max]
     asked = [(c, sc) for _k, c, sc in known] + [(d.category, d.scenario) for d in shown]
     system = dx.system_prompt(max_per_section, asked, profile=profile, categories=source.categories)
-    # A conversation's reply takes the namespace's categories, and the category of a
-    # decision already recorded from it, which a re-read keeps: a list edited since leaves
-    # that decision's key as it was.
-    allowed = (*source.categories, *(c for c, _sc in asked)) if profile == "discussion" else None
-    read = functools.partial(_read_window, llm, system, deadline=deadline, categories=allowed)
+    # A conversation's reply takes the namespace's categories; a candidate that restates a
+    # decision already recorded from it keeps that decision's category, so a list edited
+    # since leaves its key as it was.
+    read = functools.partial(
+        _read_window,
+        llm,
+        system,
+        deadline=deadline,
+        categories=source.categories if profile == "discussion" else None,
+        recorded=asked,
+    )
     read_support = functools.partial(_read_support, llm, profile=profile, deadline=deadline)
     state = _Kept(max_per_section, deleted={d.key for d in deleted})
     stored = [(key, statements[key]) for key, _c, _s in known]
@@ -2155,9 +2170,18 @@ def _turn_quote(quote: str, loc: Located | None) -> tuple[str, Quote] | None:
     return loc.doc_text[q.char_start : q.char_end], q
 
 
-def _agree(quoted: str, proposed: str) -> bool:
-    """The person a quote names is the one the model proposed: either names the other."""
-    return names_person(quoted, proposed) or names_person(proposed, quoted)
+def _agreed(quoted: str, proposed: str, speaker: str) -> PersonRef | None:
+    """The person a quote names when it is the one the model proposed (either names the
+    other): the speaker's label as it is, else the quote's name less its leading words the
+    proposal does not name, so a capitalised opener ("Ultimately Dana") is never stored.
+    None when they disagree."""
+    if not (names_person(quoted, proposed) or names_person(proposed, quoted)):
+        return None
+    words = quoted.split()
+    if quoted != speaker:
+        while len(words) > 1 and not names_person(proposed, words[0]):
+            del words[0]
+    return PersonRef(" ".join(words)[:NAME_CHARS])
 
 
 def _stated_people(cand: dx.Candidate, loc: Located | None) -> People:
@@ -2171,12 +2195,10 @@ def _stated_people(cand: dx.Candidate, loc: Located | None) -> People:
     maker = owner = None
     if cand.decision_maker and (said := _turn_quote(cand.maker_evidence, loc)):
         who = attribution.explicit_maker(said[0], said[1].speaker)
-        if who and _agree(who, cand.decision_maker):
-            maker = PersonRef(who[:NAME_CHARS])
+        maker = _agreed(who, cand.decision_maker, said[1].speaker) if who else None
     if cand.owner and (said := _turn_quote(cand.owner_evidence, loc)):
         pledge = attribution.commitment(said[0], said[1].speaker)
-        if pledge and _agree(pledge.owner, cand.owner):
-            owner = PersonRef(pledge.owner[:NAME_CHARS])
+        owner = _agreed(pledge.owner, cand.owner, said[1].speaker) if pledge else None
     due, due_text = None, ""
     if cand.due_text and loc is not None and (said := _turn_quote(cand.due_evidence, loc)):
         due_text = dx.find_span(cand.due_text, [said[0]])

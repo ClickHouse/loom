@@ -69,8 +69,9 @@ export interface CollectionEntry {
   /** Whether people's writes into it are labelled from what their runs read; null when it
    *  could not be read, absent from a server a release behind. */
   label_person_writes?: boolean | null;
-  /** The categories its mined decisions take; [] while it holds none. */
-  decision_categories?: string[];
+  /** The categories its mined decisions take; [] while it holds none, null when they were
+   *  not read. */
+  decision_categories?: string[] | null;
   /** Its label settings; null while each holds its default. */
   label_settings?: LabelSettings | null;
 }

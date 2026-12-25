@@ -4904,8 +4904,10 @@ are mined as a conversation; a pull request's description is mined as its own ki
 any other document as a design document. Each decision mined from a conversation takes
 one of the namespace's decision categories: the list its `decision_categories` holds,
 else the defaults `product`, `engineering`, `operations`, `commercial`, `people` and
-`policy`. A category the model names that is not on the list reads `other`. A change to
-the list applies to decisions mined from then on; those already mined keep theirs.
+`policy`. A category the model names that is not on the list reads `other`, unless the
+decision restates one already recorded from the conversation, which keeps its category
+and so its key. A change to the list applies to decisions mined from then on; those
+already mined keep theirs.
 
 An admin sets the list on a namespace with `namespace.register` and on a collection with
 `collection.settings_set`: at most 24 categories, each up to 40 lower-case letters,
@@ -4926,17 +4928,20 @@ it is in names a speaker, and the quote's own words say it, `I` reading as the s
 
 - **Decision maker**: "P decided", "P made the call", "P signed off", "P approved", "we
   agreed with P's call", or "I decided" said by P. Whoever announced, summarised or
-  proposed the decision is not its maker.
+  proposed the decision is not its maker, and a statement negated before its verb ("we
+  did not agree with P's call", "I don't think P approved it") names no one.
 - **Owner**: "I will" or "I'll" said by P, "P will", "P owns" or "assigned to P". A
-  hedged, negated, conditional or questioned statement ("maybe", "should", "someone",
-  "I will not", "Will Dana take it?") commits no one, nor does a group ("we", "the team").
+  hedged, negated, conditional or questioned statement ("maybe", "should", "I'd",
+  "someone", "I will not", "is not assigned to P", "P will no longer own it", "Will Dana
+  take it?") commits no one, nor does a group ("we", "the team").
 - **Due date**: the date words of such a quote: an ISO date, a day name (the next such
   day after the day the quote was said), `today`, `tomorrow`, `end of week` (its
   Friday), `next week` (its Monday) or `end of month`, read on the day the quote was said,
   in UTC. Other wording sets no due date; the quoted words are kept in `due_text`.
 
-Each is stored with basis `stated`, the person by the name the quote gives
-([who decided, who owns it](tasks-and-decisions.md#who-decided-who-owns-it)). An issue
+Each is stored with basis `stated`, the person by the name the quote gives, less any
+capitalised words before the name the model proposed ("Ultimately Dana decided" stores
+Dana) ([who decided, who owns it](tasks-and-decisions.md#who-decided-who-owns-it)). An issue
 thread whose head names one assignee (`Assignee: <name>`) and no quoted owner gives
 that person as its decisions' owner with basis `field`: a lead, unconfirmed until a
 person confirms or corrects it. A mined decision with no attribution stores no decision

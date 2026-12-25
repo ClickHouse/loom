@@ -29,6 +29,7 @@ from server.memory.domain.decision_attribution import (
         ("Priya has already approved the rollout plan", "Ben", "Priya"),
         ("we agreed with Dana's call on the schema", "Ben", "Dana"),
         ("we went with Dana Smith's final call", "Ben", "Dana Smith"),
+        ("we'll go with Priya's call on the retries", "Ben", "Priya"),
         # A decision not to do something is still that person's decision.
         ("Dana decided not to ship the exporter this quarter", "Ben", "Dana"),
     ],
@@ -61,6 +62,13 @@ def test_i_is_the_speaker(quote: str) -> None:
         "Maybe Dana decided already",
         "Dana probably made the call",
         "Did Dana sign off? Dana approved it?",
+        # "I'd" reads "I would" as often as "I had".
+        "I'd have approved it",
+        # Negated before the verb, or a call nobody agreed with.
+        "I don't think Dana approved it",
+        "we did not agree with Dana's call",
+        "we disagreed with Dana's call",
+        "it was not about Dana's call",
         # A group or a pronoun is no one person.
         "We decided to ship on Monday",
         "The team decided to ship on Monday",
@@ -99,6 +107,9 @@ def test_a_commitment_names_its_owner(quote: str, speaker: str, expected: Commit
         "Will Dana take the cutover?",
         "I will not take the cutover",
         "Dana will never get to it",
+        "the cleanup is not assigned to Priya",
+        "Dana will no longer own the rollout",
+        "I'd own it",
         "We will ship it in May",
         "They will sort it out",
         "it will be done by Friday",

@@ -319,8 +319,8 @@ class _CollectionEntry(BaseModel):
     # when the server's setting applies.
     archived_down_rank_factor: float | None = None
     # The categories its mined decisions take; [] when it stores none, which mines into
-    # the defaults.
-    decision_categories: list[str] = Field(default_factory=list)
+    # the defaults; null when its registry row was not read.
+    decision_categories: list[str] | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the collection outside a narrowed audience, else only those the caller reaches.
     assistant_default_namespaces: list[str] = Field(default_factory=list)

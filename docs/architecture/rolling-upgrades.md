@@ -21946,11 +21946,11 @@ in ClickHouse as before.
      list reads nothing. N-1 names `decision_categories` in `ignored_args` and serves none
      on `namespace.get` or `collection.list`. N mines a conversation under the discussion
      profile with the stored list from the first request, and N-1 mines it as a design
-     document; a decision already recorded from the document keeps its category when N
-     reads it again, so a decision N-1 mined keeps its key. N stores
-     a mined decision's people only once `decision_gates.people_ready` holds, and before
-     it stores no decision maker either, so neither build writes the mining agent as a
-     maker after N starts. A rollback keeps the column: a list stored stays, and an N-1
+     document; a decision N reads that restates one already recorded from the document
+     keeps that decision's category, so a decision N-1 mined keeps its key. N stores a
+     mined decision's people only once `decision_gates.people_ready` holds, and before it
+     stores no decision maker either, so neither build writes the mining agent as a maker
+     after N starts. A rollback keeps the column: a list stored stays, and an N-1
      `namespace.register` during the rollback resets it; set it again after rolling
      forward. `tests/unit/test_decision_extract_discussion.py` checks the gate's call,
      and the mixed-version gate does not check this rule.

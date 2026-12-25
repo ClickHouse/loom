@@ -106,11 +106,9 @@ DecisionCategoriesField = Annotated[
     | None,
     Field(
         max_length=CATEGORIES_MAX,
-        description="The categories decisions mined from this namespace's meetings, chats, "
-        "emails and issues take, at most 24, each 1 to 40 lower-case letters, digits, spaces, "
-        "`_` or `-`; a decision that fits none reads `other`. [] returns to the defaults "
-        "(product, engineering, operations, commercial, people, policy) and null keeps the "
-        "stored list. Applies to decisions mined from then on.",
+        description="The categories decisions mined from this namespace's conversations "
+        "take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and "
+        "null keeps the stored list.",
     ),
 ]
 DownRankFactorField = Annotated[

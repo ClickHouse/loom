@@ -52,6 +52,9 @@ def test_the_profile_of_each_item_type(item_type: str, profile: str) -> None:
         ({"ingested_format": "transcript"}, "meeting_transcript"),
         ({ITEM_TYPE_KEY: "not_a_discussion"}, "other_document"),
         ({}, "other_document"),
+        # Free-form metadata: a list or a map is no item type.
+        ({ITEM_TYPE_KEY: ["issue_thread"]}, "other_document"),
+        ({ITEM_TYPE_KEY: {"type": "email_thread"}}, "other_document"),
     ],
 )
 def test_a_stated_discussion_item_type_is_read_as_stated(
@@ -70,7 +73,7 @@ def test_the_prompt_lists_the_namespace_categories() -> None:
     )
 
 
-def _reply(**over: Any) -> str:
+def _item(**over: Any) -> dict[str, Any]:
     item = {
         "category": "Billing",
         "scenario": "how refunds are approved",
@@ -86,7 +89,11 @@ def _reply(**over: Any) -> str:
         "due": {"text": "by Friday", "evidence": "I will update the refund form by Friday"},
     }
     item.update(over)
-    return json.dumps({"decisions": [item]})
+    return item
+
+
+def _reply(**over: Any) -> str:
+    return json.dumps({"decisions": [_item(**over)]})
 
 
 def test_a_listed_category_is_kept_and_an_unlisted_one_reads_other() -> None:
@@ -94,6 +101,24 @@ def test_a_listed_category_is_kept_and_an_unlisted_one_reads_other() -> None:
     assert kept.category == "billing"
     (unlisted,) = dx.parse_candidates(_reply(category="design:spilling"), ("billing",)) or []
     assert unlisted.category == OTHER
+
+
+def test_only_a_restated_decision_keeps_its_recorded_category() -> None:
+    """Fails when a new decision takes the category of one recorded earlier from the same
+    conversation, or when one that restates it loses its key."""
+    recorded = [("infra:caching", "how long cached pages live")]
+    reply = json.dumps(
+        {
+            "decisions": [
+                _item(category="Infra:Caching", scenario="How long cached pages live"),
+                _item(category="infra:caching", scenario="who reviews refunds"),
+            ]
+        }
+    )
+    restated, new = dx.parse_candidates(reply, ("billing",), recorded) or []
+    # As it was recorded, so the key is the recorded decision's.
+    assert restated.category == "infra:caching"
+    assert new.category == OTHER
 
 
 def test_a_conversation_reply_carries_its_people_and_a_document_reply_none() -> None:
@@ -120,7 +145,7 @@ def test_categories_default_and_match_letter_case_aside() -> None:
     assert categories_of(["billing", "billing", "Bad Case"]) == ("billing",)
     assert category_in("  Data   Platform ", ("data platform",)) == "data platform"
     assert category_in("data", ("data platform",)) == OTHER
-    # A category kept from a decision already recorded is answered as it was recorded.
+    # A listed category is answered as it is listed.
     assert category_in("deploy", ("billing", "Deploy")) == "Deploy"
     assert is_category("data platform") and not is_category("x" * 41)
     assert not is_category(" ") and not is_category("Billing")
@@ -188,10 +213,10 @@ _LINES = (
 )
 
 
-def _located(head: str = "") -> de.Located:
-    """A chat whose paragraphs are `_LINES`, each a turn of its speaker, after `head`."""
+def _located(head: str = "", lines: tuple[_Line, ...] = _LINES) -> de.Located:
+    """A chat whose paragraphs are `lines`, each a turn of its speaker, after `head`."""
     text, turns = head, []
-    for n, line in enumerate(_LINES, start=1):
+    for n, line in enumerate(lines, start=1):
         start = len(text)
         text += f"{line.speaker}: {line.text}\n\n"
         turns.append(
@@ -208,7 +233,7 @@ def _located(head: str = "") -> de.Located:
                 asr_confidence=None,
             )
         )
-    item_time = _LINES[0].said_at
+    item_time = lines[0].said_at
     tm = TurnMap(
         "chat", "slack_thread", item_time, "turn", None, "", "", (), tuple(turns), (), False
     )
@@ -267,6 +292,21 @@ def test_an_unlocated_or_unstated_person_is_dropped(people: dict[str, str]) -> N
     assert de._stated_people(_cand(**people), _located()) == People()
 
 
+def test_a_capitalised_opener_is_no_part_of_the_name() -> None:
+    """Fails when a capitalised word before the proposed name in the quote is stored with
+    it, or when the quote's fuller name, or the speaker's label, is cut to the proposal."""
+    lines = (
+        ("Ben Okafor", "Ultimately Dana decided on a second approver", "Dana", "Dana"),
+        ("Ben Okafor", "Dana Smith decided on a second approver", "Dana", "Dana Smith"),
+        ("Quinn Ito", "I decided on a second approver", "Quinn", "Quinn Ito"),
+    )
+    for speaker, text, proposed, stored in lines:
+        said = _Line(speaker, f"{text}.", _LINES[0].said_at)
+        loc = _located(lines=(said,))
+        cand = _cand(decision_maker=proposed, maker_evidence=text)
+        assert de._stated_people(cand, loc).decision_maker == PersonRef(stored), text
+
+
 def test_no_turn_map_states_no_one() -> None:
     cand = _cand(decision_maker="Dana", maker_evidence="Dana decided on a second approver")
     loc = _located()
@@ -301,3 +341,34 @@ def test_a_stated_owner_wins_over_the_assignee() -> None:
     loc = _located("Issue: Refunds\nAssignee: Priya Rao\n\n")
     people = de._people_of(_source("issue_thread", loc), state, "k")
     assert (people.owner, people.owner_basis) == (PersonRef("Quinn Ito"), "stated")
+
+
+def test_the_conversation_prompts_name_the_conversation() -> None:
+    """Fails when the support check of a conversation with stored decisions still calls
+    it a document anywhere."""
+    prompt = dx.support_system(True, profile="discussion", deleted=True)
+    assert prompt.startswith(dx.DISCUSSION_SUPPORT_SYSTEM)
+    assert "the document" not in prompt.removesuffix(dx.DELETED_NOTE)
+    assert "earlier reading of the conversation" in prompt
+
+
+@pytest.mark.asyncio
+async def test_the_fake_model_reads_a_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the fake model, which local runs and the integration tests mine with,
+    answers a conversation's read or support prompt with no decision or verdict."""
+    from server.llm import customer
+    from server.llm.fake import FakeLLMClient
+
+    async def named() -> None:
+        return None
+
+    monkeypatch.setattr(customer, "require", named)
+    user = "[section: Refunds]\n\nBen: Refunds need a second approver.\nAna: Fraud doubled."
+    read = await FakeLLMClient().complete(
+        dx.system_prompt(3, profile="discussion", categories=("billing", "hiring")), user
+    )
+    (cand,) = dx.parse_candidates(read.text, ("billing", "hiring")) or []
+    assert (cand.category, cand.scenario) == ("billing", "Refunds")
+    claims = '[{"id": "1.o", "claim": "The conversation says: refunds need two approvers"}]'
+    support = await FakeLLMClient().complete(dx.support_system(False, profile="discussion"), claims)
+    assert json.loads(support.text)["claims"][0]["supported"] is True

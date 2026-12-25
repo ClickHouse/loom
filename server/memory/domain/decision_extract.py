@@ -41,6 +41,7 @@ from server.memory.domain.decision_statement import (
 )
 from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entities
 from server.memory.domain.provenance import DeclaredSourceClass
+from server.memory.domain.record_identity import canonical_value
 from server.memory.domain.sensitivity import detect_sensitivity, reads_high
 
 # What the run reads: a design document, a merged pull request's description, or a
@@ -582,12 +583,24 @@ def _stage(value: Any) -> Stage:
 _LEADING_VERB = re.compile(r"^(?:decided|proposed)(?:\s+to\b|\s*:)\s*", re.I)
 
 
-def parse_candidates(reply: str, categories: Sequence[str] | None = None) -> list[Candidate] | None:
+def _identity(category: str, scenario: str) -> tuple[str, str]:
+    """What a decision's key is derived from (`record_identity.canonical_record_key`):
+    two candidates with the same identity write one key."""
+    return canonical_value("category", category), canonical_value("scenario", scenario)
+
+
+def parse_candidates(
+    reply: str,
+    categories: Sequence[str] | None = None,
+    recorded: Sequence[tuple[str, str]] = (),
+) -> list[Candidate] | None:
     """The candidates of one model reply (its code fence already removed by the caller);
     None when the reply is not the asked-for JSON. An item without a category, scenario,
     outcome or evidence is skipped; a reason or rejected option without evidence is
-    left out. With `categories` (a conversation's), the category is the listed one the
-    reply names, else `other`, and the people items are read."""
+    left out. With `categories` (a conversation's), the people items are read, and the
+    category is the listed one the reply names, else `other`, but for an item that
+    restates a decision of `recorded` ((category, scenario) of those already recorded
+    from the source), which keeps that decision's category as recorded, and so its key."""
     try:
         data = json.loads(reply)
     except (TypeError, ValueError):
@@ -595,6 +608,7 @@ def parse_candidates(reply: str, categories: Sequence[str] | None = None) -> lis
     items = data.get("decisions") if isinstance(data, dict) else data
     if not isinstance(items, list):
         return None
+    kept = {_identity(c, sc): c for c, sc in recorded}
     out: list[Candidate] = []
     for item in items:
         if not isinstance(item, dict):
@@ -602,7 +616,8 @@ def parse_candidates(reply: str, categories: Sequence[str] | None = None) -> lis
         category = _text(item.get("category"))
         maker = owner = due = ("", "")
         if categories is not None:
-            category = category_in(category, categories) if category else ""
+            known = kept.get(_identity(category, _text(item.get("scenario"))))
+            category = known or (category_in(category, categories) if category else "")
             maker = _person(item.get("decision_maker"), "name")
             owner = _person(item.get("owner"), "name")
             due = _person(item.get("due"), "text")
@@ -916,10 +931,12 @@ DELETED_NOTE: Final = (
 )
 
 
-# The support check of a conversation: the same rules over its turns.
+# The support check of a conversation and its stored decisions' part: the same rules over
+# its turns.
 DISCUSSION_SUPPORT_SYSTEM: Final = SUPPORT_SYSTEM.replace(
     "a design document", "a conversation", 1
 ).replace("the document", "the conversation")
+DISCUSSION_STORED_NOTE: Final = STORED_NOTE.replace("the document", "the conversation")
 
 
 def support_system(stored: bool, *, profile: Profile = "design_doc", deleted: bool = False) -> str:
@@ -928,7 +945,7 @@ def support_system(stored: bool, *, profile: Profile = "design_doc", deleted: bo
     if profile == "pr_description":
         base = PR_SUPPORT_SYSTEM + (PR_STORED_NOTE if stored else "")
     elif profile == "discussion":
-        base = DISCUSSION_SUPPORT_SYSTEM + (STORED_NOTE if stored else "")
+        base = DISCUSSION_SUPPORT_SYSTEM + (DISCUSSION_STORED_NOTE if stored else "")
     else:
         base = SUPPORT_SYSTEM + (STORED_NOTE if stored else "")
     return base + (DELETED_NOTE if deleted else "")

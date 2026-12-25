@@ -6047,6 +6047,24 @@ async def test_a_mined_decision_never_names_the_extractor_as_its_maker(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_a_document_stamped_as_a_pr_description_reads_as_a_design_document(
+    monkeypatch,
+) -> None:
+    """Fails when a knowledge document whose metadata names a PR description is read under
+    the pull request profile, which only a merged pull request's run builds: its prompt,
+    its forced `proposed` stage and its bare citation, which `cited_section` reads none
+    of."""
+    world = _World(monkeypatch, [_candidate()])
+    world.metadata = {"source_item_type": "pr_description"}
+    await _run()
+    system, _user = world.prompts[0]
+    assert system.startswith(dx.SYSTEM[:40])
+    (inp,) = world.recorded
+    assert inp.stage == "decided"
+    assert inp.source_resource_id.startswith("knowledge:ns/doc.md#"), inp.source_resource_id
+
+
+@pytest.mark.asyncio
 async def test_a_document_that_is_no_discussion_reads_no_map_and_sets_no_time(monkeypatch) -> None:
     world = _World(monkeypatch, [_candidate()])
     reads = _meeting(monkeypatch, world)
