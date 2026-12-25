@@ -97,6 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut write = SetRequest::new("deploy_window", "Deploy Tue/Thu, never Friday");
     write.memory_type = Some("semantic".into());
     write.tags = Some(vec!["deployment".into()]);
+    write.wait_for_verdict = Some(true); // answers once a search finds the memory
     bot.set(write).await?;
     let memory = bot.get("deploy_window").await?;
     let mut search = SearchRequest::new("when do we deploy");
