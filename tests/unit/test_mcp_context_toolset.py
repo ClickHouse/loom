@@ -105,7 +105,7 @@ def test_unions_hold_the_parent_fields_plus_the_context_set(union: str, parent: 
     assert set(by_union) == set(by_parent) | {"loom_fetch", "loom_query"}
     search = list(by_union["loom_search"]["inputSchema"]["properties"])
     assert len(search) == len(set(search))
-    # The unions sit at their ceilings, so one field of the parent stays off them.
+    # A `context` part keeps this one field of the other part off the union (`_UNLISTED_FIELDS`).
     of_parent = set(by_parent["loom_search"]["inputSchema"]["properties"])
     assert of_parent - set(search) == {"include_superseded"}
     context = [n for n in CONTEXT_FIXED_SETS["loom_search"] if n in set(search)]

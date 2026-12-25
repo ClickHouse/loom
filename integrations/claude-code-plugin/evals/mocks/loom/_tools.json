@@ -560,7 +560,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Memory and knowledge with ANY of these tags; the other sections ignore tags."
+            "description": "Memory and knowledge with ANY of these tags; no other section takes tags."
           },
           "recipe": {
             "type": "string",

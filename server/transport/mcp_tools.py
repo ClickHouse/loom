@@ -347,8 +347,9 @@ _EXPAND_OPTION: dict[str, Any] = {
 # linked items, and the coding tier its date window and the `labels` of memory.set and
 # working_memory.set too: there a bot's write that declares nothing after reading nothing
 # is stored unchecked, and the one refusal that names `labels` answers a call that sent it.
-# `context` leaves out what `CONTEXT_HIDDEN` names; its entry here keeps the field off the
-# listings that join it to another tier too, which would take it from that tier.
+# `context` alone lists its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps
+# `include_superseded` off each listing that joins `context` to another tier, since
+# `core+context` has no room for it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {
         *_TAG_OPTIONS,
@@ -457,8 +458,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "type": "array",
                         "items": {"type": "string"},
                         "description": (
-                            "Memory and knowledge with ANY of these tags; the other sections "
-                            "ignore tags. Coding rows carry `project:<folder>` and `repo:<id>` "
+                            "Memory and knowledge with ANY of these tags; no other section "
+                            "takes tags. Coding rows carry `project:<folder>` and `repo:<id>` "
                             "(the id in the session primer)."
                         ),
                     },

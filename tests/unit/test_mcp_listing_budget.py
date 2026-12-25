@@ -801,7 +801,7 @@ CORE_CODE_CEILING = 9_168
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
 # context listing and 200 for the union. The texts measure `loom_search` at 1,401 tokens on
-# `context` and 1,792 on `core+context` (76 of them its `linked_to` and `not_linked`
+# `context` and 1,788 on `core+context` (76 of them its `linked_to` and `not_linked`
 # options, each listed as an object alone with a sentence that names its options, and 93
 # its `facets`, listed the same way, and `facet_counts`),
 # `loom_fetch` at 680 (41 of them its `links` option, listed the same way, its sentence
@@ -892,10 +892,10 @@ def test_listing_budget_chars_over_four():
     # the dashboard place an admin marks it in (45 tokens, 46 on the next listing): an
     # agent asked to forget a name must not refuse every write that contains it when an
     # admin can mark it not an entity.
-    # `loom_search`'s `since` and `until` (71 tokens, 72 on the next listing and the atomic
-    # one), on every listing here: "what did we decide last week" selects decisions by
-    # when they were said, and each names the offset a bare date lacks, which the field
-    # refuses. The coding listing, at its end-state ceiling, leaves them out.
+    # `loom_search`'s `since` and `until` (62 tokens), on every listing here and the atomic
+    # one: "what did we decide last week" selects decisions by when they were said. `since`
+    # names the offset a bare date lacks, which both fields refuse, and `until` refers to
+    # it. The coding listing, at its end-state ceiling, leaves them out.
     # The sentence that has an agent present an unconfirmed meeting or chat decision as a
     # lead and name where the person confirms it ends `loom_search` and
     # `loom_context_pack` (59 tokens each). Every listing here has both, except the
@@ -957,10 +957,11 @@ def test_listing_budget_chars_over_four():
     # an agent asked how many items each value holds gets the counts in the search it
     # already makes. The coding and tasks listings leave them out, and the sentence with
     # them; the context listings list both with the same sentences (93 tokens).
-    # `loom_search`'s `include_superseded` (23 tokens), on every listing without a `context`
-    # part, the coding and tasks ones included: only the agent can tell that a question is
-    # about what held before, and the field lets it say so. The context listings, at their
-    # ceilings, leave it out.
+    # `loom_search`'s `include_superseded` (24 tokens, 23 on the next listing and the atomic
+    # one), on every listing without a `context` part, the coding and tasks ones included:
+    # only the agent can tell that a question is about what held before, and the field lets
+    # it say so. The listings with a `context` part leave it out: `context` and
+    # `core+context` have no room for it.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
