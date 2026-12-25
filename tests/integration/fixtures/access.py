@@ -10,7 +10,10 @@ address of the copy or its mirror mark outside an echo of what the call sent, an
 every count, the assistant's model input among them, equals the same call against an
 identical org that holds no copy, but for the memory search's time-bound notes
 (`_TIMED_OUT`); an ask whose model inputs alone differ is asked again (`_ASKS`) and its last
-pair compared."""
+pair compared.
+
+`sso_account` and `sso_group` store a person and a group as single sign-on provisions
+them, on the stores of the server in this process."""
 
 from __future__ import annotations
 
@@ -26,7 +29,7 @@ from typing import Any
 
 import httpx
 
-from tests.integration._resources import seed_namespaces, unique_org
+from tests.integration._resources import register_rows, seed_namespaces, unique_org
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     POLL,
@@ -66,6 +69,45 @@ def release_build(client: str) -> str:
     from server.core.client_build import PER_ITEM_RELEASE
 
     return f"{client}/{PER_ITEM_RELEASE[client]}"
+
+
+def sso_user(email: str) -> str:
+    """The provisioned user id the single sign-on account of `email` signs in as."""
+    return "user:" + email.split("@")[0].replace(".", "")
+
+
+async def sso_account(org: str, email: str) -> None:
+    """A single sign-on account: its handle `sso_user(email)`, its verified email `email`."""
+    from server.core.ch import get_client
+
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    row = {
+        "org": org,
+        "namespace": f"home-{uuid.uuid4().hex[:6]}",
+        "owner_email": sso_user(email),
+        "contact_email": email,
+        "password_hash": "",
+        "description": "",
+        "tags": [],
+        "active": True,
+        "visibility": "private",
+        "created_at": now,
+        "updated_at": now,
+    }
+    await register_rows(get_client(), [row])
+
+
+async def sso_group(org: str, group: str, emails: Iterable[str]) -> None:
+    """`group` (`group:<id>`) as single sign-on provisions it, its members the accounts of
+    `emails`."""
+    from server.identity.app import scim_groups
+
+    group_id = group.removeprefix("group:")
+    members = [sso_user(email) for email in emails]
+    row = scim_groups.group_row(
+        org, group_id, display_name=group_id, external_id="", members=members
+    )
+    await scim_groups._write(row, event="scim.group.create", actor="scim")
 
 
 def access(*emails: str, checked_at: datetime | None = None, **lists: Any) -> dict[str, Any]:

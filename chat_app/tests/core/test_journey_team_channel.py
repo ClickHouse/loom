@@ -4,9 +4,10 @@ The chat app answers in a team's private conversation under the team's group whi
 member is in it, and in a public conversation, or once a member outside the group joins,
 under the open principal; what the audience left out is told to the asker alone. A bot
 built from the migration guide's example (`sdk/python/examples/migrate_agent_framework.py`)
-does the same. The chat route answers with the stream fixtures; every other Loom answer
-is a journey fixture `{op, answer}`, which `tests/unit/test_assistant_journey_fixtures.py`
-holds to its op's output model.
+does the same. The chat route answers with the stream fixtures, once with the text of an
+answer read without the audience, which names the document only the asker reads; every
+other Loom answer is a journey fixture `{op, answer}`, which
+`tests/unit/test_assistant_journey_fixtures.py` holds to its op's output model.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import Readiness
 from loom_chat_app.store.base import Store, Turn
 
-from core.turns import both_passes, put, turn
+from core.turns import QUESTION, both_passes, put, turn
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
@@ -47,8 +48,10 @@ PRIVATE, PUBLIC = "channel-1", "channel-2"
 AUDIENCE = {"map": {PRIVATE: TEAM, PUBLIC: TEAM}, "private": "everyone"}
 OWNER = {"email_domains": ["example.com"], "owner_contact": "owner-1"}
 NAMESPACES = ["team-docs"]
-# What only the member who asked reads: Loom withholds it from the team's audience.
+# What only the member who asked reads: Loom withholds it from the team's audience, and an
+# answer read without that audience names it.
 RESTRICTED = ("Board renewal draft", "docs/board-renewal.md")
+UNSCOPED = f"The renewal plan is due Friday, as the {RESTRICTED[0]} ({RESTRICTED[1]}) says."
 # Neither a citation number nor a part of a source's date in the answer posted.
 WITHHELD = 4
 
@@ -203,13 +206,18 @@ async def test_a_team_channel_answer_never_shows_what_only_the_member_reads(
         ]
         assert "Deploy handbook" in platform.posts[start].text
 
-        # 5. An answer that does not echo the team's audience is never posted.
+        # 5. An answer that does not echo the team's audience, read as a server that
+        # ignored it reads, for the asker alone, names what only the asker reads: it is
+        # never posted.
         fake_loom.echo = {"audience": ABSENT}
+        fake_loom.answers[QUESTION] = UNSCOPED
         start = len(platform.posts)
         done = await mention(PRIVATE, "m3")
+        assert fake_loom.questions[-1] == QUESTION
         assert (done.state, done.reason) == ("failed", "audience_echo")
         assert placed(platform, start) == [("unavailable", Target(PRIVATE, "m3"), "")]
         fake_loom.echo = {}
+        del fake_loom.answers[QUESTION]
 
         # 6. A member outside the team joins: once the kept check lapses, the next answer
         # is read under the open principal, and only the asker hears what it left out.

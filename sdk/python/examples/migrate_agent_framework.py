@@ -9,14 +9,14 @@ registers a throwaway namespace (`py-example-*`) unless `LOOM_NAMESPACE` names o
 publishes one report twice there, checks that the second call stored nothing new and that
 the report reads back whole, then deletes it. It exits 1 when a check fails.
 
-The other functions need a bot and a deployment set up for them, so `main` does not run
+The other functions need a bot and a deployment set up for them, so `main()` does not run
 them:
 
 - `answer_in_conversation` answers a chat conversation under the audience of the people
-  who read it: the bot's group once every member is in it, the open principal for a
-  public conversation or one with a member outside the group, and the asker alone when
-  the check fails. The shared post holds the hits alone; what the audience left out is
-  told to the asker, or logged as a count in a headless run.
+  who read it: the bot's group once every member is in it, and otherwise the open
+  principal, for a public conversation, one with a member outside the group or a failed
+  check; with no open principal, the asker alone. The shared post holds the hits alone;
+  what the audience left out is told to the asker, or logged in a headless run.
 - `stage_one` and `stage_two` are two stages of one workflow, each its own process: the
   second begins its run under the first's (`parent_run`), so what it writes carries what
   the first read. Each refuses a reply whose label was not checked.
@@ -50,13 +50,18 @@ async def publish_report(agent: Agent, source_uri: str, title: str, body: str) -
     )
 
 
+# What the answer says when it found nothing: still no count.
+NOTHING_FOUND = "Nothing found."
+
+
 @dataclass(frozen=True, slots=True)
 class Conversation:
     asker: str  # the person who asked, as an audience: user:<email>
     members: tuple[str, ...]  # the human members the chat host lists, by verified email
     public: bool  # any member of the workspace may read it without joining
     group: str  # a group the bot is registered for (loom bot create --audience-groups)
-    open_principal: str  # the audience of readers the member list does not bound
+    # The audience of readers the member list does not bound; None answers the asker alone.
+    open_principal: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,16 +76,15 @@ async def answer_in_conversation(
 ) -> str:
     await _require_audience(agent)
     members_ok: bool | None = None
-    open_principal: str | None = conv.open_principal
     if not conv.public:
         try:
             members_ok = await agent.audience.check_members(conv.group, conv.members)
         except LoomError:
-            open_principal = None  # a failed check is no answer: the asker alone reads this one
+            members_ok = None  # a failed check is not a yes
     chosen = choose_audience(
         group=conv.group,
         members_ok=members_ok,
-        open_principal=open_principal,
+        open_principal=conv.open_principal,
         conversation_public=conv.public,
     )
     audience = chosen or conv.asker
@@ -90,7 +94,7 @@ async def answer_in_conversation(
         )
     # The hits alone: never a count, a namespace or the coverage summary.
     hits = (reply.get("knowledge") or {}).get("results", [])
-    text = "\n".join(f"{hit['title']} ({hit['source_uri']})" for hit in hits)
+    text = "\n".join(f"{hit['title']} ({hit['source_uri']})" for hit in hits) or NOTHING_FOUND
     if audience != conv.asker:
         await delivery.post(text)
         await _tell_withheld(agent, reply, delivery)
@@ -127,9 +131,12 @@ async def _tell_withheld(agent: Agent, reply: Mapping[str, Any], delivery: Deliv
     if delivery.tell_asker is not None:
         await delivery.tell_asker(note)
         return
-    withheld = reply["coverage"].get("withheld", {})
+    withheld = reply["coverage"].get("withheld") or {}
     count = withheld.get("audience", 0) + withheld.get("label", 0)
-    delivery.log(f"withheld for the audience: {count}")
+    if count:
+        delivery.log(f"withheld for the audience: {count}")
+    else:  # a leg skipped or read in part for the audience counts no item
+        delivery.log("withheld for the audience: a leg was narrowed")
 
 
 async def stage_one(

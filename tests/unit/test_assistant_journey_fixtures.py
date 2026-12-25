@@ -16,6 +16,7 @@ from pathlib import Path
 import pydantic
 import pytest
 
+from server.operations.read_projection import wire_names
 from server.operations.registry import OPERATIONS_BY_NAME
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,8 +49,7 @@ def problems(path: Path) -> list[str]:
         model.model_validate(held["answer"])
     except pydantic.ValidationError as e:
         return [f"{path}: not an answer of {op.name}: {e}"]
-    named = {key for name, f in model.model_fields.items() for key in (name, f.alias) if key}
-    if unnamed := sorted(set(held["answer"]) - named):
+    if unnamed := sorted(set(held["answer"]) - wire_names(model)):
         return [f"{path}: answers {unnamed}, which {op.name} does not serve"]
     return []
 

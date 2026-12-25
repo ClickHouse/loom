@@ -201,8 +201,8 @@ will read the post ([choosing an audience](audience-scoped-retrieval.md#choosing
   `agent.audience.check_members` calls `identity.members_in` for a group the bot is
   registered for (`loom bot create --audience-groups`), and keeps an answer at most
   `membership_cache_s` seconds. Each bot's checks are limited by
-  `identity_members_in_per_minute`. When a member is outside the group, read under the
-  open principal; when the check fails, answer the asker alone.
+  `identity_members_in_per_minute`. When a member is outside the group or the check
+  fails, read under the open principal, or answer the asker alone.
 - Set the destination's audience once per run with `agent.with_audience`, so every read
   of the run narrows to it.
 - Post nothing from a reply that does not echo its `audience`, and hold posting under an
@@ -217,13 +217,18 @@ will read the post ([choosing an audience](audience-scoped-retrieval.md#choosing
 The example answers one question in one conversation:
 
 ```python
+# What the answer says when it found nothing: still no count.
+NOTHING_FOUND = "Nothing found."
+
+
 @dataclass(frozen=True, slots=True)
 class Conversation:
     asker: str  # the person who asked, as an audience: user:<email>
     members: tuple[str, ...]  # the human members the chat host lists, by verified email
     public: bool  # any member of the workspace may read it without joining
     group: str  # a group the bot is registered for (loom bot create --audience-groups)
-    open_principal: str  # the audience of readers the member list does not bound
+    # The audience of readers the member list does not bound; None answers the asker alone.
+    open_principal: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,16 +243,15 @@ async def answer_in_conversation(
 ) -> str:
     await _require_audience(agent)
     members_ok: bool | None = None
-    open_principal: str | None = conv.open_principal
     if not conv.public:
         try:
             members_ok = await agent.audience.check_members(conv.group, conv.members)
         except LoomError:
-            open_principal = None  # a failed check is no answer: the asker alone reads this one
+            members_ok = None  # a failed check is not a yes
     chosen = choose_audience(
         group=conv.group,
         members_ok=members_ok,
-        open_principal=open_principal,
+        open_principal=conv.open_principal,
         conversation_public=conv.public,
     )
     audience = chosen or conv.asker
@@ -257,7 +261,7 @@ async def answer_in_conversation(
         )
     # The hits alone: never a count, a namespace or the coverage summary.
     hits = (reply.get("knowledge") or {}).get("results", [])
-    text = "\n".join(f"{hit['title']} ({hit['source_uri']})" for hit in hits)
+    text = "\n".join(f"{hit['title']} ({hit['source_uri']})" for hit in hits) or NOTHING_FOUND
     if audience != conv.asker:
         await delivery.post(text)
         await _tell_withheld(agent, reply, delivery)
@@ -268,10 +272,12 @@ async def answer_in_conversation(
     return audience
 ```
 
-`_require_audience` reads `ops.capabilities` once per server and process after it
-reports `enforced`, and raises `AudienceNotEnforced` until then, so posting waits until
-every server enforces the audience. `_tell_withheld` sends the note
-`agent.coverage.asker_note` returns to the asker, or logs the count in a headless run.
+`_require_audience` reads `ops.capabilities` on each answer until a server reports
+`enforced`, then not again for that server in the process, and raises
+`AudienceNotEnforced` until then, so posting waits until every server enforces the
+audience. `_tell_withheld` sends the note `agent.coverage.asker_note` returns to the
+asker. A headless run logs the count instead, or that a leg was narrowed when the coverage
+counts no item.
 
 **Surface:** `identity.members_in`, `ops.capabilities`, `agent.with_audience`,
 `agent.audience.check_members`, `agent.coverage.asker_note` and

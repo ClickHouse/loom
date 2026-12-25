@@ -436,7 +436,7 @@ fails. `tests/integration/test_migration_guide_example.py` loads `publish_report
 the guide's worked example against a server; no live output is attached.
 
 The file also holds the code of the guide's steps 11 and 12, which needs a bot and a
-deployment set up for it, so `main` does not run it: `answer_in_conversation` answers
+deployment set up for it, so `main()` does not run it: `answer_in_conversation` answers
 under a conversation's audience, `stage_one` and `stage_two` label what two stages of one
 workflow write with what the first read, `publish_unlabelled` stores outside content, and
 `answer_with_citations` stores an answer that a person's erasure finds through what it

@@ -6,8 +6,8 @@ an answer quoting P with the thread as its citation, and another quoting P from 
 client with only the run that read it. P's person erasure lists the first as quoting P,
 reached through the thread it cites, and erases it with every version; the second is in no
 list and no count, and stays. The receipt carries the fixed words for a namespace admin's
-view and the line on how derived records are judged. Another org's admin previewing P
-finds nothing of this org.
+view and the line on how derived records are judged. Another org's admin of a namespace
+of the same name previewing P finds nothing of this org.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST."""
 
@@ -27,7 +27,7 @@ from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
 from tests.integration import _in_process, _speakers
 from tests.integration._eventually import eventually
-from tests.integration._migration_guide import load_example
+from tests.integration._migration_guide import load_example, served_call
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.slow
@@ -47,6 +47,12 @@ _VERSIONS = (
     "SELECT count() FROM loom.memory_versions"
     " WHERE org = {org:String} AND memory_key IN {keys:Array(String)}"
 )
+# The versions of a key that still hold their text: an erased version is redacted or gone.
+_TEXT_LEFT = (
+    "SELECT count() FROM loom.memory_versions"
+    " WHERE org = {org:String} AND memory_key = {key:String}"
+    " AND redacted_at IS NULL AND value != ''"
+)
 _EDGES = (
     "SELECT count() FROM loom.operator_edges FINAL"
     " WHERE org = {org:String} AND relation = 'derived_from' AND to_key = {uri:String}"
@@ -62,12 +68,6 @@ async def _thread(org: str, ns: str) -> str:
         return await _speakers.thread(
             chat, "#support thread", [(P.name, QUOTE), (P.name, LATER)], [P]
         )
-
-
-async def _post(server: httpx.AsyncClient, token: str, op: str, body: dict[str, Any]) -> Any:
-    r = await server.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"})
-    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
-    return r.json()
 
 
 async def _answers(url: str, writer: str, org: str, ns: str, uri: str) -> None:
@@ -101,6 +101,16 @@ def _seeded(ch: Any, org: str, uri: str) -> Callable[[], Any]:
     return held
 
 
+def _versions_erased(ch: Any, org: str, key: str) -> Callable[[], Any]:
+    """Whether no version of `key` that ClickHouse holds in `org` still holds its text."""
+
+    async def erased() -> bool:
+        left = ch.query(_TEXT_LEFT, parameters={"org": org, "key": key})
+        return bool(left.result_rows[0][0] == 0)
+
+    return erased
+
+
 def _preview_request(org: str, ns: str) -> dict[str, Any]:
     identifiers = {"emails": [P.email], "slack_user_ids": [P.store_id]}
     return {"org": org, "namespaces": [ns], "identifiers": identifiers}
@@ -108,7 +118,7 @@ def _preview_request(org: str, ns: str) -> dict[str, Any]:
 
 async def _finished(server: httpx.AsyncClient, admin: str, org: str, erasure_id: str) -> Any:
     async def ended() -> Any:
-        status = await _post(
+        status = await served_call(
             server, admin, "erasure.status", {"org": org, "erasure_id": erasure_id}
         )
         return status if status.get("status") in ("completed", "failed", "abandoned") else None
@@ -129,7 +139,7 @@ async def test_an_answer_with_its_citations_is_erased_with_its_author_and_one_wi
 
     async with httpx.AsyncClient(base_url=url, timeout=90) as server:
         request = _preview_request(org, ns)
-        answer = await _post(server, admin, "erasure.speaker_preview", request)
+        answer = await served_call(server, admin, "erasure.speaker_preview", request)
         [block] = answer["namespaces"]
         assert uri in {d["source_uri"] for d in block["documents"]}
         listed = {(r["kind"], r["key"]): r for r in block["derived_rows"]}
@@ -141,28 +151,33 @@ async def test_an_answer_with_its_citations_is_erased_with_its_author_and_one_wi
         body = speaker_request_from_preview(
             {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-7"
         )
-        started = await _post(server, admin, "erasure.request", {"org": org, **body})
+        started = await served_call(server, admin, "erasure.request", {"org": org, **body})
         status = await _finished(server, admin, org, started["erasure_id"])
         assert (status["status"], status["residue_count"]) == ("completed", 0), status
 
         # The cited answer is gone with every version; the run-only one stays as written.
         key = {"org": org, "namespace": ns, "agent": AGENT}
-        gone = await _post(server, admin, "memory.get", {**key, "memory_key": WITH_CITATIONS})
+        gone = await served_call(server, admin, "memory.get", {**key, "memory_key": WITH_CITATIONS})
         assert gone["found"] is False
-        history = await _post(
+        history = await served_call(
             server, admin, "memory.history", {**key, "memory_key": WITH_CITATIONS}
         )
         assert history["rows"] == []
-        kept = await _post(server, admin, "memory.get", {**key, "memory_key": RUN_ONLY})
+        await eventually(
+            _versions_erased(ch_client, org, WITH_CITATIONS),
+            max_wait=60,
+            description="every version of the cited answer erased",
+        )
+        kept = await served_call(server, admin, "memory.get", {**key, "memory_key": RUN_ONLY})
         assert (kept["found"], kept["value"]) == (True, RUN_ONLY_ANSWER)
         assert status["scope_sentence"] == SCOPE_SENTENCES["namespace_admin"]
         assert status["derived_line"] == DERIVED_LINE
 
-        # Another org's admin finds nothing of this org.
-        other, other_ns = unique_org("mig-guide-provenance"), f"support-{uuid.uuid4().hex[:8]}"
-        outsider = mint_test_token(org=other, namespaces=[other_ns], roles=["admin"], subject="ada")
-        elsewhere = await _post(
-            server, outsider, "erasure.speaker_preview", _preview_request(other, other_ns)
+        # Another org's admin of a namespace of the same name finds nothing of this org.
+        other = unique_org("mig-guide-provenance")
+        outsider = mint_test_token(org=other, namespaces=[ns], roles=["admin"], subject="ada")
+        elsewhere = await served_call(
+            server, outsider, "erasure.speaker_preview", _preview_request(other, ns)
         )
         for found in elsewhere["namespaces"]:
             assert (found["documents"], found["derived_rows"]) == ([], [])

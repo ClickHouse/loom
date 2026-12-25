@@ -24,6 +24,7 @@ import pytest_asyncio
 from server.core.ch import get_client, set_query_tag
 from tests.integration import _in_process
 from tests.integration._resources import register_rows, unique_org
+from tests.integration.fixtures.access import sso_account, sso_group, sso_user
 
 pytestmark = pytest.mark.asyncio
 
@@ -119,36 +120,8 @@ class World:
         )
 
 
-def _now() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-
-
-def _user(email: str) -> str:
-    """The provisioned user id an email's account signs in as."""
-    return "user:" + email.split("@")[0].replace(".", "")
-
-
-async def _account(org: str, email: str) -> None:
-    """A single sign-on account: its handle the user id, its verified email `email`."""
-    now = _now()
-    row = {
-        "org": org,
-        "namespace": f"home-{uuid.uuid4().hex[:6]}",
-        "owner_email": _user(email),
-        "contact_email": email,
-        "password_hash": "",
-        "description": "",
-        "tags": [],
-        "active": True,
-        "visibility": "private",
-        "created_at": now,
-        "updated_at": now,
-    }
-    await register_rows(get_client(), [row])
-
-
 async def _namespace(org: str, ns: str) -> None:
-    now = _now()
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     row = {
         "org": org,
         "namespace": ns,
@@ -160,19 +133,6 @@ async def _namespace(org: str, ns: str) -> None:
         "updated_at": now,
     }
     await register_rows(get_client(), [row])
-
-
-async def _group(org: str, group: str, members: list[str]) -> None:
-    from server.identity.app import scim_groups
-
-    row = scim_groups.group_row(
-        org,
-        group.removeprefix("group:"),
-        display_name=group,
-        external_id="",
-        members=[_user(m) for m in members],
-    )
-    await scim_groups._write(row, event="scim.group.create", actor="scim")
 
 
 async def _bot(
@@ -216,10 +176,10 @@ async def world(served: httpx.AsyncClient, mint_test_token: Any) -> World:
         bot=f"chat{tag}",  # a name ending in -<6 hex> is a service account's
     )
     for person in (w.ada, w.bob, w.cy):
-        await _account(org, person)
+        await sso_account(org, person)
     await _namespace(org, w.support)
-    await _group(org, w.eng, [w.ada, w.bob])
-    await _group(org, w.sales, [w.cy])
+    await sso_group(org, w.eng, [w.ada, w.bob])
+    await sso_group(org, w.sales, [w.cy])
     await _bot(w, w.bot, org, w.support, [w.eng])
     return w
 
@@ -256,7 +216,7 @@ async def test_a_bot_learns_whether_everyone_is_in_its_group_and_nothing_more(
     token = w.bot_token()
     assert _answer(await w.ask(token, w.eng, [w.ada, w.bob])) == (True, 0)
     # A provisioned user id is its own spelling; an email in another case is the same person.
-    assert _answer(await w.ask(token, w.eng, [_user(w.ada), w.bob.upper()])) == (True, 0)
+    assert _answer(await w.ask(token, w.eng, [sso_user(w.ada), w.bob.upper()])) == (True, 0)
 
     outsider = await w.ask(token, w.eng, [w.ada, w.cy])
     assert _answer(outsider) == (False, 0)

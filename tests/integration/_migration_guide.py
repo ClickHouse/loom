@@ -26,7 +26,6 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -34,7 +33,8 @@ from typing import Any
 import httpx
 
 from server.core.errors import LoomServerError, classified
-from tests.integration._resources import past_rate_limit, register_rows, unique_org
+from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration.fixtures.access import sso_account, sso_group
 from tests.unit._docs_tables import section as page_section
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -175,47 +175,6 @@ class ConversationWorld:
         return DOCUMENTS[role][1]
 
 
-def _now() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-
-
-def _email(user: str) -> str:
-    return f"{user.removeprefix('user:')}@example.com"
-
-
-async def _account(org: str, user: str) -> None:
-    """A single sign-on account: its handle the user id `user` (`user:<id>`), its verified
-    email `<id>@example.com`."""
-    from server.core.ch import get_client
-
-    now = _now()
-    row = {
-        "org": org,
-        "namespace": f"home-{uuid.uuid4().hex[:6]}",
-        "owner_email": user,
-        "contact_email": _email(user),
-        "password_hash": "",
-        "description": "",
-        "tags": [],
-        "active": True,
-        "visibility": "private",
-        "created_at": now,
-        "updated_at": now,
-    }
-    await register_rows(get_client(), [row])
-
-
-async def _group(org: str, group: str, members: list[str]) -> None:
-    """The group as single sign-on provisions it, its members by user id."""
-    from server.identity.app import scim_groups
-
-    group_id = group.removeprefix("group:")
-    row = scim_groups.group_row(
-        org, group_id, display_name=group_id, external_id="", members=members
-    )
-    await scim_groups._write(row, event="scim.group.create", actor="scim")
-
-
 async def _bot(org: str, name: str, namespaces: list[str], group: str) -> str:
     """The bot `name`, a viewer of `namespaces` registered for `group`, and a token as the
     bot exchange mints one: its namespace roles and no other."""
@@ -245,7 +204,7 @@ async def _bot(org: str, name: str, namespaces: list[str], group: str) -> str:
 async def served_call(
     client: httpx.AsyncClient, token: str, op: str, body: dict[str, Any]
 ) -> dict[str, Any]:
-    """The answer of `op` on the server in this process; any status but 200 fails."""
+    """The answer of `op` on the server `client` reaches; any status but 200 fails."""
     r = await client.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
     return dict(r.json())
@@ -256,14 +215,14 @@ async def conversation_world(client: httpx.AsyncClient) -> ConversationWorld:
     from server.auth.jwt import mint_token
 
     org, tag = unique_org("mig-guide-audience"), uuid.uuid4().hex[:6]
-    asker, teammate, outsider = (f"user:{name}{tag}" for name in ("pat", "tia", "oli"))
-    for user in (asker, teammate, outsider):
-        await _account(org, user)
+    asker, teammate, outsider = (f"{name}{tag}@example.com" for name in ("pat", "tia", "oli"))
+    for email in (asker, teammate, outsider):
+        await sso_account(org, email)
     group = f"group:team{tag}"
-    await _group(org, group, [asker, teammate])
+    await sso_group(org, group, [asker, teammate])
     # A sign-in names the person by their verified email.
     asker_token = mint_token(
-        subject=_email(asker),
+        subject=asker,
         org=org,
         namespaces=["*"],
         roles=["writer"],
@@ -289,9 +248,9 @@ async def conversation_world(client: httpx.AsyncClient) -> ConversationWorld:
     return ConversationWorld(
         client=client,
         org=org,
-        asker=_email(asker),
-        teammate=_email(teammate),
-        outsider=_email(outsider),
+        asker=asker,
+        teammate=teammate,
+        outsider=outsider,
         group=group,
         bot_token=bot_token,
         asker_token=asker_token,

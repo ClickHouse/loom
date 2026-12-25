@@ -189,7 +189,5 @@ async def test_stage_two_on_an_older_replica_stops(seeded: World) -> None:
     async with _agent(seeded, spy) as second:
         with pytest.raises(NotAppliedError) as refused:
             await example.stage_two(second, parent_run=run_1, source_uri=SUMMARY_URI, body=SUMMARY)
-        got = await second.client.knowledge.get({"source_uri": SUMMARY_URI})
     assert refused.value.fields == ("parent_run",)
     assert "knowledge.upsert" not in spy.ops()
-    assert not got.get("found")

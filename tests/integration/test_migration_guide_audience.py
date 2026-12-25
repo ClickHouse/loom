@@ -4,10 +4,11 @@ run as shipped, by a bot of `conversation_world` on the server in this process.
 A private conversation whose members are all in the bot's group is answered under the
 group: the post holds the hits the group may read and nothing of what it left out, and the
 asker alone is told something was left out, or the run logs the count when headless. A
-member outside the group, or a public conversation, is answered under the open principal;
-a failed membership check answers the asker alone. A server that does not enforce the
-audience holds the post, and a server that does is asked once. The asker's own search
-finds the document the post leaves out, so the post lacks it because of its audience.
+member outside the group, a failed membership check or a public conversation is answered
+under the open principal, and with no open principal the asker alone gets the answer. A
+server that does not enforce the audience holds the post, and a server that does is asked
+once. The asker's own search finds the document the post leaves out, so the post lacks it
+because of its audience.
 
 Skips without LOOM_CH_HOST."""
 
@@ -89,13 +90,18 @@ def _agent(world: ConversationWorld, spy: Spy) -> Agent:
     return agent
 
 
-def _conversation(world: ConversationWorld, *members: str, public: bool = False) -> Any:
+def _conversation(
+    world: ConversationWorld,
+    *members: str,
+    public: bool = False,
+    open_principal: str | None = "everyone",
+) -> Any:
     return example.Conversation(
         asker=f"user:{world.asker}",
         members=(world.asker, *members),
         public=public,
         group=world.group,
-        open_principal="everyone",
+        open_principal=open_principal,
     )
 
 
@@ -187,7 +193,7 @@ async def test_a_public_conversation_reads_under_the_open_principal_with_no_chec
     assert sink.posts == [f"{world.title('handbook')} ({world.uri('handbook')})"]
 
 
-async def test_a_failed_membership_check_answers_the_asker_alone(
+async def test_a_failed_membership_check_reads_under_the_open_principal(
     world: ConversationWorld,
 ) -> None:
     unreadable = BackendUnavailableError(
@@ -195,9 +201,20 @@ async def test_a_failed_membership_check_answers_the_asker_alone(
     )
     fault = Refusing(world.client._transport, "identity.members_in", unreadable, times=None)
     sink, spy = Sink(), Spy(fault)
-    conv = _conversation(world, world.teammate)
-    assert await _answer(world, conv, sink, spy) == conv.asker
+    assert await _answer(world, _conversation(world, world.teammate), sink, spy) == "everyone"
     assert fault.attempts and fault.refused == len(fault.attempts)
+    [(_, sent)] = [call for call in spy.calls if call[0] == "search.query"]
+    assert sent["X-Loom-Audience"] == "everyone"
+    assert sink.posts == [f"{world.title('handbook')} ({world.uri('handbook')})"]
+    assert sink.told == [WITHHELD_FOR_AUDIENCE]
+
+
+async def test_with_no_open_principal_the_asker_alone_gets_the_answer(
+    world: ConversationWorld,
+) -> None:
+    sink, spy = Sink(), Spy(world.client._transport)
+    conv = _conversation(world, world.outsider, open_principal=None)
+    assert await _answer(world, conv, sink, spy) == conv.asker
     assert sink.posts == []
     # Read for the asker: what both the bot and the asker read.
     [(_, sent)] = [call for call in spy.calls if call[0] == "search.query"]
