@@ -139,6 +139,7 @@ class World:
             r["user_id"],
             r["session_id"],
             r["record_json"],
+            source_class=r.get("source_class", ""),
         )
 
     def put_head(self, key: tuple[str, str, str], item: str, *, record_id: str) -> None:
@@ -202,6 +203,7 @@ class World:
                         r["record_json"],
                         r["created_at"],
                         namespace=name,
+                        source_class=r.get("source_class", ""),
                     )
                 )
         return found

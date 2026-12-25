@@ -332,7 +332,7 @@ async def test_a_symbol_lesson_names_the_class_of_a_copied_memory_alone(monkeypa
     fences its text over MCP; a written memory's lesson names none."""
     excerpts = [
         dict(_excerpt("m1", "copied"), source_class="imported"),
-        dict(_excerpt("m2", "written"), source_class="asserted"),
+        _excerpt("m2", "written"),
     ]
     definitions = [("src/a.py", "src.a::Reader::read", "h1")]
     rows = await _lessons(monkeypatch, [_link("m1"), _link("m2")], excerpts, definitions)

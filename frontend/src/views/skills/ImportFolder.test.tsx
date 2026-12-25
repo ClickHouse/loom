@@ -111,7 +111,14 @@ describe("Import a folder", () => {
   beforeEach(() => {
     useStore.setState({
       authed: true,
-      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] },
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "dev",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
       deniedNamespace: null,
       myNamespaces: null,
@@ -134,7 +141,15 @@ describe("Import a folder", () => {
     ["a different hash", { written: true, revision: 3, self_publish: true, content_sha256: "0".repeat(64) }, false],
   ] as const)("publishes only the checked revision for %s and keeps it after a refusal", async (_, result, decides) => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"], is_service_account: false },
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "dev",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+        is_service_account: false,
+      },
     });
     vi.mocked(getNamespace).mockResolvedValue({
       namespace: "ns",

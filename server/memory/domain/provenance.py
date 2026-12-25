@@ -65,6 +65,22 @@ def copied_of(*stored: str) -> str:
     return "imported" if "imported" in copied else "external" if copied else ""
 
 
+# The classes strictest first: copied text, named `imported` over `external` as
+# `copied_of` names a mix (both are fenced alike), a model's inference over memories,
+# what a model lifted from a conversation, what Loom observed, and what a writer stated.
+_STRICTEST_FIRST: Final = ("imported", "external", "derived", "extracted", "observed", "asserted")
+
+
+def strictest_of(own: str, *others: str) -> str:
+    """The class text a write of class `own` builds with text of the `others` classes is
+    stored with: the strictest of them (`_STRICTEST_FIRST`), a class that is none of
+    `SOURCE_CLASSES` read as `imported` (`fenced_class`), so text kept from a copied
+    record stays copied and text kept from a model's inference is not stored as Loom's
+    own statement."""
+    classes = {fenced_class(c) for c in (own, *others)}
+    return next(c for c in _STRICTEST_FIRST if c in classes)
+
+
 # The mark of an OKF import (`loom import`). It starts the `source_trace` of every row
 # the import writes (`okf:<the concept's path in the bundle>`), the `source_url` of
 # every raw chunk it writes (`okf:<the chunk's file>`), and the tags it adds to a row,

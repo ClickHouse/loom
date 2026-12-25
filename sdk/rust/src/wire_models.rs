@@ -108476,6 +108476,8 @@ pub struct RecallTurn {
     pub truncated: bool,
     #[serde(default = "default_recall_turn_matched_tokens")]
     pub matched_tokens: Integer,
+    #[serde(default = "default_recall_turn_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108893,6 +108895,8 @@ pub struct MemoryRecordConflictRow {
     pub detected_at: Option<String>,
     #[serde(default = "default_memory_record_conflict_row_resolved_at")]
     pub resolved_at: Option<String>,
+    #[serde(default = "default_memory_record_conflict_row_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109145,6 +109149,8 @@ pub struct MemoryRecordRow {
     pub since: Option<MemoryRecordRowSince>,
     #[serde(default = "default_memory_record_row_superseded_at")]
     pub superseded_at: Option<String>,
+    #[serde(default = "default_memory_record_row_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109657,6 +109663,8 @@ pub struct MemoryRecordWriteOutput {
     pub conflicts: Integer,
     #[serde(default = "default_memory_record_write_output_finding")]
     pub finding: Option<FindingLink>,
+    #[serde(default = "default_memory_record_write_output_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -109759,6 +109767,17 @@ impl RecordFieldInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryRecordWriteInputSourceClass {
+    #[serde(rename = "derived")]
+    Derived,
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "imported")]
+    Imported,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryRecordWriteInput {
@@ -109835,6 +109854,12 @@ pub struct MemoryRecordWriteInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub source_class: Option<Option<MemoryRecordWriteInputSourceClass>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryRecordWriteInput {
@@ -109856,6 +109881,7 @@ impl MemoryRecordWriteInput {
             valid_at: None,
             valid_to: None,
             if_record_version: None,
+            source_class: None,
             include_per_item: None,
         }
     }
@@ -109921,6 +109947,14 @@ impl MemoryRecordWriteInput {
     }
     pub fn if_record_version_null(mut self) -> Self {
         self.if_record_version = Some(None);
+        self
+    }
+    pub fn source_class(mut self, source_class: MemoryRecordWriteInputSourceClass) -> Self {
+        self.source_class = Some(Some(source_class));
+        self
+    }
+    pub fn source_class_null(mut self) -> Self {
+        self.source_class = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -171656,6 +171690,9 @@ fn default_recall_turn_truncated() -> bool {
 fn default_recall_turn_matched_tokens() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_recall_turn_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_recall_output_total_matched() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -171701,6 +171738,9 @@ fn default_memory_record_conflict_row_detected_at() -> Option<String> {
 fn default_memory_record_conflict_row_resolved_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_record_conflict_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_record_conflicts_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -171743,6 +171783,9 @@ fn default_memory_record_row_since() -> Option<MemoryRecordRowSince> {
 fn default_memory_record_row_superseded_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_record_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_record_query_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -171772,6 +171815,9 @@ fn default_memory_record_write_output_conflicts() -> Integer {
 }
 fn default_memory_record_write_output_finding() -> Option<FindingLink> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_record_write_output_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_redact_output_refused_head() -> bool {
     serde_json::from_str("false").expect("schema default")

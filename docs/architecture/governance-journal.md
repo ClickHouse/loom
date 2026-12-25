@@ -228,16 +228,18 @@ scan does not follow, so the scan reads only its catalogue index: a strict-guard
 `tests/unit/test_provider_rebuild_inventory.py` holds all three tables to
 `provider.index_reset`'s.
 
-The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
-in the caller's pair) are held to `decision.purge`'s tables by
+The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives in
+the caller's pair) are held to `decision.purge`'s tables by
 `tests/unit/test_decision_purge_coverage.py` and the strict-guard case in
-`tests/unit/test_decision_purge.py`. The decision cascade's tombstone of a head retires
-what the row derived inside `decision.cascade`: a writer can store a procedure under a
-mined decision's key, since `memory.set` keeps the key's memory id and takes the caller's
-type and the cascade reads heads by identity, and such a head's run ledger goes with it
+`tests/unit/test_decision_purge.py`. The decision cascade's tombstone of a head retires what
+the row derived inside `decision.cascade`: a writer can store a procedure under a mined
+decision's key, since `memory.set` keeps the key's memory id and takes the caller's type and
+the cascade reads heads by identity, and such a head's run ledger goes with it
 (`lifecycle.delete_procedure_runs_by_key`, mapped to `memory.delete`), held to
 `decision.cascade`'s table by the strict-guard case in
-`tests/unit/test_decision_cascade_legs.py`.
+`tests/unit/test_decision_cascade_legs.py`. The twin purge's delete
+(`prefix_twin.purge_twin`, whose table the vector-table map names) is held to
+`code.twin_purge` by the strict-guard case in `tests/unit/test_code_twin_purge.py`.
 
 ## Governance field changes
 
