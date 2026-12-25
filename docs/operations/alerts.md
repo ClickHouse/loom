@@ -690,8 +690,10 @@ longest gaps between readings have passed, ten minutes at least, so the series s
 between readings. Jobs in a mirror are left out. A job that waits is
 never dropped: it runs once a transcriber answers. A job of a namespace past its daily
 audio quota or its spend share waits on purpose, and keeps that wait while the route is
-down; a job of an org the passes refuse (suspended, being deleted or deleted) waits for
-the org. Neither is in the age, so a short route restart beside them pages no one.
+down; a source's media job waits `source_busy` while its source is paused or held by its
+environment tier, and keeps that wait the same way; a job of an org the passes refuse
+(suspended, being deleted or deleted) waits for the org. None of them is in the age, so a
+short route restart beside them pages no one.
 
 First steps:
 

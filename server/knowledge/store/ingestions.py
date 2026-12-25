@@ -393,10 +393,11 @@ _SELECT = (
 # offers or waits on them, and `knowledge.inspect` leaves them out (`pg_jobs.TTL` is the
 # same window).
 UNEXPIRED = "updated_at >= now64(3) - INTERVAL 30 DAY"
-# The waits of a job its namespace's own daily audio quota or spend share holds back, a SQL
-# list: such a job waits on purpose whatever its route, so the queue's age leaves it out
-# until the wait's `next_attempt_at`.
-QUOTA_WAITS_SQL = f"('{Waits.OVER_QUOTA}', '{Waits.OVER_BUDGET}')"
+# The waits the queue's age leaves out until their `next_attempt_at`, a SQL list: a job its
+# namespace's own daily audio quota or spend share holds back, or one its source cannot take
+# now (`source_busy`: paused, held by its environment tier, or busy). Each waits whatever its
+# route, so a route outage beside it pages no one.
+AGE_EXEMPT_WAITS_SQL = f"('{Waits.OVER_QUOTA}', '{Waits.OVER_BUDGET}', '{Waits.SOURCE_BUSY}')"
 
 
 def _job(row: dict[str, Any]) -> dict[str, Any]:
@@ -524,16 +525,16 @@ async def oldest_open(
 ) -> dict[tuple[str, str], datetime]:
     """When the oldest unexpired open job of `lane` of each format and org was queued (naive
     UTC), by (format, org); a pair with none is absent. Left out: mirrors (a figure read
-    here leaves the mirror) and a job its namespace's quota or spend share holds back while
-    that wait lasts (`QUOTA_WAITS_SQL`). The caller leaves out the orgs a pass refuses
-    (`ingest_jobs.oldest_open`): with one row a format and org, they crowd out no other
-    org's row, as they would under `due`'s LIMIT. A scan of the open jobs, as `due` reads
-    them."""
+    here leaves the mirror) and a job its namespace's quota or spend share, or its source,
+    holds back while that wait lasts (`AGE_EXEMPT_WAITS_SQL`). The caller leaves out the
+    orgs a pass refuses (`ingest_jobs.oldest_open`): with one row a format and org, they
+    crowd out no other org's row, as they would under `due`'s LIMIT. A scan of the open
+    jobs, as `due` reads them."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"SELECT format, org, min(created_at) AS oldest FROM {INGESTIONS} FINAL"
         f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED} AND {lane_sql(lane)}"
-        f" AND NOT (error_code IN {QUOTA_WAITS_SQL} AND next_attempt_at > now64(3))"
+        f" AND NOT (error_code IN {AGE_EXEMPT_WAITS_SQL} AND next_attempt_at > now64(3))"
         f" AND {not_reserved_sql()} GROUP BY format, org"
     )
     return {(str(r["format"]), str(r["org"])): to_naive_utc(r["oldest"]) for r in rows}

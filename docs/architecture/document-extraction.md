@@ -1093,10 +1093,12 @@ a route the format can go to declares it: its own route, else each media type's 
 5 s and, once unread, not read again for a minute (`loom.knowledge.stt.queue_age_seconds`, by `format` and `route` up or
 down). `LoomTranscriberQueueOld` fires when a format's age passes an hour with its route down. The age counts only jobs
 a run could take: a job its namespace's quota or spend share holds back (`over_quota`, `over_budget`) waits whatever the
-route until its `next_attempt_at`, and keeps that wait when its recheck finds the route down (`app_media.held`); no pass
-takes a job of an org it refuses (suspended, being deleted or deleted: `org_registry.takes_work`, as the fill asks), so
-neither is in it, and a pass that cannot read the refused orgs reads no age. A job in a mirror records none of them, and
-the age leaves mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
+route until its `next_attempt_at`, and keeps that wait when its recheck finds the route down (`app_media.held`); a source
+media job whose source is paused or held by its environment tier waits `source_busy` the same way, as that recheck reads
+the source again first (`media_sources.require_source`); no pass takes a job of an org it refuses (suspended, being
+deleted or deleted: `org_registry.takes_work`, as the fill asks), so none of them is in it, and a pass that cannot read
+the refused orgs reads no age. A job in a mirror records none of them, and the age leaves mirrors out
+([alerts](../operations/alerts.md#loomtranscriberqueueold)).
 
 ## Faults
 

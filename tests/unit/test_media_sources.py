@@ -46,6 +46,7 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
+    turn_lease_name,
 )
 from server.knowledge.domain.transcript_upload import TranscriptUpload
 from server.knowledge.store.documents import DocumentRow
@@ -1239,7 +1240,8 @@ def test_a_stopped_sources_table_job_reads_no_upload_takes_no_lease_and_writes_n
     registry["source"] = _assigned(**running)
     assert asyncio.run(read()) == 4
     assert asyncio.run(media_sources.write_job(job, stored)) == "written"
-    assert calls == {"located": [sha], "leased": [calls["leased"][0]], "written": [ASSIGNED_ID]}
+    leased = [turn_lease_name(ORG, NS, "notes")]
+    assert calls == {"located": [sha], "leased": leased, "written": [ASSIGNED_ID]}
 
 
 # ---- the write's governance -------------------------------------------------------------

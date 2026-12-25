@@ -522,7 +522,7 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
         updated_at=now - timedelta(days=31),
     )
     await _job("acme", source_uri="up://other", format="audio", namespace="wiki")
-    for code in ("over_quota", "over_budget"):
+    for code in ("over_quota", "over_budget", "source_busy"):
         await _job(
             "acme",
             source_uri=f"up://{code}",

@@ -823,19 +823,26 @@ async def _registered(job: Mapping[str, Any], ref: MediaSourceRef) -> KnowledgeS
     return dataclasses.replace(fresh, mirror=held)
 
 
-@contextlib.asynccontextmanager
-async def opened(job: Mapping[str, Any], ref: MediaSourceRef) -> AsyncIterator[SourceStream]:
-    """The source media of a job: the source read again (SourceMediaGone when it was
-    removed, SourceBusy while its tier holds it or it is paused), then its kind's
-    adapter's stream. A kind with no adapter fails `unsupported_source` before any read."""
+async def require_source(job: Mapping[str, Any], ref: MediaSourceRef) -> KnowledgeSource:
+    """The job's source read again (`_source_of`), before its media opens (`opened`) and by
+    a run that finds its route down (`ingest_run._route_down_wait`): SourceMediaGone when
+    it was removed, SourceBusy while its tier holds it or it is paused. A kind with no
+    adapter fails `unsupported_source` before any read."""
     from server.knowledge.app.source_sync import SourceGone  # it imports this module
 
-    adapter = _adapter(ref)
+    _adapter(ref)
     try:
-        src = await _source_of(job, ref)
+        return await _source_of(job, ref)
     except SourceGone as e:
         raise SourceMediaGone() from e
-    async with adapter.open(src, ref, job=job) as stream:
+
+
+@contextlib.asynccontextmanager
+async def opened(job: Mapping[str, Any], ref: MediaSourceRef) -> AsyncIterator[SourceStream]:
+    """The source media of a job: the source read again (`require_source`), then its
+    kind's adapter's stream."""
+    src = await require_source(job, ref)
+    async with _adapter(ref).open(src, ref, job=job) as stream:
         yield stream
 
 
@@ -1139,6 +1146,7 @@ __all__ = [
     "media_source_of",
     "opened",
     "queue_item",
+    "require_source",
     "submit",
     "transcribed_metadata",
     "transcribes",

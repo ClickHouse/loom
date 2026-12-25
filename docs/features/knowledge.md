@@ -4330,6 +4330,9 @@ clocks allow. While a source Loom syncs itself is paused:
 - No sync turn starts: the sync worker's pass leaves it out. No probe, store check or
   turn backfill reaches it, and its change notification channels are not renewed, so
   they lapse.
+- Its [media jobs](#transcribed-audio-and-video) wait `source_busy`: a run reads no media
+  from the store, sends nothing to the transcriber and writes no copy, and spends no
+  attempt. The first run after the resume goes on.
 - `sync_now` answers 409 `SOURCE_PAUSED`. A verified change notification, a fresh read
   that found an item changed, an item update or an archive import records its sync
   request as for any source, and the request waits.
@@ -4356,11 +4359,13 @@ clocks allow. While a source Loom syncs itself is paused:
 
 Some calls still reach the upstream of a paused source. A turn already running runs to
 its end, and a probe, store check or backfill pass that read the registry before the
-pause landed may still ask the source once. An act that names the source calls the
-upstream as it does for any other source: an item update's probe, `check`,
-`push_configure` and a credential rotation's probe. So does a speaker erasure's preview
-(`erasure.speaker_preview`), which looks up a person's chat member ids with a paused
-Slack source's token, since an erasure must not miss a person's messages for a pause.
+pause landed may still ask the source once. A media job's read of its media that opened
+before the pause streams it to its end; the job's write then waits for the resume. An act
+that names the source calls the upstream as it does for any other source: an item
+update's probe, `check`, `push_configure` and a credential rotation's probe. So does a
+speaker erasure's preview (`erasure.speaker_preview`), which looks up a person's chat
+member ids with a paused Slack source's token, since an erasure must not miss a person's
+messages for a pause.
 
 A resume changes nothing but the flag: the source's next turn goes on from the cursor
 its last turn stored, and a request that waited is served as a new request would be. A
