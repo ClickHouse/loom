@@ -131,7 +131,7 @@ def _missing_rows(spec: BaseSpec, table: str, lower: bool, upper: bool) -> str:
     under their scope, key and version. One head per key: FINAL leaves a key's head
     alone."""
     return (
-        f"{_live(spec)} AND {spec.dim_sql} = {{dim:UInt16}} "
+        f"{_live(spec)} AND embedding_dim = {{dim:UInt16}} "
         f"AND length({spec.column}) = {{dim:UInt16}}{_source_range(spec, lower, upper)} "
         f"AND ({_row_key(spec)}) NOT IN (SELECT scope, item_key, version FROM {table} "
         f"WHERE {_of_base(spec)}{_index_range(lower, upper)})"

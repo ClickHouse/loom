@@ -2617,7 +2617,6 @@ checks (`server/memory/app/class_index_build.py`, `server/core/vectors/index/cla
 | ----------------------------------------- | --------------- | ----------------------------------------------- | ------------------------------------ | --------------- |
 | `code_chunks` (`embedding`)               | `code`          | `path`, `chunk_id`                              | every live row of `loom.code_chunks` | `''`            |
 | `code_summaries` (`embedding`)            | `code`          | `scope_path`                                    | file cards with a summary            | `''`            |
-| `code_answers` (`question_embedding`)     | `code`          | `question_id`                                   | answer entries with an answer        | `''`            |
 | `conversation_embeddings` (`embedding`)   | `conversations` | `thread_id`, `msg_id`                           | user and assistant turns             | `agent:<agent>` |
 | `session_summaries` (`summary_embedding`) | `conversations` | `agent`, `user_id`, `session_id`                | every live digest                    | `agent:<agent>` |
 | `entity_vectors` (`entity_embedding`)     | `entities`      | `agent`, `user_id`, `entity_text`, `memory_key` | every live edge                      | `''`            |
@@ -2625,8 +2624,10 @@ checks (`server/memory/app/class_index_build.py`, `server/core/vectors/index/cla
 | `categories` (`embedding`)                | `other`         | `name`                                          | every live category                  | `''`            |
 
 A label's own chunk table (`LOOM_CODE_VECTOR_TABLES`), `code_chunks_prefix`,
-`entity_summaries` (read only for the entities a query names) and `query_nodes` stay on
-their scan (`classes.UNINDEXED` says why).
+`code_answers` (the answer cache), `entity_summaries` (read only for the entities a query
+names) and `query_nodes` stay on their scan (`classes.UNINDEXED` says why). An answer
+cached in one code namespace that quoted the memories of another is deleted with that
+other namespace, and a copy in the asking namespace's graph would stay behind it.
 
 **One partition per `(org, namespace, embedding_model, base, scope)`.** `base` names the
 base table, so a read of one base table searches graphs of its rows alone. A
@@ -2695,13 +2696,15 @@ every namespace that holds a turn or a digest of the user
 (`class_vectors.drop_conversations`, after `conversations.tombstone`). A save writes no
 index row, so the copy of a turn written unowned and saved by the user names no user:
 `class_vectors.mark_conversations`, before `conversations.tombstone`, asks for the
-index of each namespace where a turn or a saved message names the user to be dropped,
-and the drop step reads those requests. A session erasure drops the conversation index
+index of each namespace where a turn names the user, or where the user saved a message
+and the state holds a `method` or `build` row, to be dropped, and the drop step reads
+those requests. A session erasure drops the conversation index
 of the session's namespace when it holds a turn of the session
 (`class_vectors.drop_conversations`, after `conversations.tombstone`), and the
 namespace's conversation reads scan until the build has filled it again. The code,
-tracker and other indexes copy no row of a person. At the publication of an embedding
-rebuild the tables are emptied and declared for the new width.
+tracker and other indexes copy no row of a person, and no row that the erasure of
+another namespace deletes. At the publication of an embedding rebuild the tables are
+emptied and declared for the new width.
 
 **Which namespaces get an index.** One whose `method` row in the class's state table
 says `hnsw`, which an operator writes

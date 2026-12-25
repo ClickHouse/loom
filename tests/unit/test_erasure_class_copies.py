@@ -1,14 +1,17 @@
-"""The erasure of the conversation class's graph: which namespaces a user erasure drops,
-the request it reads them by, and a session erasure's drop.
+"""The erasure of the class graphs: which namespaces a user erasure drops the
+conversation graph of, the request it reads them by, a session erasure's drop, and which
+base tables a graph may copy.
 
 A defect these fail on: a user erasure that keeps the partition of a namespace whose only
 copy of a turn of the user is the copy of a turn written unowned and saved by the user
 (a save writes no index row, so the copy names no user, and the turn that named the
-namespace is deleted before the drop step reads it); a drop step that ignores what the
-mark step asked to drop; a session erasure that leaves the copies of the session's turns
-in the graph until a rebuild, or that drops the graph of a namespace that holds none of
-them; and a session predicate that takes the turns of a session whose id the erased one's
-is a prefix of.
+namespace is deleted before the drop step reads it); one that resets and waits on every
+namespace where the user saved a message, conversation index or not; a drop step that
+ignores what the mark step asked to drop; a session erasure that leaves the copies of the
+session's turns in the graph until a rebuild, or that drops the graph of a namespace that
+holds none of them; a session predicate that takes the turns of a session whose id the
+erased one's is a prefix of; and a graph of a base table whose namespace erasure deletes
+rows of other namespaces too, whose copies would stay in those namespaces' partitions.
 """
 
 from __future__ import annotations
@@ -20,11 +23,12 @@ from typing import Any
 import pytest
 
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import CLASS_INDEXES, key_text
+from server.core.vectors.index.classes import BASES, CLASS_INDEXES, UNINDEXED, key_text
 from server.core.vectors.index.domain import DROP_DONE, DROP_PENDING
 from server.erasure.app import saga_steps
+from server.erasure.store import census, steps_pg
 from server.erasure.store import steps_index_vectors as steps
-from server.erasure.store import steps_pg
+from server.erasure.store.predicates import NS_EQ
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 CONVERSATIONS = CLASS_INDEXES["conversations"]
@@ -48,6 +52,23 @@ def test_the_user_marks_before_the_tombstone_and_drops_after_it() -> None:
 def test_the_session_drops_after_the_tombstone() -> None:
     order = _order(saga_steps.SESSION_STEPS)
     assert order.index("conversations.tombstone") < order.index("class_vectors.drop_conversations")
+
+
+@pytest.mark.parametrize("base", sorted(BASES))
+def test_a_namespace_erasure_of_a_graph_s_base_table_reaches_its_own_namespace_alone(
+    base: str,
+) -> None:
+    """A copy sits in the partition of its base row's namespace, and a namespace erasure
+    drops that namespace's partitions alone."""
+    assert census.scope_predicate(f"loom.{base}", "namespace") in (None, NS_EQ)
+
+
+def test_the_answer_cache_has_no_graph() -> None:
+    """Erasing a namespace deletes the answers that quoted its memories in whatever code
+    namespace they were asked: a copy in the graph of that namespace would stay."""
+    assert census.scope_predicate("loom.code_answers", "namespace") not in (None, NS_EQ)
+    assert ("code_answers", "question_embedding") in UNINDEXED
+    assert "code_answers" not in BASES
 
 
 def _graph_row(namespace: str, base: str, key: str, user: str, agent: str = "a") -> str:
@@ -134,6 +155,8 @@ class _State:
         self.newest: dict[str, str] = {}
         self.requests: list[tuple[tuple[str, ...], str]] = []
         self.dropped: list[tuple[str, ...]] = []
+        # The state's newest row of each slot; None when it cannot be read.
+        self.rows: list[dict[str, Any]] | None = []
 
     async def request_reset(
         self, spec: Any, org: str, namespaces: Sequence[str], reason: str, **kw: Any
@@ -144,6 +167,12 @@ class _State:
 
     async def pending_drops(self, spec: Any, org: str) -> list[str]:
         return sorted(ns for ns, drop in self.newest.items() if drop == DROP_PENDING)
+
+    async def state_rows(
+        self, spec: Any, org: str, *, fresh: bool = False
+    ) -> list[dict[str, Any]] | None:
+        assert spec is CONVERSATIONS and fresh
+        return self.rows
 
     async def drop_index_by_namespace(
         self, org: str, namespaces: Sequence[str], *, table: str
@@ -162,6 +191,7 @@ def state(monkeypatch: pytest.MonkeyPatch) -> _State:
 
     monkeypatch.setattr(index_state, "request_reset", held.request_reset)
     monkeypatch.setattr(index_state, "pending_drops", held.pending_drops)
+    monkeypatch.setattr(index_state, "state_rows", held.state_rows)
     monkeypatch.setattr(index_state, "fill_wait_seconds", no_wait)
     monkeypatch.setattr(steps, "drop_index_by_namespace", held.drop_index_by_namespace)
     return held
@@ -189,6 +219,7 @@ async def test_the_drop_step_drops_each_namespace_the_mark_asked_for(
 
     monkeypatch.setattr(steps, "namespaces_of_user", namespaces_of_user)
     monkeypatch.setattr(steps_pg, "erased_messages", erased_messages)
+    state.rows = [{"namespace": "pg-saved", "slot": "method", "value": "hnsw"}]
 
     assert await saga_steps._step_mark_conversation_class_vectors_by_user("o", "u") == 0
     assert state.requests == [(("own", "pg-saved", "saved"), DROP_PENDING)]
@@ -209,6 +240,45 @@ async def test_a_mark_with_nothing_to_drop_asks_for_nothing(
     monkeypatch.setattr(steps, "namespaces_of_user", none_of_user)
     assert await saga_steps._step_mark_conversation_class_vectors_by_user("o", "u") == 0
     assert state.requests == []
+
+
+@pytest.mark.parametrize(
+    ("rows", "marked"),
+    [
+        ([], False),
+        ([{"namespace": "team", "slot": "reset", "value": ""}], False),
+        ([{"namespace": "other", "slot": "method", "value": "hnsw"}], False),
+        ([{"namespace": "team", "slot": "method", "value": "exact"}], True),
+        ([{"namespace": "team", "slot": "build", "value": "ready"}], True),
+        (None, True),
+    ],
+)
+async def test_a_saved_message_marks_its_namespace_only_where_an_index_may_be(
+    state: _State, monkeypatch: pytest.MonkeyPatch, rows: Any, marked: bool
+) -> None:
+    """No graph is built or kept without a `method` or `build` row, so a saved message in
+    a namespace with neither asks for no reset and the drop step waits on nothing; a state
+    that cannot be read keeps the namespace."""
+    slept: list[float] = []
+
+    async def none_of_user(org: str, user_id: str, *, table: str) -> list[str]:
+        return []
+
+    async def erased_messages(org: str) -> steps_pg.ErasedMessages:
+        return steps_pg.ErasedMessages(saved=[("team", "t", "a", "m")], released=[])
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(steps, "namespaces_of_user", none_of_user)
+    monkeypatch.setattr(steps_pg, "erased_messages", erased_messages)
+    state.rows = rows
+    assert await saga_steps._step_mark_conversation_class_vectors_by_user("o", "u") == 0
+    await saga_steps._step_drop_conversation_class_vectors_by_user("o", "u", sleep=sleep)
+    if marked:
+        assert state.requests[0] == (("team",), DROP_PENDING) and state.dropped == [("team",)]
+    else:
+        assert state.requests == [] and state.dropped == [] and slept == []
 
 
 @pytest.mark.parametrize(

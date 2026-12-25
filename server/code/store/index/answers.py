@@ -8,24 +8,18 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
-from server.core.vectors.index import class_index
-from server.core.vectors.index.classes import BASES
 
 
-def _candidate_sql(k: int, *, keyed: bool = False, codes: bool = True) -> str:
+def _candidate_sql(k: int) -> str:
     from server.core.vectors.search_settings import vector_search_settings
 
     # No key filter on purpose: a close entry under another key is reported as
-    # key_mismatch, not as a plain miss. `keyed`: only the entries a graph proposed
-    # (`class_index.nearest`).
-    fragment = (
-        vector_search_settings(limit=k, table="loom.code_answers", column="question_embedding")
-        if codes
-        else ""
+    # key_mismatch, not as a plain miss.
+    scan_settings = vector_search_settings(
+        limit=k, table="loom.code_answers", column="question_embedding"
     )
-    proposed = f"AND {BASES['code_answers'].key_restriction}" if keyed else ""
     return (
-        f"""
+        """
         SELECT org, namespace, question_id, question, embedding_model, answer,
                citations, cited_paths, cited_hashes, llm_model,
                retrieval_confidence, indexed_commit, cache_key, prompt_version,
@@ -33,16 +27,15 @@ def _candidate_sql(k: int, *, keyed: bool = False, codes: bool = True) -> str:
                cost_usd, latency_ms, reused_from, memory_namespace, memory_keys,
                created_at,
                dateDiff('second', created_at, now()) AS age_s,
-               cosineDistance(question_embedding, {{q:Array(Float32)}}) AS distance
+               cosineDistance(question_embedding, {q:Array(Float32)}) AS distance
         FROM loom.code_answers FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND embedding_model = {{model:String}}
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND embedding_model = {model:String}
           AND tombstoned_at IS NULL AND answer != '' AND entry_kind = 'answer'
-          {proposed}
         ORDER BY distance ASC
-        LIMIT {{k:UInt32}}
+        LIMIT {k:UInt32}
         """
-        + fragment
+        + scan_settings
     )
 
 
@@ -54,20 +47,10 @@ class AnswersMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """The `k` live answer entries of (org, ns, model) nearest to `qvec`, nearest
         first, with their `distance` and `age_s`."""
-
-        async def answer_rows(
-            keys: list[Any] | None, limit: int, *, codes: bool
-        ) -> list[dict[str, Any]]:
-            params = {"org": org, "ns": ns, "model": model, "q": qvec, "k": limit}
-            rows = await self._ch.query_all(
-                _candidate_sql(limit, keyed=keys is not None, codes=codes),
-                {**params, **({"ck": keys} if keys is not None else {})},
-            )
-            return list(rows or [])
-
-        return await class_index.nearest(
-            "code_answers", org, ns, model=model, vector=qvec, limit=k, run=answer_rows, ch=self._ch
+        rows = await self._ch.query_all(
+            _candidate_sql(k), {"org": org, "ns": ns, "model": model, "q": qvec, "k": k}
         )
+        return list(rows or [])
 
     async def negative_answer(
         self, org: str, ns: str, model: str, question_id: str

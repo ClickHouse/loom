@@ -1311,7 +1311,6 @@ async def _class_graph_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         code = CodeRepo(ch)  # type: ignore[arg-type]
         await code.vector_search_chunks(ORG, NS, MODEL, SMALL_VEC)
         await code.vector_search_cards(ORG, NS, MODEL, SMALL_VEC, pool=15)
-        await code.nearest_answers(ORG, NS, MODEL, SMALL_VEC, k=5)
         query = conversation_search.ConversationVectorQuery(
             org=ORG,
             namespace=NS,

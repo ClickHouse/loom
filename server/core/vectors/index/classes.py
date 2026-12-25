@@ -26,10 +26,11 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, get_args
 
+from server.core.datetimes import as_aware_utc
 from server.core.vectors import code_tables
 from server.core.vectors.index.domain import IndexSpec
 from server.settings import settings
@@ -200,8 +201,6 @@ class BaseSpec:
     # Whether a row's index rows go to its agent's scope (`agent:<agent>`); else to the
     # namespace-wide scope ''.
     agent_scoped: bool = False
-    # The column of the vector's width; None where the table keeps none.
-    dim: str | None = "embedding_dim"
 
     @property
     def key_columns(self) -> str:
@@ -261,10 +260,6 @@ class BaseSpec:
         """The scope of a base row's index rows, computed in ClickHouse."""
         return "concat('agent:', agent)" if self.agent_scoped else "''"
 
-    @property
-    def dim_sql(self) -> str:
-        return self.dim or f"length({self.column})"
-
     def identity_sql(self, column: str) -> str:
         return column if column in self.identity else "'-'"
 
@@ -287,16 +282,6 @@ BASES: Final[Mapping[str, BaseSpec]] = MappingProxyType(
                 (("scope_path", "String"),),
                 allowed=(("scope_type", ("file",)),),
                 nonempty=("summary",),
-            ),
-            BaseSpec(
-                "code_answers",
-                "question_embedding",
-                "code",
-                (("question_id", "UUID"),),
-                # An answer entry: a negative one is read by its key alone.
-                allowed=(("entry_kind", ("answer",)),),
-                nonempty=("answer",),
-                dim=None,
             ),
             BaseSpec(
                 "conversation_embeddings",
@@ -347,6 +332,11 @@ UNINDEXED: Final[Mapping[tuple[str, str], str]] = MappingProxyType(
     {
         ("code_chunks_prefix", "embedding"): (
             "a cut of code_chunks.embedding no search ranks through a graph"
+        ),
+        ("code_answers", "question_embedding"): (
+            "the answer cache, read for one question at a time; an answer that quoted the "
+            "memories of another namespace leaves with that namespace, and a copy in the "
+            "graph of the namespace it was asked in would outlive it"
         ),
         ("entity_summaries", "summary_embedding"): (
             "read only for the entities a query names, which the scan of those rows ranks"
@@ -423,10 +413,6 @@ def scope_of(base: str, row: Mapping[str, Any]) -> str:
     return f"agent:{row['agent']}" if BASES[base].agent_scoped else ""
 
 
-def _epoch(value: datetime) -> datetime:
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
-
-
 def version_of(base: str, row: Mapping[str, Any]) -> int:
     """A base row's version as `version_sql` computes it; 0 when the row holds none, as a
     row whose column ClickHouse is left to default holds none until it is written."""
@@ -436,7 +422,7 @@ def version_of(base: str, row: Mapping[str, Any]) -> int:
         return 0
     if spec.version_unit == "":
         return int(value)
-    at = _epoch(value) if isinstance(value, datetime) else None
+    at: datetime | None = as_aware_utc(value)
     if at is None:
         return 0
     seconds = int(at.timestamp() // 1)
@@ -455,10 +441,9 @@ def servable(base: str, row: Mapping[str, Any]) -> bool:
     )
 
 
-def width_of(base: str, row: Mapping[str, Any]) -> int:
-    """A base row's vector width as `dim_sql` reads it."""
-    spec = BASES[base]
-    return int(row.get(spec.dim) or 0) if spec.dim else len(row.get(spec.column) or ())
+def width_of(row: Mapping[str, Any]) -> int:
+    """A base row's vector width as its `embedding_dim` column holds it."""
+    return int(row.get("embedding_dim") or 0)
 
 
 _CHUNK_STATE: Final = "loom.chunk_vector_state"

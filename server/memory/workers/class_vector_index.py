@@ -23,8 +23,8 @@ async def _run_pass(cls: VectorClass) -> dict[str, int]:
 
 
 async def run_code_pass() -> dict[str, int]:
-    """Build, verify and drop the code vector index (chunks, file cards and cached
-    answers) of each namespace whose code method is `hnsw`."""
+    """Build, verify and drop the code vector index (chunks and file cards) of each
+    namespace whose code method is `hnsw`."""
     return await _run_pass("code")
 
 

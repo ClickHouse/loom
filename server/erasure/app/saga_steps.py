@@ -43,10 +43,12 @@ from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.core.vectors.index.domain import (
+    BUILD,
     CLUSTERING,
     DROP_DONE,
     DROP_PENDING,
     IVF,
+    METHOD,
     RESET_ERASURE,
     SEARCH_HOLD_SECONDS,
     VERIFYING,
@@ -2108,15 +2110,21 @@ async def _step_mark_conversation_class_vectors_by_user(org: str, user_id: str) 
     """Ask for the conversation index of each namespace that may hold a copy of a turn
     of the user to be built again, its drop to come: one whose graph holds a row of the
     user, or a turn of the user (`steps_index_vectors.CONVERSATIONS_USER_NAMESPACES`), or
-    where the user saved a message (`steps_pg.erased_messages`). A save writes no index
-    row, so the copy of a turn written unowned and saved by the user names no user, and
-    only the turn's own row names its namespace. Before `conversations.tombstone`, which
-    deletes those rows; `class_vectors.drop_conversations` finds the namespaces by this
-    request (`index_state.pending_drops`). Deletes nothing."""
+    where the user saved a message (`steps_pg.erased_messages`) and the state holds a
+    `method` or `build` row: no graph is built or kept without them. A save writes no
+    index row, so the copy of a turn written unowned and saved by the user names no
+    user, and only the turn's own row names its namespace. Before
+    `conversations.tombstone`, which deletes those rows; `class_vectors.drop_conversations`
+    finds the namespaces by this request (`index_state.pending_drops`). Deletes nothing."""
     spec = CLASS_INDEXES["conversations"]
     found = await index_vector_steps.namespaces_of_user(org, user_id, table=spec.index_table)
-    saved = (await pg_steps.erased_messages(org)).saved
-    namespaces = sorted({*found, *(namespace for namespace, *_ in saved)})
+    saved = {namespace for namespace, *_ in (await pg_steps.erased_messages(org)).saved}
+    if saved:
+        # Read now; a state that cannot be read keeps every saved namespace.
+        rows = await index_state.state_rows(spec, org, fresh=True)
+        if rows is not None:
+            saved &= {str(r["namespace"]) for r in rows if r.get("slot") in (METHOD, BUILD)}
+    namespaces = sorted({*found, *saved})
     if namespaces:
         await index_state.request_reset(
             spec, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING

@@ -354,8 +354,7 @@ does not serve for the class is refused.
 
 A namespace whose stored method is `ivf` is read through its clusters
 ([below](#namespaces-read-through-clusters)). A later release can store a method this
-one does not serve, or a method for another class or for a part of a namespace. This
-release ranks a namespace whose stored method it does not serve by the class's scan, so
+one does not serve. This release ranks a namespace whose stored method it does not serve by the class's scan, so
 while a fleet runs both releases a search returns the same rows from either. A set to
 `brute_force` over such a stored method writes the class's scan. The documents
 default `ivf` is refused while a server below this release is live.

@@ -45,8 +45,8 @@ def _frozen_sync_params() -> dict[str, str]:
 
 
 # The base tables the code graph indexes, by table name: a batch for one of them sends
-# its index rows first (`class_index.write_rows`). A label's own chunk table and the
-# prefix twins stay on their scan.
+# its index rows first (`class_index.write_rows`). A label's own chunk table stays on
+# its scan, and so do the prefix twins and the answer cache (`classes.UNINDEXED`).
 _INDEXED = {f"loom.{spec.table}": spec.table for spec in bases_of("code")}
 
 # The check every write below makes first while a pass holds an entry's lease

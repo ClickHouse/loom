@@ -1270,10 +1270,9 @@ _CENSUS: tuple[Substrate, ...] = (
         for table in ("loom.entities_hnsw", "loom.entities_hnsw_staging")
     ),
     # Those of the code, tracker and other classes: copies of the vectors of a code
-    # namespace's chunks, cards and cached questions, of a tracker's items and of a
-    # namespace's categories. No user axis: no copy is of a person's row or of memory
-    # text (a cached answer's question counts in the namespace scope alone). A namespace
-    # erasure drops them with the class's state.
+    # namespace's chunks and file cards, of a tracker's items and of a namespace's
+    # categories. No user axis: no copy is of a person's row or of memory text. A
+    # namespace erasure drops them with the class's state.
     *(
         Substrate(table, None, "class_vectors.drop", None)
         for cls in ("code", "tracker", "other")

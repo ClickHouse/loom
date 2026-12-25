@@ -152,10 +152,10 @@ def test_a_number_key_sorts_as_the_number_does() -> None:
 def test_a_uuid_key_sorts_as_clickhouse_sorts_uuids() -> None:
     """ClickHouse compares a UUID's second 64-bit half first, then its first."""
     ids = [uuid.UUID(int=(hi << 64) | lo) for hi in (0, 1, 2**63) for lo in (0, 7, 2**64 - 1)]
-    keys = {u: key_text("code_answers", [u]) for u in ids}
+    keys = {u: key_text("code_chunks", ["a.py", u]) for u in ids}
     by_clickhouse = sorted(ids, key=lambda u: (u.int & (2**64 - 1), u.int >> 64))
     assert sorted(ids, key=lambda u: keys[u]) == by_clickhouse
-    assert all(key_of("code_answers", k) == (str(u),) for u, k in keys.items())
+    assert all(key_of("code_chunks", k) == ("a.py", str(u)) for u, k in keys.items())
 
 
 def test_key_values_bind_one_column_as_scalars_and_more_as_tuples() -> None:
@@ -174,7 +174,7 @@ def test_key_values_bind_one_column_as_scalars_and_more_as_tuples() -> None:
         ("categories", "4142.43"),
         ("categories", "C3"),
         ("qa_item_embeddings", "7072.12"),
-        ("code_answers", "00"),
+        ("code_chunks", "612E7079.00"),
     ],
 )
 def test_a_key_of_another_shape_is_refused(base: str, key: str) -> None:
@@ -230,7 +230,7 @@ _KEY_VALUES: dict[str, list[Any]] = {
         )
     ],
 }
-_OUTSIDE = {"scope_type": "module", "entry_kind": "negative", "role": "tool"}
+_OUTSIDE = {"scope_type": "module", "role": "tool"}
 _AT = datetime(2026, 5, 1, 12, 0, 0, 123000)
 
 

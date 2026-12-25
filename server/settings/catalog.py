@@ -3569,10 +3569,10 @@ class KnowledgeSettings(BaseModel):
     vector_method_default_memory: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
         "codes_first"
     )
-    # The default vector search method of a code branch's chunks, file cards and cached
-    # answers: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`. A code
-    # search ranks a namespace with no `method` row by it, and `hnsw` by the scan: a graph
-    # is built only for a namespace whose `method` row says `hnsw`.
+    # The default vector search method of a code branch's chunks and file cards: `exact`,
+    # `codes_first` (exact on a table without a codec) or `hnsw`. A code search ranks a
+    # namespace with no `method` row by it, and `hnsw` by the scan: a graph is built only
+    # for a namespace whose `method` row says `hnsw`.
     vector_method_default_code: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
         "codes_first"
     )

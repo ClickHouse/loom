@@ -224,7 +224,7 @@ def test_a_planted_insert_fails_the_scan(tmp_path: Path) -> None:
     (tmp_path / "server" / "planted.py").write_text(
         "TABLE = 'loom.categories'\n"
         "async def sneak(ch):\n    await ch.insert(TABLE, [], settings={})\n"
-        "async def raw(ch):\n    await ch.execute('INSERT INTO loom.code_answers SELECT 1')\n"
+        "async def raw(ch):\n    await ch.execute('INSERT INTO loom.code_summaries SELECT 1')\n"
         "async def named(ch, table):\n    await ch.insert(f'loom.{table}', [])\n"
         "async def copied(ch, table):\n"
         "    await ch.execute(f'INSERT INTO loom.{table} SELECT * FROM loom.x')\n"
@@ -240,7 +240,7 @@ def test_a_planted_insert_fails_the_scan(tmp_path: Path) -> None:
 
 def test_the_code_repo_indexes_exactly_the_code_base_tables() -> None:
     assert code_base._INDEXED == {f"loom.{spec.table}": spec.table for spec in bases_of("code")}
-    assert set(code_base._INDEXED.values()) == {"code_chunks", "code_summaries", "code_answers"}
+    assert set(code_base._INDEXED.values()) == {"code_chunks", "code_summaries"}
 
 
 class _Client:
@@ -263,10 +263,12 @@ async def test_code_inserts_send_their_index_rows_first(monkeypatch: pytest.Monk
     row = {"org": "acme", "namespace": "webapp"}
     await repo._fenced_insert("loom.code_summaries", [row])
     await repo._fenced_insert("loom.code_chunks_prefix", [row])
+    await repo._fenced_insert("loom.code_answers", [row])
     await repo._fenced_insert("loom.code_index_state", [row])
     assert calls == [
         ("index", "code_summaries"),
         ("insert", "loom.code_summaries"),
         ("insert", "loom.code_chunks_prefix"),
+        ("insert", "loom.code_answers"),
         ("insert", "loom.code_index_state"),
     ]

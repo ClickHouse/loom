@@ -34,10 +34,9 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
-from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
+from server.core.ch_errors import timed_out
 from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
-from server.core.errors import BackendTimeoutError
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 from server.core.ttl_cache import TtlCache
@@ -114,7 +113,7 @@ def index_rows(
             continue
         width = target[1]
         vector = row.get(spec.column) or ()
-        if len(vector) != width or width_of(base, row) != width or not servable(base, row):
+        if len(vector) != width or width_of(row) != width or not servable(base, row):
             continue
         if version := version_of(base, row):
             out.append(index_row(base, row, version))
@@ -177,10 +176,6 @@ def _codes(method: methods.MethodState) -> bool:
     A class whose base column carries no codec reads `codes_first` as `exact`; its scans
     still ask, and each site's settings read the codes of a column that carries them."""
     return method.serving != "exact" or methods.class_scan(method.cls) == "exact"
-
-
-def _timed_out(e: BaseException) -> bool:
-    return isinstance(e, BackendTimeoutError) or error_code(e) == TIMEOUT_EXCEEDED_CODE
 
 
 async def _servable_graph(
@@ -258,7 +253,7 @@ async def nearest(
                 ch=ch,
             )
         except Exception as e:  # noqa: BLE001 — a failed graph read is answered by the scan
-            if _timed_out(e):
+            if timed_out(e):
                 warm.note_read_timeout(index.index_name)
             log.warning(
                 "class vector index read failed for org %s; its scope is scanned: %s",
