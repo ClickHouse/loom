@@ -236,7 +236,7 @@ def test_an_open_delete_explains_a_key_tombstoned_after_the_last_version() -> No
 def test_a_rung_reads_by_key_the_head_of_a_key_gone_under_an_open_delete() -> None:
     """At a rung the stores agree, so no partition's heads are read: I1 takes the Postgres
     head read by key of each key memory.bulk_get did not find. A tombstone below the last
-    version fails, and no row passes only when the head was read."""
+    version fails, as does no row, and a head not read fails for that."""
     world = _world()
     world.snapshot = Snapshot(ch_heads=[{}, {}], ch_embeddings=[{}, {}], ch_docs=[{}, {}])
     last = _set(3, "k-3", at=50.0, version=50_050_000_000)
@@ -262,10 +262,10 @@ def test_a_rung_reads_by_key_the_head_of_a_key_gone_under_an_open_delete() -> No
 
     assert any("I1 request 3" in v for v in violations(("m-3", 10_000_000_000, True)))
     assert violations(("m-3", 60_000_000_000, True)) == []
-    assert violations(None) == []
-    assert violations(None, read=False) == [
-        "I1 fg-a/ns-1/fg/u-1/s-1/k-3: its Postgres head was not read"
-    ]
+    assert any("I1 request 3" in v for v in violations(None))
+    not_read = "I1 fg-a/ns-1/fg/u-1/s-1/k-3: its Postgres head was not read"
+    assert not_read in violations(None, read=False)
+    assert not_read not in violations(None)
 
 
 def test_a_document_holds_any_revision_still_open_when_the_last_was_sent() -> None:

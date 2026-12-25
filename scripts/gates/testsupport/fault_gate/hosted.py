@@ -968,11 +968,11 @@ async def create_orgs(wl: Workload, url: str, admin: str) -> None:
         if a.status == 409:
             raise GateError(f"org {org} exists: this run's org names are taken")
         if a.status != 200:
-            raise GateError(f"org.create {org} answered {a.status} {a.code}")
+            raise GateError(f"org.create {org} answered {a}")
     for org in wl.orgs:
         for namespace in schedule.namespaces(wl.stands_for(org)):
             body = {"org": org, "namespace": namespace, "enabled": True}
             a = await wl.client.call(url, "conversation.set_logging", body, org=org)
             if a.status != 200:
-                raise GateError(f"conversation.set_logging {org}/{namespace} answered {a.status}")
+                raise GateError(f"conversation.set_logging {org}/{namespace} answered {a}")
     print(f"fault gate: {len(wl.orgs) + 1} orgs created", file=sys.stderr)

@@ -885,7 +885,7 @@ def judge_rung(
     report = Report()
     # The snapshot's Postgres heads cover only the partitions whose sums differ, so I1 takes
     # the heads read by key of the keys the readback did not find. A key whose head was not
-    # read fails, since no head would pass it under an open delete.
+    # read fails for that, since I1 alone would take it for a key with no row.
     for ident in unfound(judged, readback):
         if ident not in snapshot.key_heads:
             report.add("I1", _key(ident), "its Postgres head was not read")
