@@ -83,7 +83,7 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
       const made = await createNamespace(place, fields, person && protect);
       const did = made.existed ? existedLine(trimmed) : `Created ${trimmed}`;
       if (!made.ruleKept) toast(`${did}. ${PROTECT_LATER}`, "info", { stays: true });
-      // A change of a namespace's settings the person did not ask for by name stays until read.
+      // A name that already existed had its settings written: that stays until read.
       else if (made.existed) toast(did, "info", { stays: true });
       else toast(did, "ok");
       // Switch to the namespace, created or not, and read list_mine afresh wherever it is

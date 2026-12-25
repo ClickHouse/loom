@@ -30,6 +30,10 @@ const created = (over: Partial<TokenCreated> = {}): TokenCreated => ({
   ...over,
 });
 
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
+}));
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -56,7 +60,7 @@ import {
   registerNamespace,
   storedToken,
 } from "../api";
-import { ToastViewport } from "../components/Toast";
+import { toast } from "../components/Toast";
 
 const ORG = "dev";
 function row(namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry {
@@ -438,19 +442,16 @@ describe("the token form", () => {
       namespace: "ns-a",
       updated_at: "",
     });
-    render(
-      <>
-        <Setup />
-        <ToastViewport />
-      </>,
-    );
+    render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
     await userEvent.type(screen.getByLabelText("New namespace name"), "ns-a");
     await userEvent.click(screen.getByRole("button", { name: "Create namespace" }));
-    expect(
-      await screen.findByText("ns-a already exists: its settings were changed", undefined, WAIT),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/^Created ns-a/)).toBeNull();
+    await waitFor(
+      () =>
+        expect(toast).toHaveBeenCalledWith("ns-a already exists: its settings were changed", "info", { stays: true }),
+      WAIT,
+    );
+    expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/^Created ns-a/), "ok");
   });
 
   it("only what you choose on a touch screen: no grip to drag, and the hint names the arrows", async () => {
