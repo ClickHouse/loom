@@ -22460,8 +22460,9 @@ in ClickHouse as before.
      `mcp_protocol_versions` are live** (no migration; no stored form changes). N serves
      a `2026-07-28` request on the same tools as the session revisions; N-1 answers it
      400 with error `-32022` naming its session revisions, and a client that then sends
-     `initialize` is served by either build. N files a stateless request's ledger row with
-     `mcp_revision` and `mcp_client_version` in its `args` map, which N-1 never writes.
+     `initialize` is served by either build. N files every MCP request's ledger rows with
+     `mcp_revision` in their `args` map, and a stateless request's with
+     `mcp_client_version` too, which N-1 never writes.
      N-1 does not know `mcp_protocol_versions` and serves its own revisions whatever an
      override holds, and it reads `mcp_toolset` at startup alone, so during the rollout
      an override of either applies on N alone: change them once every replica runs N

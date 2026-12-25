@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import httpx
 
-from server.auth.issuer_check import response_issuer_ok
+from server.auth.issuer_check import advertises_response_issuer, response_issuer_ok
 
 REDIRECT_URI = "http://localhost:3000/callback"
 _RESOURCE_METADATA = re.compile(r'resource_metadata="([^"]+)"')
@@ -112,7 +112,7 @@ def sign_in(client: httpx.Client, url: str, challenge: httpx.Response) -> str:
     if answer.get("state") != [state] or not answer.get("code"):
         raise Refused("the authorization response holds no code for this request")
     iss = answer.get("iss", [None])[0]
-    advertised = metadata.get("authorization_response_iss_parameter_supported") is True
+    advertised = advertises_response_issuer(metadata)
     if not response_issuer_ok(iss, expected=issuer, advertised=advertised):
         raise Refused("the authorization response names another issuer, or none")
     form = {

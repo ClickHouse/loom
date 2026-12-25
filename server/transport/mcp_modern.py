@@ -36,8 +36,10 @@ from server.transport.mcp_config import (
 
 log = logging.getLogger(__name__)
 
-# The session methods the stateless revision removed: answered 404 with
-# METHOD_NOT_FOUND there, served on the session-based revisions.
+# The session methods the stateless revision removed: a request of one is answered 404
+# with METHOD_NOT_FOUND there, served on the session-based revisions. A notification of
+# one, `notifications/initialized` as clients send it, is accepted and ignored, as every
+# notification is.
 LEGACY_ONLY_METHODS = frozenset(
     {"initialize", "notifications/initialized", "ping", "logging/setLevel"}
 )
@@ -86,11 +88,12 @@ def header_refusal(payload: dict[str, Any], headers: Mapping[str, str]) -> dict[
     malformed. None when all agree."""
     method = payload.get("method")
     params = payload.get("params")
-    named = params.get(_NAMED_BY.get(str(method), "")) if isinstance(params, dict) else None
     expected = {
         "MCP-Protocol-Version": requested_meta_version(payload),
         "Mcp-Method": method if isinstance(method, str) else None,
     }
+    field = _NAMED_BY.get(method) if isinstance(method, str) else None
+    named = params.get(field) if field and isinstance(params, dict) else None
     if isinstance(named, str):
         expected["Mcp-Name"] = named
     for header, body_value in expected.items():

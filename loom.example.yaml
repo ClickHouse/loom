@@ -5246,7 +5246,8 @@ settings:
   # mcp_toolset: "core"
 
   # MCP protocol revisions served, comma-separated; empty serves every one this build
-  # speaks. A list without 2025-11-25 refuses the coding-agent plugins. [live]
+  # speaks. A list without 2025-11-25 refuses the coding-agent plugins and the SDK
+  # toolset helper. [live]
   # mcp_protocol_versions: ""
 
   # tools/list schema profile: "standard" (curated prose + inputSchema), "full" (+

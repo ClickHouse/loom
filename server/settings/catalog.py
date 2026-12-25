@@ -4762,7 +4762,8 @@ class McpSettings(BaseModel):
     # change reaches its listing.
     mcp_toolset: Annotated[str, LIVE] = "core"
     # MCP protocol revisions served, comma-separated; empty serves every one this build
-    # speaks. A list without 2025-11-25 refuses the coding-agent plugins.
+    # speaks. A list without 2025-11-25 refuses the coding-agent plugins and the SDK
+    # toolset helper.
     mcp_protocol_versions: Annotated[str, LIVE] = ""
     # tools/list schema profile: "standard" (curated prose + inputSchema),
     # "full" (+ outputSchema) or "compact" (first paragraph, argument tree).

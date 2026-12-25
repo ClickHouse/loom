@@ -6015,7 +6015,7 @@
         "mcp_protocol_versions": {
           "default": "",
           "type": "string",
-          "description": "MCP protocol revisions served, comma-separated; empty serves every one this build speaks. A list without 2025-11-25 refuses the coding-agent plugins."
+          "description": "MCP protocol revisions served, comma-separated; empty serves every one this build speaks. A list without 2025-11-25 refuses the coding-agent plugins and the SDK toolset helper."
         },
         "mcp_ratelimit_retry_max_wait_s": {
           "default": 2.0,

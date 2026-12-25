@@ -176,9 +176,8 @@ from server.transport.mcp_tools import (
     forget_reading_rule,
     listed_tool_names,
     listing_plane,
-    lists_follow_code_scope,
     plugin_listing,
-    tools_follow_loading_header,
+    private_listing,
     without_private,
 )
 from server.transport.reply_budget import (
@@ -589,10 +588,7 @@ async def _list_result(
     private may still answer, the list leaves `private` out, so no agent asks for it.
     ``record`` False leaves the listing's size uncounted: a listen stream's digest is no
     answer a client reads."""
-    private = lists_follow_code_scope(toolset, schema_profile) or (
-        method == "tools/list" and tools_follow_loading_header(schema_profile)
-    )
-    scope = "private" if private else "public"
+    scope = "private" if private_listing(method, toolset, schema_profile) else "public"
     if method == "tools/list":
         tools = await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)
         if not await private_notes.ready():

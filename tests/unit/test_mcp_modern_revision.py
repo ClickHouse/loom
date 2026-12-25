@@ -138,6 +138,15 @@ def test_a_session_method_is_unknown_to_a_stateless_request(client: Any, method:
     assert answer.json()["error"]["code"] == METHOD_NOT_FOUND
 
 
+def test_an_initialized_notification_is_accepted_and_ignored_as_every_notification(
+    client: Any,
+) -> None:
+    method = "notifications/initialized"
+    body = {"jsonrpc": "2.0", "method": method, "params": {"_meta": _meta()}}
+    answer = client.post("/mcp", json=body, headers=_headers(method))
+    assert answer.status_code == 202 and answer.content == b""
+
+
 def test_a_session_ping_is_still_answered(client: Any) -> None:
     answer = client.post("/mcp", json=_rpc("ping"))
     assert answer.status_code == 200 and answer.json()["result"] == {}
@@ -205,6 +214,11 @@ def test_a_header_outside_visible_ascii_is_malformed() -> None:
         assert refused is not None
         assert refused["error"]["message"].endswith("outside visible ASCII")
     assert header_refusal(request, {**headers, "Mcp-Name": " acme\t"}) is None
+
+
+def test_only_a_named_call_repeats_a_body_field_in_mcp_name() -> None:
+    request = _rpc("tools/list", {"": "acme", "name": "acme", "_meta": _meta()})
+    assert header_refusal(request, _headers("tools/list")) is None
 
 
 def test_a_base64_name_that_decodes_to_the_body_passes(client: Any) -> None:
