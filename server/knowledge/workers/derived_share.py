@@ -42,15 +42,15 @@ async def run_pass() -> dict[str, float | int]:
         for table in derived_share.DERIVED_TABLES:
             pass_context.check_stop()
             try:
-                got = await derived_share.table_share(table)
+                reading = await derived_share.table_share(table)
             except Exception as e:  # noqa: BLE001 — one unreadable table must not hide the other tables' shares
                 pass_context.note_failure(e, f"share of {table}")
                 failed += 1
                 continue
-            metrics_gauges.set_derived_share(table, got.share, got.deleted_rows)
-            outcome[f"{table}_share"] = round(got.share, 4)
+            metrics_gauges.set_derived_share(table, reading.share, reading.deleted_rows)
+            outcome[f"{table}_share"] = round(reading.share, 4)
             checked += 1
-            if got.share > threshold:
+            if reading.share > threshold:
                 over += 1
         outcome |= {"tables_checked": checked, "over_threshold": over, "failed": failed}
         rec.outcome = outcome
