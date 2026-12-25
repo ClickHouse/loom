@@ -62,6 +62,10 @@ def _number(value: Any) -> int | float | None:
     return None
 
 
+def _cut(result: Row) -> bool:
+    return bool(result.get("truncated") or result.get("isTruncated") or result.get("deferred"))
+
+
 class Session:
     def __init__(self, spans: Spans, *, codex: bool, include_hooks: bool) -> None:
         self.spans = spans
@@ -119,14 +123,18 @@ class Session:
         self.calls[name] += 1
         self.pending[key] = name, args, len(self.spans.events)
 
-    def _finish_call(self, key: str, content: Any, failed: bool) -> None:
+    def _finish_call(self, key: str, content: Any, failed: bool, *, cut: bool) -> None:
         name, args, start = self.pending.pop(key)
+        if cut:
+            # A parseable prefix still leaves delivery unknown.
+            self.spans.missing()
+            return
         # A parallel read can finish after an answer it was issued before.
         if (
             start != len(self.spans.events)
             and not failed
             and (
-                name in ("Read", "Bash", "command_execution")
+                name in ("Read", "Grep", "Bash", "command_execution")
                 or any(e["kind"] == "reset" for e in self.spans.events[start:])
             )
         ):
@@ -183,6 +191,7 @@ class Session:
                         _id(block["tool_use_id"]),
                         block.get("content"),
                         block.get("is_error", False),
+                        cut=_cut(block),
                     )
 
     def _item(self, item: Row, complete: bool) -> None:
@@ -217,6 +226,7 @@ class Session:
                 key,
                 result.get("content") if tag == "mcp_tool_call" else item.get("aggregated_output"),
                 failed,
+                cut=_cut(item) or (tag == "mcp_tool_call" and _cut(result)),
             )
 
     def exec_event(self, event: Row, kind: str) -> None:
