@@ -1394,6 +1394,7 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
 
     async def do_heal(repo_, cfg, head, paths, **k):
         owed_before.append(_owed(repo_))
+        assert d.owed_revision(repo_.state) == head
         for p in paths:
             repo_.symbols[p] = [
                 *repo_.symbols.get(p, []),
@@ -2183,6 +2184,14 @@ async def test_bootstrap_drains_both_lookups_before_the_next_slice(
     monkeypatch.setattr(settings, "code_ingest_round_files", 0)
     modules = ["p0.py", "p1.py", "p2.py"]
     repo = _Repo()
+    read = repo.get_state
+
+    async def lagging_read(org, ns, key):
+        if key == d.DEPENDENTS_SCANS_KEY and not sequential_reads_active():
+            return "0"
+        return await read(org, ns, key)
+
+    monkeypatch.setattr(repo, "get_state", lagging_read)
     for i, key in enumerate(map(file_symbol_id, modules)):
         repo.edges_to[key] = [
             _edge(f"import{i}.py", key, 1, "includes"),
@@ -2229,3 +2238,138 @@ def test_one_oversized_commit_admits_its_unread_batches_across_drains(monkeypatc
     _run(repo, delta)
     assert _drain(repo, 3) == ["s10000.cpp"]
     assert not _drain(repo, 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize("recorded", [False, True])
+async def test_two_pending_commits_share_the_earlier_repairs_checkpoint(
+    monkeypatch: pytest.MonkeyPatch, scheduled: bool, recorded: bool
+) -> None:
+    """A's first eight reads miss. Only one further batch fits. The next
+    commit and the retirement walk both retry A before the queue drains."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import (
+        denylist,
+        gitrepo,
+        ingest_pass,
+        ingest_resolve,
+        pass_commit,
+        reconcile,
+    )
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.embedding import embedder
+
+    monkeypatch.setattr(d, "_SCAN_BYTES", 15000)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    monkeypatch.setattr(settings, "code_reconcile_enabled", scheduled)
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    monkeypatch.setattr(settings, "code_ingest_round_files", 0)
+    monkeypatch.setattr(ingest_pass, "_retire_scan_due", lambda *args: False)
+    monkeypatch.setattr(ingest_pass, "scope_at", AsyncMock(return_value=lambda path: True))
+    monkeypatch.setattr(pass_commit, "_refresh_unit_risk", AsyncMock())
+    monkeypatch.setattr(denylist, "load_denylist", AsyncMock(return_value=Denylist()))
+    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    earlier, tip = "a" * 40, "b" * 40
+    monkeypatch.setattr(
+        reconcile, "find_stale_paths", AsyncMock(return_value=reconcile.ReconcileResult(tip))
+    )
+    ids = [f"s{i:05}" for i in range(10001)]
+    repo = _Repo(edges_to={key: [_edge(f"{key}.cpp", key)] for key in ids[8000::1000]})
+    await repo.set_state("o", "n", "git_head", earlier)
+    await d.owe(
+        repo,
+        "o",
+        "n",
+        {"removed.cpp": [["gone", key] for key in ids]},
+        sha=earlier if recorded else "",
+    )
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    seen, show_file, ingest_file = _fakes()
+    monkeypatch.setattr(gitrepo, "show_file", show_file)
+    monkeypatch.setattr(gitrepo, "diff_files", AsyncMock(return_value=[]))
+    monkeypatch.setattr(gitrepo, "commit_subject", AsyncMock(return_value=""))
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    revisions = []
+    run = d.run_for_commit
+
+    async def record_revision(*a, **kw):
+        revisions.append((kw["commit_sha"], ingest_resolve._GIT_TEXT_SOURCE.get()))
+        return await run(*a, **kw)
+
+    monkeypatch.setattr(d, "run_for_commit", record_revision)
+    committed = False
+    with git_text_source(cfg.git_dir, tip):
+        for _ in range(3):
+            result = CodeIngestResult()
+            try:
+                await pass_commit._ingest_commit(
+                    repo,
+                    "o",
+                    "n",
+                    cfg.git_dir,
+                    earlier,
+                    tip,
+                    embedder=SimpleNamespace(model_name="m"),
+                    llm=None,
+                    describe=False,
+                    prefixes=("",),
+                    result=result,
+                    build_pack=None,
+                    estimate_tokens=None,
+                    build_row=None,
+                    gitrepo=gitrepo,
+                    ingest_file=ingest_file,
+                    tombstone_file=None,
+                )
+                committed = True
+            except RuntimeError as exc:
+                assert "queue full" in str(exc)
+            await ingest_pass._retire_refused(repo, cfg, tip, result)
+            await ingest_pass._drain_pending_unscheduled(repo, cfg, tip, result)
+            await ingest_pass._maybe_reconcile(repo, cfg, tip, result)
+    assert [path for path, _ in seen] == ["s08000.cpp", "s09000.cpp", "s10000.cpp"]
+    assert set(revisions) == {(earlier, (cfg.git_dir, earlier))}
+    assert committed
+    assert await d.read_owed(repo, "o", "n") == {}
+
+
+def test_a_deadline_keeps_unstarted_paths_ahead_of_lookups_after_a_failure(monkeypatch) -> None:
+    now = 0.0
+    monkeypatch.setattr(d, "time", SimpleNamespace(monotonic=lambda: now, time=time.time))
+    monkeypatch.setattr(settings, "code_ingest_dependents_concurrency", 1)
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 2)
+    repo = _Repo(misses=[_miss("foo", p) for p in ("a.cpp", "b.cpp", "c.cpp")])
+    _run(
+        repo,
+        d.CommitDelta(names_removed={"foo"}),
+        max_files=0,
+        pending_max=2,
+        closure_enabled=False,
+    )
+    _, show_file, _ = _fakes()
+
+    async def fail(*args, path, **kwargs):
+        nonlocal now
+        now += 1
+        raise ValueError("parse")
+
+    result = asyncio.run(
+        d.drain_pending(
+            repo,
+            "o",
+            "n",
+            head=SHA,
+            git_dir="/git",
+            budget=2,
+            show_file=show_file,
+            ingest_file=fail,
+            embedding_model="m",
+            stop_after=0.5,
+        )
+    )
+    assert result.errors == 1
+    assert _drain(repo, 2) == ["b.cpp"]
+    assert _drain(repo, 2) == ["c.cpp"]
+    assert _drain(repo, 2) == ["a.cpp"]

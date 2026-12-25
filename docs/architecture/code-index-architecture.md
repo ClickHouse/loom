@@ -632,7 +632,8 @@ holds the lookup keys and the last path covered. A drain with an empty queue
 stores one page of paths before advancing its cursor, staging one path at a
 time with the queue limit at zero. A restart can repeat a page. The drain
 puts failed paths behind outstanding lookups so a broken file cannot block
-other callers. Before the first index publishes `git_head`, each slice can
+other callers. Files the deadline left unstarted stay at the front of the
+path queue. Before the first index publishes `git_head`, each slice can
 drain two pages under a shared `LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget
 with a minimum of one path.
 
@@ -650,14 +651,15 @@ record those files' symbols in their own `code_index_state` row (`dependents_owe
 no queue writer rewrites, adding to any record already there. The step reads the change
 from the rows against that record, then drops the files it ran over from it. A worker that
 dies between the writes and the step, a commit sliced across passes, or a step that fails
-leaves them for the next commit's step or the next reconciliation; the watermark moves
-with the commit's last file whether or not its step ran. A commit, and
-`loom code reconcile --heal`, runs a record an earlier step left before it writes anything,
-at the revision whose writes the record holds, which the record keeps (the commit whose
-rounds wrote it, or the branch tip a `--heal` wrote at; the commit the index is at for a
-reconciliation's), sibling texts included, and fails until
-that step has run, so a file it changes again never keeps an older record that misses a
-name added and removed in between.
+leaves them for the next commit's step or the next reconciliation. The watermark moves
+with the commit's last file whether or not its step ran.
+
+The commit walk, retirement scan, scheduled reconciliation and `loom code reconcile --heal`
+finish an earlier record before writing new files. Each retries at the recorded revision,
+including reads of sibling files. A record without a revision uses the indexed head.
+This keeps the same checkpoint when the branch tip moves and preserves a name added
+by one commit and removed by the next. A scheduled reconciliation that finds an earlier
+record drains pending paths and retries the record before its next heal.
 
 ### An open pull request's files
 

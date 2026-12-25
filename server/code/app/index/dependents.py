@@ -141,9 +141,14 @@ class DependentsResult:
     misses_tombstoned: int = 0
     misses_refreshed: int = 0  # verdict rewritten under the same site key
     errors: int = 0
-    retry_paths: list[str] = field(default_factory=list)
+    deferred_paths: list[str] = field(default_factory=list)
+    failed_paths: list[str] = field(default_factory=list)
     by_source: dict[str, int] = field(default_factory=dict)  # a/b/c/d -> paths
     ms: int = 0
+
+    @property
+    def retry_paths(self) -> list[str]:
+        return self.deferred_paths + self.failed_paths
 
 
 def plan_closure_repair(
@@ -338,8 +343,7 @@ def owed_in(state: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def owed_revision(state: Mapping[str, Any]) -> str:
-    """The commit whose writes the record holds, as the commit walk wrote it; "" for a
-    record a reconcile wrote, whose writes are at the head the index holds."""
+    """The revision that wrote the paths. An empty value means the indexed head."""
     return str(_owed_detail(state).get("sha") or "")
 
 
@@ -470,7 +474,7 @@ async def reextract_paths(
     size = round_size()
     for batch in rounds(list(paths), size):
         if stop_after is not None and time.monotonic() >= stop_after:
-            out.retry_paths.extend(batch)
+            out.deferred_paths.extend(batch)
             continue
         # A batch's per-path reads (edges, declined sites, guards, the call names) from
         # one statement each, like a commit's round, and its rows one INSERT per table.
@@ -561,7 +565,7 @@ async def _reextract_one(
         extra["denylist"] = denylist
     async with sem:
         if stop_after is not None and time.monotonic() >= stop_after:
-            out.retry_paths.append(path)
+            out.deferred_paths.append(path)
             return
         try:
             stats = await ingest_file(
@@ -578,7 +582,7 @@ async def _reextract_one(
             )
         except Exception as e:  # noqa: BLE001 — per path
             out.errors += 1
-            out.retry_paths.append(path)
+            out.failed_paths.append(path)
             logger.warning("dependents: %s failed: %s", path, e)
             return
         if getattr(stats, "skipped", False):
@@ -586,7 +590,7 @@ async def _reextract_one(
             return
         if getattr(stats, "error", ""):
             out.errors += 1
-            out.retry_paths.append(path)
+            out.failed_paths.append(path)
             return
         out.reingested += 1
         out.edges_new += int(getattr(stats, "edges_new", 0))
@@ -850,17 +854,18 @@ async def drain_pending(
         if current != paths or latest.get("batch") != detail.get("batch"):
             out.remaining = len(current)
             return out
-        if res.errors and out.scans:
+        rest = sorted(res.deferred_paths) + rest
+        if res.failed_paths and out.scans:
             # A broken file must yield to the next lookup. Save its retry
             # first so a crash before clearing the path queue cannot lose it.
-            retry = Scan("retry", tuple(sorted(res.retry_paths)))
+            retry = Scan("retry", tuple(sorted(res.failed_paths)))
             if retry not in latest["scans"]:
                 await _write_scans(
                     repo, org, ns, [*latest["scans"], retry], latest["since"], latest["resume"]
                 )
                 out.scans += 1
         else:
-            rest.extend(sorted(res.retry_paths))
+            rest.extend(sorted(res.failed_paths))
         await write_pending(
             repo,
             org,

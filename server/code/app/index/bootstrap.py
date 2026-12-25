@@ -49,7 +49,7 @@ from server.code.domain.index.state import (
     stage_stamp_key,
 )
 from server.core.background import gather_or_cancel
-from server.core.ch import sequential_reads
+from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import EgressRefused, error_kind
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
@@ -839,8 +839,9 @@ async def _drain_slice_bindings(
 
     if not settings.code_ingest_dependents_enabled:
         return
-    if await repo.get_state(cfg.org, cfg.namespace, DEPENDENTS_SCANS_KEY) in ("", "0"):
-        return
+    with own_write_reads():
+        if await repo.get_state(cfg.org, cfg.namespace, DEPENDENTS_SCANS_KEY) in ("", "0"):
+            return
 
     async def rules() -> Any:
         return denylist
