@@ -14,8 +14,8 @@ KNOWLEDGE_SOURCE_LIVE = "knowledge.source.live"
 def test_the_ops_that_retain_no_payload() -> None:
     from server.operations.registry import retains_no_payload
 
-    # A worker subject's claim answers a bearer secret of one turn, its upload carries a
-    # document's text, and a page of its identity turn carries people's names and
+    # A worker subject's claim answers a bearer secret of one turn, its uploads carry
+    # documents' text, and a page of its identity turn carries people's names and
     # addresses; a worker account's listing answers ids and titles of a private source;
     # an instance transfer's parts carry whole orgs' rows; an org's create, and an
     # update that reissues it, answer its owner claim, a secret; an org's sign-in
@@ -27,6 +27,7 @@ def test_the_ops_that_retain_no_payload() -> None:
         "knowledge.source.worker_resources",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.put",
+        "knowledge.source.worker.put_batch",
         "knowledge.source.worker.put_identities",
         "instance.bundle.put_part",
         "instance.bundle.get_part",

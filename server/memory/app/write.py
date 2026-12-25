@@ -1176,7 +1176,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if not out.noop:
         out._row = w.memory_row
         if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again
-            out.next = out.next or pin_step
+            out.next = " ".join(filter(None, [out.next, pin_step]))
         out._states_facts = graph_holders.states_graph_facts(w.memory_row)
     if review and _waits_for_review(out):
         out.advisories = [review_policy.set_advisory(review), *out.advisories]

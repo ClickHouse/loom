@@ -19975,7 +19975,121 @@ in ClickHouse as before.
      `frontend/src/lib/canCall.test.ts` check N's side; the mixed-version gate does not
      check this rule.
 
-828. **A Go module the tier moved past without building** (no migration): N's
+828. **Typed records, their conflicts and recalled turns store their class**
+     (`412_record_turn_source_class.sql`, Postgres `164_record_source_class.sql`). Both
+     add a `source_class` column, '' by default: to `loom.memory_records`,
+     `loom.memory_record_versions` (with `memory_record_versions_mv`),
+     `loom.memory_record_conflicts` and `loom.memory_evidence`, and to the Postgres
+     `records` heads. N stores the class of each write there. N-1 knows no such column and
+     leaves it '' on every row it writes or copies (a record, the superseded and restamped
+     versions its ClickHouse statements copy, a head, a conflict, a turn), which N reads
+     as `imported`, as it reads a row written before the column: N fences such a record's
+     `record`, both values of such a conflict, a write's `fold` over such a record and
+     such a turn's `content`, and a write on N that keeps such a record's values stores it
+     `imported`. Under the Postgres authority, N's `record.publish` payload carries each
+     record and conflict row's class beside the rows (`record_classes`,
+     `conflict_classes`), not in them: N-1 reads the rows alone and publishes N's rows
+     without the column, which N reads as `imported`, and N publishes N-1's rows with '',
+     so the class gives the rows of one batch different columns only beside a restamp of
+     each build: N-1's restamp writes an open job's entry from ClickHouse's row whole, its
+     class included, so N-1's publisher refuses that entry in a batch with N's restamp
+     rows and retries the batch, which an N publisher sends, each row with its record's
+     class; published at the restamp's own version, that entry's row replaces the '' of
+     N-1's ClickHouse copy with the record's class. N's answers of `memory.record.query`,
+     `memory.record.history`, `memory.record.conflicts`, `memory.record.write` and
+     `memory.recall`, and a finding's record node in a links read's `graph`, name a
+     `source_class`; N-1's name none, which a client reads as `""`, and N-1 serves that
+     text unfenced, so while both builds serve, the same call reads it fenced from N and
+     unfenced from N-1; over HTTP both serve it as stored. N's `memory.record.write` takes
+     a `source_class`, which its finding's lead link takes too; N-1 names it in
+     `ignored_args` and stores the record with no class, which N reads as `imported`, and
+     the link as `asserted`, so a declared downgrade is never read as Loom's own text but
+     on that link. A rollback leaves the columns for N to read again, and the rows N-1
+     wrote meanwhile read as copied. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_record_write_cas.py`, `tests/unit/test_pg_records.py` and
+     `tests/unit/test_record_reads_name_their_class.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+829. **Every leg of `memory.ask` holds an unattested `external` row out of its answer,
+     and the rows its own legs read name their class** (no migration; no wire field added
+     or removed). While `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on, N passes the
+     hits each leg adds through probation as they join the pool: the question's own
+     search, the searches of a compound question's parts and of a multi-hop question's
+     hops, the bridge-entity follow by key and by meaning, the rows and chunks the
+     identifier injection, each hop of its chase and the mention-window read add, and
+     option, bridge and facet completion, then the whole pool once more after the last
+     leg. A hit that is an `external` row nobody attested, or that repeats one as rule
+     823 has it, is so never in synthesis, the answer's `results` or its receipt; no later
+     leg reads it for the bridge entities, chase identifiers or row-hop prefixes it
+     fetches next; and neither `identifier_chase_added`, `facet_memories_added`, the
+     request ledger's injected-row counts nor the window a completion widens counts it.
+     The bridge follow by meaning runs when the follow by key read only rows probation
+     holds, and bridge completion's text fallback runs for a prefix only such rows match. N-1's `memory.ask` holds the hits of the
+     question's own search alone, and at another time holds none. N's `memory.ask` at
+     another time holds out of synthesis a hit whose version is `external` and covered by
+     no attestation of that version, and keeps it in `results`; a shared copy there names
+     `imported` (`search/past_time._shared_hit`) and is never held. So while both builds
+     serve, the same question can be answered from an unattested `external` row another
+     leg reached on N-1 and without it on N, whose `results` and counters also leave it
+     out, and a later leg can fetch other rows on N.
+     N's identifier injection, its chase, option completion, bridge completion and its
+     text fallback, and facet completion select `source_class` and `verified` of
+     `loom.memory_embeddings`, and its bridge follow by key the class and the attestation
+     of `loom.memory` (`attested_sql`), in the statement each already runs; each fact hit
+     they make names the class its row stores, `imported` for one that stores none or a
+     class N does not know (`provenance.fenced_class`), and whether an attestation binds
+     its text. N-1 names `""` and no attestation on those hits. So over MCP N fences a
+     copied or unclassed row's excerpt and other text in `memory.ask`'s `results`, which
+     N-1 serves unfenced, and N's answer built on such rows names the class they store:
+     `""` for rows of Loom's own text, where N-1 reads their `""` as copied and names
+     `imported`, and `external` for `external` rows alone, where N-1 names `imported`.
+     N's read of the parents of the chunks `memory.ask` injects and of a `chunk:` key
+     `memory.get` reads (`lookups.with_parent_classes`) also reads, in the same keyed
+     statement, whether one of a parent key's live rows is an `external` row nobody
+     attested. Under the Postgres authority N reads the classes and that flag from the
+     heads in one statement (`pg_memory.parent_heads`), as the chunk leg of
+     `memory.search` does, where N-1 reads `loom.memory_embeddings`: a long `memory.set`
+     value's chunks reach ClickHouse at its commit, before its row is published there.
+     So between such a write's commit and its publication N names its chunks by the
+     class its head stores and holds them when that head is an unattested `external` row,
+     where N-1 finds no row of a first write and names its chunks `imported`, and after a
+     revision names them by the version before; neither holds them. N holds an injected
+     chunk whose parent read failed; a read that finds no live row of the parent key names
+     the chunk `imported` (`provenance.chunk_class`) and holds nothing, on both
+     authorities.
+     N's `memory.search` at another time names `verified` from the attestation columns of
+     the version it serves (`trust.attests`); N-1 names it false.
+     N reads the `""` of a chunk, session digest, entity summary, observation or governed
+     definition hit as Loom's own text (`provenance.hit_class`) where it names the class
+     of an answer (`answer_class`), of the query a semantic bridge follow embeds and of a
+     `memory.demonstrate` example. N-1 reads a governed definition's `""` as `imported` in
+     an answer, and each of them as `imported` in the other two. So N serves such an
+     answer or example unfenced, which N-1 fences, and the search trace log row of such a
+     follow stores `derived` on N where N-1 stored `imported`; both builds read a stored
+     class as stored.
+     N's fast precedent path reads, in the statement that rereads a stored window's
+     memory rows (`ask_precedents.evidence_for`), whether each is a row probation holds,
+     and while probation is on it serves no precedent whose window holds a key one of
+     whose live rows is such a row, whatever another identity's row at that key holds: N-1
+     may have written that answer from a later leg's unattested `external` row. N's
+     retrieving check reads the keys of its fresh window the same way, so it misses too,
+     and N answers afresh. A chunk, digest or record hit of a window is hashed from the
+     excerpt it showed and not reread, so N's fast path can still serve an answer N-1
+     wrote from a later leg's chunk that repeats an unattested `external` row,
+     until `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` pass after that answer's
+     retrieval or a write mark of its namespaces moves. A run with probation off writes
+     its precedents under another key, the setting being part of the request's shape, and
+     under the Postgres authority neither build takes the fast path. N reads only columns
+     both builds' schema holds and stores nothing N-1 reads otherwise, so a rollback needs
+     no step. `tests/unit/test_ask_pool_holds_out_untrusted_rows.py`,
+     `tests/unit/test_ask_identifier_chase.py`,
+     `tests/unit/test_identifier_injection_reads.py`, `tests/unit/test_memory_ask.py`,
+     `tests/unit/test_memory_ask_precedents.py`, `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_demonstrate.py` and
+     `tests/unit/test_chunk_hits_resolve_to_parent.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+830. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -19983,7 +20097,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 829), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 831), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -20014,7 +20128,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 829) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 831) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -20053,7 +20167,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 829), which the move can
+     a mark that stands there other than a revision mark (rule 831), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -20159,7 +20273,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-829. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+831. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -20174,7 +20288,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     828), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     830), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's

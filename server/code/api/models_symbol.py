@@ -62,21 +62,21 @@ _EditName = Annotated[
 class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
     name: str = Field(
         default="",
-        description="Name, path:symbol, path:line, or file with clues.",
+        description="Name, path:symbol, path:line or clue file.",
     )
+    # Literal text fragments or exact declarations.
     clues: list[GrepText] = Field(
         default_factory=list,
         max_length=255,
-        description="Text fragments or exact declarations.",
     )
+    # Batch of exact names or locations.
     names: list[_EditName] = Field(
         default_factory=list,
         max_length=EDIT_CONTEXT_MAX_NAMES,
-        description="Exact names or locations.",
     )
+    # Set false to omit related bodies.
     include_related_source: bool = Field(
         default=True,
-        description="Set false after reading extra bodies.",
     )
     # A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at,
     # such as a merged PR's merge commit: each is answered at the indexed head, its file
@@ -102,8 +102,10 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemIn
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
     # Estimated-token cap on the definitions and candidates of a `diff` or `names`, but
     # the first read is answered whatever its size; 0 (default) is no cap. The names past
-    # the cap are listed in `names_not_read`. Not with `name` or `clues`.
-    token_budget: int = Field(default=0, ge=0, json_schema_extra=MCP_HIDDEN)
+    # the cap are listed in names_not_read. A single edit counts its entire answer.
+    token_budget: int = Field(
+        default=0, ge=0, description="Tokens for one reply or batch definitions, 0 uncapped."
+    )
 
 
 class RegistrationWire(BaseModel):
@@ -342,6 +344,8 @@ class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
         )
         if not data.get("lessons_left_out"):
             data.pop("lessons_left_out", None)
+        if not data.get("edit_budget"):
+            data.pop("edit_budget", None)
         if not data.get("edit_targets"):
             data.pop("edit_targets", None)
         if not data.get("read_sources"):
@@ -454,6 +458,8 @@ class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
     # Presence summary: {present, absent, unknown} lists of namespaces; also filled
     # from the entry's `depends_on` namespaces when the name is not defined here.
     summary: dict[str, list[str]] = Field(default_factory=dict)
+    # File revision, anchor and omitted lines or blocks for a budgeted single edit.
+    edit_budget: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # Per-requested-name resolution for batched edit context only. Definitions are shared.
     edit_targets: list[CodeEditContextTarget] = Field(default_factory=list)
     # code.edit_context with `at_commit` below the head: {sha, head, names: [{name,

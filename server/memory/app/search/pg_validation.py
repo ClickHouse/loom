@@ -25,8 +25,9 @@ from server.core.hashing import hash_text
 from server.memory.app.pg_admission import ProjectionBehindError, wait_confirmed, wait_searchable
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
+from server.memory.domain.context_block import without_held_values
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.domain.search_types import hit_row, hit_row_key, is_shared_row
+from server.memory.domain.search_types import hit_row, hit_row_key, is_replaced, is_shared_row
 from server.memory.store import pg_memory
 from server.observability import degradations, pg_pipeline
 from server.settings import settings
@@ -263,21 +264,26 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
 async def validate(ctx: SearchContext) -> list[Any]:
     """Drop the stale memory hits from the page and refill it from the remainder,
     updating `final_hits`, `page_tail`, `candidates_total`, `candidate_notes`,
-    `stale_dropped` and `stale_versions` on `ctx`. The page as it is without the Postgres
+    `stale_dropped` and `stale_versions` on `ctx`. A replaced row whose text its key still
+    holds fills no place and stays in the remainder. The page as it is without the Postgres
     authority."""
     page: list[Any] = ctx.final_hits
     if not pg.enabled():
         return page
-    tail = ctx.page_tail[: len(page)]
-    stale = await stale_flags(ctx.input.org, ctx.input.namespace, page + tail)
-    flagged = list(zip(page + tail, stale, strict=True))
-    kept = [h for h, s in flagged[: len(page)] if not s]
-    live_tail = [h for h, s in flagged[len(page) :] if not s]
-    room = len(page) - len(kept)
-    kept += live_tail[:room]
-    # The remainder a next page serves: the checked rows past those used, then the rest.
-    ctx.page_tail = live_tail[room:] + ctx.page_tail[len(tail) :]
-    gone_hits = [h for h, s in flagged if s]
+    # Room for the replaced rows the refill may pass over.
+    tail = ctx.page_tail[: len(page) + sum(map(is_replaced, ctx.page_tail))]
+    checked = page + tail
+    stale = await stale_flags(ctx.input.org, ctx.input.namespace, checked)
+    gone_hits = [h for h, s in zip(checked, stale, strict=True) if s]
+    gone_ids = {id(h) for h in gone_hits}
+    kept = [h for h in page if id(h) not in gone_ids]
+    rest = [h for h in ctx.page_tail if id(h) not in gone_ids]
+    # A stale row holds nothing: what a key holds is read from the rows left.
+    fills = {id(h) for h in without_held_values([*kept, *rest])}
+    kept += [h for h in tail if id(h) in fills][: len(page) - len(kept)]
+    used = {id(h) for h in kept}
+    # The remainder a next page serves: the rows neither used nor found stale.
+    ctx.page_tail = [h for h in rest if id(h) not in used]
     ctx.final_hits = kept
     ctx.stale_dropped += len(gone_hits)
     # `candidates_total` counts distinct rows: a row goes when none of its hits is left.

@@ -297,10 +297,55 @@ def test_the_inline_registration_leaves_a_linked_schema_as_stored(
     monkeypatch.setattr(h, "handle_memory_schema_register", register)
     monkeypatch.setattr(h, "handle_memory_record_write", record_write)
     inp = SimpleNamespace(
-        org=ORG, namespace=NS, agent="bot", user_id="-", session_id="-", memory_key="finding"
+        org=ORG,
+        namespace=NS,
+        agent="bot",
+        user_id="-",
+        session_id="-",
+        memory_key="finding",
+        source_class=None,
     )
 
     assert asyncio.run(
         _write_inline_record_projection(inp, {"item": "x"}, {"item": "string"}, evidence_ids=[])
     )
     assert calls == [*(["register finding"] if registered else []), "write finding"]
+
+
+@pytest.mark.parametrize("declared", [None, "imported", "external"])
+def test_the_inline_record_takes_the_class_its_request_declared(
+    monkeypatch: pytest.MonkeyPatch, declared: str | None
+) -> None:
+    """Fails when the record `memory.set_from_messages` writes from an imported transcript
+    is stored by its writer's class alone (`asserted`), so its reads would serve the
+    transcript's text unfenced."""
+    written: list[Any] = []
+
+    async def schema_row(org: str, namespace: str, name: str) -> dict[str, Any]:
+        return {"name": name, "status": "active", "link_json": ""}
+
+    async def register(inp: MemorySchemaRegisterInput) -> None:
+        return None
+
+    async def record_write(inp: Any) -> None:
+        written.append(inp)
+
+    monkeypatch.setattr(h, "schema_row", schema_row)
+    monkeypatch.setattr(h, "handle_memory_schema_register", register)
+    monkeypatch.setattr(h, "handle_memory_record_write", record_write)
+    inp = SimpleNamespace(
+        org=ORG,
+        namespace=NS,
+        agent="bot",
+        user_id="-",
+        session_id="-",
+        memory_key="finding",
+        source_class=declared,
+    )
+    record = {"item": "x"}
+    assert asyncio.run(
+        _write_inline_record_projection(inp, record, {"item": "string"}, evidence_ids=[])
+    )
+    [sent] = written
+    assert sent.source_class == declared
+    assert h._record_class(sent) == (declared or "asserted")

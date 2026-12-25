@@ -29,7 +29,7 @@ These are Loom's own runs. They are not a comparison against the other tools on 
 
 On a stratified sample of 200 SWE-bench Verified issues, `code.search` placed a file the accepted patch later changed in its first 10 results for 82% of issues. BM25 over every indexed file scored 57%. BM25 over `.py` files only scored 79%, and that gap is within noise. This is file localization. Loom does not generate a patch or resolve the issue. [SWE-bench Verified file localization](../benchmarks/results.md#swe-bench-verified-file-localization).
 
-On the ClickHouse repository, Claude Code was asked to end each answer with up to three files. With the Loom plugin it named the right file for 96.4% of 36 conceptual questions (10 paired runs), against 91.4% without the plugin, and the agent's model bill was 21% lower. That bill excludes Loom's own model calls. [With and without Loom](../benchmarks/results.md#with-and-without-loom).
+On the ClickHouse repository, Claude Code was asked to end each answer with up to three files. With the Loom plugin it named the right file for 96.4% of 36 conceptual questions (10 paired runs), against 91.4% without the plugin. Only the sessions without Loom recorded sub-agent requests. [With and without Loom](../benchmarks/results.md#with-and-without-loom).
 
 In that same section, a replay of 10 definition lookups returned a median of 1,678 estimated output tokens from Loom, with a file in the expected directory first in all 10. `code.callers` returned 12 of 12 expected callers across 4 caller questions. A qualified `git grep` was as compact on the definitions (median 1,623 tokens).
 

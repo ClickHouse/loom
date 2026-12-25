@@ -687,6 +687,10 @@ Raised in `server/code/app/paths_ingest.py`.
 
 Raised in `server/code/app/paths_ingest.py`.
 
+#### `BATCH_SPLIT`
+
+Raised in `server/knowledge/app/ingest_lane.py`.
+
 #### `BLACKLISTED`
 
 Raised in `server/memory/app/blacklist_guard.py`. What to do: [common errors](#common-errors-and-what-to-do).
@@ -938,6 +942,10 @@ Raised in `server/memory/app/extract/handler.py`.
 #### `EXTRACTION_QUEUE_UNAVAILABLE`
 
 Raised in `server/memory/app/extract/handler.py`.
+
+#### `EXTRACTOR_UNAVAILABLE`
+
+Raised in `server/knowledge/app/ingest_lane.py`.
 
 #### `FORBIDDEN`
 
