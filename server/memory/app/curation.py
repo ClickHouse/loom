@@ -12,7 +12,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -32,6 +32,7 @@ from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_t
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
+from server.core.read_envelope import NextCall
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
@@ -670,20 +671,35 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     next_cursor = None
     if more and listed:
         next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
-    # A decision's versions come with the first page alone, under the checks its rows
-    # passed, read as its rows were.
+    # A decision's versions come with the first page of the whole history alone, under the
+    # checks its rows passed, read as its rows were: they are ordered by said time, which a
+    # period of record time does not bound.
     decided = decision_history.NO_HISTORY
-    if input.cursor is None:
+    if input.cursor is None and input.since is None and input.until is None:
         with sequential_reads() if sequential else nullcontext():
             decided = await decision_history.versions(
                 input.org, input.namespace, input.memory_key, listed, guard
             )
     await _audit_high_history(input, listed, guard, decided)
-    return MemoryHistoryOutput(
+    output = MemoryHistoryOutput(
         rows=[history_row(r, guard) for r in listed],
         next_cursor=next_cursor,
         decision_versions=list(decided.versions),
     )
+    output._row_cursor = lambda i: encode_bound_cursor(
+        cursor_scope, bound_time(listed[i].version), str(listed[i].version)
+    )
+    return output
+
+
+def history_resume(args: Mapping[str, Any], out: MemoryHistoryOutput, kept: int) -> NextCall | None:
+    """The `memory.history` call that reads the rows below the last one a reply cut to its
+    budget kept of `out`, whose first `kept` items in serve order are the decision's
+    versions and then the rows; None when the cut kept no row."""
+    rows = kept - len(out.decision_versions)
+    if out._row_cursor is None or rows < 1:
+        return None
+    return NextCall(op="memory.history", arguments={**args, "cursor": out._row_cursor(rows - 1)})
 
 
 # When a timeline row happened: its stated start, else its write, except that a fact

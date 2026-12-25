@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
@@ -302,8 +303,8 @@ class DecisionVersionOut(BaseModel):
     # The version as one statement: the outcome and its reason; '' where its text is not
     # returned (an expiry anonymized it, or it matches a deletion).
     statement: Annotated[str, CONTENT] = ""
-    # Who wrote the version: the writer of its first memory version, the mining worker for
-    # a version found after a later one.
+    # Who wrote the version: the writer of its first memory version; '' for a version found
+    # after a later one, which holds none and whose record names no writer.
     changed_by: str = ""
     # The documents that said this version, by said time; a source folded past the
     # lineage limit is left out.
@@ -325,14 +326,19 @@ class MemoryHistoryOutput(AudienceEcho):
     # a text that matches a deletion has `withheld: "refused"` and no value.
     rows: list[_MemoryHistoryRow]
     # Present while older revisions remain: send it back as `cursor`, with the same
-    # identity, key, `since` and `until`. A page may hold fewer rows than `limit`.
+    # identity, key, `since` and `until`. A page may hold fewer rows than `limit`. A
+    # reply cut to its budget sets it to read on below the last row it kept, or to null
+    # when it kept none.
     next_cursor: str | None = None
-    # A decision's versions, oldest said first, on the first page (no `cursor`) when the
-    # page lists a row of the decision's writer; left out otherwise. Each names the `rows`
-    # versions that hold its text.
+    # A decision's versions, oldest said first, on a first page (no `cursor`) with no
+    # `since` or `until` that lists the decision's newest row; left out otherwise. Each
+    # names the `rows` versions that hold its text.
     decision_versions: list[DecisionVersionOut] = Field(
         default_factory=list, exclude_if=lambda versions: not versions
     )
+    # The cursor that reads on below row i, which a reply cut to its budget names in its
+    # continuation.
+    _row_cursor: Callable[[int], str] | None = PrivateAttr(default=None)
 
 
 # ============================================================

@@ -29,6 +29,7 @@ from server.memory.app.curation import (
     handle_memory_history,
     handle_memory_outline,
     handle_memory_timeline,
+    history_resume,
 )
 from server.memory.app.ops import (
     handle_memory_outcome,
@@ -84,9 +85,15 @@ memory_history = Operation(
     required_role=Role.VIEWER,
     audit=False,
     # Past its budget the oldest rows are cut first, then a decision's newest versions:
-    # only the first page lists the versions, and a smaller `limit` reads the rows a cut
-    # left out.
-    reply_shape=ReplyShape(kind="items", paths=("decision_versions", "rows"), narrow=("limit",)),
+    # only the first page lists the versions. The continuation, and `next_cursor`, read on
+    # below the last row kept; a cut that kept no row has none.
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("decision_versions", "rows"),
+        narrow=("limit",),
+        resume=history_resume,
+        resume_field=("next_cursor", "cursor"),
+    ),
 )
 
 memory_changes = Operation(

@@ -373,33 +373,73 @@ async def test_rows_drop_with_no_continuation():
     assert fitted.payload["cut"]["dropped"] == 30 - len(served)
 
 
-async def test_a_decision_history_cuts_its_rows_before_its_versions():
-    """A history page whose decision versions outweigh its rows keeps every version while
-    it drops rows; past that it drops the newest versions, never the oldest first."""
+def _history(versions: int, rows: int, row_chars: int) -> tuple[Any, dict[str, Any]]:
+    """A `memory.history` answer of `versions` decision versions and `rows` rows, each
+    row's cursor naming its position, and the payload the transport fits."""
+    from server.memory.api.models_temporal import DecisionVersionOut, MemoryHistoryOutput
+
+    out = MemoryHistoryOutput(
+        rows=[],
+        next_cursor="past-the-page",
+        decision_versions=[
+            DecisionVersionOut(version_id=f"v{i}", statement="s" * 400) for i in range(versions)
+        ],
+    )
+    out._row_cursor = lambda i: f"below-{i}"
+    payload = {
+        "rows": [{"version_text": str(i), "value": "r" * row_chars} for i in range(rows)],
+        "next_cursor": "past-the-page",
+        "decision_versions": [v.model_dump(mode="json") for v in out.decision_versions],
+    }
+    return out, payload
+
+
+async def test_a_cut_decision_history_reads_on_below_the_last_row_it_kept():
+    """A cut history keeps its decision versions while it drops its oldest rows, and its
+    continuation and `next_cursor` read on below the last row it kept, not past the page."""
     from server.memory.api.ops_temporal import memory_history
 
     shape = shape_of(memory_history)
     assert shape is not None
-    versions = [{"version_id": f"v{i}", "statement": "s" * 400} for i in range(4)]
-    rows = [{"version_text": str(i), "value": "r" * 20} for i in range(3)]
-    payload = {"rows": rows, "next_cursor": "c1", "decision_versions": versions}
-    one = HTTP_MEASURE.item(versions[0])
-    base = HTTP_MEASURE.whole(
-        {
-            "rows": [],
-            "next_cursor": "c1",
-            "decision_versions": [],
-            "truncated": True,
-            "cut": {"reason": "reply_budget", "dropped": 7},
-        }
+    out, payload = _history(2, 10, 200)
+    args = {"namespace": "team", "memory_key": "decision:k", "limit": 10}
+    fitted = await _fit(
+        payload,
+        HTTP_MEASURE.whole(payload) - 1,
+        shape,
+        op="memory.history",
+        args=args,
+        result=out,
     )
-    fitted = await _fit(payload, base + 4 * one + 2, shape, op="memory.history")
-    assert fitted.payload["decision_versions"] == versions
-    assert fitted.payload["rows"] == [] and fitted.payload["cut"]["dropped"] == 3
-    assert fitted.payload["next_cursor"] == "c1"
-    fitted = await _fit(payload, base + 2 * one + 2, shape, op="memory.history")
-    assert fitted.payload["decision_versions"] == versions[:2]
+    kept = len(fitted.payload["rows"])
+    assert fitted.payload["decision_versions"] == payload["decision_versions"]
+    assert 0 < kept < 10
+    assert fitted.payload["next_cursor"] == f"below-{kept - 1}"
+    assert fitted.payload["cut"]["next"]["arguments"] == {**args, "cursor": f"below-{kept - 1}"}
+
+
+async def test_a_decision_history_cuts_its_rows_before_its_versions():
+    """Past the room its rows take, a cut drops the newest versions, never the oldest, and
+    a reply that kept no row names no continuation and no cursor."""
+    from server.memory.api.ops_temporal import memory_history
+
+    shape = shape_of(memory_history)
+    assert shape is not None
+    out, payload = _history(4, 3, 20)
+    one = HTTP_MEASURE.item(payload["decision_versions"][0])
+    fitted = await _fit(
+        payload,
+        HTTP_MEASURE.whole(payload) - 2 * one,
+        shape,
+        op="memory.history",
+        args={"memory_key": "decision:k"},
+        result=out,
+    )
+    served = fitted.payload["decision_versions"]
     assert fitted.payload["rows"] == []
+    assert 0 < len(served) < 4 and served == payload["decision_versions"][: len(served)]
+    assert fitted.payload["next_cursor"] is None
+    assert "next" not in fitted.payload["cut"]
 
 
 async def test_one_row_past_a_connection_budget_is_refused_with_no_larger_reply_chars():

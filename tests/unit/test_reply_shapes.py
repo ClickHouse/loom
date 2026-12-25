@@ -36,7 +36,6 @@ NO_RESUME = {
     "knowledge.search": _NARROW,
     "memory.search": _NARROW,
     "insights.query": "rows are not paged: narrow `limit` or `sql`",
-    "memory.history": "the rows a cut leaves out are not parked: narrow `limit` to read them",
     "code.read": _FITS_ITSELF,
     "code.diagram": _FITS_ITSELF,
     "code.rename_plan": _FITS_ITSELF,

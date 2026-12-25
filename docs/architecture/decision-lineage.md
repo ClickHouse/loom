@@ -1005,17 +1005,21 @@ states the decision otherwise never revises it in place (`not_ours`).
 ## A decision's history
 
 `memory.history` of a decision key answers the decision's versions beside the page's rows
-(`server/memory/app/decision_history.py`), on its first page only, read with the
-consistency the page's rows were read with. The versions come from
-`decision_versions_read.versions_with_writer`, oldest said first, with the identity of the
-writer whose records they are, and are served only when the page lists a decision row of
-that writer: the head check, the erasure fence, the retention window and the caller's
-history scope already decided which rows the page lists, so a key whose rows they hide
-answers no version either. A delete closes only a key's active record, so a key deleted
-and written again still holds the closed records of its earlier lives: only the records
-written since its current life began (the head's `created_at`, which the guard reads
-with the head and every version of that life carries) are its versions, so a life a
-delete ended, or the retention window removed, lists none.
+(`server/memory/app/decision_history.py`), on the first page of its whole history only (no
+`cursor`, `since` or `until`: the versions are ordered by said time, which a period of
+record time does not bound), read with the consistency the page's rows were read with.
+The versions come from `decision_versions_read.versions_with_writer`, oldest said first,
+with the identity of the writer whose records they are, and are served only when the
+newest row the page lists of that writer is a decision row: the head check, the erasure
+fence, the retention window and the caller's history scope already decided which rows the
+page lists, so a key whose rows they hide answers no version either. A failed read of the
+versions serves the rows without them and is named `decision_history: versions_unread`.
+A delete closes only a key's active record, so a key deleted and written again still
+holds the closed records of its earlier lives, and its current life has a new memory id:
+only the records written since its current life began (the head's `created_at`, which the
+guard reads with the head and every version of that life carries) are its versions, so a
+life a delete ended, or the retention window removed, lists none, and the versions are
+named under the memory id of the writer's newest row, the current life's.
 
 A version's statement is the text its memory row stores: `memory_value` of the version's
 whole record, so a version an outcome wrote carries its `Realized:` clause, in the form,
@@ -1029,8 +1033,9 @@ under which a version whose memory versions are all at or below the anonymized o
 that holds none and was written before it, serves no statement.
 
 `changed_by` is the actor of the version's first memory version, which the version read
-takes with each memory version's content hash; a version that holds none is a closed
-record the mining worker wrote, so it names that worker. `memory_versions` names the
+takes with each memory version's content hash. A version that holds none is a closed
+record an extractor wrote under one of several actors (`EXTRACTOR_ACTORS`), and the record
+stores no actor, so its `changed_by` is empty. `memory_versions` names the
 memory versions as decimal strings, each a row's `version_text`. Each version's sources
 are its edges, a folded one left out, ordered by said time. The documents they cite go
 through one readability and facts read (`decision_trust.cited_documents`): a source in a
@@ -1049,7 +1054,8 @@ statement is withheld adds none.
 
 Past a reply budget the transport cuts the page's oldest rows first, then the decision's
 newest versions (`memory.history`'s reply shape), so a small budget keeps the versions
-over the rows.
+over the rows. The cut's continuation and `next_cursor` read on below the last row kept
+(`curation.history_resume`, from each row's cursor); a cut that kept no row has neither.
 
 ## Storage and rolling upgrades
 

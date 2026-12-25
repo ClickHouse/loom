@@ -93,7 +93,7 @@ async def _three_versions(org: str) -> tuple[str, list[str]]:
 async def test_versions_mined_out_of_order_list_by_said_time(org: str) -> None:
     """Fails when `decision_versions` does not list the three versions by said time with
     the latest current, when the version mined after a later one names a memory version
-    or another writer than the mining worker, when a version's memory versions are not
+    or any writer, when a version's memory versions are not
     among the rows, when the rows stop reading newest first, or when a later page lists
     any version."""
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
@@ -112,7 +112,7 @@ async def test_versions_mined_out_of_order_list_by_said_time(org: str) -> None:
     assert set(got[0].memory_versions + got[2].memory_versions) <= {
         r.version_text for r in out.rows
     }
-    assert {x.changed_by for x in got} == {SYNC_WORKER_ACTOR}
+    assert [x.changed_by for x in got] == [SYNC_WORKER_ACTOR, "", SYNC_WORKER_ACTOR]
     assert [[s.stance for s in x.lineage] for x in got[1:]] == [["changes"], ["changes"]]
 
     first = await _history(org, key, limit=1)

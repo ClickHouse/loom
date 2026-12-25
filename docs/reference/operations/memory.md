@@ -1490,7 +1490,7 @@ Enumerate the version history of one memory_key.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_MemoryHistoryRow]` | Every recorded version of the key, newest first, tombstoned and redacted ones included; empty when the key was never written. |
 | `next_cursor` | `str \| None` | Present while older revisions remain: send it back as `cursor`, with the same identity, key, `since` and `until`. |
-| `decision_versions` | `list[DecisionVersionOut]` | A decision's versions, oldest said first, on the first page (no `cursor`) when the page lists a row of the decision's writer; left out otherwise. |
+| `decision_versions` | `list[DecisionVersionOut]` | A decision's versions, oldest said first, on a first page (no `cursor`) with no `since` or `until` that lists the decision's newest row; left out otherwise. |
 
 ## `memory.import`
 

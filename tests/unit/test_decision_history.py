@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -13,7 +14,6 @@ import pytest
 from server.core.hashing import sha256_value
 from server.core.past_time import bound_time
 from server.knowledge.app.discussion_reads import ItemFacts
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision_history, decision_trust, decision_versions_read, past_time
 from server.memory.app.decision_trust import CitedDocs
 from server.memory.app.decision_versions_read import KeyVersions, key_versions
@@ -32,6 +32,7 @@ T0 = datetime(2031, 3, 2, 9, 0, tzinfo=UTC)
 # When the key's current life began: before every record a case writes in it.
 BORN = T0 - timedelta(days=1)
 PERSON = "user:ana@example.com"
+MEMORY_ID = "00000000-0000-0000-0000-000000000001"
 
 
 def _record(
@@ -127,12 +128,18 @@ def _facts(uri: str, title: str) -> ItemFacts:
 
 
 def _row(
-    version: int, *, writer: tuple[str, str, str] = WRITER, decision: bool = True
+    version: int,
+    *,
+    writer: tuple[str, str, str] = WRITER,
+    decision: bool = True,
+    memory_id: str = MEMORY_ID,
+    sensitivity: str = "",
 ) -> HistoryVersion:
     agent, user_id, session_id = writer
     return HistoryVersion.from_row(
         {
-            "memory_id": "00000000-0000-0000-0000-000000000001",
+            "memory_id": memory_id,
+            "sensitivity": sensitivity,
             "version": version,
             "agent": agent,
             "user_id": user_id,
@@ -165,6 +172,7 @@ class _Reads:
     ) -> None:
         self.calls = 0
         self.probed: list[str] = []
+        self.cited: dict[str, set[str]] = {}
         read = key_versions(
             EXTRACTOR_AGENT, list(records), list(edges), list(history), {}, proposed=proposed
         )
@@ -184,6 +192,7 @@ class _Reads:
 
         async def cited_documents(org: str, cited: Any, page: Any, **_: Any) -> CitedDocs:
             assert page == {"team"}
+            self.cited = cited
             return CitedDocs(set(readable), dict(facts or {}), set())
 
         monkeypatch.setattr(decision_versions_read, "versions_with_writer", versions_with_writer)
@@ -233,8 +242,10 @@ async def test_sources_list_by_said_time_and_an_untagged_edge_says_the_active_ve
         # Folded past the lineage limit: left out, as the decision's count names it.
         _edge("folded.md", said=T0 + timedelta(days=2), stance="folded", record_ids=("v2",)),
     ]
-    _Reads(monkeypatch, [old, new], edges)
+    reads = _Reads(monkeypatch, [old, new], edges)
     first, second = await _versions()
+    # A folded source is never served, so its document is not read either.
+    assert reads.cited == {"team": {"late.md", "untagged.md", "first.md", "change.md"}}
     assert [s.address for s in first.lineage] == ["first.md"]
     assert [(s.address, s.stance) for s in second.lineage] == [
         ("untagged.md", ""),
@@ -312,9 +323,10 @@ async def test_who_changed_each_version(monkeypatch: pytest.MonkeyPatch) -> None
     ]
     _Reads(monkeypatch, [found_late, current], [], history)
     out = await _versions()
-    # The memory versions as decimal strings, as each row's `version_text` names it.
+    # The memory versions as decimal strings, as each row's `version_text` names it. A
+    # version found late holds none, and its record names no writer.
     assert [(v.version_id, v.changed_by, v.memory_versions) for v in out] == [
-        ("v0", SYNC_WORKER_ACTOR, []),
+        ("v0", "", []),
         ("v1", PERSON, ["100", "140"]),
     ]
 
@@ -327,10 +339,29 @@ async def test_no_versions_unless_the_page_lists_a_decision_row_of_their_writer(
     assert await _versions(listed=()) == []
     assert await _versions(listed=(_row(1, decision=False),)) == []
     assert reads.calls == 0
+    # A key whose newest row is no decision: its current life is not the decision's.
+    assert await _versions(listed=(_row(2, decision=False), _row(1))) == []
+    assert reads.calls == 0
     # Another writer's decision row: the decision's records are not that writer's.
     assert await _versions(listed=(_row(1, writer=("agent-x", "-", "-")),)) == []
     assert reads.calls == 1
     assert [v.version_id for v in await _versions()] == ["v1"]
+
+
+async def test_a_failed_versions_read_serves_the_rows_without_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The versions degrade on their own: a failed read answers none and names the read
+    in `degraded`, so the page's rows are still served."""
+
+    async def unread(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("records unavailable")
+
+    monkeypatch.setattr(decision_versions_read, "versions_with_writer", unread)
+    with degradations.scoped() as noted:
+        decided = await decision_history.versions("acme", "team", KEY, [_row(300)], _guard())
+    assert decided is decision_history.NO_HISTORY
+    assert any("decision_history: versions_unread" in n for n in noted)
 
 
 async def test_a_refused_version_serves_no_statement(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -487,6 +518,56 @@ async def test_a_key_written_again_lists_the_versions_of_its_current_life(
     assert await _versions(guard=no_head) == []
 
 
+async def test_a_high_decision_written_again_is_audited_under_its_current_life(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision deleted and recorded again has a new memory id. Its versions are named
+    under the current life's id, which the page's newest row holds, so a `high` current
+    life after a plain earlier one audits a served statement the page's rows do not hold
+    under that id, and does not name the current life's rows the page audited again."""
+    from server.memory.api.models_temporal import MemoryHistoryInput
+    from server.memory.app import curation
+
+    old, alive = T0 - timedelta(days=60), T0 - timedelta(days=5)
+    earlier = _record("v0", "Use files", said=old, at=old)
+    first = _record("v1", "Use cron", said=alive, at=alive)
+    # Said before v1 and mined after v2: a version of the current life with no row.
+    late = _record("v1a", "Use a queue", said=alive - timedelta(hours=1), at=T0 + timedelta(days=1))
+    current = _record("v2", "Use the stream", said=T0, at=T0, status="active")
+    history = [Version(300, _sha(first), PERSON), Version(400, _sha(current), PERSON)]
+    _Reads(monkeypatch, [earlier, first, late, current], [], history)
+    reborn = "00000000-0000-0000-0000-000000000002"
+    # Newest first: the current life's rows, then the earlier life's.
+    page = [
+        _row(400, memory_id=reborn, sensitivity="high"),
+        _row(300, memory_id=reborn, sensitivity="high"),
+        _row(200),
+        _row(100),
+    ]
+    guard = _guard(began=alive)
+    decided = await decision_history.versions("acme", "team", KEY, page, guard)
+    assert decided.memory_id == reborn
+    assert [v.version_id for v in decided.versions] == ["v1a", "v1", "v2"]
+    emitted: list[dict[str, Any]] = []
+
+    async def plain(org: str, namespace: str, key: str, ids: Sequence[str]) -> set[str]:
+        return set()
+
+    async def emit_many(event: str, *, subjects: list[dict[str, Any]], **_: Any) -> None:
+        emitted.extend(subjects)
+
+    monkeypatch.setattr("server.memory.store.high_memory_ids", plain)
+    monkeypatch.setattr(curation._audit, "emit_many", emit_many)
+    asked = MemoryHistoryInput(org="acme", namespace="team", agent="a", memory_key=KEY)
+    await curation._audit_high_history(asked, page, guard, decided)
+    named = {"memory_key": KEY, "memory_id": reborn}
+    assert emitted == [
+        {**named, "version": 400},
+        {**named, "version": 300},
+        {**named, "version_id": "v1a"},
+    ]
+
+
 async def test_a_failed_reach_read_serves_no_title_address_or_link(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -541,3 +622,52 @@ async def test_a_failed_facts_read_keeps_a_sources_address_and_chat_link(
     )
     assert any("decision_trust: item_facts_unread" in n for n in noted)
     assert not any("decision_history" in n for n in noted)
+
+
+@pytest.mark.parametrize("period", [{}, {"since": T0}, {"until": T0}])
+async def test_only_a_first_page_of_the_whole_history_lists_versions(
+    monkeypatch: pytest.MonkeyPatch, period: dict[str, Any]
+) -> None:
+    """The versions are ordered by said time, which a period of record time does not bound:
+    a page with `since` or `until` lists none. Each row's cursor, which a reply cut to its
+    budget names, reads on below that row."""
+    import server.memory.store as memory_repo
+    from server.core import pg
+    from server.memory.api.models_temporal import MemoryHistoryInput
+    from server.memory.app import curation
+    from server.memory.app.search import pg_validation
+
+    asked: list[str] = []
+
+    async def list_history(*_a: Any, **_k: Any) -> list[HistoryVersion]:
+        return [
+            replace(_row(v), confidence=1.0, source_trace="", created_at=BORN) for v in (300, 200)
+        ]
+
+    async def admit(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def guard(*_a: Any) -> HistoryGuard:
+        return _guard()
+
+    async def versions(org: str, namespace: str, key: str, *_a: Any) -> Any:
+        asked.append(key)
+        return decision_history.NO_HISTORY
+
+    async def no_audit(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    monkeypatch.setattr(memory_repo, "list_history", list_history)
+    monkeypatch.setattr(curation, "history_guard", guard)
+    monkeypatch.setattr(curation, "_audit_high_history", no_audit)
+    monkeypatch.setattr(decision_history, "versions", versions)
+    asked_for = MemoryHistoryInput(
+        org="acme", namespace="team", agent=EXTRACTOR_AGENT, memory_key=KEY, **period
+    )
+    out = await curation.handle_memory_history(asked_for)
+    assert asked == ([] if period else [KEY])
+    assert out._row_cursor is not None
+    below = asked_for.model_copy(update={"cursor": out._row_cursor(0)})
+    assert curation._history_below(below) == 300
