@@ -2510,9 +2510,12 @@ Within a day of a build or live-settings change, the share of assistant answers 
 change is the later of this build's first start among the live processes and the newest
 live-settings override (`loom.config.changed_at_seconds`), which only a process with a
 live read of the heartbeat rows reports. A week before with no such answer sets the bar at
-0, so after a change any such answer counts once the minimum is met. A node drain that
-restarts every process of a build at once reads as a build change; the ratio and the
-minimum keep it quiet unless the share rose.
+0, so after a change any such answer counts once the minimum is met. A restart reads as a
+build change too whenever it removes the build's oldest live process while every other
+process of the build started within the day: a node drain, the eviction or out-of-memory
+kill of the oldest replica while the others are new from a scale-up or a crash, or any
+restart of a single replica. The ratio and the minimum still need a real rise, but that
+rise then has no build or setting behind it.
 
 The 24 hours hold the hours before the change too. At a steady answer rate, a rise to r
 times the week's share passes a ratio R after 24 × (R − 1) / (r − 1) hours and fires half
@@ -2520,14 +2523,19 @@ an hour later: at 1.5, a doubling fires about 12.5 hours after the change, a ris
 times about 20.5 hours after it, and a rise to about 1.5 times or less never does. The
 group runs every 10 minutes, as each comparison reads a week of samples of every series.
 
-First step: find what rose and since when, with
+First step: tell a restart from a change. Read the time of the change,
+`max(loom_config_changed_at_seconds)`, against the deploys and `loom settings history`
+(every setting's changes, newest first): a time that matches neither is a restart, which
+the pods' restart counts and ages confirm. The rise is then real but no change caused it,
+so revert nothing and read what rose as below.
+
+Then find what rose and since when, with
 `sum by (grade, check_failed) (increase(loom_answer_support_total[24h]))` against the
-same with `offset 24h`. Then compare the `assistant.ask` rows of `loom.agent_events` on each
-side of the change: `args['out_support']` and `args['out_check_failed']` by
-`build_commit` tell a build from a setting, and `loom settings list --changed` and
-`loom settings history <name>` name the settings changed
-([quality trail](../architecture/assistant.md#quality-trail)). Revert the build or the
-setting that changed.
+same with `offset 24h`, and compare the `assistant.ask` rows of `loom.agent_events` on
+each side of the change: `args['out_support']` and `args['out_check_failed']` by
+`build_commit` tell a build from a setting, and `loom settings history <name>` names how
+a setting changed ([quality trail](../architecture/assistant.md#quality-trail)). Revert
+the build or the setting that changed.
 
 ## Related
 

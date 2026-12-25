@@ -1772,7 +1772,10 @@ are counts and closed words, never text. `loom.answer.support` counts the same a
 `loom.config.changed_at_seconds` is the later of this build's first start among the live
 processes and the newest live-settings override; a process with no live read of the
 heartbeat rows, such as the workers child, reports nothing, so its own start is never read
-as a change. `LoomAnswerQualityShift` fires when, within a day of that change, the 24-hour
+as a change. A restart that removes the build's oldest live process while every other
+process of the build started within the day does read as one: a node drain, the oldest
+replica's eviction while the others are new, or any restart of a single replica.
+`LoomAnswerQualityShift` fires when, within a day of that change, the 24-hour
 share of answers that are unsupported or have a citation or name that failed its check
 rises above the chart's `answerTrailShiftRatio` (1.5) times its share over the 7 days
 before. The 24 hours hold the hours before the change, so a doubling fires about 12.5

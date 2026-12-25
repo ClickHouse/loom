@@ -849,10 +849,11 @@ def _register_process_gauges(meter: Any) -> None:
 
 
 def _register_config_changed_gauge(meter: Any) -> None:
-    """When the deployment last changed what answers: LoomAnswerQualityShift reads a rise in
-    answers that are unsupported or failed a citation or name check only within a day of
-    it. Both inputs are in memory; no store is touched. A process with no live read of the
-    instance rows observes nothing, so its own start never reads as a change."""
+    """When the deployment last changed its build or a live setting: LoomAnswerQualityShift
+    reads a rise in answers that are unsupported or failed a citation or name check only
+    within a day of it. Both inputs are in memory; no store is touched. A process with no
+    live read of the instance rows observes nothing, so its own start never reads as a
+    change."""
 
     def _config_changed_cb(_options: Any) -> Any:
         from opentelemetry.metrics import Observation

@@ -454,10 +454,11 @@ def _below(row: Mapping[str, Any], migration: int) -> bool:
 
 def build_started_s() -> float | None:
     """Unix seconds of the first start of this build (`settings.build_commit`) among the
-    live processes of this deployment as of the last read. None without such a read: a
-    process that writes no instance row (the workers child), one before its first beat,
-    or one whose read is older than the live window, whose own start is no change. Reads
-    no store."""
+    live processes of this deployment as of the last read. It moves later when the build's
+    oldest live process leaves, so a restart can read as a build change. None without such
+    a read: a process that writes no instance row (the workers child), one before its first
+    beat, or one whose read is older than the live window, whose own start is no change.
+    Reads no store."""
     starts = [_started_s(r) for r in live_rows() if r.get("build_commit") == settings.build_commit]
     return min((s for s in starts if s is not None), default=None)
 
