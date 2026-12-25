@@ -833,10 +833,18 @@ class SymbolsMixin(CodeRepoBase):
         to the second the fast tier reached the commit the build indexed, and a row of its
         file is current when written before that second or at that commit
         (`indexed_commit`): a row the fast tier wrote for a later commit while the build
-        ran, in that same second too, is stale."""
+        ran, in that same second too, is stale.
+
+        Every read is sequential (`own_write_reads`): on a replica behind the writer, the
+        key that names an unmoved apply, a row the apply wrote, or the mark a claim wrote
+        before it gave the key up, could each be missing, and the file read current."""
         if not paths:
             return set()
-        asked = list(dict.fromkeys(paths))
+        with own_write_reads():
+            return await self._stale_of(org, ns, list(dict.fromkeys(paths)))
+
+    async def _stale_of(self, org: str, ns: str, asked: list[str]) -> set[str]:
+        """`scip_stale_paths` of `asked`, distinct paths, in the caller's read scope."""
         unmoved = await self._unmoved_applies(org, ns, {path_watermark_key(p) for p in asked})
         fresh: set[str] = set()
         for group in _stale_read_groups(asked):
@@ -1229,18 +1237,21 @@ class SymbolsMixin(CodeRepoBase):
         read of the asked tiers' watermarks and keys comes first (`_unmoved_applies`): an
         apply one of those keys names, its move not followed, adds one entry beside the
         paths, `UNMOVED_APPLY`, as its files read stale, and a sample of one that holds it
-        reads no mark. A claim marks such an apply's files before it gives the key up, so
-        two reads in this order that see the claim's writes in order see at least one of
-        them."""
+        reads no mark. A claim marks such an apply's files before it gives the key up, and
+        both reads are sequential (`own_write_reads`), so they see at least one of the two:
+        a replica behind the mark cannot answer the second once the first saw the key
+        given up."""
         tiers = {t.watermark_key for t in TIERS if tier in (None, t.producer)}
-        sample = {UNMOVED_APPLY} if await self._unmoved_applies(org, ns, tiers) else set()
-        if limit > 1 or not sample:
-            prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
-            rows = await self._ch.query_all(
-                _marks_in_force("startsWith(state_key, {mark:String})") + " LIMIT {limit:UInt32}",
-                {"org": org, "ns": ns, "mark": prefix, "limit": limit},
-            )
-            sample |= {str(r["path"]) for r in rows}
+        with own_write_reads():
+            sample = {UNMOVED_APPLY} if await self._unmoved_applies(org, ns, tiers) else set()
+            if limit > 1 or not sample:
+                prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
+                rows = await self._ch.query_all(
+                    _marks_in_force("startsWith(state_key, {mark:String})")
+                    + " LIMIT {limit:UInt32}",
+                    {"org": org, "ns": ns, "mark": prefix, "limit": limit},
+                )
+                sample |= {str(r["path"]) for r in rows}
         return sample
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
