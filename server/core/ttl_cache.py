@@ -280,6 +280,8 @@ CACHE_NAMES = frozenset(
         "memory.decision_schema_fields",
         "memory.definition_names",
         "memory.facts_walks",
+        "memory.graph_link_formats",
+        "memory.graph_link_formats_unrecorded",
         "memory.instruction_refs_org",
         "memory.instruction_refs_present",
         "memory.key_axis_shares",

@@ -210,6 +210,21 @@ P_KEPT: tuple[Kept, ...] = (
         _CENSUS,
         sent_by="some_request",
     ),
+    # A namespace's first graph link claims its link format, and a namespace with no
+    # format recorded is probed for links (`graph_support.claim`). A process remembers a
+    # recorded format, so the write that finds none sends the probe, whatever its op.
+    *_kept(
+        ANY,
+        _seq(
+            "memory.app.graph_support.claim",
+            "entity_edge_memories",
+            "entity_edge_rows",
+            "entity_triple_memories",
+            "entity_triple_rows",
+        ),
+        _CH_ROWS,
+        sent_by="some_request",
+    ),
     # The map rows and decisions of the names a write stores and of a new name's
     # candidates, and the namespace's identity key, which says whether to read the
     # candidates' decisions sequentially.

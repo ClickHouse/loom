@@ -13,6 +13,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.memory.domain.graph_relink import WORKER, Cursor, furthest
 from server.memory.store import graph_projections
 from server.memory.store import graph_relink as relink_store
@@ -26,11 +27,15 @@ _REFRESH_SECONDS = 30.0  # not a setting: bounds how late a namespace's switch i
 # per process: it only delays a namespace's switch, and never moves back.
 _seen = Cursor()
 _read_at = float("-inf")
-# The namespaces whose link format this process has read, and of them those recorded at
-# `LINK_FORMAT`: a recorded format never changes. When a namespace with none was read.
-_recorded: set[tuple[str, str]] = set()
-_born_keyed: set[tuple[str, str]] = set()
-_unrecorded_at: dict[tuple[str, str], float] = {}
+# (org, namespace) -> whether its recorded link format is `LINK_FORMAT`, for the
+# namespaces whose format this process has read: a recorded format never changes.
+_formats: TtlCache[tuple[str, str], bool] = TtlCache(
+    ENTRY_LIFE_MAX_S, name="memory.graph_link_formats", maxsize=10_000
+)
+# (org, namespace) -> True, for the namespaces read with no format recorded.
+_unrecorded: TtlCache[tuple[str, str], bool] = TtlCache(
+    _REFRESH_SECONDS, name="memory.graph_link_formats_unrecorded", maxsize=10_000
+)
 
 
 async def applies(org: str, namespace: str) -> bool:
@@ -57,15 +62,15 @@ async def swept(org: str, namespace: str) -> bool:
 
 async def born_keyed(org: str, namespace: str) -> bool:
     """Whether the namespace's recorded link format is `LINK_FORMAT`. One point read,
-    whose answer is kept for good once a format is recorded and for `_REFRESH_SECONDS`
+    whose answer is cached once a format is recorded and kept for `_REFRESH_SECONDS`
     while none is. A read that fails raises, as `swept`'s does."""
     at = (org, namespace)
-    if at in _recorded:
-        return at in _born_keyed
-    if time.monotonic() - _unrecorded_at.get(at, float("-inf")) < _REFRESH_SECONDS:
+    known = _formats.get(at)
+    if known is not None:
+        return known
+    if _unrecorded.get(at):
         return False
-    _note(at, await graph_projections.link_format(org, namespace))
-    return at in _born_keyed
+    return _note(at, await graph_projections.link_format(org, namespace))
 
 
 async def claim(org: str, namespace: str, *, ch: Any) -> None:
@@ -78,7 +83,7 @@ async def claim(org: str, namespace: str, *, ch: Any) -> None:
     recorded then holds only the links of builds before this one, so the next claim,
     which the write's replay makes, probes it truly."""
     at = (org, namespace)
-    if at in _recorded:
+    if _formats.get(at) is not None:
         return
     found = await graph_projections.link_format(org, namespace, ch=ch)
     if found is None:
@@ -88,19 +93,20 @@ async def claim(org: str, namespace: str, *, ch: Any) -> None:
     _note(at, found)
 
 
-def _note(at: tuple[str, str], found: int | None) -> None:
+def _note(at: tuple[str, str], found: int | None) -> bool:
+    """Keep what a read of the namespace's link format found; whether it is
+    `LINK_FORMAT`."""
     if found is None:
-        _unrecorded_at[at] = time.monotonic()
-        return
-    _recorded.add(at)
-    if found == graph_projections.LINK_FORMAT:
-        _born_keyed.add(at)
+        _unrecorded.put(at, True)
+        return False
+    keyed = found == graph_projections.LINK_FORMAT
+    _formats.put(at, keyed)
+    return keyed
 
 
 def forget() -> None:
     """Drop what this process has seen (tests)."""
     global _seen, _read_at
     _seen, _read_at = Cursor(), float("-inf")
-    _recorded.clear()
-    _born_keyed.clear()
-    _unrecorded_at.clear()
+    _formats.clear()
+    _unrecorded.clear()

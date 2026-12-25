@@ -393,7 +393,8 @@ async def test_a_namespace_keyed_from_its_first_link_is_gated_before_any_sweep(
     # A namespace with none recorded is read again once the refresh period passed.
     formats.recorded["none"] = graph_projections.LINK_FORMAT
     assert not await graph_support.applies("acme", "none")
-    monkeypatch.setattr(graph_support, "_REFRESH_SECONDS", 0.0)
+    later = graph_support.time.monotonic() + graph_support._REFRESH_SECONDS + 1.0
+    monkeypatch.setattr(graph_support.time, "monotonic", lambda: later)
     assert await graph_support.applies("acme", "none")
 
 

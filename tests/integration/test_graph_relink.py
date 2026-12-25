@@ -71,10 +71,10 @@ class _Inserts:
         self.sizes.append(len(rows))
         return await self._ch.insert(table, rows, **kw)
 
-    async def execute(self, sql: str, **kw: Any) -> Any:
+    async def execute(self, sql: str, *args: Any, **kw: Any) -> Any:
         if "INSERT INTO" in sql:
             self.rows["statements"] = self.rows.get("statements", 0) + 1
-        return await self._ch.execute(sql, **kw)
+        return await self._ch.execute(sql, *args, **kw)
 
 
 class _Reads:
