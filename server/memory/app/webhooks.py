@@ -493,4 +493,7 @@ def register_audit_subject(inp: WebhookRegisterInput, _response: object) -> dict
         **audit.input_subject(inp),
         "url_host": f"{parts.scheme}://{parts.netloc}",
         "secret_ref": inp.secret_ref,
+        # Event names are fixed. A tag can contain private text.
+        "events": inp.events.types if isinstance(inp.events, TaggedEvents) else inp.events,
+        "tag_filtered": isinstance(inp.events, TaggedEvents),
     }
