@@ -201,8 +201,8 @@ will read the post ([choosing an audience](audience-scoped-retrieval.md#choosing
   `agent.audience.check_members` calls `identity.members_in` for a group the bot is
   registered for (`loom bot create --audience-groups`), and keeps an answer at most
   `membership_cache_s` seconds. Each bot's checks are limited by
-  `identity_members_in_per_minute`. When a member is outside the group or the check
-  fails, read under the open principal, or answer the asker alone.
+  `identity_members_in_per_minute`. When a member is outside the group, read under the
+  open principal; when the check fails, answer the asker alone.
 - Set the destination's audience once per run with `agent.with_audience`, so every read
   of the run narrows to it.
 - Post nothing from a reply that does not echo its `audience`, and hold posting under an
@@ -213,6 +213,65 @@ will read the post ([choosing an audience](audience-scoped-retrieval.md#choosing
   a private message. A headless run logs the count only.
 - Before the asker consents, read under the destination's audience, never the asker's
   own reach.
+
+The example answers one question in one conversation:
+
+```python
+@dataclass(frozen=True, slots=True)
+class Conversation:
+    asker: str  # the person who asked, as an audience: user:<email>
+    members: tuple[str, ...]  # the human members the chat host lists, by verified email
+    public: bool  # any member of the workspace may read it without joining
+    group: str  # a group the bot is registered for (loom bot create --audience-groups)
+    open_principal: str  # the audience of readers the member list does not bound
+
+
+@dataclass(frozen=True, slots=True)
+class Delivery:
+    post: Callable[[str], Awaitable[None]]  # into the shared conversation
+    tell_asker: Callable[[str], Awaitable[None]] | None  # a private message; None when headless
+    log: Callable[[str], None]  # the run's log
+
+
+async def answer_in_conversation(
+    agent: Agent, question: str, conv: Conversation, delivery: Delivery, *, top_k: int = 5
+) -> str:
+    await _require_audience(agent)
+    members_ok: bool | None = None
+    open_principal: str | None = conv.open_principal
+    if not conv.public:
+        try:
+            members_ok = await agent.audience.check_members(conv.group, conv.members)
+        except LoomError:
+            open_principal = None  # a failed check is no answer: the asker alone reads this one
+    chosen = choose_audience(
+        group=conv.group,
+        members_ok=members_ok,
+        open_principal=open_principal,
+        conversation_public=conv.public,
+    )
+    audience = chosen or conv.asker
+    with agent.with_audience(audience):  # each reply must echo it
+        reply = await agent.client.search.query(
+            {"query": question, "top_k": top_k, "namespace_scope": "all_mine"}
+        )
+    # The hits alone: never a count, a namespace or the coverage summary.
+    hits = (reply.get("knowledge") or {}).get("results", [])
+    text = "\n".join(f"{hit['title']} ({hit['source_uri']})" for hit in hits)
+    if audience != conv.asker:
+        await delivery.post(text)
+        await _tell_withheld(agent, reply, delivery)
+    elif delivery.tell_asker is not None:
+        await delivery.tell_asker(text)
+    else:
+        raise ValueError("no asker channel in a headless run")
+    return audience
+```
+
+`_require_audience` reads `ops.capabilities` once per server and process after it
+reports `enforced`, and raises `AudienceNotEnforced` until then, so posting waits until
+every server enforces the audience. `_tell_withheld` sends the note
+`agent.coverage.asker_note` returns to the asker, or logs the count in a headless run.
 
 **Surface:** `identity.members_in`, `ops.capabilities`, `agent.with_audience`,
 `agent.audience.check_members`, `agent.coverage.asker_note` and
@@ -234,8 +293,8 @@ so a bot writes what it derived from Loom reads through them.
   `parent_run` to the `run.begin` of each stage started as a new process.
 - Write with the run that read: the SDK's `run_id=`, or the `X-Loom-Run-Id` header.
 - Send `derived_from` for the items the output's citations name: the cases, threads,
-  issues, incidents or changes it rests on. The row then records what it came from,
-  beside its run.
+  issues, incidents or changes it rests on. Each one the writer reads joins the row's
+  label, beside its run's reads.
 - Send `derived_from_run` when a companion writer publishes what another bot's run read.
 - Send `labels: []` only for content from outside Loom, such as a webhook or alert
   payload never read through Loom. A write that sends `derived_from_complete` is refused
@@ -272,7 +331,8 @@ A refused write stores nothing:
   would name a mirrored source's items.
 - 503 with reason `run_label_unavailable` or `derivation_pending`, and
   `rollout_incomplete` while an upgrade reaches every server, is sent again after
-  `Retry-After`.
+  `Retry-After`. The Python `Agent` sends such a write again itself, under the same
+  `Idempotency-Key`.
 
 `run_label_unavailable` means the record of the run's reads could not be read or stored.
 It refuses a write before the write stores anything, a `run.begin` before its run opens,
@@ -287,10 +347,82 @@ answer `label_checked: false` with `label_unchecked_reason` `derivation_required
 client treats that answer as the 422. `labels: []` after the run read another namespace is
 refused 422 `derivation_required` by all six.
 
+A workflow of two stages, each its own process, labels what both write with what the
+first read:
+
+```python
+async def stage_one(
+    agent: Agent, *, read_from: str, query: str, ledger_key: str
+) -> tuple[str, Mapping[str, Any]]:
+    run_id = (await agent.client.run.begin({"goal": "stage one"}))["run_id"]
+    found = await agent.client.knowledge.search(
+        {"namespace": read_from, "query": query, "top_k": 3}, run_id=run_id
+    )
+    reply = await agent.client.memory.set(
+        {"memory_key": ledger_key, "value": _ledger_line(found)}, run_id=run_id
+    )
+    _require_checked(reply)
+    return run_id, reply
+
+
+async def stage_two(
+    agent: Agent, *, parent_run: str, source_uri: str, body: str
+) -> Mapping[str, Any]:
+    # A new process: it begins its own run under the workflow's first run.
+    begun = await agent.client.run.begin({"goal": "stage two", "parent_run": parent_run})
+    reply = await agent.client.knowledge.upsert(
+        {"source_uri": source_uri, "content": body}, run_id=begun["run_id"]
+    )
+    _require_checked(reply)
+    return reply
+
+
+def _require_checked(reply: Mapping[str, Any]) -> None:
+    if reply.get("label_checked") is not True:
+        raise RuntimeError(f"unlabelled write: {reply.get('label_unchecked_reason', 'unknown')}")
+```
+
+The client is built with `require_write_labels`, so neither stage stores a write
+unlabelled while a server of an older build answers. `_require_checked` treats a stored
+write whose `label_checked` is not true as the refusal it stands for.
+
+Record what an answer rests on:
+
+```python
+async def answer_with_citations(
+    agent: Agent, *, memory_key: str, answer: str, cited: Sequence[tuple[str, str]], run_id: str
+) -> Mapping[str, Any]:
+    # `cited` holds the (namespace, source_uri) of each item the answer cites. They join
+    # the label beside the run's reads, and the links are what a person's erasure follows.
+    reply = await agent.client.memory.set(
+        {
+            "memory_key": memory_key,
+            "value": answer,
+            "derived_from": [f"knowledge:{namespace}/{uri}" for namespace, uri in cited],
+        },
+        run_id=run_id,
+    )
+    _require_checked(reply)
+    for _, uri in cited:
+        await agent.client.memory.link(
+            {"from_key": memory_key, "to_key": uri, "relation": "derived_from"}, run_id=run_id
+        )
+    return reply
+```
+
+An answer, report or summary that cites cases, threads, issues, incidents or changes
+sends them as `derived_from`, even when its run already carries the label, and a
+memory links to each with a `memory.link` edge of relation `derived_from`. A person's
+erasure finds a derived memory only through those edges, and lists it where it quotes
+or names the person
+([a person's words and items across sources](../features/memory/retention-and-erasure.md#a-persons-words-and-items-across-sources)).
+An answer stored with only its run, or with `derived_from_run`, is not found.
+
 **Surface:** `run.begin` (`parent_run`), `memory.set`, `memory.pin` and
 `knowledge.upsert` (`labels`, `derived_from`, `derived_from_run`, `derived_from_complete`,
 `label_checked`, `label_unchecked_reason`, `input_namespaces`), the working-memory writes
-(the same fields but `derived_from`), and `require_write_labels` and `coalesce_sets`.
+(the same fields but `derived_from`), `memory.link`, and `require_write_labels` and
+`coalesce_sets`.
 
 ## What stays with the framework
 
@@ -375,6 +507,7 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `memory.set`                     | op      | `loom_memory_set`     | 12      |
 | `memory.pin`                     | op      | `loom_op`             | 12      |
 | `memory.bulk_set`                | op      | —                     | 12      |
+| `memory.link`                    | op      | `loom_op`             | 12      |
 | `knowledge.add`                  | op      | `loom_op`             | 12      |
 | `working_memory.set`             | op      | `loom_op`             | 12      |
 | `working_memory.append`          | op      | `loom_op`             | 12      |

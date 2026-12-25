@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import importlib.util
 import json
+import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -24,6 +25,7 @@ def load_example() -> ModuleType:
     spec = importlib.util.spec_from_file_location("migrate_agent_framework_example", EXAMPLE)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass reads the module that defines it
     spec.loader.exec_module(module)
     return module
 

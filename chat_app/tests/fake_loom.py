@@ -19,7 +19,8 @@ The stream's `loom.citations` event echoes what the answer read, as Loom does: t
 namespace and the namespaces the request's `loom` object named, and the audience it sent,
 lower-cased, with `echo` replacing fields (`ABSENT` drops one) and `coverage`, when set,
 replacing the fixture's coverage. `/v1/identity.members_in` answers whether every person
-is in `members[group]`, with `members_error` refusing instead.
+is in `members[group]`, with `members_answer`, when set, sent as the answer instead and
+`members_error` refusing instead.
 """
 
 from __future__ import annotations
@@ -105,6 +106,7 @@ class FakeLoom:
         self.echo: dict[str, Any] = {}  # fields replacing the citations event's echo
         self.coverage: dict[str, Any] | None = None  # replaces the fixture's coverage
         self.members: dict[str, set[str]] = {}  # `group:<id>` -> its members' emails
+        self.members_answer: dict[str, Any] | None = None  # sent instead of the computed one
         self.members_error: tuple[int, dict[str, Any]] | None = None
         self.members_asked: list[dict[str, Any]] = []  # each identity.members_in body
         self.capabilities_asked: list[dict[str, Any]] = []  # each request's body
@@ -215,6 +217,8 @@ class FakeLoom:
         if self.members_error is not None:
             status, detail = self.members_error
             return JSONResponse({"detail": detail}, status)
+        if self.members_answer is not None:
+            return JSONResponse(self.members_answer)
         members = self.members.get(str(body.get("group")), set())
         persons = [str(p) for p in body.get("persons") or []]
         return JSONResponse({"all_members": all(p in members for p in persons), "unresolved": 0})
