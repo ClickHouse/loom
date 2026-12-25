@@ -1486,6 +1486,9 @@ function ConflictsPanel() {
   // Only off-screen peers lack a version to compare. A read already in flight
   // can still list them as conflicted after a decision.
   const readsOut = useRef(new Set<Set<string>>());
+  // Keep their ids across page retries, and their rows while a new partner
+  // could still be on a later page.
+  const awaitingPartner = useRef(new Map<string, ConflictRow | null>());
   // The count is read fresh (no replica's cache) and a resolve answers the namespace's
   // count after its writes, which the queue takes as is; a count read still out then is
   // older, and its answer is dropped. After a resolve that answers no count, each count read
@@ -1548,6 +1551,7 @@ function ConflictsPanel() {
       setResolverEvents([]);
       setHistoryIncomplete(false);
       peersLoaded.current = false;
+      awaitingPartner.current.clear();
       setSuggestionsAsked(false);
       setSuggestionPage(null);
       setBulkSelected(new Set());
@@ -1647,7 +1651,10 @@ function ConflictsPanel() {
     for (const id of gone) {
       const submitted = byId.get(id);
       if (submitted) rememberDecision(submitted);
-      else for (const out of readsOut.current) out.add(decisionKey(id));
+      else {
+        for (const out of readsOut.current) out.add(decisionKey(id));
+        if (queueNow.current === queueKey) awaitingPartner.current.set(id, null);
+      }
     }
     if (queueNow.current !== queueKey) return { conflicts: 0, memories: 0, loaded: { conflicts: 0, memories: 0 } };
     const shown = rowsNow.current ?? [];
@@ -1684,20 +1691,16 @@ function ConflictsPanel() {
         if (!dropped) return;
         const remaining = remainingCount(conflictCount(r), countHere);
         if (!remaining) return;
-        // One arrival can replace a decision without changing the count. A
-        // lagging replica gives the same number. Check one page for a new
-        // version before offering a refresh in that ambiguous case.
-        if (
-          before &&
-          estimate &&
-          exceeds(remaining, dropped.loaded) &&
-          exceeds(remaining, estimate) &&
-          !exceeds(remaining, before)
-        ) {
+        // A replica may be several decisions behind. Check one page for
+        // new versions before increasing the estimate above the loaded work.
+        if (estimate && exceeds(remaining, dropped.loaded) && exceeds(remaining, estimate)) {
           const signal = queueSignal.current;
           if (!signal || signal.aborted) return;
-          const page = await listConflicts(scope, { limit: CONFLICT_PAGE, signal: queueReadSignal(signal) });
-          if (!live() || signal.aborted) return;
+          // The resolver counts are still useful if this separate read fails.
+          const page = await listConflicts(scope, { limit: CONFLICT_PAGE, signal: queueReadSignal(signal) }).catch(
+            () => null,
+          );
+          if (!page || !live() || signal.aborted) return;
           const known = new Map(rowsNow.current?.map((row) => [conflictKey(row), row.version]));
           if (!page.rows.some((row) => undecided(row) && known.get(conflictKey(row)) !== row.version)) return;
         }
@@ -1808,12 +1811,13 @@ function ConflictsPanel() {
           },
         );
       let r = await page();
+      const rechecked = new Set<string>();
       // A retry can fill a vacated slot with another decided peer. Recheck
       // each peer once when it appears, since it may have a new conflict.
       while (current()) {
-        const changed = r.rows.filter((c) => goneHere.has(decisionKey(c.memory_id)));
+        const changed = r.rows.filter((c) => goneHere.has(decisionKey(c.memory_id)) && !rechecked.has(c.memory_id));
         if (!changed.length) break;
-        for (const c of changed) goneHere.delete(decisionKey(c.memory_id));
+        for (const c of changed) rechecked.add(c.memory_id);
         r = await page();
       }
       if (!current()) return;
@@ -1824,8 +1828,33 @@ function ConflictsPanel() {
         setBulkSelected(new Set());
         setSuggestionPage(null);
       }
-      // Against the rows as they are now: a conflict decided while this read was out stays gone.
-      const added = r.rows.filter(undecided);
+      const shown = rowsNow.current ?? [];
+      let added = r.rows.filter(undecided);
+      // Both reads can see the same settled peer. Offer it again only with
+      // another live row that names it back, even if that row is a page later.
+      const waiting = awaitingPartner.current;
+      if (waiting.size) {
+        const carried = [...waiting.values()].filter((row): row is ConflictRow => !!row && undecided(row));
+        const candidates = new Map([...carried, ...added].map((row) => [row.memory_id, row]));
+        const partners = new Map(
+          [...shown.filter(undecided), ...added]
+            .filter((row) => !waiting.has(row.memory_id))
+            .map((row) => [row.memory_id, row]),
+        );
+        added = [];
+        for (const row of candidates.values()) {
+          if (
+            waiting.has(row.memory_id) &&
+            !row.conflict_with.some((id) => partners.get(id)?.conflict_with.includes(row.memory_id))
+          ) {
+            waiting.set(row.memory_id, row);
+            continue;
+          }
+          waiting.delete(row.memory_id);
+          added.push(row);
+        }
+        if ((r.next_version_cursor ?? r.next_before_version) === null) waiting.clear();
+      }
       setSettledPage(r.rows.length > 0 && added.length === 0);
       const joined = (prev: ConflictRow[]) => {
         const have = new Set(prev.map((c) => c.memory_id));
@@ -1834,7 +1863,6 @@ function ConflictsPanel() {
       setRows((prev) => prev && joined(prev));
       // A new row can pair with one listed earlier, adding a line above the selected one:
       // the selection follows its conflict.
-      const shown = rowsNow.current ?? [];
       const before = conflictsOf(shown);
       const after = conflictsOf(joined(shown));
       const had = new Set(before.map((q) => q.key));

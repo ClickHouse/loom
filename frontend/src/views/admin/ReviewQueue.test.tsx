@@ -1005,6 +1005,48 @@ describe("ReviewQueue", () => {
     },
   );
 
+  it.each(["lagging replica", "failed page"])(
+    "keeps the remaining work and resolver status after bulk decisions with a %s",
+    async (scenario) => {
+      const { rows } = twoResolverSuggestions();
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [...rows, ...pairOf("e", "f", 4)],
+        next_before_version: null,
+      });
+      const one = { plugin_captured: 1, caller_written: 0, agent_written: 0, unknown: 0 };
+      vi.mocked(countReview).mockResolvedValue({
+        total: 6,
+        open_conflicts: 3,
+        backlog: { pending_judgement: one, resolver_judged: one, cosine_only: one },
+      });
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+      for (const [memory_id, peer_id, remaining] of [
+        ["a", "b", 2],
+        ["c", "d", 1],
+      ] as const) {
+        await user.click(
+          await screen.findByRole("checkbox", { name: new RegExp(`Keep ${memory_id} and retire ${peer_id}`) }, WAIT),
+        );
+        vi.mocked(acceptResolverSuggestions).mockResolvedValueOnce({
+          requested: 1,
+          resolved: 1,
+          stale: 0,
+          failed: 0,
+          results: [{ memory_id, peer_id, status: "resolved" }],
+        });
+        if (scenario === "failed page") vi.mocked(listConflicts).mockRejectedValueOnce(new Error("offline"));
+        await user.click(screen.getByRole("button", { name: "Accept selected" }));
+        expect(screen.getByText(`${remaining} of ${remaining} loaded`)).toBeVisible();
+        expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
+        expect(screen.getByText("Resolver status and memory sources")).toBeVisible();
+      }
+      expect(acceptResolverSuggestions).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("keeps checked pairs on the second suggestion page when a first-page decision lands", async () => {
     const pairs = Array.from({ length: 102 }, (_, i) =>
       pairOf(`new-${i}`, `old-${i}`, 500 - 2 * i).map((row) => ({ ...row, content_sha256: row.memory_key })),
@@ -4689,6 +4731,92 @@ describe("ReviewQueue", () => {
       expect(screen.getByRole("textbox", { name: "Reason for the decision" })).toHaveValue("only d and e");
       expect(reads).toBe(2);
       expect(pages).toBe(2);
+    },
+  );
+
+  it.each(["stale", "new partner now", "new partner later"])(
+    "checks an off-screen peer returned twice during a decision (%s)",
+    async (scenario) => {
+      const [a, b] = pairOf("a", "b", 4);
+      const rest = pairOf("d", "e", 10);
+      const [fresh, c] = pairOf("b", "c", 2);
+      fresh.conflict_with.unshift(a.memory_id);
+      const repeated = scenario === "stale" ? b : fresh;
+      let release: () => void = () => {};
+      const wait = new Promise<void>((r) => (release = r));
+      let pages = 0;
+      vi.mocked(listConflicts).mockImplementation(async (_scope, opts) => {
+        if (!opts?.before_version) return { rows: [a, ...rest], next_before_version: 5 };
+        if (opts.before_version === 2) return { rows: [c], next_before_version: null };
+        if (++pages === 1) await wait;
+        return {
+          rows: scenario === "new partner now" ? [repeated, c] : [repeated],
+          next_before_version: scenario === "new partner later" ? 2 : null,
+        };
+      });
+      const count = scenario === "stale" ? 1 : 2;
+      vi.mocked(resolveConflict).mockResolvedValueOnce({
+        resolved: true,
+        affected_memory_ids: [a.memory_id, b.memory_id],
+        total: count * 2,
+        open_conflicts: count,
+      });
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      await user.click(await screen.findByRole("button", { name: "Load more" }, WAIT));
+      await user.click(screen.getByRole("button", { name: "Allow all" }));
+      await screen.findByText("value of d", {}, WAIT);
+      await act(async () => release());
+      expect(pages).toBe(2);
+      const table = within(screen.getByRole("table", { name: "Conflicts" }));
+      expect(table.queryByRole("button", { name: "b" })).toBeNull();
+      expect(table.getByRole("button", { name: "d and e" })).toHaveAttribute("aria-current", "true");
+      if (scenario === "new partner later") await user.click(screen.getByRole("button", { name: "Load more" }));
+      if (scenario === "stale") {
+        expect(table.getAllByRole("row")).toHaveLength(2);
+        expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
+      } else {
+        expect(table.getByRole("button", { name: "b and c" })).toBeVisible();
+      }
+      expect(resolveConflict).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["after the decision", "after a failed retry"])(
+    "keeps a settled off-screen peer out when loading %s",
+    async (timing) => {
+      const [a, b] = pairOf("a", "b", 4);
+      const first = { rows: [a, ...pairOf("d", "e", 10)], next_before_version: 5 };
+      const stale = { rows: [b], next_before_version: null };
+      let release: () => void = () => {};
+      vi.mocked(listConflicts).mockResolvedValueOnce(first);
+      if (timing === "after a failed retry") {
+        vi.mocked(listConflicts)
+          .mockImplementationOnce(() => new Promise((done) => (release = () => done(stale))))
+          .mockRejectedValueOnce(new Error("offline"));
+      }
+      vi.mocked(listConflicts).mockResolvedValue(stale);
+      vi.mocked(resolveConflict).mockResolvedValueOnce({
+        resolved: true,
+        affected_memory_ids: [a.memory_id, b.memory_id],
+        total: 2,
+        open_conflicts: 1,
+      });
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      const more = () => screen.getByRole("button", { name: "Load more" });
+      await screen.findByText("value of a", {}, WAIT);
+      if (timing === "after a failed retry") await user.click(more());
+      await user.click(screen.getByRole("button", { name: "Allow all" }));
+      await screen.findByText("value of d", {}, WAIT);
+      await act(async () => release());
+      await user.click(more());
+      const table = within(screen.getByRole("table", { name: "Conflicts" }));
+      expect(table.queryByRole("button", { name: "b" })).toBeNull();
+      expect(table.getByRole("button", { name: "d and e" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     },
   );
 
