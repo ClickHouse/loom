@@ -716,8 +716,9 @@ interface Shown {
   servedKind: RevisionRunsKind;
   /** What the answer says it covers; null when it says nothing. */
   coverage: Coverage | null;
-  /** The grades made in a run's panel when the rows were read. */
-  grades: number;
+  /** The count of grades made in a run's panel when the rows were asked for; a read that
+   *  failed after them leaves its own count. */
+  gradesMade: number;
 }
 
 /** The run the replay is asked for, in its namespace: the list's row when a row opened it,
@@ -978,7 +979,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
           servedKey,
           servedKind,
           coverage: p.coverage ?? null,
-          grades: gradesMade,
+          gradesMade,
         }));
         setLoading(false);
         const seen = p.runs.map((r) => r.agent).filter(Boolean);
@@ -988,6 +989,9 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
         if (!live) return;
         setError(e);
         setLoading(false);
+        // The error takes the rows' place on screen, and with them the row that had the focus:
+        // what is shown takes this read's count of grades, so the focus is handed on.
+        setShown((prev) => prev && { ...prev, gradesMade });
       });
     return () => {
       live = false;
@@ -1010,13 +1014,15 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
     gradesMade,
   ]);
 
-  // The read a grade caused can take the row with the focus out of the list: a grade filter
-  // is in force and the panel closed before the answer. The focus then falls to the page,
-  // and the list takes it, or the heading when no row is left.
-  const gradesRead = useRef(0);
+  // When the read that carries a newer count of grades lands with no dialog open and the
+  // focus on the page's body (the row that held it left the list, or the read failed), the
+  // list takes the focus, or the heading when no row is left. The focus on any other element
+  // stays there. The count starts at the one History opens with: its first read, which no
+  // grade caused, carries no newer one.
+  const gradesRead = useRef(gradesMade);
   useLayoutEffect(() => {
-    if (!shown || shown.grades === gradesRead.current) return;
-    gradesRead.current = shown.grades;
+    if (!shown || shown.gradesMade === gradesRead.current) return;
+    gradesRead.current = shown.gradesMade;
     if (!dialogOpen && document.activeElement === document.body) focusList();
   }, [shown, dialogOpen]);
 
