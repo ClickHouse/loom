@@ -108,7 +108,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
     monkeypatch.setattr(labels, "key_pairs", key_pairs)
     monkeypatch.setattr(labels, "entry_label", entry_label)
-    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a, **kw: None))
     monkeypatch.setattr(labels, "person_user", person_user)
     monkeypatch.setattr(bulk_labels, "handle_memory_bulk_set", batch)
     monkeypatch.setattr(write, "handle_memory_set", memory_set)
@@ -306,6 +306,22 @@ async def test_a_dry_run_writes_each_entry_alone_as_a_dry_run(calls: Calls) -> N
         dry_run=True,
     )
     assert calls.alone[0].dry_run is True
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_each_entry_is_labelled_as_a_dry_run_when_the_call_is_one(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """Fails when a dry run's entries are labelled as writes, so the refusal of an entry that
+    declares nothing after reading nothing counts as a refused write it never was."""
+    asked: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        labels.WriteContext, "current", classmethod(lambda cls, *a, **kw: asked.append(kw))
+    )
+    await bulk_labels.write_labelled(
+        _input({"memory_key": "k", "value": "one"}), op="memory.import", dry_run=dry_run
+    )
+    assert asked == [{"dry_run": dry_run}]
 
 
 async def test_a_dry_run_of_a_write_alone_answers_as_the_batch_dry_run_does(

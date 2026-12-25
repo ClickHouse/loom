@@ -19,8 +19,12 @@ BUDGET_SECONDS = 30 * 60
 
 async def step(agent: Agent, n: int) -> bool:
     """One unit of the agent's work; True when the task is done. Inside the run
-    scope, the write carries the run's id."""
-    await agent.memory.set(f"ax/fix-flaky-test/step-{n}", f"step {n} ran in the AX sandbox")
+    scope, the write carries the run's id. The run reads nothing in Loom, so the write
+    declares its text as from outside Loom (`labels=[]`): a bot's write that declares
+    nothing after reading nothing is refused."""
+    await agent.memory.set(
+        f"ax/fix-flaky-test/step-{n}", f"step {n} ran in the AX sandbox", labels=[]
+    )
     return n >= 3
 
 

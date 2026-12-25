@@ -1014,9 +1014,10 @@ The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason
 
 A bot's write that declares nothing and read nothing is refused on every op, stable or
 not, and stores nothing; every stored write a label was computed for answers
-`label_checked: true`. Each such refusal is counted (`loom.write.derivation_missing{op,
-outcome}`, outcome `refused`), and the call's ledger row names the writer rule and kind
-that refused it. Every stable op that labels what it stores is at contract 2, the contract
+`label_checked: true`. Each such refusal of a write is counted
+(`loom.write.derivation_missing{op, outcome}`, outcome `refused`); a dry run's is not, as
+it would store nothing. The call's ledger row names the writer rule and kind that refused
+it. Every stable op that labels what it stores is at contract 2, the contract
 that refuses such a write ([stable contracts](../reference/operations.md#stable-contracts)).
 A record, label state, grant or item that cannot be read refuses the write 503
 `BACKEND_UNAVAILABLE` with reason `derivation_pending`, retryable after 5 seconds. A

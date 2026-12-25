@@ -1374,8 +1374,7 @@ def _init_run_instruments(meter: Any) -> None:
         unit="1",
     )
     # Bots' writes refused 422 `derivation_required` because they declared no derivation
-    # and their runs read nothing, by op and outcome (`refused`). A replica a release
-    # behind counts the bot writes it stored without a label instead, with no outcome.
+    # and their runs read nothing, by op and outcome (`refused`); a dry run counts none.
     _write_derivation_missing = meter.create_counter(
         name="loom.write.derivation_missing",
         description=(

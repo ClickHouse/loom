@@ -6,8 +6,10 @@ Under every bot credential kind, `memory.set` is refused 422 `derivation_require
 counted with outcome `refused` and noted on the call's ledger row with the writer rule and
 kind, with nothing stored in the target or its shadow, and the same write declaring
 `labels: []` is stored in the target; each such entry of `memory.bulk_set` and
-`knowledge.bulk_add` is refused alone. A bot's write after a read is stored labelled, a
-personal agent's write follows the person rules, and `ops.capabilities` answers each such
+`knowledge.bulk_add` is refused alone. An agent's webhook payload declared `labels: []` is
+listed to the target's admin under External content. A bot's write after a read is stored
+labelled, a personal agent's write follows the person rules and is refused naming
+`label_person_writes` where the target sets it, and `ops.capabilities` answers each such
 op at contract 2. A write into another org's namespace answers its authorization refusal,
 never a label refusal, and a run store that cannot be read refuses the write 503
 `derivation_pending`. The cases read the stored rows from ClickHouse, so they skip under
@@ -22,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core.principals import BOT_CREDENTIALS
 from server.memory.app import labels, run_reads
 from server.observability import events
@@ -115,6 +118,27 @@ async def test_an_undeclared_set_that_read_nothing_is_refused_and_counted(
     assert len(counter.added) == 1
 
 
+async def test_an_agents_webhook_payload_declared_external_is_listed_as_such(
+    world: World,  # noqa: F811
+) -> None:
+    from server.auth.jwt import mint_token
+
+    w = world
+    token, subject = _bot(w, "agent")
+    payload = _set("webhook-payload", value='{"event": "deploy", "status": "ok"}', labels=[])
+    wrote = await w.ok(token, "memory.set", payload)
+    assert (wrote["label_checked"], wrote["input_namespaces"]) == (True, [])
+    assert await _namespaces(w, "webhook-payload") == [NS]
+    admin = mint_token(
+        "admin@example.com", w.org, [NS], ["admin"], ttl_seconds=600, is_service_account=False
+    )
+    listed = await w.ok(
+        admin, "governance.labelled_list", {"namespace": NS, "view": "external_content"}
+    )
+    groups = [g for g in listed["external"] if g["writer"].endswith(subject)]
+    assert [g["writes"] for g in groups] == [1], listed
+
+
 async def test_a_set_after_a_read_is_stored_labelled_from_it(
     world: World,  # noqa: F811
 ) -> None:
@@ -139,6 +163,24 @@ async def test_a_personal_agents_undeclared_set_follows_the_person_rules(
     wrote = await w.ok(agent, "memory.set", _set("personal"))
     assert (wrote["label_checked"], wrote["input_namespaces"]) == (True, [])
     assert (await w.audited("personal"))["writer_rule"] == "person"
+
+
+async def test_a_personal_agents_undeclared_set_is_refused_where_persons_writes_are_labelled(
+    world: World,  # noqa: F811
+) -> None:
+    from server.auth.jwt import mint_token
+
+    w = world
+    person_writes = namespace_labels.NamespaceLabelFacts(label_person_writes=True)
+    await namespace_labels.put_settings(w.org, NS, person_writes, set_by="admin")
+    agent = mint_token(
+        "sa:p1-helper", w.org, [NS], ["writer"], ttl_seconds=600, credential_kind="personal_agent"
+    )
+    r = await w.op(agent, "memory.set", _set("personal-labelled"))
+    assert r.status_code == 422, r.text[:400]
+    detail = r.json()["detail"]
+    assert (detail["reason"], detail["setting"]) == ("derivation_required", "label_person_writes")
+    assert await _namespaces(w, "personal-labelled") == []
 
 
 async def test_each_undeclared_bulk_entry_is_refused_alone(

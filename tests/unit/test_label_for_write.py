@@ -229,9 +229,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
 
 def _ctx(
-    p: Any = BOT, op: Any = STABLE, audience: str = "", auth: AuthInfo | None = None
+    p: Any = BOT,
+    op: Any = STABLE,
+    audience: str = "",
+    auth: AuthInfo | None = None,
+    *,
+    dry_run: bool = False,
 ) -> labels.WriteContext:
-    return labels.WriteContext(ORG, "c", op, auth, p, audience)
+    return labels.WriteContext(ORG, "c", op, auth, p, audience, dry_run)
 
 
 async def _label(
@@ -346,7 +351,7 @@ async def test_a_cited_document_whose_withholding_is_unread_is_derivation_pendin
     monkeypatch.setattr(copy_freshness.documents, "tags_of", tags_down)
     monkeypatch.setattr(write, "_handle_memory_set", write_once)
     monkeypatch.setattr(
-        labels.WriteContext, "current", classmethod(lambda cls, org, target, op: _ctx())
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, op, **_: _ctx())
     )
     body = MemorySetInput(
         org=ORG,
@@ -393,6 +398,16 @@ async def test_an_undeclared_bot_write_that_read_nothing_is_refused_on_every_op(
     }
     assert e.value.mcp_message == labels.DERIVATION_REQUIRED_MCP_TEXT
     assert world.counted == [(op.name,)]
+    assert (bag.writer_rule, bag.writer_kind) == ("bot", "service_account")
+
+
+async def test_an_undeclared_dry_run_is_refused_uncounted(world: World) -> None:
+    """Fails when a dry run's refusal counts as a refused write: a dry run stores nothing,
+    and `loom memory import` sends one before each write."""
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), pytest.raises(DerivationRequiredError):
+        await labels.label_for_write(_ctx(dry_run=True), labels.Declared())
+    assert world.counted == []
     assert (bag.writer_rule, bag.writer_kind) == ("bot", "service_account")
 
 
@@ -698,7 +713,7 @@ async def test_an_unverifiable_item_reach_is_derivation_pending(
     monkeypatch.setattr(write, "_handle_memory_set", write_once)
     monkeypatch.setattr(write, "count_write", outcomes.append)
     monkeypatch.setattr(
-        labels.WriteContext, "current", classmethod(lambda cls, org, target, op: _ctx())
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, op, **_: _ctx())
     )
     body = MemorySetInput(
         org=ORG, namespace="c", agent="a", memory_key="k", value="v", derived_from=["memory:r1/k"]
@@ -1144,7 +1159,7 @@ async def test_the_registered_memory_handlers_carry_the_label_to_the_write(
 
     monkeypatch.setattr(write, "_handle_memory_set", write_once)
     monkeypatch.setattr(
-        labels.WriteContext, "current", classmethod(lambda cls, org, target, name: _ctx())
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, name, **_: _ctx())
     )
     body = MemorySetInput(org=ORG, namespace="c", agent="a", memory_key="k", value="v", labels=[])
     out = await OPERATIONS_BY_NAME[op].handler(body)
@@ -1156,12 +1171,15 @@ async def test_the_registered_memory_handlers_carry_the_label_to_the_write(
     assert world.counted == ([] if noop else [(op, "external")])
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["write", "dry run"])
 @pytest.mark.parametrize(
     ("name", "op"), [("memory.set", STABLE), ("memory.pin", EXPERIMENTAL)], ids=["set", "pin"]
 )
 async def test_a_refused_label_is_counted_as_the_writes_refusal(
-    world: World, monkeypatch: pytest.MonkeyPatch, name: str, op: Any
+    world: World, monkeypatch: pytest.MonkeyPatch, name: str, op: Any, dry_run: bool
 ) -> None:
+    """Fails when the refusal of a write is not counted as its outcome and as a bot's
+    undeclared write, or when a dry run's is: a dry run counts no outcome."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     stored: list[Any] = []
@@ -1176,12 +1194,15 @@ async def test_a_refused_label_is_counted_as_the_writes_refusal(
     monkeypatch.setattr(
         labels.WriteContext,
         "current",
-        classmethod(lambda cls, org, target, _: _ctx(op=op)),
+        classmethod(lambda cls, org, target, _, dry_run: _ctx(op=op, dry_run=dry_run)),
     )
-    body = MemorySetInput(org=ORG, namespace="c", agent="a", memory_key="k", value="v")
+    body = MemorySetInput(
+        org=ORG, namespace="c", agent="a", memory_key="k", value="v", dry_run=dry_run
+    )
     with pytest.raises(DerivationRequiredError):
         await OPERATIONS_BY_NAME[name].handler(body)
-    assert (outcomes, stored, world.counted) == (["rejected"], [], [(op.name,)])
+    counted = [] if dry_run else [(op.name,)]
+    assert (outcomes, stored, world.counted) == ([] if dry_run else ["rejected"], [], counted)
 
 
 async def test_a_declared_namespace_the_writer_does_not_read_adds_only_itself(

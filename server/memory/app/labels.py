@@ -352,8 +352,9 @@ async def _once[T](key: tuple[str, ...], read: Callable[[], Awaitable[T]]) -> T:
 @dataclass(frozen=True, slots=True)
 class WriteContext:
     """The write a label is computed for: its org, target namespace and op, the request's
-    authorization, its writer (None with auth off) and the audience it reads for ('' for
-    the caller alone)."""
+    authorization, its writer (None with auth off), the audience it reads for ('' for
+    the caller alone), and whether it is a dry run, which stores nothing and so counts
+    no refusal."""
 
     org: str
     target: str
@@ -361,9 +362,10 @@ class WriteContext:
     auth: AuthInfo | None
     principal: Principal | None
     audience: str
+    dry_run: bool = False
 
     @classmethod
-    def current(cls, org: str, target: str, op: str) -> WriteContext:
+    def current(cls, org: str, target: str, op: str, *, dry_run: bool = False) -> WriteContext:
         """The context of the bound request's write of `op` into `target`."""
         from server.auth.context import current_auth
         from server.operations.registry import OPERATIONS_BY_NAME
@@ -377,6 +379,7 @@ class WriteContext:
             auth=auth,
             principal=run_reads.principal(auth),
             audience=bound.audience.wire() if bound is not None else "",
+            dry_run=dry_run,
         )
 
 
@@ -443,9 +446,11 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
         if out.reason == "derivation_required":
             if not out.namespaces and p.rule == "bot" and not declared.complete:
                 # A bot's write that declared nothing and whose runs read nothing: the
-                # call's ledger row names the rule that refused it.
+                # call's ledger row names the rule that refused it, and the refusal of a
+                # write, not of a dry run, is counted.
                 request_work.note_writer(p.rule, p.kind)
-                metrics.count_write_derivation_missing(ctx.op.name)
+                if not ctx.dry_run:
+                    metrics.count_write_derivation_missing(ctx.op.name)
             raise _derivation_refused(out, _derivation_fields(ctx.op))
         raise _refused(out, limit)
     if (out.entries and not await namespace_labels.label_writes_ready()) or (

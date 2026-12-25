@@ -67,8 +67,9 @@ async def handoff(planner: Agent, worker: Agent, inbox: str, key: str) -> None:
         result = f"{number} squared is {number * number}"
         # A result belongs to this task, even when another task calculates the same value.
         value = {"task_id": task_id, "result": result}
-        # The worker read no memory for it: `labels=[]` declares the value derived from
-        # nothing in Loom, which a bot's write that read nothing must say.
+        # The value comes from the task's brief, which lives in the namespace the memory is
+        # written to and so adds nothing to its label, and the worker read nothing else.
+        # `labels=[]` says so; without it, a bot whose run recorded no read is refused.
         written = await worker.memory.set(key, value, labels=[])
         require(not written.get("noop"), "The result memory was not written")
         await worker.tasks.complete(task_id, fence=fence, outcome={"memory_key": key})

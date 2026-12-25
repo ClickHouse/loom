@@ -835,7 +835,8 @@ stored write answers `label_checked: true`.
   its source documents in its own `derived_from`).
 
 The Python SDK's `agent.memory.set`, `agent.memory.pin` and `agent.knowledge.upsert` take
-`labels` and `derived_from_run`; every field is on `agent.client`.
+`labels` and `derived_from_run`; every field is on `agent.client`. The SDKs' `loom_remember`
+and `loom_note` model tools take `labels`.
 
 A write whose label names a namespace is stored apart from the target's other rows and
 served only to a reader of every namespace it names; its answer lists them in

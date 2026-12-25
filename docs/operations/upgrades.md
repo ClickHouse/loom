@@ -1418,6 +1418,15 @@ During the upgrade a replica of the previous release still stores such a write u
 answers `label_checked: false` and counts it with no `outcome`; this release's replicas
 refuse it and count it with `outcome` `refused`. Read the counter's sum over both.
 
+The Python SDK sends a burst of `memory.set` calls as one `memory.bulk_set`, and one that
+predates the resend of an entry refused for its label
+([coalesced sets](../architecture/labels.md#each-entry-of-a-bulk-write)) reads an entry
+refused this way as a write that changed nothing, with no error. Upgrade such a bot to
+this release's SDK before the server, or build its `Agent` with `coalesce_sets=False`, so
+each refused set raises. The Dify, n8n, Langflow and Hermes integrations send such a
+write once more with `labels: []`, the text they write coming from outside Loom, so a
+token of theirs whose first call is a write counts one refusal.
+
 Three changes to bot writes reach every bot, each applied by the release named:
 
 - A bot's undeclared write on a stable op is refused: this release.

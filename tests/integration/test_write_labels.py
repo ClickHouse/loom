@@ -207,7 +207,7 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
     org = unique_org("labels")
     await _read(org, "tok:jti-p::", PERSON, *(f"repo{i:02}" for i in range(20)))
     ctx = labels.WriteContext(org, "c", OPERATIONS_BY_NAME["memory.set"], None, PERSON, "")
-    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_: ctx))
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_, **__: ctx))
     body = MemorySetInput(
         org=org,
         namespace="c",

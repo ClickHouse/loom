@@ -1762,7 +1762,10 @@ for Langflow 1.13.3 through 1.14.x. The hosted package check tests installation 
 discovery, not a live flow.
 
 The component constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or
-`knowledge.search`; the user input is `user_id` on the memory write and search.
+`knowledge.search`; the user input is `user_id` on the memory write and search. A save
+the server refuses because the token read nothing in Loom and the save declares nothing
+(422 `derivation_required`) goes once more with `labels: []`, the flow's text being from
+outside Loom.
 Knowledge search is namespace-scoped. Data stays in your Loom deployment; the
 component adds no store.
 
