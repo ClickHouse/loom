@@ -1827,7 +1827,11 @@ function ConflictsPanel() {
     if (decision === "contract") {
       const resting = restingNow(identity, [current.memory_key]);
       const scope = pair && peerLabel ? `${peerLabel} stays. ` : "";
-      const settles = allConflicts ? " This settles all open conflicts involving A. Only A is deleted." : "";
+      const settles = allConflicts
+        ? " This settles all open conflicts involving A. Only A is deleted. Memories still flagged against A become active."
+        : restate
+          ? " Any memories still flagged against A since you opened this page become active."
+          : "";
       const yes = await confirmAction({
         signal,
         title: `Delete ${targetLabel}?`,
@@ -1902,6 +1906,25 @@ function ConflictsPanel() {
         );
       }
       const gone = new Set([current.memory_id, ...res.affected_memory_ids]);
+      // The answer names IDs, not versions. A peer on an unloaded page could
+      // already belong to a new pair by the time this queue is read again.
+      if (
+        queueNow.current === myQueue &&
+        !queueSignal.current?.aborted &&
+        res.affected_memory_ids.some(
+          (id) =>
+            !byId.has(id) && (!sameVisit || signal.aborted || rowsNow.current?.some((row) => row.memory_id === id)),
+        )
+      ) {
+        for (const row of byId.values()) if (gone.has(row.memory_id)) rememberDecision(row);
+        rowsOnlyReload.current = null;
+        setLastDecision(null);
+        setRows(null);
+        setTotal(null);
+        setBacklog(null);
+        setReload((n) => n + 1);
+        return;
+      }
       const dropped = removeResolvedRows(gone);
       if (queueNow.current !== myQueue) return;
       // A newer conflict on screen means the count in this reply predates it.

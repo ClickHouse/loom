@@ -3644,7 +3644,8 @@ The To decide tabs, in order:
   conflicts that have already been settled and proposals still on trial.
   Those proposals stay on trial. This also applies to **Keep this
   restatement** when a memory repeats a replaced value. Keeping the repeated
-  claim does not restore a deleted memory. Only pairs with two
+  claim does not restore a deleted memory. Removing the repeated claim also
+  makes any memories still flagged against it active. Only pairs with two
   different, nonempty keys can have a saved exception.
   **Drop A** deletes A after confirmation. **Memories** → **Recently deleted**
   can restore A for 14 days. A restored memory returns to the queue if a live

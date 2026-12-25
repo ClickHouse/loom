@@ -3350,17 +3350,27 @@ describe("ReviewQueue", () => {
     expect(within(table).queryByRole("button", { name: "a/x" })).toBeNull();
   });
 
-  it.each(["visible", "reading"])(
-    "keeps a newer pair when an earlier visit answers while the queue is %s",
-    async (stage) => {
+  it.each([
+    ["visible", "a"],
+    ["reading", "a"],
+    ["visible", "b"],
+    ["reading", "b"],
+  ])(
+    "keeps a newer pair when an earlier visit answers while the queue is %s and the new pair includes %s",
+    async (stage, member) => {
+      // A was on screen. B was still on the next page for the wider decision.
+      const scoped = member === "a";
       let visits = 0;
       let finish: () => void = () => {};
       const pending = new Promise<void>((r) => (finish = r));
       vi.mocked(listConflicts).mockImplementation(async (id) => {
         if (id.namespace === "ns-b") return { rows: [conflict("other")], next_before_version: null };
-        if (++visits === 1) return { rows: pairOf("a", "b", 1), next_before_version: null };
-        if (stage === "reading") await pending;
-        return { rows: pairOf("a", "c", 3), next_before_version: null };
+        if (++visits === 1) {
+          const pair = pairOf("a", "b", 1);
+          return { rows: scoped ? pair : pair.slice(0, 1), next_before_version: scoped ? null : 2 };
+        }
+        if (stage === "reading" && visits === 2) await pending;
+        return { rows: pairOf(member, "c", 3), next_before_version: null };
       });
       let answer: () => void = () => {};
       vi.mocked(resolveConflict).mockImplementationOnce(
@@ -3371,7 +3381,7 @@ describe("ReviewQueue", () => {
       );
       seed("ns-a", "admin");
       render(<ReviewQueue />);
-      await userEvent.click(await screen.findByRole("button", { name: "Keep A" }, WAIT));
+      await userEvent.click(await screen.findByRole("button", { name: scoped ? "Keep A" : "Allow all" }, WAIT));
       seed("ns-b", "admin");
       await screen.findByText("value of other", {}, WAIT);
       seed("ns-a", "admin");
@@ -3379,11 +3389,11 @@ describe("ReviewQueue", () => {
       if (stage === "visible") await screen.findByText("value of c", {}, WAIT);
       await act(async () => answer());
       await act(async () => finish());
-      expect(await screen.findByRole("button", { name: "a and c" }, WAIT)).toBeVisible();
+      expect(await screen.findByRole("button", { name: `${member} and c` }, WAIT)).toBeVisible();
       seed("ns-b", "admin");
       await screen.findByText("value of other", {}, WAIT);
       seed("ns-a", "admin");
-      expect(await screen.findByRole("button", { name: "a and c" }, WAIT)).toBeVisible();
+      expect(await screen.findByRole("button", { name: `${member} and c` }, WAIT)).toBeVisible();
     },
   );
 
@@ -4001,7 +4011,7 @@ describe("ReviewQueue", () => {
       expect(confirmAction).toHaveBeenCalledWith(
         expect.objectContaining({
           title: "Delete deploy_schedule_note?",
-          message: expect.stringMatching(/^Memories → Recently deleted/),
+          message: expect.stringMatching(/^Memories → Recently deleted.*flagged against A since.*active/),
         }),
       );
       expect(confirmAction).not.toHaveBeenCalledWith(
@@ -4169,6 +4179,7 @@ describe("ReviewQueue", () => {
       if (id.namespace === "ns-b") return { rows: [conflict("b/key")], next_before_version: null };
       aReads += 1;
       if (aReads === 1) return { rows: [conflict("a/x"), conflict("a/y")], next_before_version: null };
+      if (aReads === 3) return { rows: [conflict("a/y")], next_before_version: null };
       return new Promise((r) => (reread = r));
     });
     let answerFirst: (v: { resolved: boolean; affected_memory_ids: string[] }) => void = () => {};
