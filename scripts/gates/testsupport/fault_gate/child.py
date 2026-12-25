@@ -76,11 +76,16 @@ def facts(_: Mapping[str, Any]) -> dict[str, Any]:
 
 async def meetings(payload: Mapping[str, Any]) -> list[str]:
     """Each planned meeting written; their addresses in order."""
+    from server.code.app.index.repo_registry import read_registry
     from server.knowledge.domain.discussion import Participant
     from tests.integration import _in_process, _speakers
 
     uris = []
-    async with _in_process.stores():
+    async with _in_process.stores() as ch:
+        # A document write looks up the code repositories, which answer only once the
+        # registry is read, as a server reads it at boot.
+        if not await read_registry(ch):
+            raise RuntimeError("the code repository registry could not be read")
         for m in payload["meetings"]:
             src = _speakers.source(m["org"], m["namespace"], m["source"], "recording")
             people = [
@@ -682,6 +687,9 @@ COMMANDS = {"facts": facts, "meetings": meetings, "snapshot": snapshot, "plant":
 
 
 def main(argv: list[str]) -> int:
+    from server.wiring import wire
+
+    wire()  # as every Loom entry point does before it writes
     command, src, dst = argv
     payload = json.loads(Path(src).read_text())
     result = COMMANDS[command](payload)

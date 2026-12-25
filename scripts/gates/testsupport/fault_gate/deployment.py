@@ -285,6 +285,8 @@ class Deployment:
         env.update(self.extractor_env)
         env.update(
             {
+                # scripts/serve.sh runs `python`: the gate's own, with Loom installed.
+                "PATH": os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]]),
                 "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "sdk" / "python")]),
                 "LOOM_EMBEDDING_BASE_URL": self.embedder.base_url,
                 "LOOM_CH_USER": CH_USER,
