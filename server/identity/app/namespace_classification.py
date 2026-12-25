@@ -102,8 +102,9 @@ _read_began: dict[str, float] = {}
 _closed: dict[str, frozenset[str]] = {}
 # org -> each code namespace's effective join rule, from the same read (`code_join_policy`).
 _code_join: dict[str, dict[str, str]] = {}
-# org -> one set per ClickHouse read of the org under way: the names `note_restricted`
-# noted while it ran, which `_keep` adds to what it read (`_noting`).
+# org -> one set per ClickHouse read of the org under way and per call that waits for
+# one: the names `note_restricted` noted meanwhile, which `_keep` adds to what the read
+# read and `_after_read` to what the call is served (`_noting`).
 _noted: dict[str, list[set[str]]] = {}
 # What a ClickHouse read answers the calls that wait for it: the restricted names it kept
 # for each org it named.
@@ -165,8 +166,9 @@ def reset() -> None:
     """Drop every entry and forget the ClickHouse reads under way: a call made after the
     reset starts a read of its own. A forgotten read is not cancelled, since the calls of
     every org wait for theirs: it answers them when it ends and keeps its snapshot, with
-    the names `note_restricted` notes meanwhile, unless a read that began later answered
-    first (`_keep`). For tests and an operator-facing cache flush."""
+    the names `note_restricted` notes meanwhile, unless the snapshot of a read that began
+    later is in hand then (`_keep`). Called when `code.repo.set_access` leaves a
+    repository standard, whose restricted entry it drops, and by tests."""
     _reading.clear()
     _cache.clear()
     _read_began.clear()
@@ -180,22 +182,24 @@ def _reset_for_tests() -> None:
     test; one whose event loop is closed is only forgotten, since a test's event loop is
     not always the last one's. None of them keeps a snapshot, so the names they were
     noted go too."""
-    for read in _started:
-        if not read.get_loop().is_closed():
-            read.cancel()
-    _started.clear()
+    for read in list(_started):
+        if read.get_loop().is_closed():
+            del _started[read]
+        else:
+            read.cancel()  # it leaves `_started` when it has ended
     _noted.clear()
     reset()
 
 
 def note_restricted(org: str, namespace: str) -> None:
-    """Add `namespace` to the org's snapshot right away, and to the snapshot each
-    ClickHouse read of the org under way keeps — called by the writers that classify a
-    row so this process enforces without waiting out the TTL."""
+    """Add `namespace` to the org's snapshot right away, to the snapshot each ClickHouse
+    read of the org under way keeps and to the answer of each call that waits for one —
+    called by the writers that classify a row so this process enforces without waiting
+    out the TTL."""
     if pg.enabled():
         _head.heard(org, namespace)  # read again at its next use, before the notice lands
     for names in _noted.get(org, ()):
-        names.add(namespace)  # that read may return the rows from before the write
+        names.add(namespace)  # a read under way may return the rows from before the write
     hit = _cache.get(org)
     if hit is None:
         return
@@ -381,43 +385,46 @@ async def _after_read(client: Any, orgs: Sequence[str], rows_of: _Statement) -> 
         started.add_done_callback(functools.partial(_read_ended, idle))
         _reading.update(dict.fromkeys(idle, started))
     reads = {org: _reading[org] for org in orgs}
-    while True:
-        # Each org's stand-in is read once a pass, so that the wait and the answer agree
-        # on a snapshot that passes the stale bound between two readings of the clock.
-        stale = {org: _stand_in(org) for org in orgs}
-        waiting = {read for org, read in reads.items() if stale[org] is None and not read.done()}
-        # `wait` leaves a read running at the timeout and when this call is cancelled.
-        if waiting:
-            await asyncio.wait(waiting)  # a snapshot may pass the stale bound meanwhile
-            continue
-        young, left = _young(reads.values())
-        if not young:
-            return {org: _answer(org, read, stale[org]) for org, read in reads.items()}
-        await asyncio.wait(young, timeout=left)
+    # A name noted while the call waits joins its answer: the read of its org may have
+    # ended before the note, and a `reset` since leaves no snapshot for the name to join.
+    with _noting(orgs) as noted:
+        while True:
+            # Each org's stand-in is read once a pass, so that the wait and the answer
+            # agree on a snapshot that passes the stale bound between two clock readings.
+            stale = {org: _stand_in(org) for org in orgs}
+            waiting = {r for org, r in reads.items() if stale[org] is None and not r.done()}
+            # `wait` leaves a read running at the timeout and when this call is cancelled.
+            if waiting:
+                await asyncio.wait(waiting)  # a snapshot may pass the stale bound meanwhile
+                continue
+            young, left = _young(reads.values())
+            if not young:
+                return {
+                    org: _answer(org, read, stale[org]) | noted[org] for org, read in reads.items()
+                }
+            await asyncio.wait(young, timeout=left)
 
 
 def _young(reads: Iterable[_ReadTask]) -> tuple[set[_ReadTask], float]:
     """The reads of `reads` under way for less than `STAND_IN_WAIT_S`, which a call a
     snapshot may stand in for still waits for, whichever call started them, and the
-    longest time one of them has left of it (0 with none)."""
+    shortest time one of them has left of it (0 with none), when the call looks again."""
     now = time.monotonic()
     left = {read: _started[read] + STAND_IN_WAIT_S - now for read in reads if not read.done()}
     young = {read for read, seconds in left.items() if seconds > 0}
-    return young, max((left[read] for read in young), default=0.0)
+    return young, min((left[read] for read in young), default=0.0)
 
 
 def _answer(org: str, read: _ReadTask, stale: frozenset[str] | None) -> frozenset[str]:
-    """`org`'s answer for a call whose wait for `read` is over: what the read kept, with
-    the names the snapshot in hand holds beside them (one noted here or read by a later
-    read since it ended); or while it runs and after it failed `stale`, the snapshot that
-    may stand in; a failed read with no such snapshot raises `ClassificationUnavailable`.
-    A read is cancelled only as its call is, when the event loop stops."""
+    """`org`'s answer for a call whose wait for `read` is over: what the read kept, or
+    while it runs and after it failed `stale`, the snapshot that may stand in; a failed
+    read with no such snapshot raises `ClassificationUnavailable`. A read is cancelled
+    only as its call is, when the event loop stops."""
     if stale is not None and not read.done():
         return stale
     ended = read.result()
     if not isinstance(ended, Exception):
-        hit = _cache.get(org)
-        return ended[org] if hit is None else ended[org] | hit[1]
+        return ended[org]
     if stale is None:
         raise ClassificationUnavailable(caller_text(ended)) from ended
     return stale
@@ -430,8 +437,8 @@ def _keep(
     of `org` read by the ClickHouse statement that began at `began`, and `noted`, the
     names `note_restricted` noted while it ran, kept as its snapshot for `_TTL_S` with its
     closed names and code join rules. A restriction is never undone, so a noted name is
-    restricted whatever the rows, which may predate its write, say. When a read that
-    began later has answered, which a `reset` allows, that read's snapshot stays and
+    restricted whatever the rows, which may predate its write, say. When the snapshot in
+    hand is of a read that began later, which a `reset` allows, that snapshot stays and
     takes this one's restricted names."""
     rules = {str(r["namespace"]): _rule(r) for r in rows if r.get("namespace")}
     for ns in noted:
@@ -447,7 +454,8 @@ def _keep(
 
 @contextlib.contextmanager
 def _noting(orgs: Iterable[str]) -> Iterator[dict[str, set[str]]]:
-    """The names `note_restricted` notes for each of `orgs` while the block reads them."""
+    """The names `note_restricted` notes for each of `orgs` while the block reads them
+    or waits for their reads."""
     noted: dict[str, set[str]] = {org: set() for org in orgs}
     for org, names in noted.items():
         _noted.setdefault(org, []).append(names)

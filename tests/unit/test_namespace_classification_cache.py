@@ -773,6 +773,54 @@ async def test_a_call_that_waited_for_another_orgs_read_still_waits_for_a_young_
     assert slow.sent == [["initech"], ["globex"]]
 
 
+async def test_a_call_waits_for_no_read_past_the_wait_bound_while_a_younger_one_runs(
+    slow: _Slow, clock: ManualClock
+) -> None:
+    """A read of 12 s of one org is 4 s under way when a call spans that org and one
+    whose read of 1 s it starts, a snapshot in hand for both. The call waits the 1 s the
+    first read has left of the bound, by when the read it started has answered, and is
+    served the first org's snapshot in hand and what the second read. Fails when the
+    call waits for every read under the bound together, which holds it until the first
+    read is 9 s old."""
+    slow.restricted = {"globex": {"g"}, "initech": {"i"}}
+    await _lapsed(slow, clock, "globex", "initech")
+    slow.restricted["globex"].add("g-2")  # stored after the snapshots in hand
+    slow.each = [12, 1]
+    with idle_time(asyncio.get_running_loop(), clock):
+        first = asyncio.create_task(_waited(nc.restricted_set("initech"), clock))
+        await asyncio.sleep(4)
+        served = await _waited(nc.restricted_sets(["globex", "initech"]), clock)
+        assert served == ({"globex": {"g", "g-2"}, "initech": {"i"}}, 1.0)
+        assert await first == ({"i"}, STAND_IN_WAIT_S)
+        await asyncio.sleep(12)  # the first read has ended
+    assert slow.sent == [["initech"], ["globex"]]
+
+
+@pytest.mark.parametrize("reset", [False, True], ids=["a snapshot in hand", "after a reset"])
+async def test_a_name_noted_after_an_orgs_read_ended_is_served_to_a_call_that_still_waits(
+    slow: _Slow, clock: ManualClock, reset: bool
+) -> None:
+    """A call spans two orgs with no snapshot: the first org's read of 1 s another call
+    started, and the second's of 3 s it starts. `g-2` is restricted here at 2 s, after
+    the first org's read ended and while the call still waits for the second's, in the
+    second case after a `reset` that left no snapshot for the name to join. The call is
+    served the name with what the reads kept. Fails when the call answers an org from
+    its read's result alone."""
+    slow.restricted = {"globex": {"g"}, "initech": {"i"}}
+    slow.each = [1, 3]
+    with idle_time(asyncio.get_running_loop(), clock):
+        first = asyncio.create_task(nc.restricted_set("globex"))
+        await asyncio.sleep(0)  # the first org's read is started
+        call = asyncio.create_task(_waited(nc.restricted_sets(["globex", "initech"]), clock))
+        await asyncio.sleep(2)
+        if reset:
+            nc.reset()
+        nc.note_restricted("globex", "g-2")
+        assert await call == ({"globex": {"g", "g-2"}, "initech": {"i"}}, 3.0)
+        assert await first == {"g"}
+    assert slow.sent == [["globex"], ["initech"]]
+
+
 @pytest.mark.parametrize(
     "held", [False, True], ids=["no snapshot of either org", "snapshots that may stand in"]
 )
