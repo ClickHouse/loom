@@ -100,6 +100,7 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_HISTORY_SHARE` | `float` | `0.3` | live | Share of assistant_max_context_bytes the caller's earlier messages may fill, counted in UTF-8 bytes; a request's history_budget_chars may only lower it. |
 | `LOOM_ASSISTANT_PARALLEL_TOOL_CALLS` | `int` | `4` | live | Tool calls of one model turn sent at once; they share the answer's cost allowance and are kept in call order. 1 sends them one at a time. |
 | `LOOM_ASSISTANT_REASONING_EFFORT` | `'' \| 'low' \| 'medium' \| 'high'` | `''` |  | Reasoning effort of an answer whose request names none ("" sends none), a default and not a limit; refused as effort_unsupported on any provider but anthropic or openai. |
+| `LOOM_ASSISTANT_THINKING` | `'' \| 'adaptive'` | `''` | live | Thinking an answer asks a Claude model for on the anthropic and bedrock routes: "" sends no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes ignore it. |
 | `LOOM_ASSISTANT_PROVIDER_COMPACTION` | `bool` | `False` | live | Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts. |
 | `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
 

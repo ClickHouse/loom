@@ -358,7 +358,6 @@ async def _chase_identifiers(
             degradations.partial("memory.ask", "identifier_chase_cut", e)
             logger.debug("identifier chase stopped: %s", e)
             break
-        note_injected_rows(rows)
         walked += 1
         if not rows:
             break
@@ -377,6 +376,8 @@ async def _chase_identifiers(
             # The caps left nothing to add: the hop did no work.
             walked -= 1
             break
+        # Only the rows the caps keep join the pool, so only they count as injected.
+        note_injected_rows(rows)
         for r in rows:
             try:
                 r.rank_score = 0.9

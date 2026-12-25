@@ -609,8 +609,8 @@ names whether an attestation binds the text of the version it serves (`verified`
 while `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on the model is not given an
 `external` hit no attestation covers, as an answer from today's memory holds one out; the
 hit stays in `results`. A shared copy at another time names `imported`, so it is never held
-there. With no hit, or with the text of every hit withheld or held so,
-it abstains without calling a model. `source` is `synthesized`, `retrieval_only` or
+there. With no hit, or with the text of every hit withheld, or held out as above, it
+abstains without calling a model. `source` is `synthesized`, `retrieval_only` or
 `abstained`.
 
 **`search.query`** returns the memory section and, at a record time, its knowledge
