@@ -381,8 +381,7 @@ _BOT_THREADS_VIEW = (
 
 
 class KnowledgeSourceBotThreads(ClosedModel):
-    """A chat source's rule for threads no person wrote in. Agents have no say: a
-    namespace admin sets it."""
+    """A chat source's rule for threads no person wrote in, set by a namespace admin."""
 
     exclude: bool = Field(
         False,
@@ -3531,36 +3530,38 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     secret_policy: Literal["", "redact", "hold", "refuse"] | None = Field(
         None,
         description="Namespace admins only, sent with no other change but "
-        "`secret_allow_patterns`: what the source's document writes do with a "
-        "credential-shaped value. redact masks it, hold keeps it out of search and fetch "
-        "behind a placeholder, refuse stores no such document; '' uses the deployment "
-        "default (`knowledge_secret_policy_default`); null leaves it as stored.",
+        "`secret_allow_patterns`, `exclude_authors` and `bot_threads`: what the source's "
+        "document writes do with a credential-shaped value. redact masks it, hold keeps it "
+        "out of search and fetch behind a placeholder, refuse stores no such document; '' "
+        "uses the deployment default (`knowledge_secret_policy_default`); null leaves it as "
+        "stored.",
     )
     secret_allow_patterns: (
         list[Annotated[str, Field(min_length=1, max_length=ALLOW_PATTERN_CHARS_MAX)]] | None
     ) = Field(
         None,
         max_length=ALLOW_PATTERNS_MAX,
-        description="Namespace admins only, sent with no other change but `secret_policy`: "
-        "RE2 patterns of identifiers that look like credentials and are not; a detected "
-        "value a pattern matches whole is kept as written. [] clears them; null leaves them "
-        "as stored.",
+        description="Namespace admins only, sent with no other change but `secret_policy`, "
+        "`exclude_authors` and `bot_threads`: RE2 patterns of identifiers that look like "
+        "credentials and are not; a detected value a pattern matches whole is kept as "
+        "written. [] clears them; null leaves them as stored.",
     )
     exclude_authors: list[Annotated[str, Field(pattern=EXCLUDE_AUTHOR_RE.pattern)]] | None = Field(
         None,
         max_length=EXCLUDE_AUTHORS_MAX,
         description="Namespace admins only, for a chat source, sent with no other change but "
-        "the secret policy fields: the member and bot ids whose messages the source leaves "
-        "out of its copies, and `answer_app` for posts marked `loom_answer` (the default). "
-        "[] keeps every message from the next pass; null leaves it as stored.",
+        "`secret_policy`, `secret_allow_patterns` and `bot_threads`: the member and bot ids "
+        "whose messages the source leaves out of its copies, and `answer_app` for posts "
+        "marked `loom_answer` (the default). [] keeps every message from the next pass; null "
+        "leaves it as stored.",
     )
     bot_threads: KnowledgeSourceBotThreads | None = Field(
         None,
         description="Namespace admins only, for a chat source, sent with no other change but "
-        "`exclude_authors` and the secret policy fields: whether the source leaves out the "
-        "threads no person wrote in, and the channels and authors whose such threads it "
-        "keeps. It replaces the stored rule, which is off by default, from the next pass; "
-        "null leaves it as stored.",
+        "`secret_policy`, `secret_allow_patterns` and `exclude_authors`: whether the source "
+        "leaves out the threads no person wrote in, and the channels and authors whose such "
+        "threads it keeps. It replaces the stored rule, which is off by default, from the "
+        "next pass; null leaves it as stored.",
     )
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."

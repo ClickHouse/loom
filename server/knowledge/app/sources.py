@@ -100,6 +100,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
     KnowledgeSourceAssignment,
+    KnowledgeSourceBotThreads,
     KnowledgeSourceChannel,
     KnowledgeSourceCheck,
     KnowledgeSourceCheckInput,
@@ -4027,7 +4028,9 @@ async def _set_screening(
             secret_policy=now.secret_policy if input.secret_policy is None else input.secret_policy,
             secret_allow_patterns=now.secret_allow_patterns if patterns is None else patterns,
             exclude_authors=now.exclude_authors if authors is None else authors,
-            bot_threads=now.bot_threads if input.bot_threads is None else _bot_threads(input),
+            bot_threads=(
+                now.bot_threads if input.bot_threads is None else _bot_threads(input.bot_threads)
+            ),
         )
         if after != now:
             await source_controls.write_controls(
@@ -4036,10 +4039,9 @@ async def _set_screening(
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
-def _bot_threads(input: KnowledgeSourceUpdateInput) -> controls_domain.BotThreads:
-    """The bot thread rule an update sent, each list without repeats, in the order sent."""
-    sent = input.bot_threads
-    assert sent is not None
+def _bot_threads(sent: KnowledgeSourceBotThreads) -> controls_domain.BotThreads:
+    """The bot thread rule an update sent, as stored: each list without repeats, in the
+    order sent."""
     return controls_domain.BotThreads(
         sent.exclude,
         tuple(dict.fromkeys(sent.keep_channels)),
@@ -6263,9 +6265,9 @@ def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> 
 
 def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
     """The secret policy a call set and how many allow patterns and excluded authors, and
-    its bot thread switch with how many channels and authors it keeps, never the patterns
-    or the ids: an identifier a pattern names may be one the source's documents hold, and
-    an author id names a person."""
+    its bot thread switch with how many channels and authors the stored rule keeps, never
+    the patterns or the ids: an identifier a pattern names may be one the source's
+    documents hold, and an author id names a person."""
     out: dict[str, Any] = {}
     if input.secret_policy is not None:
         out["secret_policy"] = input.secret_policy
@@ -6273,7 +6275,8 @@ def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
         out["secret_allow_pattern_count"] = len(input.secret_allow_patterns)
     if input.exclude_authors is not None:
         out["exclude_author_count"] = len(input.exclude_authors)
-    if (rule := input.bot_threads) is not None:
+    if input.bot_threads is not None:
+        rule = _bot_threads(input.bot_threads)  # the stored rule, repeats dropped
         out["bot_threads_exclude"] = rule.exclude
         out["bot_threads_keep_channel_count"] = len(rule.keep_channels)
         out["bot_threads_keep_author_count"] = len(rule.keep_authors)

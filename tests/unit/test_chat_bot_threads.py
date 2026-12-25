@@ -6,6 +6,7 @@ to admins, refused on another kind, and read fail-closed like the other controls
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -238,10 +239,10 @@ def test_a_rule_past_its_bounds_is_refused_before_the_handler(rule: dict[str, An
         KnowledgeSourceBotThreads.model_validate(rule)
 
 
-def test_the_audit_counts_the_lists_and_names_no_id() -> None:
+def test_the_audit_counts_the_stored_lists_and_names_no_id() -> None:
     assert app._screening_audit(_update(bot_threads=RULE)) == {
         "bot_threads_exclude": True,
-        "bot_threads_keep_channel_count": 2,
+        "bot_threads_keep_channel_count": 1,  # the repeated channel is stored once
         "bot_threads_keep_author_count": 1,
     }
 
@@ -305,52 +306,94 @@ def test_a_turn_applies_the_rule_only_once_every_process_stores_it(
     assert asked == []
 
 
-def test_threads_left_out_are_kept_under_the_lists_that_decided_them() -> None:
-    """Fails when a thread left out under other lists, or one leg 1 no longer lists, is
-    still taken as left out: a kept channel or author would never be read."""
+def test_threads_left_out_are_kept_down_to_their_channel_s_walk_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread left out at or above its channel's walk floor is dropped (the
+    daily walk would fetch it again each day), when one below the floor or of a channel
+    the source no longer reads is kept, or when the bound drops a thread that started
+    later before one that started first."""
     from server.knowledge.app import source_sync_slack as sync
+    from server.settings import settings
 
-    now = AT + timedelta(days=1)
-    rule = BotThreads(True, keep_channels=(CID,))
-    recent, old = slack.ts_of(now - timedelta(hours=3)), slack.ts_of(now - timedelta(days=5))
+    monkeypatch.setattr(sync, "_walk_floor", lambda t, cid: AT - timedelta(days=30))
+    ts = {age: slack.ts_of(AT - timedelta(days=age)) for age in (1, 10, 29, 31)}
     t: Any = SimpleNamespace(
-        now=now,
-        bot_threads=rule,
-        exclude_authors=("answer_app",),
-        bot_left_out={f"{OTHER}/{recent}": "r1", f"{OTHER}/{old}": "r0"},
+        bot_threads=BotThreads(True),
+        entries={OTHER: {}},
+        bot_left_out={
+            **{f"{OTHER}/{ts[age]}": f"r{age}" for age in ts},
+            f"C0123GONE/{ts[1]}": "r",  # a channel the source no longer reads
+        },
     )
-    state = sync._left_out_state(t)
-    assert state["threads"] == {f"{OTHER}/{recent}": "r1"}
-    assert sync._left_out_before(state, rule, ("answer_app",)) == state["threads"]
-    wider = BotThreads(True, keep_channels=(CID, OTHER))
-    assert sync._left_out_before(state, wider, ("answer_app",)) == {}
-    assert sync._left_out_before(state, rule, ()) == {}  # another exclude_authors
-    assert sync._left_out_before(state, BotThreads(), ("answer_app",)) == {}
+    kept = {f"{OTHER}/{ts[age]}": f"r{age}" for age in (1, 10, 29)}
+    assert sync._left_out_state(t) == kept
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 2)
+    assert sync._left_out_state(t) == {f"{OTHER}/{ts[age]}": f"r{age}" for age in (1, 10)}
     t.bot_threads = BotThreads()
     assert sync._left_out_state(t) == {}
+
+
+def test_threads_left_out_are_read_again_under_other_lists() -> None:
+    """Fails when a thread left out under other keep lists, excluded authors or retention
+    is still taken as left out: a kept author or a person's message the new retention
+    keeps would never be read."""
+    from server.knowledge.app import source_sync_slack as sync
+
+    rule = BotThreads(True, keep_channels=(CID,))
+    lists = sync._lists_key(rule, ("answer_app",), 0)
+    detail = {sync.BOT_THREADS_SEEN: {f"{OTHER}/1.0": "r1"}, sync.BOT_THREADS_LISTS: lists}
+    assert sync._left_out_before(detail, rule, lists) == {f"{OTHER}/1.0": "r1"}
+    others = [
+        sync._lists_key(BotThreads(True, keep_channels=(CID, OTHER)), ("answer_app",), 0),
+        sync._lists_key(rule, (), 0),
+        sync._lists_key(rule, ("answer_app",), 30),
+    ]
+    for other in others:
+        assert other != lists and sync._left_out_before(detail, rule, other) == {}
+    assert sync._left_out_before(detail, BotThreads(), lists) == {}
+
+
+def test_the_left_out_threads_are_a_map_keyed_by_document() -> None:
+    """Fails when the left-out threads go into the sync state's head: under the Postgres
+    authority every turn would write the whole map, not the entries it changed."""
+    from server.knowledge.app import source_sync_slack as sync
+    from server.knowledge.store import sources as sources_store
+
+    row = sources_store.state_row(
+        SID, "", {sync.BOT_THREADS_SEEN: {f"{OTHER}/1.0": "r1"}, sync.BOT_THREADS_LISTS: "d"}
+    )
+    assert list(row.members) == [sync.BOT_THREADS_SEEN]
+    assert json.loads(row.detail) == {sync.BOT_THREADS_LISTS: "d"}
 
 
 # ---- a removal a hold deferred -----------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("rule", "verdict"),
+    ("rule", "ready", "verdict"),
     [
-        (BotThreads(True), "remove"),
-        (BotThreads(True, keep_channels=(OTHER,)), "remove"),
-        (BotThreads(True, keep_channels=(CID,)), "cancel"),  # its channel is kept now
-        (BotThreads(), "cancel"),  # the rule is off
+        (BotThreads(True), True, "remove"),
+        (BotThreads(True, keep_channels=(OTHER,)), True, "remove"),
+        (BotThreads(True, keep_channels=(CID,)), True, "cancel"),  # its channel is kept now
+        (BotThreads(), True, "cancel"),  # the rule is off
+        (BotThreads(True), False, "keep"),  # an older build may still copy the thread
     ],
 )
 def test_a_released_hold_removes_a_bot_thread_while_the_rule_still_leaves_it_out(
-    monkeypatch: pytest.MonkeyPatch, rule: BotThreads, verdict: str
+    monkeypatch: pytest.MonkeyPatch, rule: BotThreads, ready: bool, verdict: str
 ) -> None:
     from server.knowledge.app import slack_release, source_controls
 
     async def controls_of(src: Any) -> Controls:
         return Controls(SID, bot_threads=rule)
 
+    async def fleet(migration: int) -> bool:
+        assert migration == sc.BOT_THREADS_MIGRATION
+        return ready
+
     monkeypatch.setattr(source_controls, "controls_of", controls_of)
+    monkeypatch.setattr(slack_release, "fleet_at_cached", fleet)
     src: Any = SimpleNamespace(active=True, kind="slack")
     uri = slack.thread_address("T0123TEAM", CID, slack.ts_of(AT))
     record: Any = SimpleNamespace(removal_id="r1", rule_id=BOT_THREAD_MARK, source_uri=uri)

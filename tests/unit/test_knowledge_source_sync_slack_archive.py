@@ -796,6 +796,24 @@ def test_a_thread_no_person_wrote_in_is_left_out_of_an_import_as_live_sync_leave
     assert counts.documents == documents
 
 
+def test_a_source_rule_keeps_out_a_bot_thread_before_the_bot_thread_rule(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As live sync, which checks the source's rules on a thread's listing before it reads
+    # the thread, so the two agree on the count and on what a hold's release judges.
+    _excluding(monkeypatch)
+    src = _added(world, links=LINKS)
+    world.set_controls(src)
+    world.controls[src.name] |= {"bot_threads_exclude": 1}
+    alone = _thread(world, DESIGN, OLD, [OLD + timedelta(hours=1)])
+    for m in world.slack.threads[(DESIGN, alone)]:
+        m.update(user=HELPER, bot_id=HELPER_BOT)
+    _rule(world, "r_1", "author", {"non_human": "true"}, age_s=7200)
+    _, counts = _preview(world, leg, src, monkeypatch)
+
+    assert counts.skipped == {"rule": 2} and counts.documents == 0
+
+
 @pytest.mark.parametrize("status", [s for s in slack_domain.CHANNEL_STATUSES if s != "ok"])
 def test_every_status_a_turn_stops_a_channel_for_skips_it_under_its_own_word(
     status: str,

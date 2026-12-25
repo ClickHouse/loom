@@ -362,6 +362,7 @@ DOCUMENT_MAPS = frozenset(
         "rolling_purge_below",
         "rolling_expired",
         "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
+        "slack_bot_threads_left_out",  # a chat source's (`source_sync_slack.BOT_THREADS_SEEN`)
     }
 )
 # The sync state's end of a source's first full listing that completed, set once: a source

@@ -4404,16 +4404,25 @@ still passes the gate, and removes it when the re-read shows the reaction.
 (`Controls.bot_threads`, set with `knowledge.source.update` and `bot_threads`), a thread
 the gate admits is not written when every turn of its render has author kind `bot`, unless
 the rule keeps its channel or one of its messages is by an author it keeps, named as
-`exclude_authors` names one (`_left_out_bot_thread`). The turn counts each such thread in
-`skipped` and in `bot_threads_left_out`. A stored copy of one is removed when the thread is
-next read, by a listing that sees it changed or by a reply round, with cause
-`excluded_author` and the entry `bot_thread` (`slack_domain.BOT_THREAD_MARK`) as its rule
-id. No pass removes the stored copies when the rule changes. A thread left out with no
-copy is kept in the sync state at its revision under the lists that decided it
-(`slack_bot_threads_left_out`, the threads leg 1 still lists, at most 10,000): a later
-listing at that revision leaves it out again unread, and a reply moves the revision, so
-the thread is read and written once a person replies. The turn applies the rule only once
-every live process runs migration 413 (`BOT_THREADS_MIGRATION`).
+`exclude_authors` names one (`_bot_only`). The render is the copy's: without the messages
+past the retention cut-off, unless a legal hold covers the thread, and without those of
+the excluded authors. A reply round checks the opt-out reaction first. The turn counts
+each such thread in `skipped` and in `bot_threads_left_out`. A stored copy of one is
+removed when the thread is next read, by a listing that sees it changed or by a reply
+round, with cause `excluded_author` and the entry `bot_thread`
+(`slack_domain.BOT_THREAD_MARK`) as its rule id. No pass removes the stored copies when
+the rule changes. A thread left out with no copy is kept in the sync state at its
+revision (`slack_bot_threads_left_out`, a map keyed by document, so under the Postgres
+authority a turn writes only the entries it changed), under a digest of the rule's lists,
+`exclude_authors` and the retention days (`slack_bot_threads_lists`). A later listing at
+that revision, by leg 1 or by the daily walk, leaves it out again unread; a reply moves
+the revision, so the thread is read and written once a person replies, and a listing at
+another revision, of a stored copy or of a thread a hold covers drops the entry. An entry
+is kept while its thread starts at or above its channel's walk floor (`_walk_floor`), the
+lowest a listing reaches, and the map holds at most `knowledge_source_max_documents`
+entries, the threads that started first dropped first. The turn applies the rule only once
+every live process runs migration 413 (`BOT_THREADS_MIGRATION`), and until then a released
+hold keeps (`keep`) the copies it deferred under the rule.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,

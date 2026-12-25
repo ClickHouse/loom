@@ -514,6 +514,10 @@ is checked once the thread is read, before it is stored.
   keeps out every thread the person wrote in; an author rule only the threads they
   started. In a channel-day an author rule leaves out that writer's messages, and a
   channel or length rule judges the day whole.
+- **Threads no person wrote in**: a namespace admin can have the source leave out each
+  thread in which only bots, apps, integrations or webhooks wrote, keeping those of named
+  channels and authors, and copy it once a person replies
+  ([threads no person wrote in](../features/provenance.md#threads-no-person-wrote-in)).
 
   ```bash
   loom sources rules add --namespace eng --name eng-slack --non-human --dry-run

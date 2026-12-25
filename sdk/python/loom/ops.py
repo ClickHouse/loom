@@ -28807,7 +28807,7 @@ class StoreCheck(TypedDict, total=False):
 
 
 class KnowledgeSourceBotThreads(TypedDict, total=False):
-    "A chat source's rule for threads no person wrote in. Agents have no say: a"
+    "A chat source's rule for threads no person wrote in, set by a namespace admin."
 
     exclude: NotRequired[bool]
     keep_channels: NotRequired[list[str]]

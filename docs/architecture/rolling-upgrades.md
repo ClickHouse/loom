@@ -20185,9 +20185,13 @@ in ClickHouse as before.
      removes under the rule has the cause `excluded_author`, which N-1 knows, with the
      rule id `bot_thread`; N-1's hold release finds no such entry in the source's
      `exclude_authors` and keeps the copy (`cancel`), so N's next read of the thread
-     removes it again. N-1 serves no `bot_threads` on `knowledge.source.list` or
-     `inspect` and no `sync.bot_threads_left_out`, which clients read as absent and 0, and
-     keeps N's `slack_bot_threads_left_out` in the sync state unread. An archive import
+     removes it again, and N's release answers `keep` for such a record until
+     `machines.fleet_at_cached` holds. N-1 serves no `bot_threads` on
+     `knowledge.source.list` or `inspect` and no `sync.bot_threads_left_out`, which clients
+     read as absent and 0. N-1 keeps N's `slack_bot_threads_lists` key and
+     `slack_bot_threads_left_out` map as it keeps any sync state key it does not read
+     (under the Postgres authority it writes the map's entries into the head's `detail`,
+     and N's next write moves them back to `loom.cursor_entries`). An archive import
      job N counted under the skip reason `bot_thread` shows that code as sent on N-1's
      dashboard and command line, which have no words for it. A rollback leaves the
      columns. `tests/unit/test_chat_bot_threads.py` checks the gate on the write and on

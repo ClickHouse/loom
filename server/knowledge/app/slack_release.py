@@ -28,7 +28,9 @@ Registered at import for the release leg of `knowledge_source_governance`
   when the source is gone; once the list drops one of them the thread is kept (`cancel`),
   as the next pass writes it again. A thread the bot thread rule left out
   (`slack_domain.BOT_THREAD_MARK`) is removed while the rule is on and does not keep its
-  channel, and kept (`cancel`) once either changes; the next pass decides it again.
+  channel, and kept (`cancel`) once either changes; the next pass decides it again. Until
+  every live process runs the migration that stores the rule it stays deferred (`keep`):
+  a build that copies such threads may still take the source's turns.
 """
 
 from __future__ import annotations
@@ -38,13 +40,18 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from server.auth.machines import fleet_at_cached
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware
 from server.knowledge.app import document_state, hold_release, source_controls
 from server.knowledge.app.hold_release import Verdict
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.removals import Removal
-from server.knowledge.domain.source_controls import BotThreads, ControlsUnreadable
+from server.knowledge.domain.source_controls import (
+    BOT_THREADS_MIGRATION,
+    BotThreads,
+    ControlsUnreadable,
+)
 from server.knowledge.domain.sources import KnowledgeSource, channel_items, json_object
 from server.knowledge.store import sources as sources_store
 
@@ -174,7 +181,9 @@ async def excluded_author(
     next pass would leave it empty again, or for a thread the bot thread rule left out,
     while the rule is on and does not keep the thread's channel; `cancel` once that no
     longer holds, as the next pass writes the thread again. `keep` (asked next pass) when
-    the controls cannot be read. No Slack request."""
+    the controls cannot be read, and for a bot thread until every live process runs the
+    migration that stores the rule, so a build that copies the thread and one that removes
+    it never take turns. No Slack request."""
     if src is None or not src.active or src.kind != "slack":
         return {r.removal_id: "remove" for r in removals}
     try:
@@ -183,17 +192,28 @@ async def excluded_author(
         return {r.removal_id: "keep" for r in removals}
     listed = {slack_domain.excluded_mark(e) for e in controls.exclude_authors}
     rule = controls.bot_threads
-    return {r.removal_id: _excluded_verdict(r, listed, rule) for r in removals}
+    if any(slack_domain.BOT_THREAD_MARK in _named(r) for r in removals):
+        rule_live = await fleet_at_cached(BOT_THREADS_MIGRATION)
+    else:
+        rule_live = True  # no record asks
+    return {r.removal_id: _excluded_verdict(r, listed, rule, rule_live) for r in removals}
 
 
-def _excluded_verdict(r: Removal, listed: set[str], rule: BotThreads) -> Verdict:
+def _named(r: Removal) -> set[str]:
+    """The entries a record's `rule_id` names (`slack_domain.excluded_by`)."""
+    return set(filter(None, r.rule_id.split(",")))
+
+
+def _excluded_verdict(r: Removal, listed: set[str], rule: BotThreads, rule_live: bool) -> Verdict:
     """`remove` while `listed` (the source's entries, each as `excluded_mark` records it)
-    holds every entry the record names (`slack_domain.excluded_by`), the bot thread mark
-    counting as listed while `rule` leaves out threads of the record's channel; else
-    `cancel`."""
+    holds every entry the record names, the bot thread mark counting as listed while
+    `rule` leaves out threads of the record's channel; else `cancel`. A bot thread record
+    is `keep` until the rule is live on every process (`rule_live`)."""
+    named = _named(r)
+    if slack_domain.BOT_THREAD_MARK in named and not rule_live:
+        return "keep"
     if rule.exclude and slack_domain.channel_of(r.source_uri) not in rule.keep_channels:
         listed = listed | {slack_domain.BOT_THREAD_MARK}
-    named = set(filter(None, r.rule_id.split(",")))
     return "remove" if named and named <= listed else "cancel"
 
 
