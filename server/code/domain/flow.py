@@ -8,7 +8,7 @@ from typing import Any
 
 from server.code.domain.anchor import bare_name
 from server.code.domain.declaration import Declarations, _name_node
-from server.code.domain.extract.edges_treesitter import _call_name
+from server.code.domain.extract.edges_treesitter import _CALL_NODE_BY_LANG, _call_name, _is_call
 from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.symbol_body import retained_source_lines
 
@@ -31,7 +31,6 @@ _FUNCTIONS = {
     "func_literal",
     "closure_expression",
 }
-_CALLS = {"call", "call_expression", "method_invocation"}
 
 
 @dataclass
@@ -65,7 +64,7 @@ def _literal(node: Any) -> str:
     return ""
 
 
-def _boundary(node: Any, name: str) -> tuple[str, str]:
+def _boundary(node: Any, name: str, lang: str) -> tuple[str, str]:
     fn = node.child_by_field_name("function")
     if fn is None:
         return "", ""
@@ -78,8 +77,20 @@ def _boundary(node: Any, name: str) -> tuple[str, str]:
         return "dynamic_import", _literal(values[0]) if values else ""
     if fn.type in {"subscript", "subscript_expression", "index_expression"}:
         key = fn.child_by_field_name("subscript") or fn.child_by_field_name("index")
+        # Go also parses generic calls such as F[T](a, b) as indexed calls.
+        # A literal key is never a type. The edge must still bind the operand.
+        if (
+            lang == "go"
+            and name
+            and key is not None
+            and key.type in {"identifier", "selector_expression"}
+        ):
+            return "", ""
         return "keyed_dispatch", _literal(key)
-    if fn.type in _CALLS or fn.type in {"pointer_expression", "parenthesized_expression"}:
+    if _is_call(fn, _CALL_NODE_BY_LANG.get(lang), lang) or fn.type in {
+        "pointer_expression",
+        "parenthesized_expression",
+    }:
         return "computed_call", ""
     return "", ""
 
@@ -98,6 +109,8 @@ def inspect_body(row: Row, text: str) -> Facts:
     if body is None:
         return facts
     facts.parsed = True
+    lang = "typescript" if parsed.grammar == "tsx" else parsed.grammar
+    call_node = _CALL_NODE_BY_LANG.get(lang)
     calls: Counter[tuple[int, str]] = Counter()
     mentioned: Counter[tuple[int, str]] = Counter()
     pending = [body]
@@ -109,10 +122,10 @@ def inspect_body(row: Row, text: str) -> Facts:
         line = start + node.start_point[0]
         if node.type.endswith("identifier") and not node.named_child_count:
             mentioned[line, node.text.decode()] += 1
-        if node.type not in _CALLS:
+        if not _is_call(node, call_node, lang):
             continue
         name = bare_name(_call_name(node, parsed.source))
-        form, key = _boundary(node, name)
+        form, key = _boundary(node, name, lang)
         if form:
             facts.boundaries.append(
                 dict(

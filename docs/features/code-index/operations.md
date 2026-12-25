@@ -273,13 +273,16 @@ model or retrieving history or memory.
   callee IDs in `symbols` and names the call's path, line, tier and confidence.
   `shortest: true` means shortest among the eligible static calls. Each call
   needs a current binding with confidence at least 0.8 and a matching call
-  expression in the caller's retained source. A parser match can still name
-  the wrong target. Coverage is a lower bound.
+  expression in the caller's current source. If an unchanged parser chunk
+  predates the file revision, Loom checks the range in the indexed Git blob.
+  A `source_unverified` boundary means Loom could not verify the call in
+  current source. A parser match can still name the wrong target. Coverage
+  is a lower bound.
 - On `no_path` or `limit`, inspect `frontier` and `boundaries`. The latter lists
   up to eight possible dispatch sites and gaps in the evidence. A literal key
   can help locate the missing implementation. Neither status proves absence.
   The walk stops at six hops, 512 symbol IDs, 2,048 edge rows or 24 source
-  reads. `stop` names a bound that cut the read. A deadline returns
+  spans. `stop` names a bound that cut the read. A deadline returns
   `status: deadline`.
 - For `ambiguous` or `missing_endpoint`, qualify the indicated endpoint.
   `same_endpoint` indicates a single definition. On `drift` the index has no

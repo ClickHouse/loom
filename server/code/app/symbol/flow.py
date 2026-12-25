@@ -7,6 +7,7 @@ import time
 from collections import defaultdict
 
 from server.code.api.models_common import _safe_path
+from server.code.api.models_read import CodeReadRange
 from server.code.api.models_symbol import EDIT_NAME_CHARS, CodeEditContextInput, CodeSymbolOutput
 from server.code.app import shipments
 from server.code.app.common import (
@@ -15,13 +16,14 @@ from server.code.app.common import (
     schedule_code_trace,
 )
 from server.code.app.index.denylist import under_prefixes
+from server.code.app.index.gitrepo import SOURCE_BYTES_PER_REQUEST
+from server.code.app.read import fill_verified_ranges
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.app.symbol.edit_budget import _price, _too_small
 from server.code.app.symbol.edit_calls import CALLEE_MIN_CONFIDENCE
 from server.code.app.symbol.edit_reads import _revision
 from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.app.symbol.resolve import (
-    _indexed_commit,
     _parse_location,
     _resolve_symbols,
     symbol_body,
@@ -52,6 +54,7 @@ from server.settings.catalog import OP_BUDGETS_P99_MS
 # Bound source reads independently of the graph. Each caller is parsed at most once.
 _MAX_BODIES = 24
 _MAX_SOURCE_CHARS = 64 * 1024
+_MAX_SOURCE_LINES = 4000
 
 
 class _Read:
@@ -122,14 +125,68 @@ class _Read:
             file = self.files.get(row["path"])
             if (
                 file
-                and (row["tier"] != "scip" or row["path"] not in self.stale)
                 and not file["index_error"]
                 and file["blob_sha"]
-                and _revision(row) == file["indexed_commit"]
-                and _revision(row)
+                and file["indexed_commit"]
+                and self.current(row)
                 and 1 <= row["start_line"] <= row["end_line"] <= file["loc"]
             ):
                 self.nodes[sid] = row
+
+    def current(self, row: Row) -> bool:
+        # Ingest keeps a live parser row across file edits when the span or edge
+        # is unchanged. Compiler rows can outlive the parse that produced them.
+        revision = _revision(row)
+        return bool(revision) and (
+            row["tier"] == "treesitter"
+            or (
+                row["tier"] == "scip"
+                and row["path"] not in self.stale
+                and revision == self.files[row["path"]]["indexed_commit"]
+            )
+        )
+
+    async def retained(self, sid: str) -> str:
+        row = self.nodes[sid]
+        if row["end_line"] - row["start_line"] >= _MAX_SOURCE_LINES:
+            return ""
+        return await symbol_body(
+            self.repo,
+            self.org,
+            self.ns,
+            {**row, "_extent_commit": _revision(row)},
+            expected_commit=self.files[row["path"]]["indexed_commit"],
+        )
+
+    async def verify_missing(self, bodies: dict[str, str]) -> None:
+        # An unchanged chunk can also predate the file. Accept only a complete
+        # range from the blob whose hash and revision the index records.
+        spans = {
+            sid: CodeReadRange(
+                path=row["path"],
+                start_line=row["start_line"],
+                end_line=row["end_line"],
+                status="not_indexed",
+            )
+            for sid, body in bodies.items()
+            if not body
+            and (row := self.nodes[sid])["tier"] == "treesitter"
+            and row["end_line"] - row["start_line"] < _MAX_SOURCE_LINES
+        }
+        if not spans:
+            return
+        pins = {r.path: self.files[r.path]["indexed_commit"] for r in spans.values()}
+        await fill_verified_ranges(
+            self.repo,
+            self.org,
+            self.ns,
+            list(spans.values()),
+            expected_revisions=pins,
+            max_source_bytes=SOURCE_BYTES_PER_REQUEST * len(spans) // _MAX_BODIES,
+        )
+        for sid, span in spans.items():
+            if span.status == "complete" and span.indexed_commit == pins[span.path]:
+                bodies[sid] = span.windows[0].text
 
     async def sources(self, owners: list[str]) -> None:
         missing = list(dict.fromkeys(s for s in owners if s not in self.facts))
@@ -137,45 +194,41 @@ class _Read:
         if len(missing) > room:
             self.stop = self.stop or "source_limit"
             missing = missing[:room]
+        retained = await gather_edit_reads(missing, self.retained)
+        bodies = dict(zip(missing, retained, strict=True))
+        await self.verify_missing(bodies)
 
-        async def read(sid: str) -> Facts:
-            row = self.nodes[sid]
-            revision = _revision(row)
-            if row["end_line"] - row["start_line"] >= 4000:
-                return Facts()
-            body = await symbol_body(
-                self.repo,
-                self.org,
-                self.ns,
-                {**row, "_extent_commit": revision},
-                expected_commit=revision,
-            )
+        async def parse(sid: str) -> Facts:
+            body = bodies[sid]
             if not body or len(body) > _MAX_SOURCE_CHARS:
                 return Facts()
-            return await asyncio.to_thread(inspect_body, row, body)
+            return await asyncio.to_thread(inspect_body, self.nodes[sid], body)
 
-        answers = await gather_edit_reads(missing, read)
+        answers = await gather_edit_reads(missing, parse)
         self.facts.update(zip(missing, answers, strict=True))
 
     async def edges(self, frontier: set[str], side: int, kind: str) -> list[Row]:
         ids = sorted(frontier)
-        if len(ids) > EDGE_READ_IDS_MAX:
-            ids = ids[:EDGE_READ_IDS_MAX]
-            self.stop = "node_limit"
         room = self.remaining_edges
         if kind == "overrides":
             room = min(room, 64)
         if not room or not ids:
             return []
-        rows = await self.repo.edges_for_symbols(
-            self.org,
-            self.ns,
-            ids,
-            direction="callers" if side else "callees",
-            edge_kinds=[kind],
-            limit=room,
-            with_revision=True,
-        )
+        rows: list[Row] = []
+        for offset in range(0, len(ids), EDGE_READ_IDS_MAX):
+            rows.extend(
+                await self.repo.edges_for_symbols(
+                    self.org,
+                    self.ns,
+                    ids[offset : offset + EDGE_READ_IDS_MAX],
+                    direction="callers" if side else "callees",
+                    edge_kinds=[kind],
+                    limit=room - len(rows),
+                    with_revision=True,
+                )
+            )
+            if len(rows) == room:
+                break
         self.remaining_edges -= len(rows)
         if len(rows) == room:
             self.stop = "edge_limit"
@@ -196,10 +249,9 @@ class _Read:
         node = self.nodes.get(edge["from_symbol_id"])
         return bool(
             node
-            and (edge["tier"] != "scip" or edge["path"] not in self.stale)
             and node["path"] == edge["path"]
             and node["qualified_name"] == edge["from_qualified_name"]
-            and _indexed_commit(edge["indexed_commit"]) == _revision(node)
+            and self.current(edge)
             and node["start_line"] <= edge["line"] <= node["end_line"]
         )
 
@@ -260,15 +312,15 @@ class _Read:
 
     async def siblings(self, ids: list[str]) -> list[Row]:
         """One family per exact base declaration. Never traverse overrides as calls."""
-        methods = {sid for sid in ids if self.nodes[sid]["kind"] == "method"}
-        rows = await self.edges(methods, 1, "overrides")
+        bases = set(ids)
+        rows = await self.edges(bases, 1, "overrides")
         await self.load([r["from_symbol_id"] for r in rows])
         await self.current_compiler_paths(rows)
         families: dict[str, set[str]] = defaultdict(set)
         for row in rows:
             base = row["to_symbol_id"]
             if (
-                base in methods
+                base in bases
                 and row["tier"] == "scip"
                 and self.owns(row)
                 and self.nodes[base]["qualified_name"] == row["to_qualified_name"]
@@ -297,7 +349,7 @@ class _Read:
             path=row["path"],
             start_line=row["start_line"],
             end_line=row["end_line"],
-            indexed_commit=_revision(row),
+            indexed_commit=self.files[row["path"]]["indexed_commit"],
             signature=symbol_signature(row),
         )
 

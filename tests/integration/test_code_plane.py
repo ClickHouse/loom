@@ -2424,3 +2424,60 @@ def send(table):
         missing = await handle_code_edit_context(other)
         assert missing.flow["status"] == "missing_endpoint"
         assert path not in missing.model_dump_json()
+
+
+async def test_edit_flow_uses_the_file_revision_when_ingest_keeps_parser_rows(
+    code_env, monkeypatch
+):
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app import read
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+    from tests.integration._resources import unique_org
+
+    repo, _, ns = code_env
+    org = unique_org("edit-flow")
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    path = "src/calc.py"
+    base = b"""def target():
+    return 1
+
+def middle():
+    return target()
+
+def start():
+    return middle() + 1
+"""
+    current = base.replace(b"+ 1", b"+ 2")
+    head = "b" * 40
+    await _ingest(repo, org, ns, source=base, path=path)
+    changed = await _ingest(repo, org, ns, source=current, sha=head, path=path)
+    assert changed.chunks_kept and changed.symbols_new == changed.edges_new == 0
+    await repo.set_state(org, ns, "git_head", head)
+    request = CodeEditContextInput(org=org, namespace=ns, name="start", flow_to="target")
+
+    async def mirror(_cfg):
+        return "local-mirror"
+
+    blob = base
+
+    async def show_file(git_dir, revision, name, *, max_bytes):
+        assert (revision, name) == (head, path)
+        return blob
+
+    monkeypatch.setattr(read, "present_dir", mirror)
+    monkeypatch.setattr(read.gitrepo, "show_file", show_file)
+    # The edited caller has a current chunk. The mirror cannot yet verify the next hop.
+    gap = (await handle_code_edit_context(request)).flow
+    assert gap["status"] == "no_path", gap
+    assert gap["boundaries"][0]["form"] == "source_unverified"
+    assert gap["boundaries"][0]["line"] == 5
+    blob = current
+    flow = (await handle_code_edit_context(request)).flow
+    assert flow["status"] == "found", flow
+    assert [h["line"] for h in flow["hops"]] == [8, 5]
+    assert all(s["indexed_commit"] == head for s in flow["symbols"])
+    assert "8\t    return middle() + 2" in flow["symbols"][0]["source"]
+    assert "5\t    return target()" in flow["symbols"][1]["source"]

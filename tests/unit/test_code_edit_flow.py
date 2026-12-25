@@ -182,7 +182,7 @@ async def test_a_compiler_reference_is_not_a_call(graph, code):
     "change",
     [
         dict(line=1),
-        dict(indexed_commit=OTHER),
+        dict(tier="scip", indexed_commit=OTHER),
         dict(path="src/other.py"),
         dict(confidence=0.6),
         dict(to_qualified_name="other::sink"),
@@ -194,6 +194,17 @@ async def test_mismatched_sites_and_weak_bindings_are_not_paths(graph, change):
     graph.link("start", "sink")
     graph.edges[0].update(change)
     assert (await run())["status"] == "no_path"
+
+
+async def test_older_live_parser_binding_still_requires_a_current_invocation(graph):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    graph.edges[0]["indexed_commit"] = OTHER
+    assert (await run())["status"] == "found"
+    graph.sources["start"] = "def start():\n    return sink\n"
+    result = await run()
+    assert result["status"] == "no_path"
+    assert result["boundaries"][0]["form"] == "invocation_unverified"
 
 
 async def test_hidden_and_overloaded_endpoints_do_not_start_a_walk(graph):
@@ -223,6 +234,10 @@ async def test_only_large_compiler_override_families_become_outlines(graph, memb
     for i in range(members):
         graph.node(f"variant{i}")
         graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+    # The compiler records both virtual methods and their overrides as functions.
+    for row in graph.rows:
+        if row["symbol_id"] != "start":
+            row.update(kind="function", tier="scip")
     result = await run()
     assert len(result["siblings"]) == members and result["symbols"][-1]["source"]
     assert all(s["signature"] and ("source" in s) == (members < 3) for s in result["siblings"])
@@ -342,3 +357,37 @@ async def test_receipts_include_each_served_flow_symbol_once(graph):
         Item(CODE_UNIT, "n", "start", 0),
         Item(CODE_UNIT, "n", "sink", 0),
     ]
+
+
+def test_call_forms_match_indexed_constructors_and_generic_calls():
+    script = "function run() { new Widget(); new pkg.Client(); }\n"
+    row = edit_row("id", "run", "src/app.ts", end_line=10)
+    assert inspect_body(row, script).calls == {(10, "Widget"), (10, "Client")}
+    source = """func run() {
+    NewArray[ColStr](first, second)
+    proto.Null[int32](nil)
+    handlers["orders"]()
+}
+"""
+    facts = inspect_body(edit_row("id", "run", "src/app.go", end_line=14), source)
+    assert facts.calls == {(11, "NewArray"), (12, "Null")}
+    assert [(s["line"], s["form"], s["key"]) for s in facts.boundaries] == [
+        (13, "keyed_dispatch", "orders")
+    ]
+
+
+async def test_frontier_reads_every_batch_inside_the_node_limit(graph, monkeypatch):
+    graph.node("start", "    left()\n    right()")
+    graph.node("left")
+    graph.node("right", "    sink()")
+    graph.link("start", "left")
+    graph.link("start", "right", 12)
+    graph.link("right", "sink")
+    monkeypatch.setattr(flow, "EDGE_READ_IDS_MAX", 1)
+    read = flow._Read(graph, "o", "n")
+    frontier = {"left", "right"}
+    assert await read.edges(frontier, 0, "calls") == [graph.edges[-1]]
+    assert graph.reads == [("callees", ["left"]), ("callees", ["right"])]
+    assert not read.stop and read.remaining_edges == flow.MAX_EDGES - 1
+    assert await read.edges(frontier, 1, "calls") == graph.edges[:2]
+    assert read.remaining_edges == flow.MAX_EDGES - 3
