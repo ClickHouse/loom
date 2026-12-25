@@ -48,9 +48,10 @@ async def test_a_batch_records_each_owner_unless_it_fails(world: World) -> None:
     prefix = pr_links.change_prefix(REPO)
     held = await item_links_read.derivations(ORG, NS, prefix)
     assert held == {prefix + "1": Derivation(101, digest_text(digests), "current")}
-    counted = await item_links_read.derivation_totals(ORG, NS, prefix, digest_text(digests))
-    assert counted == (1, 101) == totals(held, digest_text(digests))
-    assert await item_links_read.derivation_totals(ORG, NS, prefix, "closing=0f") == (0, 0)
+    at = (digest_text(digests), "closing=0f")
+    counted = await item_links_read.derivation_totals(ORG, NS, prefix, at)
+    assert counted == (1, 101) == totals(held, at)
+    assert await item_links_read.derivation_totals(ORG, NS, prefix, ("closing=0f",)) == (0, 0)
     world.fail = True
     with pytest.raises(ConnectionError):
         await item_links_write.assert_batch(

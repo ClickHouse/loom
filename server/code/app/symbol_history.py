@@ -197,8 +197,7 @@ async def handle_code_symbol_history(input: Any) -> Any:
             ),
         )
     pr_numbers = [int(r.get("pr_number") or 0) for r in prs]
-    await closing.attach(org, ns, prs)
-    linked = sorted({int(x) for r in prs for x in r["linked_issues"]})
+    linked = await _closed_by(org, ns, prs)
     with code_span("symbol_history.facts", seeds=len(pr_numbers)):
         gathered = await asyncio.gather(
             repo.items_by_number(org, ns, linked[:64]) if linked else _empty_dict(),
@@ -293,6 +292,13 @@ async def handle_code_symbol_history(input: Any) -> Any:
         before=iso_z(before),
         trace_run_id=trace_run_id,
     )
+
+
+async def _closed_by(org: str, ns: str, prs: list[dict[str, Any]]) -> list[int]:
+    """The issues the ledger rows `prs` close, sorted, once `closing.attach` has set each
+    row's `linked_issues`."""
+    await closing.attach(org, ns, prs)
+    return sorted({int(x) for r in prs for x in r["linked_issues"]})
 
 
 async def _empty_dict() -> dict[int, dict[str, Any]]:

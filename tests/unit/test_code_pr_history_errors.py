@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from server.code.workers import pr_history as w
+from tests.unit.code_closing_fakes import CFG, World, issue, ledger_row
+from tests.unit.code_closing_fakes import world as world  # the fixture
 from tests.unit.code_fixtures import repo_config
 
 
@@ -199,9 +201,10 @@ async def test_a_description_read_again_is_one_read_of_the_pr() -> None:
 async def test_a_pr_the_forge_no_longer_holds_reads_as_no_description(
     status: int, gone: bool
 ) -> None:
-    """A 404 or 410 for one PR says the forge holds no such PR (an admin deleted it): the
-    catch-up derives that change from its excerpt and reads on. Any other refusal is
-    raised with its status, and stops the pass's reads."""
+    """Read after a sync in which the same token read the repository, a 404 or 410 for one
+    PR says the forge holds no such PR (an admin deleted it): the catch-up derives that
+    change from its excerpt and reads on. Any other refusal is raised with its status, and
+    stops the pass's reads."""
     import httpx
 
     from server.clients import github as gh
@@ -216,6 +219,68 @@ async def test_a_pr_the_forge_no_longer_holds_reads_as_no_description(
             with pytest.raises(gh.GitHubError) as exc:
                 await w._forge_description(cfg, {"pr_number": 7})
             assert exc.value.status == status
+
+
+@pytest.mark.asyncio
+async def test_after_a_sync_the_forge_refused_no_description_is_read_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forge answers 404 for a repository the token cannot see as for a PR it no longer
+    holds. After a sync whose list read it refused, the catch-up reads no description, so
+    no 404 for a PR reads as one gone: a cut change keeps the links found past its cut
+    through a rules change. Once the sync answers, the description is read again."""
+    from server.clients import github as gh
+    from server.code.app import closing
+    from server.code.domain import pr_links
+    from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
+
+    cut = "x" * BODY_EXCERPT_CHARS
+    world.rows = {12: ledger_row(12, cut)}
+    await closing.record(CFG, [world.rows[12]], {12: f"{cut}\nCloses #7"})
+    monkeypatch.setattr(pr_links, "rules_digest", lambda: "0123456789abcdef")
+    real = closing.catch_up
+
+    async def catch_up(cfg: Any, repo: Any, refetch: Any, *, stop: Any) -> int:
+        return await real(CFG, world, refetch, stop=stop)  # the fake ledger's entry
+
+    async def no_items(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    repo = AsyncMock()
+
+    async def state(org: str, ns: str, key: str) -> str:
+        return "a" * 40 if key == "git_head" else ""
+
+    repo.get_state.side_effect = state
+    listed: list[Any] = [gh.GitHubError("404 Not Found: Org/Repo", status=404)]
+    bodies: list[Any] = [gh.GitHubError("404 Not Found", status=404)]
+
+    async def merged_prs_since(*_: Any, **__: Any) -> list[Any]:
+        if isinstance(answer := listed.pop(0), Exception):
+            raise answer
+        return list(answer)
+
+    async def merged_pr_body(*_: Any) -> str | None:
+        if isinstance(answer := bodies.pop(0), Exception):
+            raise answer
+        return str(answer)
+
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[_Cfg()]),
+        patch.object(gh, "merged_prs_since", merged_prs_since),
+        patch.object(gh, "merged_pr_body", merged_pr_body),
+        patch.object(gh, "github_items_since", no_items),
+        patch.object(w, "_backfill_windows", AsyncMock()),
+        patch.object(closing, "catch_up", catch_up),
+    ):
+        await w.run_pass()
+        assert len(world.batches) == 1 and len(bodies) == 1  # nothing derived, nothing read
+        listed.append([])
+        bodies[:] = [f"{cut}\nCloses #7\nCloses #8"]
+        await w.run_pass()
+    assert world.derived() == [[12], [12]] and bodies == []
+    assert [a.to_address for a in world.batches[-1][0].assertions] == [issue(7), issue(8)]
 
 
 @pytest.mark.asyncio

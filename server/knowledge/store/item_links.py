@@ -17,7 +17,7 @@ served only with its owner head and copies neither.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
@@ -721,20 +721,25 @@ async def derivations_by_prefix(
 
 
 async def derivation_totals(
-    org: str, namespace: str, prefix: str, digest: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    prefix: str,
+    digests: Collection[str],
+    *,
+    ch: _CHClient | None = None,
 ) -> tuple[int, int]:
     """(records, sum of their revisions) of the owners of `namespace` under `prefix` whose
-    record is under `digest`: one aggregate over `derivations_by_prefix`'s key range. The
-    digest is matched after FINAL picks each owner's newest record."""
+    record is under one of `digests`: one aggregate over `derivations_by_prefix`'s key
+    range. The digest is matched after FINAL picks each owner's newest record."""
     if not prefix:
         raise ValueError("a derivation prefix reads one writer's owners; '' reads every one")
     row = await (ch or _default_client()).query_one(
-        "SELECT countIf(profile_digest = {digest:String}) AS n, "
-        "sumIf(toUInt128(revision), profile_digest = {digest:String}) AS total "
+        "SELECT countIf(profile_digest IN {digests:Array(String)}) AS n, "
+        "sumIf(toUInt128(revision), profile_digest IN {digests:Array(String)}) AS total "
         f"FROM {DERIVATION_TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND startsWith(source_uri, {prefix:String})",
-        params={"org": org, "ns": namespace, "prefix": prefix, "digest": digest},
+        params={"org": org, "ns": namespace, "prefix": prefix, "digests": list(digests)},
     )
     return (int(row["n"]), int(row["total"])) if row else (0, 0)
 

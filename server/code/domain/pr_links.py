@@ -42,6 +42,10 @@ CODE_SOURCE_KEY: Final = "code.closing"
 OWNER_PREFIX: Final = "code:closing/"
 # The class a change's derivation record digests the closing rule under.
 CLOSING_CLASS: Final = "closing"
+# The class, at EXCERPT, of the record of a change whose links were read from its cut
+# excerpt alone: a pass that can read the description again derives it once more.
+TEXT_CLASS: Final = "text"
+EXCERPT: Final = "excerpt"
 # The trust entry that makes a reference into the change's own repository strong, named
 # apart from any source profile's trust entry (a rule id holds no ':').
 TRUST_ID: Final = "code_closing_same_repository"
@@ -127,6 +131,12 @@ def rules_digest() -> str:
     return hashlib.sha256(f"{_compiled().digest}\n{TRUST_ID}".encode()).hexdigest()[:16]
 
 
+def record_digests(*, excerpt: bool = False) -> dict[str, str]:
+    """The classes of a change's derivation record: the closing rule's digest, and
+    TEXT_CLASS when its links were read from a cut excerpt alone (`excerpt`)."""
+    return {CLOSING_CLASS: rules_digest()} | ({TEXT_CLASS: EXCERPT} if excerpt else {})
+
+
 def closing_refs(body: str, *, repository: str) -> list[ClosingRef]:
     """The issues `body`, a change's description without its Loom decisions block,
     closes: the shipped closing rule's link matches, a bare `#N` in `repository`, in text
@@ -197,7 +207,9 @@ __all__ = [
     "CLOSING_RULE",
     "CLOSING_WRITER",
     "CODE_SOURCE_KEY",
+    "EXCERPT",
     "OWNER_PREFIX",
+    "TEXT_CLASS",
     "TRUST_ID",
     "ClosingRef",
     "assertions",
@@ -210,6 +222,7 @@ __all__ = [
     "issue_address",
     "numbers_in",
     "owner_of",
+    "record_digests",
     "rules_digest",
     "trust",
 ]

@@ -47,6 +47,11 @@ def _owner(n: int) -> str:
     return pr_links.owner_of(pr_links.change_address(REPO, n))
 
 
+def _at_rules() -> str:
+    """The digest of a record derived from a change's whole text under the current rules."""
+    return digest_text({pr_links.CLOSING_CLASS: pr_links.rules_digest()})
+
+
 def _closes(owned: Asserted) -> list[str]:
     return [a.to_address for a in owned.assertions]
 
@@ -195,8 +200,7 @@ async def test_catch_up_logs_only_a_pass_that_derived_or_waits(
         await closing.catch_up(CFG, world)
         assert "1 changes derived" in caplog.text
         caplog.clear()
-        at_digest = digest_text({pr_links.CLOSING_CLASS: pr_links.rules_digest()})
-        world.records[_owner(9)] = Derivation(109, at_digest, "current")
+        world.records[_owner(9)] = Derivation(109, _at_rules(), "current")
         world.state.clear()
         assert await closing.catch_up(CFG, world) == 0
     assert world.reads[-2:] == ["versions", "records"] and closing.STATE_KEY in world.state
@@ -258,10 +262,57 @@ async def test_a_spent_pass_reads_no_description_again_and_a_stopped_one_writes_
     assert fetched == [2, 1] and len(world.batches) == 1
 
 
-async def test_an_entry_with_no_forge_reads_its_excerpts(world: World) -> None:
+async def test_cut_changes_waiting_for_a_read_leave_the_pass_to_the_others(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where descriptions are read again, a pass takes REFETCH_PER_PASS cut changes at
+    most: one the forge leaves waiting keeps no room from the older changes whose excerpt
+    is whole, and only the changes taken are read."""
+    monkeypatch.setattr(closing, "CATCH_UP_ROWS", 3)
+    monkeypatch.setattr(closing, "REFETCH_PER_PASS", 1)
+    rows = {n: ledger_row(n, CUT) for n in (4, 5)} | {n: ledger_row(n, "") for n in (1, 2, 3)}
+    world.rows = dict(rows)
+    fetched: list[int] = []
+    refetch = _rereads({n: GitHubError("rate limited") for n in (4, 5)}, fetched)
+    assert await closing.catch_up(CFG, world, refetch) == 2
+    assert await closing.catch_up(CFG, world, refetch) == 1
+    assert world.derived() == [[3, 2], [1]] and fetched == [5, 5]
+    assert [r for r in world.reads if isinstance(r, tuple)] == [
+        ("bodies", [5, 3, 2]),
+        ("bodies", [5, 1]),
+    ]
+    # with no second read every change is derived from its excerpt, newest first
+    plain = World(*rows.values())
+    monkeypatch.setattr(item_links_write, "assert_batch", plain.assert_batch)
+    monkeypatch.setattr(item_links_read, "derivations", plain.derivations)
+    monkeypatch.setattr(item_links_read, "derivation_totals", plain.derivation_totals)
+    assert await closing.catch_up(CFG, plain) == 3
+    assert await closing.catch_up(CFG, plain) == 2
+    assert [sorted(b) for b in plain.derived()] == [[3], [4, 5], [1, 2]]
+
+
+async def test_a_change_derived_from_its_cut_excerpt_alone_is_read_again_once_it_can_be(
+    world: World,
+) -> None:
+    """With no second read a cut change is derived from its excerpt, in a batch whose
+    records say so. Such a record stands while no description can be read, the totals
+    included, and is behind once one can: a link past the cut is then found."""
     world.rows = {1: ledger_row(1, f"Fixes #5\n{CUT}")}
     assert await closing.catch_up(CFG, world) == 1
     assert _closes(world.batches[0][0]) == [issue(5)] and closing.STATE_KEY in world.state
+    excerpt = digest_text(pr_links.record_digests(excerpt=True))
+    assert world.records[_owner(1)].digest == excerpt == f"{_at_rules()};text=excerpt"
+    world.rows[2] = ledger_row(2, "Fixes #12")
+    await closing.record(CFG, [world.rows[2]], {})
+    world.reads.clear()
+    assert await closing.catch_up(CFG, world) == 0
+    assert world.reads == ["generation", "totals"]
+    full = _rereads({1: f"Fixes #5\n{CUT}\nCloses #6"})
+    assert await closing.catch_up(CFG, world, full) == 1
+    assert _closes(world.batches[-1][0]) == [issue(5), issue(6)]
+    assert world.records[_owner(1)].digest == _at_rules()
+    world.reads.clear()
+    assert await closing.catch_up(CFG, world, full) == 0 and world.reads == ["generation"]
 
 
 async def test_a_tombstoned_row_retracts_its_links_without_a_read(world: World) -> None:
@@ -372,8 +423,8 @@ async def test_a_failed_record_leaves_the_owner_for_the_next_catch_up(
             if r["source_uri"].startswith(prefix)
         }
 
-    async def counted(org: str, ns: str, prefix: str, digest: str) -> tuple[int, int]:
-        return totals(await derivations(org, ns, prefix), digest)
+    async def counted(org: str, ns: str, prefix: str, digests: Any) -> tuple[int, int]:
+        return totals(await derivations(org, ns, prefix), digests)
 
     monkeypatch.setattr(item_links_read, "derivations", derivations)
     monkeypatch.setattr(item_links_read, "derivation_totals", counted)

@@ -5,7 +5,7 @@ links' writer and record reads to it."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -41,9 +41,9 @@ def issue(n: int) -> str:
     return pr_links.issue_address(REPO, n)
 
 
-def totals(records: Mapping[str, Derivation], digest: str) -> tuple[int, int]:
-    """`derivation_totals` over `records`: the count and sum of those under `digest`."""
-    at = [d.revision for d in records.values() if d.digest == digest]
+def totals(records: Mapping[str, Derivation], digests: Collection[str]) -> tuple[int, int]:
+    """`derivation_totals` over `records`: the count and sum of those under `digests`."""
+    at = [d.revision for d in records.values() if d.digest in digests]
     return len(at), sum(at)
 
 
@@ -92,11 +92,11 @@ class World:
         return {k: d for k, d in self.records.items() if k.startswith(prefix)}
 
     async def derivation_totals(
-        self, org: str, ns: str, prefix: str, digest: str
+        self, org: str, ns: str, prefix: str, digests: Collection[str]
     ) -> tuple[int, int]:
         assert prefix == pr_links.change_prefix(REPO)
         self.reads.append("totals")
-        return totals(self.records, digest)
+        return totals(self.records, digests)
 
     async def assert_batch(
         self,

@@ -166,18 +166,8 @@ async def _run(result: CodePrHistoryResult) -> None:
             if await awaits_first_index(cfg, repo):
                 result.note = f"{cfg.label}: no git_head watermark yet; run `loom code backfill`"
                 continue
-            async with _entry_lease(cfg):
-                keep = KeepOut(cfg, WORKER_ACTOR)
-                if cfg.pr_source == "git":
-                    await sync_git(cfg, repo, result)
-                elif await _sync_repo(cfg, repo, result, keep):
-                    walkable.append(cfg)
-                if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
-                    await _sync_items(cfg, repo, result, keep)
-                    await _fill_pr_heads(cfg, repo, result)
-                # After the ledger and the PR heads are current; the trunk entry's alone.
-                await run_links.resolve_pending(cfg, repo, result)
-                await closing.catch_up(cfg, repo, await _refetch(cfg), stop=budget.exhausted)
+            if await _pass_entry(cfg, repo, result, budget):
+                walkable.append(cfg)
         except EntryLockHeld:
             logger.info("code_pr_history: %s runs in another process; skipped", cfg.label)
         except Exception as e:
@@ -190,6 +180,30 @@ async def _run(result: CodePrHistoryResult) -> None:
         # the other pods walk none.
         walkable = configured if leader.runs_deployment_part() else []
     await _backfill_windows(walkable, repo, budget, result)
+
+
+async def _pass_entry(cfg: Any, repo: Any, result: CodePrHistoryResult, budget: Any) -> bool:
+    """One entry's share of a pass, under its lease: the ledger's sync, GitHub's issues and
+    PR heads, the run links and the closing links' catch-up. Whether the entry's forge
+    answered the sync; a git entry's history is its mirror's, and no forge is asked."""
+    async with _entry_lease(cfg):
+        keep = KeepOut(cfg, WORKER_ACTOR)
+        git = cfg.pr_source == "git"
+        answered = False
+        if git:
+            await sync_git(cfg, repo, result)
+        else:
+            answered = await _sync_repo(cfg, repo, result, keep)
+        if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
+            await _sync_items(cfg, repo, result, keep)
+            await _fill_pr_heads(cfg, repo, result)
+        # After the ledger and the PR heads are current; the trunk entry's alone.
+        await run_links.resolve_pending(cfg, repo, result)
+        # A forge's 404 for one PR says the PR is gone only once the same token read the
+        # repository: after a sync the forge refused, no description is read again.
+        refetch = await _refetch(cfg) if git or answered else None
+        await closing.catch_up(cfg, repo, refetch, stop=budget.exhausted)
+    return answered
 
 
 def _not_read(cfg: Any) -> str:
@@ -501,15 +515,17 @@ async def _refetch(cfg: Any) -> closing.Refetch | None:
 
 
 # What a forge answers for a PR it no longer holds (one an admin deleted, say): the
-# catch-up derives that change from its excerpt, as one no longer merged.
+# catch-up derives that change from its excerpt, as one no longer merged. A forge answers
+# 404 too for a repository the token cannot see, so the pass reads descriptions again only
+# after a sync in which the same token read the repository.
 _GONE: Final = frozenset({404, 410})
 
 
 async def _forge_description(cfg: Any, row: Mapping[str, Any]) -> str | None:
     """The description of the merged PR a ledger row records, from the entry's forge in
-    one read, its files unread; None when the forge holds no such merged PR. Raises the
-    client's `GitHubError` for any other failure, a rate limit or a refusal of the
-    token among them, which stops the pass's reads."""
+    one read, its files unread; None when the forge holds no such merged PR (`_GONE`).
+    Raises the client's `GitHubError` for any other failure, a rate limit or a refusal of
+    the token among them, which stops the pass's reads."""
     from server.clients.github import GitHubError
 
     client, repo = _forge_repo(cfg)

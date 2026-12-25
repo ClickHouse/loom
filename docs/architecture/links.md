@@ -1945,10 +1945,16 @@ nothing new. The worker's catch-up derives every change whose record does not ho
 row's version and the current digest. The one exception is a live change whose stored
 excerpt was cut while its description cannot be read again: derived at its version, it
 keeps its links, since deriving it from the excerpt would retract a link found past the
-cut. The catch-up first compares the ledger's row count and sum of versions with the
-count and sum of revisions of the records under the entry's owner prefix and the current
-digest (`item_links_read.derivation_totals`): when they agree, every row is recorded at
-its version, and no row or record is read one by one.
+cut. A change derived from its cut excerpt alone, on a pass that cannot read its
+description again (no token, a sync the forge refused, a mirror on another host), is
+recorded with `text=excerpt` beside the rule digest, and a pass that can read the
+description derives it again. A forge's 404 for one pull request reads as one it no
+longer holds only after a sync in which the same token read the repository. The
+catch-up first compares the ledger's row count and sum of versions with the count and
+sum of revisions of the records under the entry's owner prefix and the current digests
+(`item_links_read.derivation_totals`), a `text=excerpt` record counting only on a pass
+that cannot read descriptions again: when they agree, every row is recorded at its
+version, and no row or record is read one by one.
 
 The readers take the code plane's own rows through `owned_ends`, at their stored
 authority and of the closing asserter class only, since the extractors' audit governs

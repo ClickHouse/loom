@@ -132,21 +132,26 @@ another version of the rule, newest first, at most 500 per entry: rows an earlie
 wrote, rows a backfill or an erasure rewrote, and a removed PR, whose links it retracts.
 The ledger keeps the first 2,000 characters of a description; when that excerpt was cut,
 the pass reads the full description again, at most 50 per entry and within the pass's
-time, and the rest wait for the next pass: from the forge with the entry's token, in one
-request for the pull request that reads none of its files, or for an entry read from its
-mirror's history, from the merge commit's message in the mirror on the
-host that runs the pass. A PR the forge answers 404 or 410 for, or no longer reports
-merged, is derived from its stored text; any other forge or mirror failure stops the
-reads, and the rest wait. An entry Loom cannot read a description from again (a forge
-entry without a token, or a mirror on another host) derives a PR it holds no links for
-from the stored text, and when only the rule changed, derives a PR whose stored text is
-whole again and keeps the links of one whose stored text was cut. Until an entry's
-catch-up completes, an older PR may be missing from closure. A pass after which the
-ledger is unchanged costs one aggregate read of it, and one whose new rows the sync
-already derived under the current rule costs a second, over the PRs' derivation records;
+time, and the rest wait for the next pass while the other PRs are derived: from the forge
+with the entry's token, in one request for the pull request that reads none of its
+files, or for an entry read from its mirror's history, from the merge commit's message in
+the mirror on the host that runs the pass. A forge answers 404 for a repository the
+token cannot see as it does for a pull request it no longer holds, so the pass reads the
+forge again only when the entry's sync in the same pass answered. A PR the forge then
+answers 404 or 410 for, or no longer reports merged, is derived from its stored text; any
+other forge or mirror failure stops the reads, and the rest wait. A pass that cannot read
+a description again (a forge entry without a token, a sync the forge refused, or a mirror
+on another host) derives a PR it holds no links for from the stored text and records
+that the text was cut, so a later pass that can read the description derives the PR
+again. When only the rule changed, such a pass derives a PR whose stored text is whole
+again and keeps the links of one whose stored text was cut. Until an entry's catch-up
+completes, an older PR may be missing from closure. A pass after which the ledger is
+unchanged costs one aggregate read of it, and one whose new rows the sync already
+derived under the current rule costs a second, over the PRs' derivation records;
 otherwise, as for an entry that keeps cut PRs derived under an earlier rule, the pass
-reads every PR's version and record. The ledger's `linked_issues` column keeps the same
-numbers, which an earlier release reads during an upgrade.
+reads every PR's version and record. The ledger's `linked_issues` column keeps the
+numbers of the entry's own repository that the rule reads from the description at sync
+time, which an earlier release reads during an upgrade.
 
 ### History stays inside the indexed head
 
