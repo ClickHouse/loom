@@ -600,6 +600,10 @@ class MemorySearchFields(BaseModel):
     # (`guidance.flag_replaced`). An op that serves the mark sets it; memory.ask and any
     # other in-process search read none.
     _names_replaced: bool = False
+    # Internal: True makes `include_superseded` also read what the facts found replaced, by
+    # the stored link (`search.replaced`). An op that serves them sets it; memory.ask and
+    # any other in-process search serve the replaced facts their own legs find.
+    _follow_replaced: bool = False
     # Internal: why this search ranks a memory below the others (`settled_first`). Set by
     # memory.search and search.query, less the reasons whose memories the call asks for;
     # empty for any other in-process search, whose order these reasons do not change.

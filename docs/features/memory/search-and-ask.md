@@ -485,6 +485,14 @@ it in `superseded_by` and when in `superseded_at`; an entry of `memory.list` car
 status alone. In a search or an ask with a time field no hit names a successor, and
 `superseded_at` is when the key's next version was committed.
 
+With no time field, `memory.search` and `loom_search` also follow the stored link from the
+facts they found to the ones those replaced, one step back and for at most half of `top_k`:
+"what did we use before chDB?" returns the engine that chDB replaced
+([how they rank](../unified-search.md#replaced-facts)). One that moves up takes the
+`rank_score` of the fact that replaced it, and under `explain: true`
+`score_components.replaced_lift` is the difference. `memory.ask` serves the replaced facts
+its own search finds.
+
 A value its writer rewrote under the same key leaves no such row:
 [`memory.history`](./history-and-provenance.md#versions-memoryhistory) lists each version
 of the key. For what held on a day, send `as_of`, with `include_superseded: true` when the

@@ -89,6 +89,8 @@ async def search_repo_decisions(
     decision_input._merged_into_parent = True
     # Its decisions join the parent's hits, and serve their quotes where the parent's do.
     decision_input._serve_quotes = mem_input._serve_quotes
+    # What they replaced is served as the parent's facts serve it.
+    decision_input._follow_replaced = mem_input._follow_replaced
     # Marked for the same reasons as the parent's, which moves them after the merge.
     decision_input._ranks_settled = mem_input._ranks_settled
     try:
