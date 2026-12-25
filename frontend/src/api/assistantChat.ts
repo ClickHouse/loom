@@ -37,6 +37,8 @@ export interface Citation {
   ref: string;
   /** A verified help citation's section anchor on its page; "" otherwise. */
   anchor?: string;
+  /** The namespace the answer's read found a verified item in; "" otherwise. */
+  namespace?: string;
 }
 
 /** One tool call the answer made, as its ledger row shows it (server/assistant/domain/steps.py):
@@ -122,6 +124,7 @@ function citationOf(raw: unknown): Citation | null {
     reason: str(raw.reason),
     ref: str(raw.ref),
     anchor: str(raw.anchor),
+    namespace: str(raw.namespace),
   };
 }
 
@@ -232,9 +235,10 @@ export async function streamAssistantChat(
   throw streamEnded(requestId);
 }
 
-/** A label an answer's run can hold; a submit also takes `retracted`, which withdraws the
- *  caller's label. */
-export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure";
+/** The labels an answer's run can hold; a submit also takes `retracted`, which withdraws
+ *  the caller's label. */
+export const ANSWER_LABELS = ["correct", "partly_correct", "wrong", "unsure"] as const;
+export type AnswerLabel = (typeof ANSWER_LABELS)[number];
 
 /** POST /v1/assistant.feedback.submit (viewer): label one answer's run, or withdraw your
  *  label with `retracted`. The label is stored under the person the session stands for and

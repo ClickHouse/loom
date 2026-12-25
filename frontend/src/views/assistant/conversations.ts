@@ -18,7 +18,14 @@ import {
   type StoredIndex,
 } from "../../lib/assistantStorage";
 import { readIndex } from "./storedIndex";
-import type { AnswerLabel, Citation, Completion, Step, Support } from "../../api/assistantChat";
+import {
+  ANSWER_LABELS,
+  type AnswerLabel,
+  type Citation,
+  type Completion,
+  type Step,
+  type Support,
+} from "../../api/assistantChat";
 import type { AskContext } from "./pageContext";
 import { storedCard, type TurnCard } from "./cards/types";
 
@@ -164,11 +171,9 @@ export function cutOffTurn(t: Turn): Turn {
   return textDone ? { ...cut, state: "done", checkLost: true } : { ...cut, state: "stopped" };
 }
 
-const LABELS: readonly string[] = ["correct", "partly_correct", "wrong", "unsure"] satisfies AnswerLabel[];
-
 /** A stored turn without a label this build does not know, which no thumb could show. */
 function knownLabel(t: Turn): Turn {
-  if (t.feedback === undefined || LABELS.includes(t.feedback)) return t;
+  if (t.feedback === undefined || ANSWER_LABELS.includes(t.feedback)) return t;
   const { feedback: _unknown, ...rest } = t;
   return rest;
 }
