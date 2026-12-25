@@ -809,6 +809,43 @@ class KnowledgeSourceContainer(BaseModel):
     )
 
 
+class KnowledgeSourceRevalidation(BaseModel):
+    """Where a source's revalidation stands: the pass at the end of each sync turn that
+    reads again, oldest-checked first, the copies its kind's listing cannot vouch for."""
+
+    rotation_started_at: str = Field(
+        default="",
+        description="When the walk over every copy in progress started, ISO UTC; empty "
+        "while none is in progress.",
+    )
+    previous_rotation_ended_at: str = Field(
+        default="",
+        description="When the last walk over every copy ended, ISO UTC; empty before the "
+        "first one ends.",
+    )
+    last_pass: str = Field(
+        default="",
+        description="How the last pass ended: complete, partial (stopped by the sync "
+        "pass's bounds or the upstream's rate, so it retired nothing it was not through "
+        "with) or error; empty before the first.",
+    )
+    last_checked: int = Field(
+        default=0, ge=0, description="The copies the last pass read again from the upstream."
+    )
+    last_retired: int = Field(
+        default=0,
+        ge=0,
+        description="The copies it retired because the upstream answered them missing, a "
+        "copy a legal hold keeps included.",
+    )
+    last_moved: int = Field(
+        default=0,
+        ge=0,
+        description="The copies the upstream moved whose old address it retired, a copy a "
+        "legal hold keeps included.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -1105,6 +1142,12 @@ class KnowledgeSourceSync(BaseModel):
         max_length=CONTAINER_NAME_MAX,
         description="The container past the source's freshness bound longest, a Linear "
         "project by its id; empty when none is.",
+    )
+    revalidated: KnowledgeSourceRevalidation | None = Field(
+        default=None,
+        description="For a source whose kind reads its copies again by themselves: where "
+        "that stands. Null until its first revalidation pass, and for a source whose copies "
+        "are in a mirror.",
     )
 
 

@@ -11,8 +11,12 @@ revalidator selects among those last checked or written at least
 `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` ago, and hands them over inside the turn's sync gate,
 in an upstream budget scope of its own on the turn's budget: a budget store outage during
 the pass ends the pass and leaves the turn's status as it was. The revalidator writes a
-changed child record as a new version through its kind's write path. A copy it reports
-gone or moved is counted and kept as stored: the pass retires nothing and writes no alias.
+changed child record as a new version through its kind's write path. Once it has gone
+through every copy, the pass retires each one it reported gone and the address each one
+it reported moved left (`_apply`). A pass it stopped early applies neither: its report
+may follow a failure it misread, so the cursor stays before the first copy it reported,
+and the next pass reads that copy again. A pass the turn's bounds stopped hands fewer
+copies next time (`domain.revalidation.next_take`), so a later one completes.
 
 Where the rotation stands is kept in the source's sync state under `revalidate`
 (`server/knowledge/domain/revalidation.py`), over the entry the turn read, so a key a
@@ -36,12 +40,15 @@ from server.knowledge.app.source_sync import Pass, TurnResult
 from server.knowledge.domain.revalidation import (
     PAGE,
     SCAN_PAGES,
+    STATE_KEY,
     Rotation,
     advance,
     due,
     iso,
+    next_take,
     resting,
     rotation_of,
+    taken,
 )
 from server.knowledge.domain.sources import KnowledgeSource, home, json_object
 from server.knowledge.store import sources as store
@@ -50,7 +57,6 @@ from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.revalidation")
 
-STATE_KEY = "revalidate"  # the sync state's key of the rotation
 # Appended to the turn's `log_comment`, so the pass's statements group under the turn.
 QUERY_TAG = "knowledge.revalidation"
 
@@ -84,8 +90,8 @@ class RevalidateResult:
     `checked + skipped + len(gone) + len(moved)` of them. `changed` counts the checked
     copies it wrote again, and `stopped` says why it ended before the last copy: the
     turn's bounds (`deadline`) or the upstream's rate (`rate_limited`). `gone` and `moved`
-    name copies by item id, not by count, so that applying a confirmed removal or move
-    can find each copy; this pass only counts them and keeps every copy as stored."""
+    name copies by item id, not by count, so that the pass can find each copy it applies
+    them to; it applies them only when `stopped` is empty."""
 
     checked: int = 0
     changed: int = 0
@@ -160,12 +166,13 @@ async def run_phase(
     src: KnowledgeSource, state: Mapping[str, str], run: Pass, turn: TurnResult
 ) -> None:
     """The source's revalidation pass, the last phase of its turn, from the sync state
-    `state` the turn started on: hand up to the setting's count of due copies to the
-    kind's revalidator, and record the rotation in `turn.kind_state`. Nothing runs for a
-    kind with no revalidator, with the setting at 0, for a mirrored source, after a turn
-    that does not end ok or once the pass's bounds are reached. A failure records the
-    pass as `error` and leaves the rotation as stored; the turn's status stands, a budget
-    store outage during the pass included."""
+    `state` the turn started on: hand up to the rotation's `take` of due copies (the
+    setting's count at most) to the kind's revalidator, retire what a pass it went all
+    through reported gone or moved (`_apply`), and record the rotation in
+    `turn.kind_state`. Nothing runs for a kind with no revalidator, with the setting at 0,
+    for a mirrored source, after a turn that does not end ok or once the pass's bounds are
+    reached. A failure records the pass as `error` and leaves the rotation as stored; the
+    turn's status stands, a budget store outage during the pass included."""
     rv = revalidator_for(src.kind)
     limit = settings.knowledge_revalidate_items_per_pass
     if rv is None or limit == 0 or source_sync._mirrored(src) or not _ends_ok(turn):
@@ -180,7 +187,8 @@ async def run_phase(
         return
     if not r.after and not r.rotation_started_at:
         r = replace(r, rotation_started_at=iso(now))
-    result = RevalidateResult()
+    take = taken(r, limit)
+    result, applied = RevalidateResult(), _Applied()
     try:
         # A scope of its own on the turn's budget: a store outage it meets sticks to this
         # scope, so it ends the pass and never the turn (`source_sync._budget_ending`).
@@ -188,26 +196,34 @@ async def run_phase(
             source_draw.sync_scope(src, deadline=source_sync._pass_end(run)),
             query_tag(f"{current_query_tag()} {QUERY_TAG}".lstrip()),
         ):
-            scan = await _pick(src, rv, r, run, now=now, age=age, limit=limit)
+            scan = await _pick(src, rv, r, run, now=now, age=age, limit=take)
             if scan.picked:
                 result = await rv.revalidate(src, scan.picked, RevalidationRun(turn, run))
+                if not result.stopped:
+                    applied = await _apply(src, scan.picked, result, run, turn)
     except source_sync.SourceGone:
         raise  # the turn stops and records nothing
     except Exception as e:  # noqa: BLE001 — the turn's own work is recorded; the pass retries next turn
         log.warning("knowledge_revalidation: %s: %s", src.source_id, type(e).__name__)
         record_revalidation(src.kind, {"error": 1})
-        _record(turn, stored, None, "error", RevalidateResult())
+        _record(turn, stored, None, "error", RevalidateResult(), _Applied())
         return
-    if result.stopped:
-        # Past the copies the revalidator got through: the first it did not reach is
-        # handed first next time.
-        n = _processed(scan.picked, result)
-        r = advance(r, scan.picked[n - 1].source_uri if n else r.after, ended=False, now=now)
+    picked = scan.picked
+    stopped = result.stopped or ("deadline" if applied.done < len(picked) else "")
+    if stopped:
+        # A stopped revalidator: past the copies it got through, up to the first it
+        # reported gone or moved, which only a complete pass applies. A stopped applying:
+        # up to the first copy it did not apply. Either copy is handed first next time.
+        done = _checked_prefix(picked, result) if result.stopped else applied.done
+        r = advance(r, picked[done - 1].source_uri if done else r.after, ended=False, now=now)
     else:
         r = advance(r, scan.scanned_to, ended=scan.ended, now=now)
-    partial = bool(result.stopped) or scan.cut
+    if picked:  # a pass that handed nothing says nothing of how many copies fit
+        reached = _processed(picked, result) if result.stopped else applied.done
+        r = replace(r, take=next_take(take, limit, stopped=stopped, reached=reached))
+    partial = bool(stopped) or scan.cut
     outcome = "partial" if partial else "complete"
-    _record(turn, stored, r, outcome, result)
+    _record(turn, stored, r, outcome, result, applied)
     record_revalidation(
         src.kind,
         {
@@ -216,17 +232,22 @@ async def run_phase(
             "gone": len(result.gone),
             "moved": len(result.moved),
             "skipped": result.skipped,
+            "retired": applied.retired,
+            "relocated": applied.relocated,
             "partial": int(partial),
         },
     )
     log.info(
-        "knowledge_revalidation: %s: checked=%d changed=%d gone=%d moved=%d skipped=%d pass=%s",
+        "knowledge_revalidation: %s: checked=%d changed=%d gone=%d moved=%d skipped=%d"
+        " retired=%d relocated=%d pass=%s",
         src.source_id,
         result.checked,
         result.changed,
         len(result.gone),
         len(result.moved),
         result.skipped,
+        applied.retired,
+        applied.relocated,
         outcome,
     )
 
@@ -293,6 +314,59 @@ def _processed(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> 
     return max(0, min(len(picked), got))
 
 
+def _checked_prefix(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> int:
+    """How many of `picked`, from the first, a stopped revalidator got through before the
+    first copy it reported gone or moved, which a stopped pass does not apply."""
+    reported = {*result.gone, *(m.file_id for m in result.moved)} - {""}
+    n = _processed(picked, result)
+    return next((i for i, copy in enumerate(picked[:n]) if copy.file_id in reported), n)
+
+
+class _Applied(NamedTuple):
+    """What `_apply` did: how many of the picked copies, from the first, it is done with;
+    the gone copies it retired; and the moved ones whose old address it retired. A copy
+    whose retirement a legal hold defers counts too, as the turn's `deferred`."""
+
+    done: int = 0
+    retired: int = 0
+    relocated: int = 0
+
+
+async def _apply(
+    src: KnowledgeSource,
+    picked: Sequence[RevalidationCopy],
+    result: RevalidateResult,
+    run: Pass,
+    turn: TurnResult,
+) -> _Applied:
+    """Apply what a revalidator that went through every copy of `picked` reported, in
+    their order: retire each copy it named gone, and the address each copy it named
+    moved left, the copy already written at its new address
+    (`source_sync.retire_confirmed`: a legal hold defers the retirement, and a copy no
+    longer the source's is left alone). The source is read again before the first
+    retirement, as before any write, so one removed during the re-reads retires nothing
+    (SourceGone). Stops before a copy once the turn's bounds are reached; a copy with
+    neither report needs nothing."""
+    gone = set(result.gone) - {""}
+    moved = {m.file_id: m.new_uri for m in result.moved if m.file_id}
+    # A move to the copy's own address leaves no address behind to retire.
+    reported = [
+        (i, copy, copy.file_id in gone)
+        for i, copy in enumerate(picked)
+        if copy.file_id in gone or moved.get(copy.file_id, copy.source_uri) != copy.source_uri
+    ]
+    if reported:
+        await source_sync.require_current(src)
+    retired = relocated = 0
+    for i, copy, is_gone in reported:
+        if run.cut_by():
+            return _Applied(i, retired, relocated)
+        await source_sync.retire_confirmed(src, copy.source_uri, run, turn)
+        retired += is_gone
+        relocated += not is_gone
+    return _Applied(len(picked), retired, relocated)
+
+
 def _copy(row: Mapping[str, Any], written_at: datetime) -> RevalidationCopy:
     """The copy a page row holds, its item id, revision and link read from its metadata."""
     metadata = {k: v for k, v in json_object(row["metadata"]).items() if isinstance(v, str)}
@@ -307,7 +381,12 @@ def _copy(row: Mapping[str, Any], written_at: datetime) -> RevalidationCopy:
 
 
 def _record(
-    turn: TurnResult, stored: Any, r: Rotation | None, outcome: str, result: RevalidateResult
+    turn: TurnResult,
+    stored: Any,
+    r: Rotation | None,
+    outcome: str,
+    result: RevalidateResult,
+    applied: _Applied,
 ) -> None:
     """The rotation `r` (None: as stored) and the pass's outcome, over the stored entry."""
     entry = dict(stored) if isinstance(stored, Mapping) else {}
@@ -320,5 +399,7 @@ def _record(
         "skipped": result.skipped,
         "gone": len(result.gone),
         "moved": len(result.moved),
+        "retired": applied.retired,
+        "relocated": applied.relocated,
     }
     turn.kind_state[STATE_KEY] = entry

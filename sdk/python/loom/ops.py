@@ -23487,6 +23487,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     containers: NotRequired[list["KnowledgeSourceContainer"]]
     containers_total: NotRequired[int]
     lagging_container: NotRequired[str]
+    revalidated: NotRequired[Optional["KnowledgeSourceRevalidation"]]
 
 
 class KnowledgeSourceSyncFields(TypedDict, total=False):
@@ -23509,6 +23510,17 @@ class KnowledgeSourceContainer(TypedDict, total=False):
     failures: NotRequired[int]
     failing_items: NotRequired[int]
     failing_item_ids: NotRequired[list[str]]
+
+
+class KnowledgeSourceRevalidation(TypedDict, total=False):
+    "Where a source's revalidation stands: the pass at the end of each sync turn that"
+
+    rotation_started_at: NotRequired[str]
+    previous_rotation_ended_at: NotRequired[str]
+    last_pass: NotRequired[str]
+    last_checked: NotRequired[int]
+    last_retired: NotRequired[int]
+    last_moved: NotRequired[int]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):

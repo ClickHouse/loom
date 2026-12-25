@@ -2207,3 +2207,45 @@ describe("a source's containers", () => {
     expect(screen.queryByRole("table", { name: /of tracker/ })).toBeNull();
   });
 });
+
+describe("a source's recheck", () => {
+  const open = () =>
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="docs"
+        name="design-docs"
+        noun="namespace"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+  // Fails when the details of a source whose kind reads its copies again say nothing of
+  // the last pass, put the row before the last sync, or give a row to a source with none.
+  it("the row says what the last recheck did, after the last sync, and is absent without one", async () => {
+    const revalidated = {
+      rotation_started_at: "",
+      previous_rotation_ended_at: "",
+      last_pass: "complete",
+      last_checked: 40,
+      last_retired: 2,
+      last_moved: 1,
+    };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      sync: { ...DETAIL.sync, status: "ok", error: "", revalidated },
+    });
+    const { baseElement } = open();
+    const label = await screen.findByText("Recheck", { selector: "dt" });
+    expect(label.nextElementSibling).toHaveTextContent("Rechecked 40 copies: 2 retired, 1 moved");
+    const lastSync = screen.getByText("Last sync");
+    expect(lastSync.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(baseElement)).toEqual([]);
+    cleanup();
+    open();
+    await screen.findByText("Last sync");
+    expect(screen.queryByText("Recheck")).toBeNull();
+  });
+});

@@ -491,7 +491,7 @@ def test_an_address_an_item_moved_away_from_is_recorded_by_its_lookup(
     deletes = Deletes(set())
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
     turn = source_sync.TurnResult()
-    asyncio.run(source_sync._retire_moved(_source(), MOVED, run(), turn))
+    asyncio.run(source_sync.retire_confirmed(_source(), MOVED, run(), turn))
     assert deletes.deleted == [MOVED] and turn.removed == 1
     recorded, settled = inserts
     assert [(r["cause"], _decided(r)) for r in recorded] == [("store_retired", Decided("lookup"))]

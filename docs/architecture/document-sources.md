@@ -404,22 +404,45 @@ runs none.
   `skipped`, so one copy cannot hold the rotation in place. A rate limit, a budget
   refusal past the scope's wait or a budget store that cannot answer ends the call
   `rate_limited`, and the turn's bounds end it `deadline`.
-- **What the pass keeps.** A pass the revalidator ended early moves the cursor only over
-  the copies it got through, so the first copy it did not reach is handed first next
-  time. A pass the turn's bounds stop before a page read still hands over the copies it
-  picked, and the revalidator ends it as above; one that picked none moves the cursor
-  over every page it read. Each is recorded `partial`. A copy reported gone or moved is
-  counted and kept as stored: the pass retires nothing and writes no alias. A kind with
-  a complete listing retires an absent copy through that listing.
+- **What a complete pass applies.** Once the revalidator has gone through every copy it
+  was handed, the pass retires, in address order, each copy it reported `gone` and the
+  address each copy it reported `moved` left, the copy already written at its new
+  address. Each retirement is decided by `lookup`, as a sync's own move check decides the
+  retirement of the address an item left: a copy that is no longer the source's is left
+  alone, and a copy a legal hold covers gets a deferred `store_retired` record instead,
+  which the hold's release retires. The source is read again before the first
+  retirement, so one removed during the re-reads retires nothing. A copy is retired only
+  by that per-item answer, never for being absent from a listing.
+- **What a partial pass keeps.** A pass the revalidator ended early applies no `gone` and
+  no `moved`, not even for the copies before the stop: a stop often follows an auth or
+  rate failure the revalidator may have misread. Its cursor moves only over the copies it
+  got through that it reported neither, so the first copy it reported or did not reach is
+  handed first next time, and a later complete pass applies it. A pass the turn's bounds
+  stop before a page read still hands over the copies it picked, and the revalidator ends
+  it as above; one that picked none moves the cursor over every page it read. A pass whose
+  retirements the turn's bounds stop keeps its cursor before the first copy it did not
+  retire. Each is recorded `partial`.
+- **Fewer copies after a cut.** The pass hands at most the rotation's `take`, the
+  setting's count when it holds none. A pass the turn's bounds stopped sets `take` to the
+  copies it got through, 50 at the least, and each complete pass doubles it until it
+  reaches the setting's count again. A pass the turn's bounds stop every turn would
+  otherwise never complete, and so never retire a copy. A pass the upstream's rate
+  stopped leaves `take` as it was.
 - **Failures.** A failure that is not one copy's, such as a store failure, is logged with
   the source's id and the error's type, counted as `error`, and leaves the rotation as
   stored; the turn's status stands, and the next turn tries again.
 - **State.** The rotation is kept in the source's sync state under `revalidate`: `after`,
-  `rotation_started_at`, `marks`, the previous rotation's start, end and marks, and
-  `last`, the last pass's outcome (`complete`, `partial` or `error`) with its counts. It
-  holds addresses and times, never text; a key it does not know is kept as stored. One
-  `info` line per pass gives the counts and no address, and `loom.knowledge.revalidation`
-  counts the outcomes by kind ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
+  `rotation_started_at`, `marks`, the previous rotation's start, end and marks, `take`,
+  and `last`, the last pass's outcome (`complete`, `partial` or `error`) with its counts:
+  the revalidator's, and `retired` and `relocated`, the gone copies and the moved copies'
+  old addresses the pass retired. It holds addresses and times, never text; a key it does
+  not know is kept as stored. `knowledge.source.list` and `knowledge.source.inspect` show
+  it as `sync.revalidated`: when the rotation in progress started, when the previous one
+  ended, the last pass's outcome, the copies it read again (`last_checked`), and those it
+  retired as gone (`last_retired`) or moved (`last_moved`), a copy a legal hold keeps
+  included; null before the first pass and for a mirrored source. The dashboard's source
+  details show it as one Recheck line. One `info` line per pass gives the counts and no
+  address, and `loom.knowledge.revalidation` counts the outcomes by kind ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
   Each statement of the pass, the revalidator's writes included, carries the turn's
   `log_comment` with ` knowledge.revalidation` appended as its third word, so
   `splitByChar(' ', log_comment)[3] = 'knowledge.revalidation'` finds them in

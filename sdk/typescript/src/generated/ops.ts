@@ -11023,6 +11023,8 @@ export interface KnowledgeSourceSync {
   containers_total?: number;
   /** The container past the source's freshness bound longest, a Linear project by its id; empty when none is. */
   lagging_container?: string;
+  /** For a source whose kind reads its copies again by themselves: where that stands. Null until its first revalidation pass, and for a source whose copies are in a  */
+  revalidated?: KnowledgeSourceRevalidation | null;
 }
 
 export interface KnowledgeSourceSyncFields {
@@ -11053,6 +11055,21 @@ export interface KnowledgeSourceContainer {
   failing_items?: number;
   /** The ids of the first 5 of those documents, in order. */
   failing_item_ids?: string[];
+}
+
+export interface KnowledgeSourceRevalidation {
+  /** When the walk over every copy in progress started, ISO UTC; empty while none is in progress. */
+  rotation_started_at?: string;
+  /** When the last walk over every copy ended, ISO UTC; empty before the first one ends. */
+  previous_rotation_ended_at?: string;
+  /** How the last pass ended: complete, partial (stopped by the sync pass's bounds or the upstream's rate, so it retired nothing it was not through with) or error; e */
+  last_pass?: string;
+  /** The copies the last pass read again from the upstream. */
+  last_checked?: number;
+  /** The copies it retired because the upstream answered them missing, a copy a legal hold keeps included. */
+  last_retired?: number;
+  /** The copies the upstream moved whose old address it retired, a copy a legal hold keeps included. */
+  last_moved?: number;
 }
 
 export interface KnowledgeSourceDocument {

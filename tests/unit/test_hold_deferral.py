@@ -129,7 +129,7 @@ def test_unread_holds_defer_and_retire_nothing(
 def _moved(sync: dict[str, Any], deletes: Deletes, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
     turn = source_sync.TurnResult()
-    asyncio.run(source_sync._retire_moved(_source(), HELD, run(), turn))
+    asyncio.run(source_sync.retire_confirmed(_source(), HELD, run(), turn))
     return turn
 
 

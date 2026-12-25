@@ -10799,10 +10799,16 @@ in ClickHouse as before.
        lease.
      - N-1 does not know the two settings; `loom settings` lists them on N alone.
 
-     The pass retires nothing and writes no alias, so a rollback leaves `revalidate`
-     unread and nothing else behind. `tests/unit/test_revalidation_core.py` (a state
-     without the key starts a rotation, and an unknown key in it stays) checks N's side;
-     the mixed-version gate does not check this rule.
+     - N's complete pass retires the copies the revalidator reported gone and the
+       addresses moved copies left. A build whose pass applies neither moves its cursor
+       past them, so they come back in the next rotation, when N's pass applies them; it
+       hands the setting's count whatever `take` holds, and keeps `take` as stored.
+
+     A rollback leaves `revalidate` unread and the retirements as they are, each with
+     the removal record and audit row of any sync retirement.
+     `tests/unit/test_revalidation_core.py` (a state without the key starts a rotation,
+     and an unknown key in it stays) and `tests/unit/test_revalidation_pass.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 517. **A keyed write applies once, and a keyed call fails closed** (migration
      `286_memory_client_op_id.sql`: `client_op_id` on `loom.memory` and

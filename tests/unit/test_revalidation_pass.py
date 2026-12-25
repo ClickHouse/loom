@@ -1,0 +1,296 @@
+"""What a revalidation pass applies (`server/knowledge/app/revalidation.py`): at most the
+setting's count of copies checked longer ago than the age, oldest first, within the
+upstream budget; a copy the upstream answered gone retired and the address a moved copy
+left retired, by a pass that went through every copy alone; the cursor of a partial pass
+kept before the first copy it reported; fewer copies after a pass the turn's bounds
+stopped; a legal hold deferring the retirement; and the status a source shows of it.
+
+Run over the fake page reader and test-kind revalidator of
+`tests/unit/test_revalidation_core.py`, with `source_sync.retire_confirmed` recording the
+addresses it is asked to retire, except where a hold defers the real one.
+
+A defect these fail on: a pass that hands more than the setting allows or a copy checked
+within the age; a removal or move applied from a pass the revalidator or the budget
+stopped, or not applied by a complete one; a cursor moved past a reported copy a pass did
+not apply; a take that does not shrink after a cut or grow back after a complete pass; a
+held copy deleted; a retirement after the source was removed; a status block that counts
+what the pass did not retire."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from server.knowledge.api.models_sources import KnowledgeSourceSync
+from server.knowledge.app import revalidation, source_sync
+from server.knowledge.app.revalidation import Moved
+from server.knowledge.domain import sources as domain
+from server.knowledge.domain.removals import Decided
+from server.knowledge.domain.revalidation import iso
+from server.settings import settings
+from tests.unit.hold_deferral_fakes import Deletes, Records, held_on
+from tests.unit.hold_deferral_fakes import records as records  # the fixture
+from tests.unit.hold_deferral_fakes import sync as sync  # the fixture
+from tests.unit.test_revalidation_core import (
+    KIND,
+    NOW,
+    _entry,
+    _handed,
+    _pass,
+    _phase,
+    _registered,
+    _source,
+    _uri,
+    _with_previous,
+    _World,
+)
+from tests.unit.test_revalidation_core import world as world  # the fixture
+
+_RETIRE_CONFIRMED = source_sync.retire_confirmed  # before the fixture records it instead
+OLD = NOW - timedelta(days=30)
+
+
+def _copies(world: _World, n: int) -> None:
+    for i in range(n):
+        world.pages.add(i, written=OLD)
+
+
+async def test_a_pass_hands_at_most_the_setting_oldest_checked_first(world: _World) -> None:
+    # 2,500 copies written long ago. The previous rotation passed the first 1,800 ten days
+    # ago and the last 700 two days ago: those 700 are not due.
+    _copies(world, 2500)
+    state = _with_previous(
+        previous_rotation_started_at=iso(NOW - timedelta(days=11)),
+        previous_rotation_ended_at=iso(NOW - timedelta(days=2)),
+        previous_marks=[
+            [_uri(1799), iso(NOW - timedelta(days=10))],
+            [_uri(2499), iso(NOW - timedelta(days=2))],
+        ],
+    )
+    rv = _registered(world)
+    _, state = await _phase(state)
+    assert _handed(rv) == [_uri(i) for i in range(1000)]
+    world.at(NOW + timedelta(minutes=15))
+    _, state = await _phase(state)
+    # The rest of the copies due, in the previous rotation's order, then the pass stops
+    # at the first copy checked within the age.
+    assert _handed(rv) == [_uri(i) for i in range(1000, 1800)]
+    entry = _entry(state)
+    assert entry["after"] == _uri(1799) and entry["last"]["checked"] == 800
+    world.at(NOW + timedelta(minutes=30))
+    reads = len(world.pages.reads)
+    await _phase(state)
+    assert len(rv.handed) == 2  # nothing is due
+    assert len(world.pages.reads) == reads + 1  # one page read finds that out
+
+
+async def test_a_complete_pass_retires_a_gone_copy_and_the_address_a_moved_one_left(
+    world: _World,
+) -> None:
+    _copies(world, 5)
+    renamed = "https://docs.example.com/p/renamed"
+    _registered(world, outcomes={"item-1": "gone", "item-3": Moved("item-3", renamed)})
+    turn, state = await _phase()
+    assert world.retired == [_uri(1), _uri(3)] and turn.removed == 2
+    entry = _entry(state)
+    assert entry["last"] == {
+        "pass": "complete",
+        "checked": 3,
+        "changed": 0,
+        "skipped": 0,
+        "gone": 1,
+        "moved": 1,
+        "retired": 1,
+        "relocated": 1,
+    }
+    # The rotation went past them to the source's last address.
+    assert entry["previous_marks"][-1][0] == _uri(4) and entry["take"] == 0
+    assert world.counter.added == {
+        "checked": 3,
+        "gone": 1,
+        "moved": 1,
+        "retired": 1,
+        "relocated": 1,
+    }
+
+
+async def test_a_move_to_the_copys_own_address_and_an_unknown_id_retire_nothing(
+    world: _World,
+) -> None:
+    _copies(world, 3)
+
+    class Reports:
+        kind = KIND
+
+        def selects(self, copy: Any) -> bool:
+            return True
+
+        async def revalidate(self, src: Any, copies: Any, run: Any) -> Any:
+            return revalidation.RevalidateResult(
+                checked=1,
+                gone=["item-9"],  # handed in no copy of this pass
+                moved=[Moved("item-0", _uri(0))],
+            )
+
+    revalidation.register(Reports())
+    _, state = await _phase()
+    assert world.retired == []
+    assert _entry(state)["last"]["pass"] == "complete"
+
+
+@pytest.mark.parametrize("stop", ["rate_limited", "budget"])
+async def test_a_partial_pass_applies_nothing_and_its_cursor_waits_before_the_first_report(
+    world: _World, stop: str
+) -> None:
+    """The revalidator reports copy 3 gone and copy 5 moved, then stops after 10 copies:
+    on the upstream's rate, or because the test kind's budget refuses its eleventh draw."""
+    _copies(world, 20)
+    outcomes = {"item-3": "gone", "item-5": Moved("item-5", "https://docs.example.com/p/r5")}
+    if stop == "budget":
+        rv = _registered(world, outcomes=outcomes, draws=True)
+    else:
+        rv = _registered(world, outcomes=outcomes, stop_after=10)
+    turn, state = await _phase()
+    assert len(rv.handed[0]) == 20
+    entry = _entry(state)
+    assert entry["last"]["pass"] == "partial"
+    assert (entry["last"]["gone"], entry["last"]["moved"]) == (1, 1)
+    assert (entry["last"]["retired"], entry["last"]["relocated"]) == (0, 0)
+    assert world.retired == [] and turn.removed == 0
+    assert entry["after"] == _uri(2)  # before the copy reported gone
+    assert entry["take"] == 0  # the rate says nothing of time
+    # The next pass reads them again first, completes and applies both.
+    rv.draws, rv.stop_after = False, None
+    world.at(NOW + timedelta(minutes=15))
+    _, state = await _phase(state)
+    assert _handed(rv)[0] == _uri(3)
+    assert world.retired == [_uri(3), _uri(5)]
+    assert _entry(state)["last"]["pass"] == "complete"
+
+
+async def test_a_pass_the_deadline_stops_hands_what_it_reached_and_grows_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_revalidate_items_per_pass", 300)
+    _copies(world, 800)
+    rv = _registered(world, stop_after=120, stop_as="deadline")
+    _, state = await _phase()
+    entry = _entry(state)
+    assert (entry["last"]["pass"], entry["take"], entry["after"]) == ("partial", 120, _uri(119))
+    rv.stop_after = None
+    _, state = await _phase(state)
+    assert _handed(rv) == [_uri(i) for i in range(120, 240)]
+    assert _entry(state)["take"] == 240
+    _, state = await _phase(state)
+    assert _handed(rv) == [_uri(i) for i in range(240, 480)]
+    # Twice 240 passes the setting's 300: the setting's count again.
+    assert _entry(state)["take"] == 0
+    _, state = await _phase(state)
+    assert _handed(rv) == [_uri(i) for i in range(480, 780)]
+
+
+async def test_a_deadline_before_the_first_copy_shrinks_to_the_least(world: _World) -> None:
+    _copies(world, 200)
+    rv = _registered(world, stop_after=0, stop_as="deadline")
+    _, state = await _phase()
+    assert _entry(state)["take"] == 50
+    rv.stop_after = None
+    _, state = await _phase(state)
+    assert _handed(rv) == [_uri(i) for i in range(50)]
+
+
+async def test_the_turns_bounds_stop_the_retirements_before_the_next_report(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first retirement spends the turn's document bound: the copy after it waits,
+    and the cursor stays before it."""
+    _copies(world, 6)
+    _registered(world, outcomes={"item-1": "gone", "item-4": "gone"})
+    run = _pass()
+
+    async def retire_then_cut(src: Any, uri: str, r: Any, turn: Any) -> None:
+        world.retired.append(uri)
+        run.left = 0
+
+    monkeypatch.setattr(source_sync, "retire_confirmed", retire_then_cut)
+    _, state = await _phase(run=run)
+    entry = _entry(state)
+    assert world.retired == [_uri(1)]
+    assert (entry["after"], entry["last"]["pass"], entry["take"]) == (_uri(3), "partial", 50)
+    assert (entry["last"]["retired"], entry["previous_rotation_ended_at"]) == (1, "")
+
+
+async def test_a_held_gone_copy_is_deferred_and_kept(
+    world: _World,
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _copies(world, 3)
+    monkeypatch.setattr(source_sync, "retire_confirmed", _RETIRE_CONFIRMED)
+    deletes = Deletes(set())
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    sync["held"] = held_on(_uri(1))
+    _registered(world, outcomes={"item-1": "gone"})
+    turn, state = await _phase()
+    assert deletes.deleted == [] and (turn.removed, turn.deferred) == (0, 1)
+    (call,) = records.deferrals
+    assert call["docs"] == {_uri(1): (7,)} and call["cause"] == "store_retired"
+    assert call["decided"] == Decided("lookup")
+    assert _entry(state)["last"]["retired"] == 1
+
+
+async def test_a_source_removed_during_the_rereads_retires_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _copies(world, 3)
+    _registered(world, outcomes={"item-1": "gone"})
+
+    async def removed(src: Any) -> Any:
+        raise source_sync.SourceGone("acme/handbook/policies")
+
+    monkeypatch.setattr(source_sync, "require_current", removed)
+    with pytest.raises(source_sync.SourceGone):
+        await _phase()
+    assert world.retired == []
+
+
+async def test_a_failed_retirement_keeps_the_rotation_as_stored(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _copies(world, 3)
+    _registered(world, outcomes={"item-1": "gone"})
+
+    async def down(*a: Any) -> None:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(source_sync, "retire_confirmed", down)
+    turn, state = await _phase()
+    entry = _entry(state)
+    assert entry["last"]["pass"] == "error" and "after" not in entry
+    assert turn.status == "ok" and world.counter.added == {"error": 1}
+
+
+async def test_the_status_shows_the_rotation_and_what_the_last_pass_retired(
+    world: _World,
+) -> None:
+    _copies(world, 4)
+    moved = Moved("item-2", "https://docs.example.com/p/r2")
+    _registered(world, outcomes={"item-0": "gone", "item-2": moved})
+    _, state = await _phase()
+    sync = KnowledgeSourceSync(**domain.sync_shown(_source(), state["detail"]))
+    assert sync.revalidated is not None
+    assert sync.revalidated.model_dump() == {
+        "rotation_started_at": "",
+        "previous_rotation_ended_at": iso(NOW),
+        "last_pass": "complete",
+        "last_checked": 4,
+        "last_retired": 1,
+        "last_moved": 1,
+    }
+    # Before the first pass, and for a state without the entry, there is no block.
+    shown = domain.sync_shown(_source(), json.dumps({"status": "ok"}))
+    assert KnowledgeSourceSync(**shown).revalidated is None

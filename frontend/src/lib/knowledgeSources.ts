@@ -146,6 +146,26 @@ export interface KnowledgeSourceSync {
   /** The name of the container past the source's freshness bound longest (a Linear
    *  project's id); "" when none is, and absent from an older server. */
   lagging_container?: string;
+  /** Where the recheck of a source whose kind reads its copies again stands; null before its
+   *  first pass and for a mirrored source, absent from an older server. */
+  revalidated?: KnowledgeSourceRevalidation | null;
+}
+
+/** The recheck at the end of each sync turn, which reads again, oldest-checked first, the
+ *  copies a kind's listing cannot vouch for. */
+export interface KnowledgeSourceRevalidation {
+  /** When the walk over every copy in progress started; "" while none is. */
+  rotation_started_at: string;
+  /** When the last walk over every copy ended; "" before the first ends. */
+  previous_rotation_ended_at: string;
+  /** complete · partial · error; "" before the first. A later server may send another. */
+  last_pass: string;
+  /** Copies the last pass read again. */
+  last_checked: number;
+  /** Copies it retired because the upstream answered them missing. */
+  last_retired: number;
+  /** Moved copies whose old address it retired. */
+  last_moved: number;
 }
 
 /** One container of a source: a Slack channel or a Linear project, with its own health. */
@@ -1963,6 +1983,23 @@ export function containerLine(c: Pick<KnowledgeSourceContainer, "failing_items" 
   const ids = c.failing_item_ids.join(", ");
   const more = c.failing_items > c.failing_item_ids.length ? ", …" : "";
   return `${fmtInt(c.failing_items)} given up after three failed passes: ${ids}${more}`;
+}
+
+/** What a source's last recheck did, and when its walk over every copy started or the last
+ *  one ended; "" before its first pass. A partial pass retires nothing it was not through
+ *  with, so a partial pass that retired nothing says so. */
+export function revalidatedLine(r: KnowledgeSourceRevalidation | null | undefined): string {
+  if (!r?.last_pass) return "";
+  const when = r.rotation_started_at
+    ? ` (rotation started ${relativeTime(r.rotation_started_at)})`
+    : r.previous_rotation_ended_at
+      ? ` (last rotation ended ${relativeTime(r.previous_rotation_ended_at)})`
+      : "";
+  if (r.last_pass === "error") return `The last recheck failed; the next sync pass tries again${when}`;
+  const n = r.last_checked;
+  const line = `Rechecked ${fmtInt(n)} ${n === 1 ? "copy" : "copies"}: ${fmtInt(r.last_retired)} retired, ${fmtInt(r.last_moved)} moved${when}`;
+  if (r.last_pass !== "partial") return line;
+  return `${line}; last pass partial${r.last_retired + r.last_moved > 0 ? "" : ": nothing retired"}`;
 }
 
 /** Under a containers table that lists fewer than the source has; "" when it lists all. */

@@ -450,8 +450,8 @@ class TurnResult:
     # or a kind that reads every copy each turn): what `retire_absent` finds absent in.
     # None after a read of the listed addresses alone, and once the turn is recorded.
     copies: list[dict[str, str]] | None = None
-    # The addresses the turn wrote, and those an item moved away from (`_retire_moved`):
-    # `copies` was read before both, so `retire_absent` leaves them.
+    # The addresses the turn wrote, and those it retired by a read of their own item
+    # (`retire_confirmed`): `copies` was read before both, so `retire_absent` leaves them.
     addresses_touched: set[str] = field(default_factory=set)
     # New files held back past the room.
     held: int = 0
@@ -1921,9 +1921,11 @@ async def _retire_or_defer(
     return 0, await _defer_retired(src, {uri: hit[uri]}, decided, pass_id)
 
 
-async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnResult) -> None:
-    """Retire the address a written document's item moved away from, as its lookup decided
-    (`_retire_or_defer`)."""
+async def retire_confirmed(src: KnowledgeSource, uri: str, run: Pass, turn: TurnResult) -> None:
+    """Retire the source's copy at `uri`, which a read of its own item decided: the item
+    moved away from it, or its upstream answered it gone (`_retire_or_defer`, decided by
+    lookup, which a legal hold defers). The address is the turn's, so `retire_absent`
+    leaves it."""
     turn.addresses_touched.add(uri)
     retired, deferred = await _retire_or_defer(
         src,
@@ -2160,7 +2162,7 @@ async def _written(
     if prior is None and turn.room is not _Unread.UNREAD:
         turn.room -= 1
     if prior and prior["source_uri"] != uri:
-        await _retire_moved(src, prior["source_uri"], run, turn)
+        await retire_confirmed(src, prior["source_uri"], run, turn)
 
 
 async def _rechecked(
@@ -3799,6 +3801,7 @@ __all__ = [
     "require_current",
     "retire",
     "retire_absent",
+    "retire_confirmed",
     "run_sync",
     "source_uri_of",
     "stamp_of",

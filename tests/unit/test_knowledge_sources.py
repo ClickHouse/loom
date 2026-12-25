@@ -433,9 +433,11 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     counted = {"held_now"}
     # Derived from the state's container entries; empty for a source with none.
     contained = {"containers", "containers_total", "lagging_container"}
-    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | contained
+    # Derived from the state's revalidation entry; null before the source's first pass.
+    rechecked = {"revalidated"}
+    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | contained | rechecked
     assert set(sync) == shown and sync["pending_extract"] == 1
-    assert not any(sync[field] for field in assigned_only | derived | contained)
+    assert not any(sync[field] for field in assigned_only | derived | contained | rechecked)
     # A source that is not assigned is in none of the list's counts.
     assert listed.copy_counts.model_dump() == {
         "expired_sources_week": 0,

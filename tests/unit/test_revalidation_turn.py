@@ -132,6 +132,8 @@ def test_a_turn_ends_with_the_pass_in_its_draw_scope_and_retires_nothing(
         "skipped": 0,
         "gone": 0,
         "moved": 0,
+        "retired": 0,
+        "relocated": 0,
     }
     assert entry["previous_rotation_ended_at"] == NOW.isoformat(timespec="seconds")
 

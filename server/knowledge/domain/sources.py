@@ -26,7 +26,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 from server.core.errors import BadConfigError
-from server.knowledge.domain import source_containers
+from server.knowledge.domain import revalidation, source_containers
 from server.knowledge.domain.access_list import AccessList
 from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
@@ -1211,10 +1211,13 @@ def sync_of(detail: str) -> dict[str, Any]:
     with the hash results are recorded under; `checks_held_total` counts every one, the
     ones past the record's bound included. The source's containers are listed failing and
     behind first, at most `source_containers.CONTAINERS_SHOWN_MAX`, and
-    `containers_total` counts every one."""
+    `containers_total` counts every one. `revalidated` is there once a revalidation pass
+    has run (`revalidation.shown`)."""
     state = json_object(detail)
     shown = sync_of_state(state)
     shown.update(source_containers.shown(state.get(source_containers.CONTAINERS)))
+    if (revalidated := revalidation.shown(state.get(revalidation.STATE_KEY))) is not None:
+        shown["revalidated"] = revalidated
     return shown
 
 

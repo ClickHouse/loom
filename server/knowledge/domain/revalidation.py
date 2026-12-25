@@ -11,6 +11,11 @@ within its turn. So the pass never re-reads a copy checked within the age. Each 
 visits the addresses in the order the previous one did, so that bound grows along it: the
 first copy whose bound is within the age ends the pass, since every later copy was
 checked later still.
+
+A pass the turn's bounds stopped hands fewer copies next time (`next_take`), down to
+`TAKE_MIN` or as many as it got through, and each pass that completes doubles that back
+toward the setting: a pass stopped every turn would otherwise never complete, and only a
+complete pass retires a copy.
 """
 
 from __future__ import annotations
@@ -24,6 +29,10 @@ from typing import Any, Literal
 MARKS_MAX = 24  # not a setting: marks a rotation keeps, halved when over, the last kept
 PAGE = 500  # not a setting: copies one page read returns
 SCAN_PAGES = 40  # not a setting: pages one pass reads, so it scans 20,000 copies at most
+TAKE_MIN = 50  # not a setting: the fewest copies a pass hands after the turn's bounds stopped one
+
+STATE_KEY = "revalidate"  # the sync state's key of the rotation
+PASSES = ("complete", "partial", "error")  # how a pass ended, as its `last` entry says
 
 Verdict = Literal["due", "young_check", "young_write"]
 
@@ -41,6 +50,7 @@ class Rotation:
     previous_rotation_started_at: str = ""
     previous_rotation_ended_at: str = ""
     previous_marks: list[list[str]] = field(default_factory=list)
+    take: int = 0  # the most copies the next pass hands; 0: the setting's count
 
 
 def iso(at: datetime) -> str:
@@ -76,11 +86,13 @@ def rotation_of(stored: Any) -> Rotation:
     not know are left to the caller, whose write keeps them."""
     if not isinstance(stored, Mapping):
         return Rotation()
-    after = stored.get("after", "")
+    after, take = stored.get("after", ""), stored.get("take", 0)
     times = [stored.get(name, "") for name in _TIMES]
     marks = [stored.get(name, []) for name in _MARKS]
     if not (
         isinstance(after, str)
+        and type(take) is int
+        and take >= 0
         and all(t == "" or _time_ok(t) for t in times)
         and all(_marks_ok(m) for m in marks)
     ):
@@ -93,6 +105,7 @@ def rotation_of(stored: Any) -> Rotation:
         previous_rotation_started_at=previous_started,
         previous_rotation_ended_at=previous_ended,
         previous_marks=[list(m) for m in marks[1]],
+        take=take,
     )
 
 
@@ -160,4 +173,53 @@ def advance(r: Rotation, cursor: str, *, ended: bool, now: datetime) -> Rotation
         previous_rotation_started_at=r.rotation_started_at or at,
         previous_rotation_ended_at=at,
         previous_marks=marks,
+        take=r.take,
     )
+
+
+def taken(r: Rotation, limit: int) -> int:
+    """The most copies the pass hands: the rotation's `take`, never more than `limit`, the
+    setting's count."""
+    return min(limit, r.take or limit)
+
+
+def next_take(take: int, limit: int, *, stopped: str, reached: int) -> int:
+    """The `take` the next pass starts from, after a pass that handed at most `take` of
+    the setting's `limit`, was stopped by the turn's bounds (`deadline`), the upstream's
+    rate (`rate_limited`) or nothing (''), and got through `reached` copies. A pass the
+    bounds stopped shrinks it to what it reached, `TAKE_MIN` at the least; one the rate
+    stopped says nothing of time and keeps it; a complete one doubles it. 0 once it
+    reaches `limit`, so a raised setting applies at once."""
+    if stopped == "rate_limited":
+        n = take
+    elif stopped:
+        n = max(TAKE_MIN, reached)
+    else:
+        n = max(TAKE_MIN, take * 2)
+    return 0 if n >= limit else n
+
+
+def shown(stored: Any) -> dict[str, Any] | None:
+    """What a source's status shows of its sync state's `revalidate` entry: when the
+    rotation in progress started and when the previous one ended, how the last pass ended,
+    the copies it re-read, the gone ones it retired and the moved ones whose old address it
+    retired. None without an entry, before the first pass; a malformed value reads as
+    none."""
+    if not isinstance(stored, Mapping):
+        return None
+    r = rotation_of(stored)
+    last = stored.get("last")
+    last = last if isinstance(last, Mapping) else {}
+
+    def count(*keys: str) -> int:
+        return sum(n for k in keys if type(n := last.get(k)) is int and n > 0)
+
+    outcome = last.get("pass")
+    return {
+        "rotation_started_at": r.rotation_started_at,
+        "previous_rotation_ended_at": r.previous_rotation_ended_at,
+        "last_pass": outcome if outcome in PASSES else "",
+        "last_checked": count("checked", "skipped", "gone", "moved"),
+        "last_retired": count("retired"),
+        "last_moved": count("relocated"),
+    }

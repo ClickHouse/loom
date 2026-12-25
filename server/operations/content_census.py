@@ -970,6 +970,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceProbe.missing_scope": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceRateBudget.classes": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceRemoveOutput.copies": "enum",
+    "server.knowledge.api.models_sources:KnowledgeSourceRevalidation.last_pass": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceSetRetentionOutput.restored": "server_text",
     "server.knowledge.api.models_sources:KnowledgeSourceSetRetentionOutput.retention_scope": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceSetRulesOutput.removed": "server_text",
