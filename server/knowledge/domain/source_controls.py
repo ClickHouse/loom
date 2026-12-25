@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
+from server.core.datetimes import iso_utc_ms
 from server.core.errors import BadConfigError
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
@@ -54,6 +55,10 @@ GITHUB_RETENTION_MIGRATION = 376
 # rule is written only once every live replica runs it, since an older build's controls
 # write leaves its columns to their defaults (schemas/migrations/415_bot_thread_controls.sql).
 BOT_THREADS_MIGRATION = 415
+# The migration that adds the first-run backfill window: retention and a window on a source
+# assigned to a worker subject are written only once every live replica runs it, since an
+# older build applies neither (schemas/migrations/421_source_controls_backfill.sql).
+SOURCE_BACKFILL_MIGRATION = 421
 MAX_RETENTION_DAYS = 36500  # not a setting: the wire contract, as namespace and org retention
 PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person may cancel)
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract
@@ -68,8 +73,13 @@ ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a 
 NO_TRANSCRIPTS = frozenset({"notion", "linear", "github"})  # retention names `all` there
 # The kinds that retire on evidence anyway.
 FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack", "github"})
-# The kinds whose turn feeds every listed item to the gate before its fetch.
-RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack", "github"})
+# The kind of a source assigned to a worker subject (`sources.is_assigned`).
+ASSIGNED_KIND = "mcp"
+# The kinds whose turn feeds every listed item to the gate before its fetch; an assigned
+# source's uploads pass the gate at the put.
+RETENTION_KINDS = frozenset(
+    {"recording", "gdrive", "notion", "linear", "slack", "github", ASSIGNED_KIND}
+)
 # The kinds whose retention above 0 waits for the fleet, and the migration it waits for.
 RETENTION_GATES: Final[Mapping[str, int]] = {"github": GITHUB_RETENTION_MIGRATION}
 # The kinds whose turn applies `optout_reaction`.
@@ -196,10 +206,34 @@ class Controls:
     # default leaves out.
     exclude_authors: tuple[str, ...] = (ANSWER_APP_AUTHOR,)
     bot_threads: BotThreads = BotThreads()
+    # An assigned source's first-run backfill window: how many days before the source was
+    # added an item with no stored copy is still read; None reads every item.
+    backfill_days: int | None = None
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
         return retention_cutoff(self.retention_days, now)
+
+    def item_floor(self, anchor: datetime) -> datetime | None:
+        """Item times strictly before it are outside the first-run window that counts back
+        from `anchor`, the source's creation; None without a window."""
+        return None if self.backfill_days is None else anchor - timedelta(days=self.backfill_days)
+
+    def upload_floor(self, anchor: datetime, now: datetime) -> datetime | None:
+        """The earliest item time a new copy of the source is stored at: the later of the
+        retention cut-off and the first-run window's floor; None with neither."""
+        floors = [f for f in (self.cutoff(now), self.item_floor(anchor)) if f is not None]
+        return max(floors, default=None)
+
+    def keeps_out(self, at: datetime, *, held: bool, anchor: datetime, now: datetime) -> bool:
+        """Whether an upload of item time `at` stores nothing: `at` is past retention, or
+        before the first-run window with no copy stored (`held` false). Backfill never
+        deletes a copy; a held copy past retention is the governance pass's."""
+        cut = self.cutoff(now)
+        if cut is not None and at < cut:
+            return True
+        floor = self.item_floor(anchor)
+        return floor is not None and at < floor and not held
 
     def in_scope(self, kind: str, item_type: str) -> bool:
         """An empty item type (a Drive file not fetched yet) is in scope only under `all`."""
@@ -258,6 +292,8 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
             _strings_of(row["bot_threads_keep_channels"]),
             _strings_of(row["bot_threads_keep_authors"]),
         )
+        raw_backfill = row["backfill_days"]
+        backfill = None if raw_backfill is None else int(raw_backfill)
     except (KeyError, TypeError, ValueError):
         raise ControlsUnreadable("a column is missing or not its type") from None
     if not 0 <= days <= MAX_RETENTION_DAYS or raw not in ("", *SCOPES):
@@ -279,6 +315,8 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
     ):
         raise ControlsUnreadable("an excluded author this build does not write")
     _check_bot_threads(bot_threads, kind)
+    if backfill is not None and (not 0 <= backfill <= MAX_RETENTION_DAYS or kind != ASSIGNED_KIND):
+        raise ControlsUnreadable("a backfill window out of range")
     controls = Controls(
         source_id,
         days,
@@ -290,6 +328,7 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         tuple(patterns),
         authors,
         bot_threads,
+        backfill,
     )
     return StoredControls(controls, raw, version)
 
@@ -341,10 +380,13 @@ class RetentionRequest:
     retention_days: int | None = None
     retention_scope: str | None = None
     follow_store: bool | None = None
+    backfill_days: int | None = None
+    backfill_all: bool = False  # clears the window: every item is read
 
 
 def merge(kind: str, stored: StoredControls, request: RetentionRequest) -> Controls:
-    """Partial update: an omitted field keeps its value. BadConfigError (`detail.reason`)."""
+    """Partial update: an omitted field keeps its value, `backfill_all` clears the window.
+    BadConfigError (`detail.reason`)."""
     before = stored.controls
     if request.follow_store is not None and kind != "recording":
         raise store_kind_refused(kind, "follow_store")
@@ -360,7 +402,19 @@ def merge(kind: str, stored: StoredControls, request: RetentionRequest) -> Contr
             reason="scope_required",
         )
     follow = before.follow_store if request.follow_store is None else request.follow_store
-    return replace(before, retention_days=days, retention_scope=scope, follow_store=follow)
+    if request.backfill_all:
+        backfill = None
+    elif request.backfill_days is not None:
+        backfill = request.backfill_days
+    else:
+        backfill = before.backfill_days
+    return replace(
+        before,
+        retention_days=days,
+        retention_scope=scope,
+        follow_store=follow,
+        backfill_days=backfill,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -555,16 +609,12 @@ def live_buckets(now: datetime) -> list[datetime]:
     return out
 
 
-def _as_of_text(as_of: datetime) -> str:
-    return utc_instant(as_of).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
 def digest_head(values: Mapping[str, Any], as_of: datetime) -> bytes:
     """What every preview hash starts with: the format tag, the change's values and the
     preview's as_of, each line-ended. The addresses follow it, so a statement that sorts
     them can compute the rest of the hash itself."""
     body = json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
-    return b"".join((b"loom-source-preview:v1\n", body, b"\n", _as_of_text(as_of).encode(), b"\n"))
+    return b"".join((b"loom-source-preview:v1\n", body, b"\n", iso_utc_ms(as_of).encode(), b"\n"))
 
 
 def digest_sorted(values: Mapping[str, Any], as_of: datetime, sorted_uris: Sequence[bytes]) -> str:

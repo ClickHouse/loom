@@ -262,8 +262,10 @@ class Operation:
     audit_namespace: Callable[[Any, Any], str] | None = None
     # The fields of a validated input that only a person may give: MCP refuses a call
     # for which this answers any, with OP_NOT_ON_MCP naming them, and HTTP serves it.
-    # None: the op has no such field.
-    person_fields: Callable[[Any], tuple[str, ...]] | None = None
+    # The answer may be awaitable, for a check that reads stored state: MCP awaits it
+    # after the role gate, and the function answers every person field when its read
+    # fails. None: the op has no such field.
+    person_fields: Callable[[Any], tuple[str, ...] | Awaitable[tuple[str, ...]]] | None = None
     # Whether the handler itself cuts a validated input's namespaces to those the
     # request's audience reads, and counts the rest (a code search over a namespace list
     # or a repository group): the gate then checks the caller alone on its target, and

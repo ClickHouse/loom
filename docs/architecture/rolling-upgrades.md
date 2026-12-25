@@ -20532,7 +20532,57 @@ in ClickHouse as before.
      `tests/unit/test_idempotency_transport.py` check N's side. The mixed-version gate
      does not check this rule.
 
-849. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
+849. **A worker turn that met another upstream API version** (`api_version_hold` in the
+     `server_features` of every `knowledge.source.worker.claim` answer;
+     `observed_api_version` and the error `api_version_changed` on
+     `knowledge.source.worker.commit`; the hold in the sync detail; no migration). A
+     worker sends `api_version_changed` with the reported version only to a build whose
+     claim answer lists `api_version_hold`, and to any other `mapping_changed`, which
+     N-1 serves and which blocks the source too. The last commit of a turn N claimed
+     that an N-1 replica serves is refused there, since `api_version_changed` is no
+     error N-1 knows: the turn stops, and the source is claimed again once its claim
+     lapses. N-1 neither stores nor shows a hold: one N stored stays in the sync detail,
+     where N-1 does not read it and keeps it when it ends a turn, and N drops it at the
+     source's next turn that ends otherwise. Until then N shows it only beside the reason
+     `api_version_changed`, so a turn N-1 ended with another outcome shows no hold.
+     `tests/unit/test_api_version_hold.py` checks N's side,
+     `source_worker/tests/test_api_version.py` the worker's choice of error, and the
+     mixed-version gate N-1's answer to the commit a worker sends it.
+
+850. **A source assigned to a worker takes retention and a first-run window once every
+     process reads them** (`421_source_controls_backfill.sql`;
+     `source_controls.SOURCE_BACKFILL_MIGRATION`). The migration adds
+     `knowledge_source_controls.backfill_days`, `Nullable(UInt16)` and null by default,
+     which reads every item. N applies retention to such a source whose copies live in
+     the namespace: its claim answers `item_floor`, its put and each `put_batch` entry
+     answer `unchanged` for an upload past retention or before the window, and its
+     governance pass visits the source. N-1 does none of this: it neither selects nor
+     writes `backfill_days`, its decoder reads a retention above 0 on such a source as
+     unreadable, and its put reads the source's controls for the secret policy. So N
+     answers `set_retention` on such a source, except a dry run, with 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
+     every live process runs migration 421, and no retention or window exists on one
+     while N-1 serves. `backfill_days` and `backfill_all` are request fields N-1 does
+     not know: it names them in `ignored_args` on a source it serves, and the SDK CLI
+     reports them as not applied; on an assigned source it answers `not_governable`
+     before applying anything, so the dashboard, which sends a window for an assigned
+     source only, never meets an ignored one. The claim's `item_floor`, the answer's
+     `backfill_days` and the upload's `moved_from` are additive. A worker that does not
+     know the floor fetches every item and the put keeps it out; it sends no
+     `moved_from` either, so it reports gone the listed copy of a document it finds
+     moved before the window, whose upload answers `unchanged`. N-1 keeps nothing out by
+     a window, names `moved_from` in a put's `ignored_args` and ignores it in a
+     `put_batch` entry. An N-1 write of the source's controls row (its secret policy)
+     writes no `backfill_days` and so clears the window; none happens once the gate
+     passes. Rolled back to N-1 with retention set on such a source, N-1's put of it
+     fails on the unreadable controls and stores nothing, and N-1 refuses
+     `set_retention` on it (`not_governable`), so a namespace admin turns the retention
+     off on N before the rollback; a window alone is ignored.
+     `tests/unit/test_source_set_retention.py` checks the gate, and the mixed-version
+     gate checks N's refusal and its dry run, N-1's `not_governable` and that neither
+     build lists a window while N-1 serves.
+
+851. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
      (no migration; no stored form: the registry stores no key and no id). The rule is
      about an operator's entry whose remote `repo_key` reads no host from (a path, a
      `file://` URL, or any other text it reads neither as a URL with a host nor as
@@ -20835,6 +20885,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   by put, none past the turn's deadline, and stores the batch's document by put; this
   build then stores the document's next revision in a batch (`put_batch_across`;
   skipped where the base build lists `put_batch` or serves no worker turn);
+- a worker turn the base build claimed, whose claim answer does not list
+  `api_version_hold`, ends `mapping_changed` with no `observed_api_version`; the base
+  build answers that last commit ok, and this build shows the source blocked as
+  `mapping_changed` with no hold (`api_version_hold_across`, rule 849; skipped where the
+  base build lists `api_version_hold` or serves no worker turn);
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
   force is; each build answers its status, this build with a block for every vector

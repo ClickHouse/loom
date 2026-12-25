@@ -1203,6 +1203,7 @@ class Scenario:
         self.access_lists_wait_for_the_fleet()
         self.receipt_reads_wait_for_the_fleet()
         self.evidence_pack_waits_for_the_fleet()
+        self.assigned_retention_waits_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
@@ -1277,6 +1278,7 @@ class Scenario:
         self.revision_turn_across()
         self.key_outputs_across()
         self.put_batch_across()
+        self.api_version_hold_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
@@ -4424,6 +4426,66 @@ class Scenario:
             (e.get("identifiers") or {}).get("upstream_ids") for e in listed.get("entries") or []
         ]
         self.check(ids == [1], f"N-1 lists the entry N wrote with its upstream id ({ids})")
+
+    def assigned_retention_waits_for_the_fleet(self) -> None:
+        """N refuses retention and a first-run window on a source assigned to a worker
+        subject, 503 `rollout_incomplete` with a 30-second retry, while N-1 serves, and
+        answers a dry run: N-1 applies neither to such a source's uploads. N-1 refuses the
+        retention (`not_governable`), and both builds list the source with no retention and
+        no window, since nothing was written. The source is removed after the check. An N
+        that assigns no source while N-1 serves is printed and not judged, and a base build
+        that carries the window migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_source_controls_backfill.sql")):
+            print("  skip  assigned retention: N-1 reads a first-run window")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        at = {**scope, "name": "gate-window"}
+        assignment = {
+            **at,
+            "worker_subject": "sa:mixed-version-worker",
+            "reader": "pages",
+            "ref": "gate-2",
+            "generation": 1,
+            "profile_digest": "0" * 64,
+            "selection": "selected",
+            "items": [{"id": "page-1"}],
+        }
+        status, detail = self.answer("N", "knowledge.source.worker_assign", assignment)
+        if status != 200:
+            print(f"  note  N assigns no source while N-1 serves ({status} {detail.get('reason')})")
+            return
+        op = "knowledge.source.set_retention"
+        try:
+            for sent in ({"retention_days": 30}, {"backfill_days": 30}):
+                status, detail = self.answer("N", op, {**at, **sent})
+                refused = (status, detail.get("retry_after_s"), detail.get("reason"))
+                self.check(
+                    refused == (503, 30, "rollout_incomplete"),
+                    f"N refuses {sorted(sent)} on an assigned source while N-1 serves {refused}",
+                )
+            preview = self.answer("N", op, {**at, "retention_days": 30, "dry_run": True})
+            self.check(
+                preview[0] == 200, f"N previews an assigned source's retention ({preview[0]})"
+            )
+            status, detail = self.answer("N-1", op, {**at, "retention_days": 30})
+            self.check(
+                (status, detail.get("reason")) == (422, "not_governable"),
+                f"N-1 refuses retention on an assigned source ({status} {detail.get('reason')})",
+            )
+            for build in self.builds:
+                listed = self.call(build, "knowledge.source.list", scope).get("sources") or []
+                entry = next((s for s in listed if s.get("name") == "gate-window"), {})
+                # A base build that lists no assigned source is not judged on it.
+                shown = bool(entry) or build == "N-1"
+                self.check(
+                    shown
+                    and not entry.get("retention_days")
+                    and entry.get("backfill_days") is None,
+                    f"{build} lists the assigned source with no retention or window",
+                )
+        finally:
+            self.call("N", "knowledge.source.remove", {**at, "confirm": "gate-window"})
 
     def setting_saved(self, operator: str, name: str, value: Any) -> tuple[int, str]:
         """The status N answers a save of `name`=`value` with, and its refusal's reason."""
@@ -7618,6 +7680,72 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-batches"}, admin
+                )
+
+    def api_version_hold_across(self) -> None:
+        """A worker ends a turn whose upstream reports another API version
+        `api_version_changed` only for a build whose claim answer lists
+        `api_version_hold`. A base build that does not list it, and claimed the turn, is
+        sent `mapping_changed` with no `observed_api_version`: it answers that last commit
+        ok, and N then shows the source blocked as `mapping_changed` with no hold. A base
+        build whose claim answer lists the word is not checked, nor is one that serves no
+        worker turn."""
+        scope = {"org": self.org, "namespace": "mixed-api-version"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-versioned"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version api version").hexdigest()
+        source = {**scope, "name": "gate-api-version"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim = "knowledge.source.worker.claim"
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None:
+                print("  skip  api version hold: N-1 serves no worker turn")
+                return
+            if "api_version_hold" in features:
+                print("  skip  api version hold: N-1 lists api_version_hold")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N-1", claim, poll, worker)
+            last = {**source, "claim": turn["claim"], "seq": 1, "done": True}
+            ended = self.call(
+                "N-1",
+                "knowledge.source.worker.commit",
+                {**last, "error": "mapping_changed"},
+                worker,
+            )
+            self.check(
+                ended.get("status") == "ok",
+                "N-1 answers the last commit a worker sends it for another API version, "
+                "mapping_changed",
+            )
+            listed = self.call("N", "knowledge.source.list", scope, admin).get("sources") or []
+            sync = next(
+                (s.get("sync") or {} for s in listed if s.get("name") == source["name"]), {}
+            )
+            shown = (sync.get("status"), sync.get("reason"), sync.get("api_version_held"))
+            self.check(
+                shown == ("blocked", "mapping_changed", None),
+                f"N shows the source blocked as mapping_changed, with no hold ({shown})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a turn that ends on another API version")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-api-version"}, admin
                 )
 
     def links_by_fact_maintained(self) -> None:

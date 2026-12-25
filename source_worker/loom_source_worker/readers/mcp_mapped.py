@@ -10,6 +10,11 @@ Every tool the mapping names is pinned: before its first call the reader lists t
 server's tools once, and a tool that is missing, not advertised read-only or advertised
 under another definition than the mapping pins refuses the turn with `mapping_changed`.
 A tool the mapping does not name is never called. An advertised hint grants nothing.
+
+A mapping whose `api_version` the server reports in `serverInfo` has it compared before
+the tools are listed, by a session that learns it (`sync_types.ServesVersion`): another
+version ends the turn `api_version_changed`. A host's channel and a recording report
+none, and are held to the tool pins alone.
 """
 
 from __future__ import annotations
@@ -22,10 +27,10 @@ from typing import TYPE_CHECKING, Any
 
 from ..mapping import PLACEHOLDER, Call, Mapping, ToolCall, definition_digest, fill
 from ..mapping_read import sized, transport
-from ..sync_types import ONE_DOCUMENT, ReaderError, ToolCaller, ToolDefinition
+from ..sync_types import ONE_DOCUMENT, ReaderError, ServesVersion, ToolCaller, ToolDefinition
 from ..upstream_http import PinnedOrigin, Spacing, Token, is_path
 from ..upstream_mcp import McpSession
-from .mapped import MappedReader, MappedSite, Reply
+from .mapped import MappedReader, MappedSite, Reply, check_version
 
 if TYPE_CHECKING:
     from ..service_backend import Profile
@@ -63,17 +68,24 @@ class McpBinder:
             self._pins.setdefault(call.tool, set()).add(call.definition_sha256)
 
     async def verify(self, deadline: float) -> None:
-        """Refuse `mapping_changed` unless every tool the mapping names is advertised
-        read-only, under the definition each of its calls pins. A listing that fails
-        for a code of one document is `upstream_unavailable`: it reads no document, and
-        counted on the document whose call it came first in, it would repeat for every
-        other one while the turn ended without an error."""
+        """Refuse `api_version_changed` when the server names another version than the
+        mapping's, and `mapping_changed` unless every tool the mapping names is
+        advertised read-only, under the definition each of its calls pins. A session or
+        a listing that fails for a code of one document is `upstream_unavailable`: it
+        reads no document, so it is an outage, which ends the turn once it failed that
+        many fetches in a row (`sync.CONSECUTIVE_TRANSIENT_MAX`) rather than costing
+        every document of the turn."""
+        version, caller = self._mapping.api_version, self._caller
         try:
-            advertised = await _advertised(self._caller, deadline)
+            if version is not None and version.server_info and isinstance(caller, ServesVersion):
+                check_version(version.value, await caller.server_version(deadline))
+            advertised = await _advertised(caller, deadline)
         except ReaderError as e:
             if e.code not in ONE_DOCUMENT:
                 raise
-            log.warning("the tool listing was refused with %s: upstream_unavailable", e.code)
+            log.warning(
+                "the session or tool listing was refused with %s: upstream_unavailable", e.code
+            )
             raise ReaderError("upstream_unavailable") from None
         for tool, pinned in self._pins.items():
             found = advertised.get(tool)
@@ -117,8 +129,8 @@ def mcp_reader(
 
 class McpSite(MappedSite):
     """The reader class of a mapped profile over a protocol server: `origin`, an
-    optional `credential_file`, the server's `path` at the origin and the `mapping`,
-    each of whose calls is a tool call (`MappedSite`)."""
+    optional `credential_file` or `credential` block, the server's `path` at the origin
+    and the `mapping`, each of whose calls is a tool call (`MappedSite`)."""
 
     kind = "tool"
     own_keys = frozenset({"path"})

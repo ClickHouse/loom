@@ -44,8 +44,11 @@ STAGE_KEY = "bootstrap_stage"
 REMOTE_KEY = "repo_remote"
 # The state row a repair writes after it rewrites the name table at a fixed commit.
 NAME_TABLE_KEY = "name_table"
-# Pending reverse lookups. Their targets and continuation paths stay out of status.
+# Count the records owed after writes, queued files and unfinished reverse lookups.
+DEPENDENTS_OWED_KEY = "dependents_owed"
+DEPENDENTS_PENDING_KEY = "dependents_pending"
 DEPENDENTS_SCANS_KEY = "dependents_scans"
+REPAIR_KEYS = (DEPENDENTS_OWED_KEY, DEPENDENTS_PENDING_KEY, DEPENDENTS_SCANS_KEY)
 # Where a namespace's calibration took its probes: `namespace`, or, for the fixed
 # corpus, the chunk-stage stamp (`extractor_stamp_chunk`) its chunks were at then.
 CALIBRATION_SOURCE_KEY = "calibration_source"

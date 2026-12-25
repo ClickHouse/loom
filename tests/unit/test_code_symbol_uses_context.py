@@ -17,6 +17,7 @@ from server.code.app import symbol_context as ctx
 from server.code.app import symbol_uses as uses_mod
 from server.code.store.index import prefer_scip_edges
 from server.settings import settings
+from tests.unit.code_fixtures import RepairState
 
 ONE = [
     {
@@ -187,7 +188,7 @@ MISSES = [
 ]
 
 
-class _FakeRepo:
+class _FakeRepo(RepairState):
     async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
         return set(getattr(self, "marks", set()))
 
@@ -363,6 +364,10 @@ def test_exact_only_when_every_seed_file_is_compiler_indexed():
     covered = [ONE[0], {**ONE[1], "path": "src/Foo.cpp", "start_line": 10}]
     out = _run(_FakeRepo(covered, misses=[]), name="DB::Foo::bar")
     assert out.uses["epistemic"] == "exact" and out.uses["count"] == 3
+    repo = _FakeRepo(covered, misses=[])
+    repo.pending_repairs = 1
+    out = _run(repo, name="DB::Foo::bar")
+    assert out.uses["epistemic"] == "lower_bound" and out.uses["count"] == 3
     # a file the compiler tier skipped, anywhere in the namespace, may hold a caller
     repo = _FakeRepo(covered, misses=[])
     repo.marks = {"src/Skipped.cpp"}

@@ -764,6 +764,12 @@ The server authorizes each call, and a refusal is shown as it came back:
 | A source assigned to a worker subject | A platform admin                                                    | Retire                                                                                                                                  |
 | A source assigned to a worker subject | Every reader, while the source holds a retirement ([turns](#turns)) | Accept the loss…, which the subject that assigned the source or a platform admin can choose; anyone else sees it listed with the reason |
 
+A namespace admin also gets **Privacy and retention…** before Retire on every worker
+source, which opens on a source assigned to a worker subject whose copies live in the
+namespace ([retention of a source](#retention-of-a-source)) and, on any other, stays
+listed with the reason that retention applies to a source whose copies live in the
+namespace.
+
 The owner of a source worker's registration, with the writer role, also gets **Edit
 selection**, first in the menu, when the list entry carries `worker.source_id`
 ([changing a source worker's selection](#changing-a-source-workers-selection)). A
@@ -1498,6 +1504,15 @@ no address, tool name or credential. An item id is the host's opaque id and is s
 every reader of the namespace, so never put a secret in one. The assignment writes no
 document and starts no sync.
 
+Binding a source to a profile is a person's act: over MCP, an assignment whose
+`profile_digest` is not the one the source is already assigned, a new source's included,
+is refused with `OP_NOT_ON_MCP` naming `profile_digest`. The digest is compared again
+under the source's lease, so the call is refused too when a person rebinds or removes the
+source while it waits. HTTP, an SDK and the CLI serve it, and the dashboard creates an
+assignment: **Add a source**, with **Account** set to **A worker subject's connection**.
+An agent may still change an assignment's other fields by sending the digest it holds.
+Approving a worker profile (`knowledge.source.worker_approve`) is not on MCP at all.
+
 ```bash
 loom knowledge source assign --namespace fleet-scout --name notes \
   --worker-subject sa:fleet:scout --reader pages --ref notes-1 --generation 1 \
@@ -1530,10 +1545,16 @@ Nothing was written.
 
 The preview makes every check the assignment makes and answers the same refusal.
 Otherwise it answers `created` and `changed` as the assignment would, the `access_rule`
-the source would then show, `stores_copy`, `includes_later_matches` and `item_count`.
-It holds nothing between the two calls, so the assignment checks again. Against a
-server that does not know the operation the command prints "This server cannot preview;
-nothing was written." and exits 2.
+the source would then show, `stores_copy`, `includes_later_matches` and `item_count`,
+and `spec`: what the profile's spec is proven to do, from the newest qualification
+report of that digest on a source of this namespace (its API version, its transport, its
+data sets with their declared words and their capability ceiling, and when it ran),
+null when no source here holds one. Its ceiling is judged for the source as the
+assignment would store it, its access included. `knowledge.source.worker_profiles`
+answers a `spec` for each profile from the same report, its ceiling judged for the
+source that stored it. The preview holds nothing between the two calls, so the
+assignment checks again. Against a server that does not know the operation the command
+prints "This server cannot preview; nothing was written." and exits 2.
 
 - An agent's source lives only in that agent's own namespace, and a source of any
   other worker subject only in a shared namespace; every reader of the namespace reads
@@ -1883,6 +1904,7 @@ An assigned source's `sync.status` says who acts next:
 | `needs_reconnect`   |                                                                           | Reconnect the account where it was connected, then assign the source again or run `sync_now`.                                                                                                                                                                          |
 | `blocked`           | `server_off`                                                              | The connection was turned off for this agent: turn it on, then run `sync_now`.                                                                                                                                                                                         |
 | `blocked`           | `mapping_changed`                                                         | The connection's tools changed or are no longer allowed: check the connection's tool policy, approve the mapping again, then run `sync_now`.                                                                                                                           |
+| `blocked`           | `api_version_changed`                                                     | The upstream reports another API version than the mapping was reviewed against (`sync.api_version_held`): mount the profile reviewed for it beside the assigned one, qualify it with `sync_now` (`qualify`, `profile_digest`), then assign the source its digest.      |
 | `blocked`           | `tool_not_allowed`                                                        | The connection is not allowed for this agent: allow it, then run `sync_now`.                                                                                                                                                                                           |
 | `blocked`           | `exclusions_unreadable`                                                   | The source's exclusion list cannot be decoded, so no turn starts: write it again with [`knowledge.source.exclude`](#excluding-documents-from-a-source).                                                                                                                |
 | `failed`            | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Retried by itself, each wait twice the last up to six hours (`sync.next_due_at`); `sync_now` retries at once.                                                                                                                                                          |
@@ -2228,11 +2250,25 @@ namespace, an assigned source's copies are queued the same way.
 A namespace admin sets how many days a source keeps each document after the item's own
 time: a meeting's start on a `recording` source, a file's or page's last change on
 `gdrive`, `notion` and `linear`, a thread's last message on `slack`, an issue's last
-change (`updated_at`) on `github`, so an old issue with a new comment is kept. A
-document past it is deleted for good with the decisions mined only from it (a decision
-a person kept stays, marked 'Source gone'), cannot be restored, and is never fetched
-again. A document with no item time is never deleted by retention. Retention applies to
-a shared source, whose copies live in the namespace.
+change (`updated_at`) on `github`, so an old issue with a new comment is kept, and the
+upload's `modified_at` on a source assigned to a worker subject. A document past it is
+deleted for good with the decisions mined only from it (a decision a person kept stays,
+marked 'Source gone'), cannot be restored, and is never fetched again. A document with no
+item time is never deleted by retention. Retention applies to a source whose copies live
+in the namespace: a shared source, and a source assigned to a worker subject with
+namespace access (a worker, mapped, table, push or feed source), whose retention reaches
+every document.
+
+A source assigned to a worker subject also takes a first-run window: how many days
+before the source was added its worker reads items. An item older than that, with no
+copy stored, is neither fetched nor stored; `0` reads only items from after the source
+was added, and no window, the default, reads every item. The window deletes nothing
+already stored and is in force at once. It is set with `loom sources retention
+--backfill-days N` or `--backfill-all`, `backfill_days` and `backfill_all` on
+`knowledge.source.set_retention`, or **First run reads back (days)** in **Privacy and
+retention…**, where an empty field reads every item. How the floor, the gate at upload
+and the retirement work is in
+[source governance](../architecture/source-governance.md#assigned-sources).
 
 What it reaches is its scope: `discussions` (meeting transcripts; the default on
 `gdrive`, where it reaches Meet transcripts and leaves other files) or `all` (every

@@ -15,6 +15,7 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
@@ -46,6 +47,7 @@ from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
+from server.knowledge.api.models_worker_setup import WorkerSpecSummary
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
     MAX_ASSIGNED_DOCUMENTS,
@@ -314,12 +316,34 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
         description="Recording sources: start a store check, or answer the one running; "
         "writes nothing else; default false.",
     )
+    backfill_days: int | None = Field(
+        None,
+        ge=0,
+        le=MAX_RETENTION_DAYS,
+        description="Worker, mapped, table, push and feed sources: how many days before the "
+        "source was added its items are also read on the first run, 0-36,500; 0 reads only "
+        "items from after it was added, as a slack source's 0 does; unset keeps the stored "
+        "window. It deletes nothing already stored.",
+    )
+    backfill_all: bool = Field(
+        False,
+        description="Worker, mapped, table, push and feed sources: true reads every item on "
+        "the first run, clearing a stored backfill_days; the default for a source never "
+        "given a window.",
+    )
+
+    @model_validator(mode="after")
+    def _one_window(self) -> KnowledgeSourceSetRetentionInput:
+        if self.backfill_days is not None and self.backfill_all:
+            raise ValueError("Send backfill_days or backfill_all, not both.")
+        return self
 
 
 class RetentionValues(BaseModel):
     retention_days: int
     retention_scope: str
     follow_store: bool = False
+    backfill_days: int | None = None
 
 
 _FOLLOW_STORE = (
@@ -424,7 +448,8 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
     )
     previous: RetentionValues | None = Field(
         None,
-        description="The values in force before a call that changed them at once; null otherwise.",
+        description="The values in force before a call that changed them at once, a first-run "
+        "window included; null otherwise.",
     )
     restored: str = Field("", description="What a cancel kept, as a sentence.")
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
@@ -435,6 +460,12 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
         None,
         description="The source's Zoom check, answered to a call that starts one or turns "
         "follow_store on; null otherwise.",
+    )
+    backfill_days: int | None = Field(
+        None,
+        description="Worker, mapped, table, push and feed sources: how many days before the "
+        "source was added its first run also reads items, 0 for none; null when it reads "
+        "every item, and on every other source.",
     )
 
 
@@ -1667,6 +1698,23 @@ class KnowledgeSourceIdentities(BaseModel):
     )
 
 
+class KnowledgeSourceApiVersionHeld(BaseModel):
+    """A source held because its upstream reports another API version than the one its
+    profile's mapping was reviewed against."""
+
+    approved: str = Field(
+        default="",
+        description="The API version the profile's qualification report names: the one "
+        "its mapping was reviewed against. Empty when no report of the profile is stored.",
+    )
+    reported: str = Field(
+        default="",
+        description="The API version the upstream reported, at most 64 visible ASCII "
+        "characters; `unprintable` for one with any other character, empty for none.",
+    )
+    at: str = Field(default="", description="When the sync pass that saw it ended, ISO UTC.")
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -1697,8 +1745,9 @@ class KnowledgeSourceSync(BaseModel):
     # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
     # holds_unreadable or suppression_unreadable for a source whose copies live in the
     # namespace (the first one found); for an assigned source tool_not_allowed,
-    # server_off or mapping_changed, or why its sync pass `failed` (rate_limited,
-    # upstream_unavailable, timeout, protocol, internal); '' otherwise.
+    # server_off, mapping_changed or api_version_changed (see `api_version_held`), or why
+    # its sync pass `failed` (rate_limited, upstream_unavailable, timeout, protocol,
+    # internal); '' otherwise.
     reason: str = ""
     # When an assigned source's worker last completed a sync pass without an error, ISO
     # UTC; '' = never, and for every other source.
@@ -1800,6 +1849,15 @@ class KnowledgeSourceSync(BaseModel):
         "completes with every document it listed sent again or already current, an absence "
         "check that ran to its end and every copy it found absent retired, and for every "
         "other source.",
+    )
+    api_version_held: KnowledgeSourceApiVersionHeld | None = Field(
+        default=None,
+        description="Only for a source assigned to a worker subject: the last sync pass ended "
+        "`api_version_changed`, because the upstream reported another API version than the "
+        "profile's mapping was reviewed against. The source takes no turn until it is "
+        "assigned again or asked to sync. An assignment to another profile ends the hold, "
+        "and so does a later turn that ends any other way than `api_version_changed`, one "
+        "that fails before it reads the upstream's version included. Null otherwise.",
     )
     fields: KnowledgeSourceSyncFields | None = Field(
         default=None,
@@ -2742,8 +2800,9 @@ class KnowledgeSourceEntry(BaseModel):
     teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
     # How many teams the caller is shown, of which `teams` lists the first 500.
     teams_total: int = 0
-    # Slack only, to a caller shown the items: how many days before each channel was added
-    # its threads are also read; None otherwise.
+    # Slack, to a caller shown the items, and assigned sources: how many days before each
+    # channel (slack) or the source (assigned) was added its items are also read; 0 reads
+    # nothing from before, null on an assigned source every item. None on other kinds.
     backfill_days: int | None = None
     # Slack only, to a caller shown the items: the backfill window in days, or the source
     # retention when shorter, which counts back from today, not from a channel's
@@ -4072,8 +4131,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
     # How many teams the caller is shown, of which `teams` lists the first 500.
     teams_total: int = 0
-    # Slack only, to a caller shown the items: how many days before each channel was added
-    # its threads are also read; None otherwise.
+    # Slack, to a caller shown the items, and assigned sources: how many days before each
+    # channel (slack) or the source (assigned) was added its items are also read; 0 reads
+    # nothing from before, null on an assigned source every item. None on other kinds.
     backfill_days: int | None = None
     # Slack only, to a caller shown the items: the backfill window in days, or the source
     # retention when shorter, which counts back from today, not from a channel's
@@ -4787,4 +4847,11 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
         "the switch; '' otherwise. It covers the source, its version, the access it takes "
         "and the live grants made on the namespace itself (those `readers` counts), never "
         "the counts.",
+    )
+    spec: WorkerSpecSummary | None = Field(
+        None,
+        description="What the spec of `profile_digest` is proven to do, from the newest "
+        "qualification report of that digest on a source of this namespace. Null when no "
+        "source here holds one. The ceiling is judged for the source as this assignment "
+        "would store it, its access included.",
     )

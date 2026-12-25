@@ -37,7 +37,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import conformance, mirrors
+from server.knowledge.app import conformance, mirrors, worker_spec
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
@@ -72,7 +72,7 @@ from server.observability.budget_shape import current_budget_shape, note_budget_
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
-from tests.unit.principals import acting_as, principal
+from tests.unit.principals import acting_as, over_http, principal
 
 _CREATED = datetime(2026, 1, 2, 3, 4, 5)
 ORG = "acme"
@@ -299,6 +299,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
 
     monkeypatch.setattr(assigned, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
+    monkeypatch.setattr(worker_spec, "store", fake)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_require_no_erasure", no_erasure)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
@@ -648,6 +649,51 @@ def test_only_the_registrant_changes_an_assignment(
         f"source 'notes' is managed by {HOST}; only that subject changes it"
     )
     assert len(registry.written) == 1
+
+
+@pytest.mark.parametrize("between", ["rebound", "removed"])
+def test_an_mcp_call_keeps_the_digest_the_source_holds_under_the_lease(
+    registry: _Registry, between: str
+) -> None:
+    """Fails when an MCP call that MCP's person check admitted on the digest it read
+    writes after a person rebound or removed the source, which puts back the digest the
+    person moved away from or binds a new source, or when the same call over HTTP, a
+    person's, is refused."""
+    _assign()
+    moved = "cd" * 32
+    agent_change = _body(items=[{"id": "page-1"}])
+    # The person's rebind approves a revision whose qualification is recorded.
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified(moved))}
+
+    async def race() -> None:
+        with _as(HOST), over_http(False):
+            assert await assigned.assign_person_fields(agent_change) == ()
+            # The person's change lands between the check and the agent's handler.
+            if between == "rebound":
+                with over_http():
+                    rebind = _body(profile_digest=moved)
+                    await assigned.handle_knowledge_source_worker_assign(rebind)
+            else:
+                del registry.rows["notes"]
+            await assigned.handle_knowledge_source_worker_assign(agent_change)
+
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(race())
+    detail = refused.value.to_detail()
+    assert (detail["code"], detail["fields"]) == ("OP_NOT_ON_MCP", ["profile_digest"])
+    if between == "rebound":
+        assert decode_assigned_source(registry.rows["notes"])[0].profile_digest == moved
+        assert len(registry.written) == 2
+    else:
+        assert "notes" not in registry.rows and len(registry.written) == 1
+
+    async def person() -> Any:
+        with _as(HOST), over_http():
+            return await assigned.handle_knowledge_source_worker_assign(agent_change)
+
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified(DIGEST))}
+    assert asyncio.run(person()).changed
+    assert decode_assigned_source(registry.rows["notes"])[0].profile_digest == DIGEST
 
 
 def _set_paused(paused: bool, caller: Any) -> Any:
