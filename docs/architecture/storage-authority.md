@@ -955,9 +955,10 @@ sequenceDiagram
    organisation's policy generations (`pg_memory.policy_generations`, unless the write's
    admission already holds them), then reads the namespace's rules from its registry
    head in one statement, before the transaction and with no lock held. The
-   [review rule](security.md#the-review-rule) judges a writer who is not a person whose
-   rows the whole namespace would be served, and the
-   [memory protection](security.md#memory-protection) every call but a person's own. The
+   [review rules](security.md#the-review-rule) apply to rows the whole namespace would
+   be served. The independent review rule covers agents and service accounts. The proposal
+   rule also covers people who lack admin access in that namespace. The same read checks
+   [memory protection](security.md#memory-protection) for calls other than a person's own. The
    transaction holds those generations (`check_policy`): a rule changed
    after the read moves one. A write whose admission captured them (`memory.set`) starts
    over from its guards; a commit that took them itself answers 503
@@ -1052,8 +1053,8 @@ sequenceDiagram
    - before that recheck, the rows are admitted over the locked heads
      (`admission.admit`): the pending-content permit, then the namespace's memory
      protection read before the transaction, which refuses an agent's change of a memory a
-     person pinned or verified with 423 `LOCKED`, then its review rule from the same
-     read, which refuses new shared content from a writer who is not a person with 403
+     person pinned or verified with 423 `LOCKED`, then both review rules from the same
+     read, which refuse new shared content from a writer they cover with 403
      `AUTH_INSUFFICIENT`, then the required suite's answer read before the transaction,
      which refuses new served content under a covered key with 409 `CHECKS_REQUIRED` and
      nothing committed;

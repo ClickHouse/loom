@@ -15,7 +15,8 @@ import { ApiError, isPublicationPending } from "../lib/errors";
 import { isCollectionName } from "../lib/namespace";
 import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
-import { toast, type ToastAction } from "../components/Toast";
+import { toast } from "../components/Toast";
+import { openProposals } from "./openProposals";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert } from "../components/ui";
 
@@ -51,18 +52,6 @@ export function memoryTargets(
 
 const waits = (namespace: string) =>
   `Proposed to ${namespace}: it waits for an administrator of ${namespace} to accept it, and is not served until then.`;
-
-/** The proposal's review, in its namespace, which the page switches to for the visit. */
-function openProposals(namespace: string, key: string): ToastAction {
-  return {
-    label: "Open proposals",
-    run: () => {
-      const s = useStore.getState();
-      if (s.identity && s.identity.namespace !== namespace) s.setIdentity({ ...s.identity, namespace });
-      s.navigate("admin:review_queue", { query: { tab: "proposals", key } });
-    },
-  };
-}
 
 /** A refusal of the key in the dialog's words, since the server's words name request fields
  *  and ops. `PRECONDITION_FAILED` answers the `absent` the proposal sends: the key's
