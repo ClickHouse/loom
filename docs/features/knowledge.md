@@ -4928,12 +4928,14 @@ it is in names a speaker, and the quote's own words say it, `I` reading as the s
 
 - **Decision maker**: "P decided", "P made the call", "P signed off", "P approved", "we
   agreed with P's call", or "I decided" said by P. Whoever announced, summarised or
-  proposed the decision is not its maker, and a statement negated before its verb ("we
-  did not agree with P's call", "I don't think P approved it") names no one.
+  proposed the decision is not its maker. A hedged, conditional or questioned sentence
+  names no one, nor does a sentence negated before its verb ("we did not agree with P's
+  call", "I don't think P approved it").
 - **Owner**: "I will" or "I'll" said by P, "P will", "P owns" or "assigned to P". A
-  hedged, negated, conditional or questioned statement ("maybe", "should", "I'd",
+  hedged, negated, conditional or questioned sentence ("maybe", "should", "I'd",
   "someone", "I will not", "is not assigned to P", "P will no longer own it", "Will Dana
-  take it?") commits no one, nor does a group ("we", "the team").
+  take it?") commits no one, nor does a group ("we", "the team"). The whole sentence
+  counts, each of its clauses: "If the load test passes, I'll ship it" commits no one.
 - **Due date**: the date words of such a quote: an ISO date, a day name (the next such
   day after the day the quote was said), `today`, `tomorrow`, `end of week` (its
   Friday), `next week` (its Monday) or `end of month`, read on the day the quote was said,

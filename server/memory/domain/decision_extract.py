@@ -216,12 +216,11 @@ def discussion_prompt(categories: Sequence[str], max_per_section: int) -> str:
 
 
 def profile_for(item_type: str) -> Profile:
-    """The profile a stored item type is mined under: a meeting, a chat, an email or an
-    issue thread is a conversation, a PR description its own, anything else a design
-    document."""
-    if item_type in DISCUSSION_ITEM_TYPES:
-        return "discussion"
-    return "pr_description" if item_type == "pr_description" else "design_doc"
+    """The profile a stored document of `item_type` is mined under: a meeting, a chat, an
+    email or an issue thread is a conversation, anything else a design document. Only
+    `pr_decision_extract` builds a pull request's source, so a document whose metadata
+    names a pull request's description reads as a design document too."""
+    return "discussion" if item_type in DISCUSSION_ITEM_TYPES else "design_doc"
 
 
 def system_prompt(

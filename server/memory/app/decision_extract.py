@@ -671,11 +671,7 @@ async def extract_document(
         from server.settings import settings
 
         meta = doc.metadata or {}
-        # Only `pr_decision_extract` builds a pull request's source: a document whose
-        # metadata names that item type reads as a design document.
-        profile: dx.Profile = (
-            "discussion" if dx.profile_for(_item_type(meta)) == "discussion" else "design_doc"
-        )
+        profile = dx.profile_for(_item_type(meta))
         categories: tuple[str, ...] = ()
         if profile == "discussion":
             try:
@@ -2171,17 +2167,18 @@ def _turn_quote(quote: str, loc: Located | None) -> tuple[str, Quote] | None:
 
 
 def _agreed(quoted: str, proposed: str, speaker: str) -> PersonRef | None:
-    """The person a quote names when it is the one the model proposed (either names the
-    other): the speaker's label as it is, else the quote's name less its leading words the
-    proposal does not name, so a capitalised opener ("Ultimately Dana") is never stored.
-    None when they disagree."""
-    if not (names_person(quoted, proposed) or names_person(proposed, quoted)):
-        return None
+    """The person a quote names when it is the one the model proposed: the speaker's
+    label as it is, else the quote's name less its leading words the proposal does not
+    name, so a capitalised opener ("Ultimately Dana") is never stored and never decides
+    the match. None unless one of that name and the proposal names the other."""
     words = quoted.split()
     if quoted != speaker:
         while len(words) > 1 and not names_person(proposed, words[0]):
             del words[0]
-    return PersonRef(" ".join(words)[:NAME_CHARS])
+    name = " ".join(words)
+    if not (names_person(name, proposed) or names_person(proposed, name)):
+        return None
+    return PersonRef(name[:NAME_CHARS])
 
 
 def _stated_people(cand: dx.Candidate, loc: Located | None) -> People:
@@ -2197,8 +2194,8 @@ def _stated_people(cand: dx.Candidate, loc: Located | None) -> People:
         who = attribution.explicit_maker(said[0], said[1].speaker)
         maker = _agreed(who, cand.decision_maker, said[1].speaker) if who else None
     if cand.owner and (said := _turn_quote(cand.owner_evidence, loc)):
-        pledge = attribution.commitment(said[0], said[1].speaker)
-        owner = _agreed(pledge.owner, cand.owner, said[1].speaker) if pledge else None
+        who = attribution.commitment(said[0], said[1].speaker)
+        owner = _agreed(who, cand.owner, said[1].speaker) if who else None
     due, due_text = None, ""
     if cand.due_text and loc is not None and (said := _turn_quote(cand.due_evidence, loc)):
         due_text = dx.find_span(cand.due_text, [said[0]])

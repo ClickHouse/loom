@@ -25,7 +25,7 @@ def patch_of(request: BaseModel) -> dict[str, Any]:
     """The registry column `request` sets: its list, each category once with its runs of
     spaces collapsed, when sent; a list sent null keeps the stored one, so it is no
     change."""
-    sent = getattr(request, FIELD, None) if FIELD in request.model_fields_set else None
+    sent = getattr(request, FIELD, None)
     if sent is None:
         return {}
     return {FIELD: list(dict.fromkeys(" ".join(c.split()) for c in sent))}

@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from server.memory.domain.decision_attribution import (
-    Commitment,
     commitment,
     explicit_maker,
     issue_assignee,
@@ -59,6 +58,7 @@ def test_i_is_the_speaker(quote: str) -> None:
         "Dana proposed shipping on Monday",
         # Hedged, conditional or questioned.
         "If Dana approved it we can ship",
+        "If the load test passes, Dana decided to ship it.",
         "Maybe Dana decided already",
         "Dana probably made the call",
         "Did Dana sign off? Dana approved it?",
@@ -81,19 +81,21 @@ def test_no_attribution(quote: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("quote", "speaker", "expected"),
+    ("quote", "speaker", "owner"),
     [
-        ("I will ship the migration by Friday", "Quinn", Commitment("Quinn", True)),
-        ("I'll write the runbook", "Quinn", Commitment("Quinn", True)),
-        ("I own the rollout from here", "Quinn", Commitment("Quinn", True)),
-        ("Dana will update the dashboards", "Quinn", Commitment("Dana", False)),
-        ("Dana Smith owns the cutover", "Quinn", Commitment("Dana Smith", False)),
-        ("the cleanup is assigned to Priya", "Quinn", Commitment("Priya", False)),
-        ("ok, assigned to me then", "Quinn", Commitment("Quinn", True)),
+        ("I will ship the migration by Friday", "Quinn", "Quinn"),
+        ("I'll write the runbook", "Quinn", "Quinn"),
+        ("I own the rollout from here", "Quinn", "Quinn"),
+        ("Dana will update the dashboards", "Quinn", "Dana"),
+        ("Dana Smith owns the cutover", "Quinn", "Dana Smith"),
+        ("the cleanup is assigned to Priya", "Quinn", "Priya"),
+        ("ok, assigned to me then", "Quinn", "Quinn"),
+        # A hedge in another sentence of the quote leaves this one's commitment.
+        ("Maybe it slips. I'll take the cutover.", "Quinn", "Quinn"),
     ],
 )
-def test_a_commitment_names_its_owner(quote: str, speaker: str, expected: Commitment) -> None:
-    assert commitment(quote, speaker) == expected
+def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> None:
+    assert commitment(quote, speaker) == owner
 
 
 @pytest.mark.parametrize(
@@ -104,6 +106,11 @@ def test_a_commitment_names_its_owner(quote: str, speaker: str, expected: Commit
         "Dana should update the dashboards",
         "I could try to write the runbook",
         "If I have time I will look",
+        # A condition or a negation in another clause of the sentence.
+        "If the load test passes, I'll ship it Friday.",
+        "Unless Lee objects, Dana owns the rollout.",
+        "I'll, if needed, take the cutover.",
+        "Dana will, however, not take it.",
         "Will Dana take the cutover?",
         "I will not take the cutover",
         "Dana will never get to it",

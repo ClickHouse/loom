@@ -35,7 +35,8 @@ from server.memory.domain.decision_people import People, PersonRef
         ("slack_channel_day", "discussion"),
         ("issue_thread", "discussion"),
         ("email_thread", "discussion"),
-        ("pr_description", "pr_description"),
+        # Only the pull request run builds a description's source.
+        ("pr_description", "design_doc"),
         ("other_document", "design_doc"),
         ("a_kind_not_known", "design_doc"),
     ],
@@ -179,6 +180,28 @@ async def test_a_write_of_the_list_waits_for_the_fleet(monkeypatch: pytest.Monke
     assert asked == [categories_app.DECISION_CATEGORIES_MIGRATION]
 
 
+@pytest.mark.asyncio
+async def test_mining_reads_the_stored_list_else_the_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.identity.store import namespaces as namespaces_repo
+
+    read: list[tuple[str, ...]] = []
+
+    async def lifecycle_rows(
+        org: str, namespaces: list[str], *, also: tuple[str, ...] = ()
+    ) -> dict[str, dict[str, Any]]:
+        read.append(also)
+        stored = {"plans": {"decision_categories": ["billing"]}}
+        return {ns: stored[ns] for ns in namespaces if ns in stored}
+
+    monkeypatch.setattr(namespaces_repo, "lifecycle_rows", lifecycle_rows)
+    assert await categories_app.of("acme", "plans") == ("billing",)
+    assert await categories_app.of("acme", "unregistered") == DEFAULT_CATEGORIES
+    # The registry read names the list's column, not the whole row.
+    assert read == [("decision_categories",)] * 2
+
+
 # ------------------------------------------------------------------ people
 
 
@@ -294,9 +317,11 @@ def test_an_unlocated_or_unstated_person_is_dropped(people: dict[str, str]) -> N
 
 def test_a_capitalised_opener_is_no_part_of_the_name() -> None:
     """Fails when a capitalised word before the proposed name in the quote is stored with
-    it, or when the quote's fuller name, or the speaker's label, is cut to the proposal."""
+    it or keeps the quote from matching a fuller proposal, or when the quote's fuller
+    name, or the speaker's label, is cut to the proposal."""
     lines = (
         ("Ben Okafor", "Ultimately Dana decided on a second approver", "Dana", "Dana"),
+        ("Ben Okafor", "Ultimately Dana decided on a second approver", "Dana Smith", "Dana"),
         ("Ben Okafor", "Dana Smith decided on a second approver", "Dana", "Dana Smith"),
         ("Quinn Ito", "I decided on a second approver", "Quinn", "Quinn Ito"),
     )

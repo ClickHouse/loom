@@ -7,9 +7,10 @@ A decision maker is the subject of an attribution: "<P> decided", "<P> made the 
 "<P> signed off", "<P> approved", "we agreed with <P>'s call", or "I decided" said by P.
 An owner is the subject of a commitment: "I will", "I'll", "<P> will", "<P> owns",
 "assigned to <P>". A person is named by one to NAME_WORDS capitalised words; a pronoun,
-a group word ("we", "someone") or a hedged, conditional or questioned clause names no
-one, nor does a clause negated before its verb ("did not agree with <P>'s call") or, for
-a commitment, anywhere in it ("is not assigned to <P>", "will no longer own").
+a group word ("we", "someone") or a sentence hedged, conditional or questioned in any of
+its clauses ("If the test passes, I'll ship it") names no one, nor does a sentence negated
+before its verb ("did not agree with <P>'s call") or, for a commitment, anywhere in it
+("is not assigned to <P>", "will, however, not take it").
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ from __future__ import annotations
 import calendar
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from itertools import pairwise
 from typing import Final
@@ -26,8 +26,7 @@ from typing import Final
 NAME_WORDS: Final = 3
 # A word, apostrophes, dots and hyphens inside it ("O'Neil", "J.R.", "I'll"), or one mark.
 _TOKEN: Final = re.compile(r"[^\W_](?:[\w'’.-]*[^\W_])?|[^\w\s]")
-# What ends a clause: a person is never read across one.
-_CLAUSE_END: Final = frozenset(',.;:!?()[]"“”—–')
+# What ends a sentence: a hedge, a negation or a question is read across its commas.
 _SENTENCE_END: Final = frozenset(".!?")
 # The first person, alone or contracted with "have". "I'd" is a hedge: it reads "I would"
 # as often as "I had".
@@ -48,7 +47,7 @@ _NOT_A_NAME: Final = frozenset(
         *("everybody", "someone", "somebody", "nobody", "anyone", "anybody", "team"),
     }
 )
-# Words that make a clause no statement of what was decided or committed to.
+# Words that make a sentence no statement of what was decided or committed to.
 _HEDGES: Final = frozenset(
     {
         *("if", "unless", "whether", "maybe", "perhaps", "probably", "possibly", "might"),
@@ -74,15 +73,6 @@ _MAKER_VERBS: Final = (
 ASSIGNEE_LINE: Final = "Assignee: "
 
 
-@dataclass(frozen=True, slots=True)
-class Commitment:
-    """A person a quote commits to carry a decision out: the name as quoted, or the
-    speaker's label for a commitment in the first person."""
-
-    owner: str
-    first_person: bool
-
-
 def _tokens(text: str) -> list[str]:
     return _TOKEN.findall(text)
 
@@ -91,13 +81,13 @@ def _capitalised(word: str) -> bool:
     return word[:1].isupper()
 
 
-def _clause(words: Sequence[str], at: int) -> tuple[int, int]:
-    """[start, end) of the clause holding word `at`."""
+def _sentence(words: Sequence[str], at: int) -> tuple[int, int]:
+    """[start, end) of the sentence holding word `at`, its closing mark at `end`."""
     start = at
-    while start > 0 and words[start - 1] not in _CLAUSE_END:
+    while start > 0 and words[start - 1] not in _SENTENCE_END:
         start -= 1
     end = at
-    while end < len(words) and words[end] not in _CLAUSE_END:
+    while end < len(words) and words[end] not in _SENTENCE_END:
         end += 1
     return start, end
 
@@ -112,16 +102,15 @@ def _negated(words: Sequence[str]) -> bool:
 
 
 def _plain(words: Sequence[str], at: int, *, whole: bool = False) -> bool:
-    """Whether the clause holding word `at` states what it says: no hedge or condition in
-    it, no negation before word `at` (anywhere in it, when `whole`), and its sentence is
-    no question."""
-    start, end = _clause(words, at)
+    """Whether the sentence holding word `at` states what it says: no hedge or condition
+    in any of its clauses, no negation before word `at` (anywhere in it, when `whole`),
+    and no question."""
+    start, end = _sentence(words, at)
     if any(w.casefold() in _HEDGES for w in words[start:end]):
         return False
     if _negated(words[start : end if whole else at]):
         return False
-    stop = next((w for w in words[end:] if w in _SENTENCE_END), "")
-    return stop != "?"
+    return end == len(words) or words[end] != "?"
 
 
 def _name(words: Sequence[str]) -> str:
@@ -199,7 +188,7 @@ def explicit_maker(quote: str, speaker: str) -> str | None:
     """Who `quote` says made the decision: the subject of an attribution verb, the
     speaker for one in the first person, or the person whose call was agreed with; None
     when it names no one person, or says so only in a hedged, conditional or questioned
-    clause or one negated before its verb. A negation after the verb leaves the
+    sentence or one negated before its verb. A negation after the verb leaves the
     attribution ("Dana decided not to ship")."""
     words = _tokens(quote)
     for verb in _MAKER_VERBS:
@@ -210,26 +199,25 @@ def explicit_maker(quote: str, speaker: str) -> str | None:
     return _call_of(words) or None
 
 
-def commitment(quote: str, speaker: str) -> Commitment | None:
+def commitment(quote: str, speaker: str) -> str | None:
     """Who `quote` commits to carry the decision out: "I will", "I'll" and "I own" name
     the speaker, "<P> will" and "<P> owns" name P, "assigned to <P>" (or "to me") names
     P; None for a hedged, conditional or questioned commitment, one with a negation
-    anywhere in its clause, a group word or no one."""
+    anywhere in its sentence, a group word or no one."""
     words = _tokens(quote)
     for at, word in enumerate(words):
         folded = word.casefold()
-        who, first = "", False
+        who = ""
         if folded in _FIRST_PERSON_WILL:
-            who, first = speaker, True
+            who = speaker
         elif folded in ("will", "owns", "own"):
             who, first = _subject_before(words, at, speaker)
             if folded == "own" and not first:
                 continue
         elif folded == "assigned" and at + 1 < len(words) and words[at + 1].casefold() == "to":
             who = _subject_after(words, at + 2, speaker)
-            first = at + 2 < len(words) and words[at + 2].casefold() == "me"
         if who and _plain(words, at, whole=True):
-            return Commitment(who, first)
+            return who
     return None
 
 
