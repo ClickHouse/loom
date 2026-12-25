@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg, pg_generations, pg_overrides
@@ -173,17 +174,23 @@ async def _store(
     return version
 
 
+async def _stored(
+    ch: _CHClient | None,
+) -> tuple[Snapshot, dict[tuple[str, tuple[str, ...]], int]]:
+    """The stored overrides, cleared keys left out, and the version of every key."""
+    if pg.enabled():
+        return await _read_postgres()
+    return _parse(
+        await (ch or _default_client()).query_all(
+            f"SELECT kind, key, value, deleted, version FROM {TABLE} FINAL"
+        )
+    )
+
+
 async def load(*, ch: _CHClient | None = None) -> Snapshot:
     """kind → key → value, cleared keys left out. A row that does not parse is
     skipped, the rest adopted."""
-    if pg.enabled():
-        out, seen = await _read_postgres()
-    else:
-        out, seen = _parse(
-            await (ch or _default_client()).query_all(
-                f"SELECT kind, key, value, deleted, version FROM {TABLE} FINAL"
-            )
-        )
+    out, seen = await _stored(ch)
     now = time.monotonic_ns()
     for (kind, key), (value, version, written) in list(_own.items()):
         if seen.get((kind, key), -1) >= version or now - written > _OWN_HOLD_NS:
@@ -193,6 +200,13 @@ async def load(*, ch: _CHClient | None = None) -> Snapshot:
         else:
             out.setdefault(kind, {})[key] = value
     return out
+
+
+async def written_at(kind: str, *, ch: _CHClient | None = None) -> dict[tuple[str, ...], datetime]:
+    """key → when the stored override of `kind` was written: its version is the writing
+    store's clock, in nanoseconds."""
+    out, seen = await _stored(ch)
+    return {key: datetime.fromtimestamp(seen[(kind, key)] / 1e9, UTC) for key in out.get(kind, {})}
 
 
 async def _read_postgres() -> tuple[Snapshot, dict[tuple[str, tuple[str, ...]], int]]:

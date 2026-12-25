@@ -21,6 +21,7 @@ import yaml
 from bench import documents_scale as ds
 from bench import documents_scale_class as dsc
 from bench import documents_scale_corpus as cf
+from server.core import capacity_class
 from server.core.vectors.index.classes import VECTOR_CLASSES, VECTOR_COLUMNS, Excluded, columns_of
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.settings import Settings, settings
@@ -610,3 +611,77 @@ def test_a_documents_scope_goes_in_through_the_documents_loader(
     ch.query = lambda sql, **kw: _Result([(next(counts),)])  # type: ignore[method-assign]
     cf.load_scope(ch, LISTED, "documents", ds.ORG, "ns", 50_000, agent="a")
     assert loaded == [("ns", 10_000, {"largest": 1_000, "corpus": LISTED})]
+
+
+# --- the admission block ------------------------------------------------------------------
+
+
+def _passing_legs() -> dict[str, Any]:
+    """A run whose every leg passed, with the figures the admission block reads."""
+    legs: dict[str, Any] = {leg: {"row": {"verdict": "pass", "reason": ""}} for leg in dsc.LEGS}
+    legs["graph"]["documents"] = {
+        "verdict": "pass",
+        "reason": "",
+        "chosen": {"recall_mean": 0.97, "p95_ms": 120.0, "cpu_ms": 300.0},
+    }
+    legs["metadata-filter"]["documents"] = {
+        "verdict": "pass",
+        "reason": "",
+        "chosen": {"filters": {f: {"p95_ms": 400.0 + i} for i, f in enumerate(dsc.FILTERS)}},
+    }
+    for i, cls in enumerate(("memory", "code", "conversations", "entities", "tracker", "other")):
+        legs["scoped"][cls] = {
+            "verdict": "pass",
+            "reason": "",
+            "p95_ms": 100.0 + i,
+            "cpu_ms_p95": 200.0,
+        }
+    legs["scoped"]["memory"]["conflict"] = {"cpu_s_per_write": 0.3}
+    return legs
+
+
+def test_every_published_target_has_a_source() -> None:
+    assert list(dsc.SOURCES) == [s.key for s in capacity_class.SLOS]
+
+
+def test_the_class_sizes_are_the_published_bounds() -> None:
+    assert dsc.CAPACITY_CLASSES == ("10m", "100m")
+    for cls in dsc.CAPACITY_CLASSES:
+        b = capacity_class.BOUNDS[cls]
+        assert dsc.CLASS_SIZES[cls] == dsc.ClassSize(b.vectors, b.largest_collection, b.namespaces)
+
+
+def test_the_admission_block_reads_each_target_from_its_leg_row() -> None:
+    block = dsc.admission({"class": "10m", "shape": "reference", "legs": _passing_legs()})
+    got = {t["key"]: (t["measured"], t["met"]) for t in block["targets"]}
+    assert got["recall_at_10"] == (0.97, True)
+    assert got["vector_warm_p95_ms"] == (120.0, True)
+    assert got["vector_warm_cpu_s"] == (pytest.approx(0.3), True)
+    # The slowest filter is the metadata-filtered figure.
+    assert got["metadata_filtered_p95_ms"] == (400.0 + len(dsc.FILTERS) - 1, True)
+    assert got["memory_cpu_s"] == (pytest.approx(0.2), True)
+    # Over its bound: measured, not met.
+    assert got["memory_conflict_cpu_s"] == (0.3, False)
+    # The slowest of entities, tracker and other.
+    assert got["other_vector_p95_ms"] == (105.0, True)
+    # No leg of this harness measures it.
+    assert got["knowledge_p95_ms"] == (None, False)
+    assert block["legs"] == dict.fromkeys(dsc.LEGS, "pass")
+    assert block["admissible"] is False
+    assert {k: block[k] for k in ("class", "shape")} == {"class": "10m", "shape": "reference"}
+
+
+def test_admission_needs_every_leg_passed_and_every_target_met(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    met = {s.key: (lambda _legs, t=s.target: t) for s in capacity_class.SLOS}
+    monkeypatch.setattr(dsc, "SOURCES", met)
+    legs = _passing_legs()
+    assert dsc.admission({"class": "10m", "shape": "s", "legs": legs})["admissible"] is True
+    legs["ivf-vs-scan"]["documents"] = {"verdict": "withheld", "reason": "at class 10m"}
+    block = dsc.admission({"class": "10m", "shape": "s", "legs": legs})
+    assert block["legs"]["ivf-vs-scan"] == "withheld" and block["admissible"] is False
+    # A leg the run never reached reads withheld.
+    del legs["ivf-vs-scan"]
+    block = dsc.admission({"class": "10m", "shape": "s", "legs": legs})
+    assert block["legs"]["ivf-vs-scan"] == "withheld" and block["admissible"] is False

@@ -2144,6 +2144,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_CAPACITY_READ_MAX_EXECUTION_S` | `float` | `2.0` |  | Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h, capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S. |
 | `LOOM_CAPACITY_READ_MAX_BYTES` | `int` | `67108864` |  | Bytes one capacity read may scan or allocate in ClickHouse; at least 1 byte. |
 | `LOOM_CAPACITY_PG_WORK_MEM_MIB` | `int` | `4` |  | MiB of Postgres working memory for capacity statements; at least 1 MiB. |
+| `LOOM_CAPACITY_CLASS` | `'' \| '10m' \| '100m'` | `''` | live | The capacity class this deployment was admitted to, after the class run at that class's size passed on its reference shape: '' (none admitted), 10m or 100m. Every published SLO of another class, and every SLO once the deployment passes this class's bound, reads not_admitted; past 80% of the bound an incident names the next class run. |
 | `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` | `int` | `500000` | live | Most audit rows one verifier pass checks; the rest waits for the next pass, which comes after `audit_verifier_behind_interval_seconds`. |
 
 ## Provider

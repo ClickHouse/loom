@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClickHouseFloor, SettingChange, SettingRow, SettingsList, SettingWarning } from "../../api";
 import { useStore } from "../../lib/state";
@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   adminSettingsHistory: vi.fn(),
   adminSettingSet: vi.fn(),
   adminSettingReset: vi.fn(),
+  getOpsHealth: vi.fn(),
 }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
 // The confirm dialog renders in the app shell, not here: every confirmation says yes.
@@ -99,6 +100,18 @@ describe("DeploymentSettings", () => {
     expect(await screen.findByText("26.9.1.1 · floor 26.8.66.20")).toBeTruthy();
     expect(screen.getByText("Admitted")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the capacity class above the settings, from the ops.health check", async () => {
+    useStore.setState({ identity: { org: "acme", namespace: "team-a", agent: "loom-ui" } } as never);
+    api.getOpsHealth.mockResolvedValue({ checks: [], overall: "ok" });
+    render(<DeploymentSettings />);
+    const section = await screen.findByRole("region", { name: "Capacity class" });
+    expect(await within(section).findByText("Not reported by this server.")).toBeTruthy();
+    expect(section.compareDocumentPosition(screen.getByRole("table", { name: "Settings" }))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    useStore.setState({ identity: null } as never);
   });
 
   it("alerts when the ClickHouse version is below the floor", async () => {

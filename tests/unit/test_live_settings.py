@@ -5,7 +5,8 @@ function or in a function that assigns a module global keeps the value it saw
 first. A field named by a string (the worker registry builds its specs once, at
 start) is read where the test cannot follow, except as the argument of
 `settings_overrides.row`, which reads the field's row when it is called, as the
-name `readiness.register` gives a check, and as the `setting` an answer's `Applied`
+name `readiness.register` gives a check or an `OpsHealthCheck` carries, and as the
+`setting` an answer's `Applied`
 or a `ValidationError` names, which read no setting. A field
 passed as the fallback of a calibration (`embedder_calibration.effective_*`) is
 replaced by the calibrated value whenever there is one. A field with any of these
@@ -75,7 +76,8 @@ def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str
     four: the key of a dict whose value there is `settings.<the same field>` (an answer
     that names a setting by its own name, `/v1/health`, whose read the attribute is
     checked as), the name a readiness check is registered under
-    (`readiness.register("<name>", check)`), the setting an answer's `Applied` names as
+    (`readiness.register("<name>", check)`) or an ops.health check carries
+    (`OpsHealthCheck(name="<name>", ...)`), the setting an answer's `Applied` names as
     the bound of an option (`Applied(..., setting="<name>")`) or a refusal names as the
     bound it hit (`ValidationError(..., setting="<name>")`), and a key of the governance
     inventory's `GOVERNED_SETTINGS`, which names a setting whose override it classifies:
@@ -106,6 +108,13 @@ def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str
             and ast.unparse(node.func) in ("Applied", "ValidationError")
             for keyword in node.keywords
             if keyword.arg == "setting"
+        }
+        | {
+            id(keyword.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "OpsHealthCheck"
+            for keyword in node.keywords
+            if keyword.arg == "name"
         }
         | {
             id(key)
@@ -232,8 +241,10 @@ def t():
     return Applied(field="x", requested=2, served=1, setting="t"), Refusal(setting="u")
 def v():
     raise ValidationError("too many", reason="limit_exceeded", setting="v")
+def w():
+    return OpsHealthCheck(name="w", status="ok", detail="x"), Check(name="x")
 """
-    seen = {(f, w) for f, _, w in _reads(ast.parse(src), frozenset("abcdefghijklmnopqrstuv"))}
+    seen = {(f, w) for f, _, w in _reads(ast.parse(src), frozenset("abcdefghijklmnopqrstuvwx"))}
     assert seen == {
         ("a", "module level"),
         ("b", "class level"),
@@ -258,4 +269,6 @@ def v():
         # So does the setting an `Applied` or a `ValidationError` names; another call's
         # `setting` still counts.
         ("u", "a string"),
+        # So does the name an ops.health check carries; another call's `name` still counts.
+        ("x", "a string"),
     }

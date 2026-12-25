@@ -1,6 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetShared } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { EMPTY_NAMESPACE_HEALTH } from "../../test/namespaceHealth";
@@ -941,6 +942,21 @@ describe("Health tabs", () => {
     expect(heading("How agents use memory")).toBeInTheDocument();
     await settle();
     expect(paths().some((u) => u.includes("workers.status"))).toBe(false);
+  });
+
+  it("shows the capacity class row while its readiness check fails, from the health read it shares", async () => {
+    as(["ORG_ADMIN"]);
+    forgetShared("health");
+    const reason =
+      "capacity class 10m: past 80% of its vectors bound; the next class needs the 100m class run on the reference shape (docs/benchmarks/running.md), then set capacity_class to 100m";
+    respond({
+      ...EMPTY,
+      readiness: { ready: true, checks: { capacity_class: { ok: false, reason, required: false } } },
+    });
+    render(<Health />);
+    expect(await screen.findByText(/^Capacity class 10m: past 80% of its vectors bound/)).toBeInTheDocument();
+    expect(paths().some((u) => u.includes("ops.health"))).toBe(false);
+    forgetShared("health");
   });
 
   it("the operation mix says the dashboard's own calls are not counted", () => {

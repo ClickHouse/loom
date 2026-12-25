@@ -6846,6 +6846,13 @@ settings:
   # MiB of Postgres working memory for capacity statements; at least 1 MiB. [restart]
   # capacity_pg_work_mem_mib: 4
 
+  # The capacity class this deployment was admitted to, after the class run at that
+  # class's size passed on its reference shape: '' (none admitted), 10m or 100m. Every
+  # published SLO of another class, and every SLO once the deployment passes this
+  # class's bound, reads not_admitted; past 80% of the bound an incident names the next
+  # class run. [live]
+  # capacity_class: ""
+
   # Most audit rows one verifier pass checks; the rest waits for the next pass, which
   # comes after `audit_verifier_behind_interval_seconds`. [live]
   # audit_verify_max_rows_per_pass: 500000

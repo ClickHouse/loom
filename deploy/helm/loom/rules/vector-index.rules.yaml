@@ -93,6 +93,19 @@ groups:
           summary: "A {{ $labels.class }} scope on {{ $labels.method }} is at {{ $value | humanizePercentage }} of its method threshold"
           description: "A vector scope's serving method is near or past the size its searches keep their latency target at. The method stays as it is: an admin changes it, from the report's recommended methods."
           runbook_url: __RUNBOOK_URL__#loomvectormethodthreshold
+      # The deployment past 80% of the bound of the capacity class it was admitted to: the
+      # next class needs its class run before the deployment grows past the bound.
+      - alert: LoomCapacityClassNearBound
+        expr: |
+          max(loom_capacity_class_share_ratio{job="__JOB__"}) > 0.8
+        for: 30m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "The deployment is at {{ $value | humanizePercentage }} of its capacity class bound"
+          description: "Past 80% of the admitted class's largest bound; loom doctor --capacity names the class, the bound used and the class run the next class needs."
+          runbook_url: __RUNBOOK_URL__#loomcapacityclassnearbound
       # A built graph whose reads are mostly filtered, key-range or version-resolved, or
       # whose rows fell below half the graph minimum, costs memory and builds for reads a
       # scan serves.

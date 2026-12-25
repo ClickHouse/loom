@@ -16,7 +16,12 @@ report's header records the class, the reference shape, the corpus, its width an
 the server's build and the spend: the provider cost of the bench org's calls since the
 start, the compute at `--compute-usd-per-hour` over the run's hours, and the cap. Once
 the spend reaches `--spend-cap-usd` the leg in progress stops, and its row and every
-later one are withheld.
+later one are withheld. With `--admission` the report also carries `admission`: each
+target a capacity class publishes (`server/core/capacity_class.py`) with the figure of
+the leg row that measured it (`SOURCES`) and whether it meets it, and each leg's
+verdict. It is admissible only when every leg passed and every target was measured and
+met; the run then prints the `capacity_class` value a platform admin sets. The bench
+never sets it.
 
 The legs (`LEGS`), each a row per class or per measurement with a verdict:
 
@@ -112,6 +117,7 @@ from bench.scale_load import (
     saturated_qps,
     schedule,
 )
+from server.core import capacity_class
 from server.core.schema import vector_index_ddl
 from server.core.schema.vector_codec_ddl import CODEC_SETTING
 from server.core.vectors.index import arena
@@ -120,7 +126,7 @@ from server.core.vectors.index.classes import VECTOR_CLASSES, VectorClass
 from server.core.vectors.index.domain import neighbours_found
 from server.core.vectors.search_settings import shortlist_multiplier
 
-ClassName = Literal["10m", "100m"]
+ClassName = capacity_class.Admitted
 CAPACITY_CLASSES: Final[tuple[ClassName, ...]] = get_args(ClassName)
 
 
@@ -133,11 +139,13 @@ class ClassSize:
     namespaces: int
 
 
+def _size(bounds: capacity_class.ClassBounds) -> ClassSize:
+    assert bounds.largest_collection is not None and bounds.namespaces is not None, bounds
+    return ClassSize(bounds.vectors, bounds.largest_collection, bounds.namespaces)
+
+
 CLASS_SIZES: Final[Mapping[ClassName, ClassSize]] = MappingProxyType(
-    {
-        "10m": ClassSize(10_000_000, 3_000_000, 10_000),
-        "100m": ClassSize(100_000_000, 30_000_000, 10_000),
-    }
+    {cls: _size(capacity_class.BOUNDS[cls]) for cls in CAPACITY_CLASSES}
 )
 
 
@@ -891,6 +899,7 @@ def statement_stats(ch: Any, comments: Sequence[str], since: float) -> dict[str,
             "cpu_ms": cpus,
             "p95_ms": round(_pct(ms, 0.95), 1),
             "cpu_ms_median": round(statistics.median(cpus), 2) if cpus else 0.0,
+            "cpu_ms_p95": round(_pct(cpus, 0.95), 2),
             "read_rows_max": int(read or 0),
         }
     return out
@@ -1892,6 +1901,7 @@ def scoped_class(run: ClassRun, cls: VectorClass) -> Row:
         "method": method,
         "p95_ms": stats.get("p95_ms"),
         "cpu_ms_median": stats.get("cpu_ms_median"),
+        "cpu_ms_p95": stats.get("cpu_ms_p95"),
     }
     if wrote is not None:
         conflict = conflict_row(run, wrote)
@@ -2031,6 +2041,125 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
     return worst(verdicts)
 
 
+# --- the admission block ------------------------------------------------------------------
+
+Legs = Mapping[str, Mapping[str, Row]]
+
+
+def _figure(*path: str, scale: float = 1.0) -> Callable[[Legs], float | None]:
+    """The figure at `path` under the report's legs, times `scale`; None where no leg
+    measured it."""
+
+    def read(legs: Legs) -> float | None:
+        value: Any = legs
+        for key in path:
+            value = value.get(key) if isinstance(value, Mapping) else None
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+        return float(value) * scale
+
+    return read
+
+
+def _most(*reads: Callable[[Legs], float | None]) -> Callable[[Legs], float | None]:
+    """The largest of several figures, each a bound's measurement; None unless every one
+    was measured."""
+
+    def read(legs: Legs) -> float | None:
+        values = [r(legs) for r in reads]
+        return None if any(v is None for v in values) else max(v for v in values if v is not None)
+
+    return read
+
+
+def _unmeasured(_legs: Legs) -> float | None:
+    return None
+
+
+_OTHER: Final[tuple[VectorClass, ...]] = ("entities", "tracker", "other")
+# Per published target, the figure of the leg row that measured it in this run. A target
+# no leg of this harness measures reads None, so the run does not admit its class.
+SOURCES: Final[Mapping[str, Callable[[Legs], float | None]]] = MappingProxyType(
+    {
+        "knowledge_p95_ms": _unmeasured,
+        "knowledge_p99_ms": _unmeasured,
+        "unfiltered_p95_ms": _unmeasured,
+        "permission_filtered_p95_ms": _unmeasured,
+        "metadata_filtered_p95_ms": _most(
+            *(
+                _figure("metadata-filter", "documents", "chosen", "filters", f, "p95_ms")
+                for f in FILTERS
+            )
+        ),
+        "recall_at_10": _figure("graph", "documents", "chosen", "recall_mean"),
+        "link_depth1_ms": _unmeasured,
+        "link_3hop_ms": _unmeasured,
+        "sync_docs_per_hour": _unmeasured,
+        "backfill_days": _unmeasured,
+        "vector_warm_p95_ms": _figure("graph", "documents", "chosen", "p95_ms"),
+        "vector_warm_cpu_s": _figure("graph", "documents", "chosen", "cpu_ms", scale=0.001),
+        "vector_cold_p95_ms": _unmeasured,
+        "lexical_p95_ms": _unmeasured,
+        "lexical_cpu_s": _unmeasured,
+        "literal_p95_ms": _unmeasured,
+        "memory_vector_p95_ms": _figure("scoped", "memory", "p95_ms"),
+        "memory_search_p95_ms": _unmeasured,
+        "memory_cpu_s": _figure("scoped", "memory", "cpu_ms_p95", scale=0.001),
+        "memory_conflict_cpu_s": _figure("scoped", "memory", "conflict", "cpu_s_per_write"),
+        "code_vector_p95_ms": _figure("scoped", "code", "p95_ms"),
+        "code_search_p95_ms": _unmeasured,
+        "code_cpu_s": _figure("scoped", "code", "cpu_ms_p95", scale=0.001),
+        "conversations_vector_p95_ms": _figure("scoped", "conversations", "p95_ms"),
+        "conversations_p95_ms": _unmeasured,
+        "conversations_cpu_s": _figure("scoped", "conversations", "cpu_ms_p95", scale=0.001),
+        "other_vector_p95_ms": _most(*(_figure("scoped", c, "p95_ms") for c in _OTHER)),
+        "other_p95_ms": _unmeasured,
+        "other_cpu_s": _most(*(_figure("scoped", c, "cpu_ms_p95", scale=0.001) for c in _OTHER)),
+    }
+)
+
+
+def leg_verdicts(result: Mapping[str, Any]) -> dict[str, Verdict]:
+    """Each leg's verdict, the worst of its rows; `withheld` for a leg the run did not
+    reach."""
+    legs = result.get("legs") or {}
+    return {
+        leg: worst(r["verdict"] for r in legs[leg].values()) if legs.get(leg) else "withheld"
+        for leg in LEGS
+    }
+
+
+def admission(result: Mapping[str, Any]) -> dict[str, Any]:
+    """The report's admission block: per published target its measured value and whether
+    it meets it, and each leg's verdict. Admissible only when every leg passed and every
+    target was measured and met."""
+    legs = result.get("legs") or {}
+    targets = []
+    for slo in capacity_class.SLOS:
+        measured = SOURCES[slo.key](legs)
+        met = measured is not None and (
+            measured <= slo.target if slo.at_most else measured >= slo.target
+        )
+        targets.append(
+            {
+                "key": slo.key,
+                "target": slo.target,
+                "unit": slo.unit,
+                "measured": measured,
+                "met": met,
+            }
+        )
+    verdicts = leg_verdicts(result)
+    return {
+        "class": result["class"],
+        "shape": result["shape"],
+        "admissible": all(v == "pass" for v in verdicts.values())
+        and all(t["met"] for t in targets),
+        "targets": targets,
+        "legs": verdicts,
+    }
+
+
 # --- setup --------------------------------------------------------------------------------
 
 
@@ -2153,6 +2282,14 @@ def run_class(args: argparse.Namespace) -> int:
     finally:
         run.scratch.drop_all()
     run.keep("verdict", verdict)
+    if args.admission:
+        block = admission(run.result)
+        run.keep("admission", block)
+        if block["admissible"]:
+            print(f"admit: set capacity_class to {args.capacity_class} through settings.set")
+        else:
+            missed = [t["key"] for t in block["targets"] if not t["met"]]
+            print(f"not admissible: {len(missed)} targets not met or not measured", flush=True)
     print(f"class run {args.capacity_class}: {verdict}; wrote {out}")
     return {"pass": 0, "withheld": 3}.get(verdict, 1)
 

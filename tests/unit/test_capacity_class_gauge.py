@@ -1,0 +1,87 @@
+"""The capacity class share: the state probe and the ops store read the deployment's size
+through the one shared statement, and the gauge observes the share of the class
+`capacity_class` names, nothing with none."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.core import capacity_class
+from server.insights.store import ops as ops_store
+from server.observability import metrics_gauges, otel_probes
+from server.settings import settings
+
+
+class _Cache:
+    def __init__(self, data: object) -> None:
+        self.data = data
+
+    def get(self) -> object:
+        return self.data
+
+
+def _share(data: object) -> list[float]:
+    return [o.value for o in metrics_gauges._class_share_reading(_Cache(data))(None)]
+
+
+def test_the_state_probe_reads_the_class_sizes_in_its_one_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class _Client:
+        def query(self, sql: str, **kw: Any) -> Any:
+            sent.append((sql, kw))
+
+            class _Rows:
+                result_rows = [(1, 0, 0, 0, 0, 0, 0.0, 8_500_000, 400_000, 2_300)]
+
+            return _Rows()
+
+    monkeypatch.setattr(otel_probes, "_probe_client", _Client)
+    monkeypatch.setattr(otel_probes, "_probe_invariants_cached", dict)
+    out = otel_probes._probe_state()
+    ((sql, kw),) = sent
+    assert sql.rstrip().endswith(capacity_class.READING_SQL)
+    assert kw["parameters"] == {"vector_tables": list(capacity_class.VECTOR_TABLES)}
+    assert {k: out[k] for k in capacity_class.READING_KEYS} == {
+        "class_vectors": 8_500_000,
+        "class_documents": 400_000,
+        "class_namespaces": 2_300,
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_ops_store_reads_the_same_statement() -> None:
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            assert sql == f"SELECT {capacity_class.READING_SQL}"
+            assert params["vector_tables"] == list(capacity_class.VECTOR_TABLES)
+            return {"class_vectors": 5, "class_documents": None, "class_namespaces": 2}
+
+    got = await ops_store.capacity_class_reading(ch=_CH())  # type: ignore[arg-type]
+    assert got == {"class_vectors": 5, "class_documents": 0, "class_namespaces": 2}
+
+
+def test_the_gauge_observes_the_share_of_the_admitted_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reading = {"class_vectors": 8_500_000, "class_documents": 400_000, "class_namespaces": 2_300}
+    monkeypatch.setattr(settings, "capacity_class", "10m")
+    assert _share(reading) == [pytest.approx(0.85)]
+    monkeypatch.setattr(settings, "capacity_class", "100m")
+    assert _share(reading) == [pytest.approx(0.23)]
+
+
+def test_the_gauge_observes_nothing_with_no_class_or_no_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reading = {"class_vectors": 8_500_000, "class_documents": 400_000, "class_namespaces": 2_300}
+    monkeypatch.setattr(settings, "capacity_class", "")
+    assert _share(reading) == []
+    monkeypatch.setattr(settings, "capacity_class", "10m")
+    assert _share(None) == []
+    # A probe from before the class sizes joined it.
+    assert _share({"vectors_stored_rows": 7}) == []

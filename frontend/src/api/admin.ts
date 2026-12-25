@@ -3,6 +3,7 @@
 // still import from `api.ts`.
 import { post } from "../api";
 import type { BudgetStatus, ClaimReleaseResponse, ConnectedAgentRow, Identity, RequestOpts } from "../api";
+import { isRecord } from "../lib/guards";
 import type { PersonAlias } from "./aliases";
 import type { DocumentReview, DocumentRulesOut } from "./knowledge";
 
@@ -677,6 +678,80 @@ export interface OpMixData {
   update_share: number | null;
   agents: number;
   top: { operation: string; count: number; class: string }[];
+}
+
+/** One published SLO of a built capacity class, with its mark: `admitted` only for the
+ *  admitted class while the deployment is within its bound. */
+export interface CapacitySlo {
+  class: string;
+  key: string;
+  label: string;
+  target: number;
+  unit: string;
+  at_most: boolean;
+  mark: "admitted" | "not_admitted";
+}
+
+/** The `capacity_class` check's data block: the deployment's admitted capacity class, its
+ *  state against the class's bounds, the class run the next class needs, and the marks. */
+export interface CapacityClassData {
+  class: string | null;
+  state: "none_admitted" | "within" | "near_bound" | "above_class";
+  share: number | null;
+  bound_used: string | null;
+  bound: number | null;
+  next_class: string | null;
+  next_run: string;
+  slos: CapacitySlo[];
+}
+
+const CAPACITY_STATES: readonly CapacityClassData["state"][] = ["none_admitted", "within", "near_bound", "above_class"];
+
+const nullable = <T>(v: unknown, is: (x: unknown) => x is T): T | null | undefined =>
+  v === null ? null : is(v) ? v : undefined;
+const isString = (x: unknown): x is string => typeof x === "string";
+const isNumber = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+
+function parseCapacitySlo(d: unknown): CapacitySlo | null {
+  if (!isRecord(d)) return null;
+  const { class: cls, key, label, target, unit, at_most, mark } = d;
+  if (!isString(cls) || !isString(key) || !isString(label) || !isNumber(target) || !isString(unit)) return null;
+  if (typeof at_most !== "boolean" || (mark !== "admitted" && mark !== "not_admitted")) return null;
+  return { class: cls, key, label, target, unit, at_most, mark };
+}
+
+/** The `capacity_class` check's data, or null when any field is malformed (a failed check
+ *  carries none, or a proxy rewrote it): the panel then shows an error, not a guess. */
+export function parseCapacityClass(d: unknown): CapacityClassData | null {
+  if (!isRecord(d) || !Array.isArray(d.slos)) return null;
+  const state = CAPACITY_STATES.find((s) => s === d.state);
+  const cls = nullable(d.class, isString);
+  const share = nullable(d.share, isNumber);
+  const bound_used = nullable(d.bound_used, isString);
+  const bound = nullable(d.bound, isNumber);
+  const next_class = nullable(d.next_class, isString);
+  const slos = d.slos.map(parseCapacitySlo);
+  if (
+    state === undefined ||
+    cls === undefined ||
+    share === undefined ||
+    bound_used === undefined ||
+    bound === undefined ||
+    next_class === undefined ||
+    !isString(d.next_run) ||
+    slos.some((s) => s === null)
+  )
+    return null;
+  return {
+    class: cls,
+    state,
+    share,
+    bound_used,
+    bound,
+    next_class,
+    next_run: d.next_run,
+    slos: slos.filter((s): s is CapacitySlo => s !== null),
+  };
 }
 
 export async function getOpsHealth(

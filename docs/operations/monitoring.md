@@ -157,6 +157,14 @@ versioned bucket or a replica keeps erased originals with no expiry ([backup and
 recovery](backup-and-recovery.md)), `WARN` when a read fails, naming the permission to
 grant when the bucket refused it.
 
+`--capacity` adds the deployment's capacity observations: a `capacity_class` line, the
+deployment's size against its admitted class ([capacity class](#capacity-class)), and a
+`vector_method_threshold_settings` line, each vector class's stored scan and exact
+thresholds with where each came from (`default`, `env`, or `set <date>` for an override,
+which the class run's `--apply-settings` writes). Both read the runtime overrides in
+force, not the command's environment. With `--check` the `capacity_class` line fails
+past 80% of the class's bound, and the command exits 1.
+
 `--client` also checks this machine as a coding-agent client: the server URL and token
 the hooks would use (`--server-url`, `--token` override them), whether the token is
 accepted and can write its namespace, the Claude Code or Codex wiring, and capture jobs
@@ -180,6 +188,7 @@ and flags only.
 | Check                       | Looks at                                                                                                                                                                                                                                                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `clickhouse_parts`          | active parts per table, and merges that failed in the last 15 minutes                                                                                                                                                                                                                                                    |
+| `capacity_class`            | the deployment's vectors, documents and namespaces against the bounds of its admitted capacity class, and every published SLO's mark ([capacity class](#capacity-class))                                                                                                                                                 |
 | `memory_text_indexes`       | `memory_embeddings` parts without memory search's text indexes ([upgrades](./upgrades.md#memory-searchs-text-indexes))                                                                                                                                                                                                   |
 | `workers`                   | recent worker pass failures                                                                                                                                                                                                                                                                                              |
 | `embedding_stubs`           | memory embedding rows still waiting for a vector                                                                                                                                                                                                                                                                         |
@@ -202,6 +211,65 @@ Any other caller gets each of the three as `warn`, with `data.read` `not_permitt
 `unread` and nothing counted. `overall` leaves a `not_permitted` check out, since the
 caller's own reach is no health problem, and counts an `unread` one, a read that failed,
 as a warning.
+
+### Capacity class
+
+A capacity class is the size a deployment is admitted to: `10m` holds up to ten million
+vectors and one million documents, `100m` up to a hundred million vectors and ten million
+documents, each over up to 10,000 namespaces. Larger classes (`1b`, `10b`, `100b`) are
+not built: no class run admits them. A platform admin declares the class with
+`capacity_class`, a live setting, once the [class run](../benchmarks/running.md#documents-class-run)
+at that class's size passed on its reference shape and its report reads admissible:
+
+```bash
+curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"name": "capacity_class", "value": "10m", "expected": ""}'
+```
+
+An org admin cannot set it, and `1b` or larger is refused with 422. Loom never sets it
+itself: the class run prints the value to set, and the declaration is the operator's.
+
+Loom compares the deployment's size with the class's bounds: the rows of every base
+vector table and of `documents` from the active parts' metadata, and the distinct
+namespaces. Part rows count unmerged versions and rows a lightweight delete masks, so the
+reading can only overstate, and the warning only come early. The largest of the three
+shares is the one used. The `capacity_class` check of [`ops.health`](#opshealth) reads:
+
+| State           | When                                   | Status |
+| --------------- | -------------------------------------- | ------ |
+| `none_admitted` | `capacity_class` is `''`, the default  | `ok`   |
+| `within`        | at most 80% of the class's bound       | `ok`   |
+| `near_bound`    | past 80% of the bound, up to the bound | `warn` |
+| `above_class`   | past the bound                         | `warn` |
+
+Its `data` lists every published SLO of each built class with its target and its mark:
+`admitted` only for the admitted class while the deployment is within its bound, and
+`not_admitted` otherwise. With no class admitted, every SLO reads `not_admitted`. A
+`warn` check's `repair` names the class run the next class needs. Deployment settings in
+the dashboard shows the class, its state and the marks; Health shows a warning row while
+the check warns.
+
+Past 80% of the bound, the non-required readiness check `capacity_class` fails, and
+[`ops.incidents`](#opsincidents) lists it as a `readiness` incident of severity `warn`
+that names the class and the class run the next class needs, without a count: the
+readiness probe is unauthenticated. The readiness check caches its answer for five
+minutes; `ops.health` and the gauge read the class at once. The gauge
+`loom.capacity.class_share` reports the largest share, and nothing with no class
+admitted; [`LoomCapacityClassNearBound`](alerts.md#loomcapacityclassnearbound) fires when
+it stays past 0.8 for 30 minutes. `loom doctor --capacity` prints the same
+([loom doctor](#loom-doctor)).
+
+For example, a deployment admitted to `10m` that holds 8,500,000 vectors is at 85% of its
+vectors bound. `ops.health` warns, every `10m` SLO reads `admitted` and every `100m` one
+`not_admitted`, and `loom doctor --capacity` prints:
+
+```text
+[WARN]  capacity_class  10m admitted; bound used: vectors 10,000,000; observed 8,500,000 (85%); documents 400,000 of 1,000,000; namespaces 2,300 of 10,000; past 80% of the class bound; the next class needs the 100m class run on the reference shape (docs/benchmarks/running.md), then set capacity_class to 100m
+```
+
+With `--check` the line is `FAIL` and the command exits 1. Past 10,000,000 vectors the
+state is `above_class` and every SLO reads `not_admitted` until the `100m` class run
+passes and the setting is raised.
 
 ### ops.incidents
 
@@ -427,6 +495,7 @@ chart rule reads are in [Watch](#watch), each with the reason.
 | `loom.vector_index.cold_scopes`, by `replica`                                                                                       | above 0 for 15 minutes ([`LoomVectorIndexCold`](alerts.md#loomvectorindexcold))                                                                                                                                                                                                                                                                               | a ClickHouse replica has not loaded a ready document index's graphs, so that namespace's searches scan; `replica="unread"` is a build pass that could not read the replica list                                                                                                                                                                                                                                                                 | `loom knowledge vector-search status --namespace NS` lists the replicas; compare that replica's `vector_similarity_index_cache_size` and its cache misses with the others'                                                                                              |
 | `loom.vector.threshold_share`, by `class` and `method`                                                                              | at or above 0.8 for 15 minutes ([`LoomVectorMethodThreshold`](alerts.md#loomvectormethodthreshold))                                                                                                                                                                                                                                                           | a vector scope's serving method nears or passes the size its searches keep their latency target at                                                                                                                                                                                                                                                                                                                                              | `loom knowledge vector-search report --every-org` and the methods it recommends                                                                                                                                                                                         |
 | `loom.vector.not_helping_scopes`, by `class`                                                                                        | above 0 for 1 hour ([`LoomVectorMethodNotHelping`](alerts.md#loomvectormethodnothelping))                                                                                                                                                                                                                                                                     | a built graph serves few of its scope's reads, or holds fewer rows than half the graph minimum                                                                                                                                                                                                                                                                                                                                                  | the scope in `loom knowledge vector-search report --every-org`                                                                                                                                                                                                          |
+| `loom.capacity.class_share`                                                                                                         | above 0.8 for 30 minutes ([`LoomCapacityClassNearBound`](alerts.md#loomcapacityclassnearbound))                                                                                                                                                                                                                                                               | the deployment nears the bound of the capacity class it was admitted to                                                                                                                                                                                                                                                                                                                                                                         | `loom doctor --capacity`, which names the class run the next class needs                                                                                                                                                                                                |
 | `loom.audit.verify_lag_seconds`                                                                                                     | above 14400 for 30 minutes ([`LoomAuditVerifyBehind`](alerts.md#loomauditverifybehind))                                                                                                                                                                                                                                                                       | closed audit windows wait to be verified                                                                                                                                                                                                                                                                                                                                                                                                        | [below](#audit-verifier-behind)                                                                                                                                                                                                                                         |
 | `loom.integrity.orphan_vectors`, `live_ns_unregistered`, `live_rows_unregistered`, `dim0_with_vector` or `high_with_embedding`      | above 0 ([`LoomIntegrityInvariantBroken`](alerts.md#loomintegrityinvariantbroken))                                                                                                                                                                                                                                                                            | a defect that already happened and will not drain ([below](#integrity-invariants))                                                                                                                                                                                                                                                                                                                                                              | the repair column                                                                                                                                                                                                                                                       |
 | `loom.auth.trusts_surging`                                                                                                          | above 0 ([`LoomAgentTrustSurging`](alerts.md#loomagenttrustsurging))                                                                                                                                                                                                                                                                                          | a trust made `LOOM_OTEL_TRUST_SURGE_AGENTS` (50) agents or more in the last `LOOM_OTEL_TRUST_SURGE_WINDOW_S` (600 s), faster than a fleet grows: a leaked issuer key or a runaway control plane                                                                                                                                                                                                                                                 | name the trust with the [drill-down query](#agent-trusts-surging), compare its `auth.agent_provisioned` audit rows (`audit.list` in its org) with the agents its control plane started; if they differ, `loom bot disable --name <trust>` and rotate the issuer's key   |

@@ -1,12 +1,14 @@
 """The ops plane's statements: the deployment self-checks' reads of
-`system.parts` / `system.part_log`, the parts an out-of-band build has not
-reached yet, the pending embedding stubs, the op mix over `agent_events`, and
-ops.incidents' ClickHouse ping."""
+`system.parts` / `system.part_log`, the deployment's size against its capacity
+class, the parts an out-of-band build has not reached yet, the pending embedding
+stubs, the op mix over `agent_events`, and ops.incidents' ClickHouse ping."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from server.core import capacity_class
+from server.core.ch_names import database
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import build_check
 from server.observability.consumer import INSPECTOR_CONSUMERS
@@ -39,6 +41,17 @@ async def active_parts_by_table(*, ch: _CHClient | None = None) -> list[dict[str
             """
         )
     )
+
+
+async def capacity_class_reading(*, ch: _CHClient | None = None) -> dict[str, int]:
+    """The deployment's vector rows, document rows and namespaces, from part metadata and
+    the namespaces table (`capacity_class.READING_SQL`): no tenant row's content is read."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        f"SELECT {capacity_class.READING_SQL}",
+        params={"loom_db": database(), "vector_tables": list(capacity_class.VECTOR_TABLES)},
+    )
+    return {k: int((row or {}).get(k) or 0) for k in capacity_class.READING_KEYS}
 
 
 async def failed_merges_15m(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:

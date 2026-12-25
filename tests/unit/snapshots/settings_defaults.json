@@ -60,6 +60,7 @@
  "bulk_conflict_check_concurrency": 8,
  "bulk_conflict_check_max_entries": 200,
  "calibration_refresh_seconds": 60.0,
+ "capacity_class": "",
  "capacity_observation_timeout_s": 3.0,
  "capacity_pg_work_mem_mib": 4,
  "capacity_read_max_bytes": 67108864,

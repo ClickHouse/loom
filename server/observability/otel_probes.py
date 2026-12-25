@@ -14,7 +14,7 @@ from collections.abc import Callable
 from datetime import UTC
 from typing import Any
 
-from server.core import pg
+from server.core import capacity_class, pg
 from server.core.ch_errors import error_code
 from server.core.ch_names import database
 from server.core.event_source import ALL_EVENTS
@@ -38,7 +38,8 @@ def _probe_state() -> dict[str, Any]:
     Deliberately a single query rather than one per gauge: the metric reader
     exports every 3s, and the caller wraps this in a 30s TTL cache, so the
     steady-state cost is two queries a minute regardless of gauge count. No
-    statement here reads a table's rows. On the lease holder the integrity
+    statement here reads a table's rows but the namespace keys the capacity class
+    counts. On the lease holder the integrity
     census (`_probe_invariants_cached`) rides along on its own clocks.
 
     `loom.*` here, unlike the rest of this module, which writes to `default`.
@@ -99,8 +100,11 @@ def _probe_state() -> dict[str, Any]:
                AND query_kind = 'Select'
                AND has(tables, concat({loom_db:String}, '.memory_embeddings'))
                AND has(columns, concat({loom_db:String}, '.memory_embeddings.embedding')))
-               AS vector_reads_indexed_ratio
+               AS vector_reads_indexed_ratio,
+            -- The deployment's size against its capacity class (loom.capacity.class_share).
         """
+        + capacity_class.READING_SQL,
+        parameters={"vector_tables": list(capacity_class.VECTOR_TABLES)},
     ).result_rows
     if not row:
         return {}
@@ -112,6 +116,7 @@ def _probe_state() -> dict[str, Any]:
         usearch_searches_total,
         usearch_adds_total,
         vector_reads_indexed_ratio,
+        *class_reading,
     ) = row[0]
     out = {
         "vectors_stored_rows": int(vectors_stored_rows or 0),
@@ -121,6 +126,7 @@ def _probe_state() -> dict[str, Any]:
         "usearch_searches_total": int(usearch_searches_total or 0),
         "usearch_adds_total": int(usearch_adds_total or 0),
         "vector_reads_indexed_ratio": float(vector_reads_indexed_ratio or 0.0),
+        **{k: int(v or 0) for k, v in zip(capacity_class.READING_KEYS, class_reading, strict=True)},
     }
     out.update(_probe_invariants_cached())
     return out

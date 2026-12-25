@@ -24,13 +24,13 @@ class _Client:
         self.rows = rows
         self.queries: list[str] = []
 
-    def query(self, sql: str) -> _Rows:
+    def query(self, sql: str, **_k: Any) -> _Rows:
         self.queries.append(sql)
         return _Rows(self.rows)
 
 
 def test_fast_probe_merges_the_cached_invariants(monkeypatch: pytest.MonkeyPatch) -> None:
-    fast = _Client([(643122, 5, 0, 1_700_000_000, 139644, 1764375, 0.0)])
+    fast = _Client([(643122, 5, 0, 1_700_000_000, 139644, 1764375, 0.0, 9, 4, 2)])
     monkeypatch.setattr(otel_probes, "_probe_client", lambda: fast)
     monkeypatch.setattr(
         otel_probes,

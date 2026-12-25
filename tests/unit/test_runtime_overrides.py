@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -58,6 +59,31 @@ def test_put_clear_load_round_trip() -> None:
         ro.BUDGET_CONSUMER: {("bench", "*"): "3x"},
     }
     assert json.loads(ch.rows[(ro.BUDGET_OP, '["memory.get"]')]["value"]) is None
+
+
+def test_an_overrides_write_time_is_its_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The version is the store's clock in nanoseconds; a cleared key has no time."""
+
+    class _Dated(_CH):
+        now = 1_767_225_600 * 10**9  # 2026-01-01T00:00:00Z
+
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            self.now += 1
+            return {"v": self.now}
+
+    ch = _Dated()
+    monkeypatch.setattr(ro, "_last_version", 0)
+
+    async def go() -> dict[tuple[str, ...], datetime]:
+        await ro.put(ro.BUDGET_OP, ("memory.get",), 50, ch=ch)
+        await ro.put(ro.BUDGET_OP, ("memory.set",), 60, ch=ch)
+        await ro.clear(ro.BUDGET_OP, ("memory.set",), ch=ch)
+        await ro.put(ro.BUDGET_CONSUMER, ("bench", "*"), "3x", ch=ch)
+        return await ro.written_at(ro.BUDGET_OP, ch=ch)
+
+    got = asyncio.run(go())
+    assert list(got) == [("memory.get",)]
+    assert got[("memory.get",)] == datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def test_the_limiter_adopts_overrides_and_resizes_live_buckets() -> None:

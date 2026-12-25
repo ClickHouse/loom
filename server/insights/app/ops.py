@@ -26,6 +26,7 @@ from server.insights.api.models_ops import (
     ProjectionFailureRetryRow,
     ProjectionFailureRow,
 )
+from server.insights.app import capacity_class as capacity_class_app
 from server.insights.app.incidents import org_whole_read
 from server.insights.store import ops as ops_store
 from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
@@ -546,36 +547,14 @@ def _not_counted(name: str, read: OrgRead) -> OpsHealthCheck:
     )
 
 
-async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
-    """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
-    op mix, procedure plane, workers) and report each as ok, warn or fail. With a
-    `namespace`, its counts are that namespace's: read only where the gate admits the
-    caller there, so a restricted namespace or a repository needs its own grant. With
-    none, they are the whole org's, counted only for a caller that reads the org whole
-    (`incidents.org_whole_read`): one that reads part of it could subtract the namespaces
-    it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
-    leaves out when the caller may not read the org (`not_permitted`), since its own reach
-    is no health problem, and counts as a warning when its reach could not be told
-    (`unread`), a read that failed."""
+async def _schema_checks() -> list[OpsHealthCheck]:
+    """The schema dump against the memory mirror's persisted columns and the high-risk
+    tables' columns."""
     import asyncio
 
-    from server.auth.authz import check_authorized, is_platform_admin
-    from server.auth.context import current_auth
-    from server.core.ch import get_client
-    from server.core.errors import AuthInsufficientError
     from server.memory.app.snapshot_rows import persisted_columns
-    from server.operations.base import Role
-    from server.workers.status import get_registry, shown_worker_row
 
-    if input.namespace:
-        try:
-            await check_authorized(current_auth(), Role.VIEWER, input.org, input.namespace)
-        except PermissionError as e:
-            raise AuthInsufficientError(str(e)) from e
-    counted: OrgRead = "read" if input.namespace else (await org_whole_read(input.org))[0]
-    ch = get_client()
     checks: list[OpsHealthCheck] = []
-
     # Schema contract: canonical dump must include every RMT mirror column.
     schema = await asyncio.to_thread(_read_schema_sql)
     memory_columns = _schema_columns(schema, "memory")
@@ -614,6 +593,35 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             else "",
         )
     )
+    return checks
+
+
+async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
+    """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
+    capacity class, op mix, procedure plane, workers) and report each as ok, warn or fail. With a
+    `namespace`, its counts are that namespace's: read only where the gate admits the
+    caller there, so a restricted namespace or a repository needs its own grant. With
+    none, they are the whole org's, counted only for a caller that reads the org whole
+    (`incidents.org_whole_read`): one that reads part of it could subtract the namespaces
+    it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
+    leaves out when the caller may not read the org (`not_permitted`), since its own reach
+    is no health problem, and counts as a warning when its reach could not be told
+    (`unread`), a read that failed."""
+    from server.auth.authz import check_authorized, is_platform_admin
+    from server.auth.context import current_auth
+    from server.core.ch import get_client
+    from server.core.errors import AuthInsufficientError
+    from server.operations.base import Role
+    from server.workers.status import get_registry, shown_worker_row
+
+    if input.namespace:
+        try:
+            await check_authorized(current_auth(), Role.VIEWER, input.org, input.namespace)
+        except PermissionError as e:
+            raise AuthInsufficientError(str(e)) from e
+    counted: OrgRead = "read" if input.namespace else (await org_whole_read(input.org))[0]
+    ch = get_client()
+    checks: list[OpsHealthCheck] = await _schema_checks()
 
     if counted != "read":
         checks.append(_not_counted("embedding_stubs", counted))
@@ -642,6 +650,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             )
 
     checks.append(await _clickhouse_parts_check(ch))
+    checks.append(await capacity_class_app.health_check(ch))
     checks.append(await _memory_text_index_check(ch))
     checks.extend(await session_search_checks(ch))
 

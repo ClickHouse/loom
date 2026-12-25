@@ -1849,6 +1849,7 @@ def register_readiness_checks(ch: Any) -> None:
         pg_profile,
         readiness,
     )
+    from server.insights.app import capacity_class as capacity_class_app
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
 
@@ -1883,6 +1884,11 @@ def register_readiness_checks(ch: Any) -> None:
     readiness.register("keyring", keyring.readiness_check)
     readiness.register("label_scope", label_scope.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)
+    # Reported, not required: a deployment past its capacity class still serves, and
+    # ops.incidents lists the failing check as the class-bound incident.
+    readiness.register(
+        "capacity_class", capacity_class_app.readiness_check, required=False, ttl_s=300.0
+    )
     readiness.register("tracker_registry", registry_sources.readiness_check)
     readiness.register("code_registry", repo_registry.readiness_check, required=False)
     readiness.register("runtime_overrides", _overrides_ready)

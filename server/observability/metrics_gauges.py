@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterable, Mapping
 from functools import partial
 from typing import Any
 
+from server.core import capacity_class
 from server.observability.metrics import _short_label
 from server.settings import settings as _settings
 
@@ -434,8 +435,27 @@ def _audit_verify_lag_reading(cache: _TTLCache) -> Callable[[Any], Any]:
     return _cb
 
 
-def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
-    """Embedding backlog and vector table rows, from the state probe."""
+def _class_share_reading(cache: _TTLCache) -> Callable[[Any], Any]:
+    """The deployment's largest share of its admitted capacity class's bounds, judged
+    against `capacity_class` at each read; nothing with no class admitted or before the
+    first reading."""
+
+    def _cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        data = cache.get() or {}
+        if not all(k in data for k in capacity_class.READING_KEYS):
+            return []
+        j = capacity_class.judge(_settings.capacity_class, capacity_class.observed(data))
+        return [] if j.share is None else [Observation(j.share)]
+
+    return _cb
+
+
+def _register_backlog_gauges(meter: Any, cache: _TTLCache) -> None:
+    """Embedding backlog, vector table rows and the capacity class share, from the state
+    probe."""
+    _reading = partial(_level_reading, cache)
     meter.create_observable_gauge(
         name="loom.embed.pending",
         callbacks=[_reading("embed_pending")],
@@ -450,6 +470,13 @@ def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any
         "versions and tombstoned rows included, as a brute-force scan reads them; "
         "from the parts' metadata",
         unit="{row}",
+    )
+    meter.create_observable_gauge(
+        name="loom.capacity.class_share",
+        callbacks=[_class_share_reading(cache)],
+        description="The deployment's largest share of its admitted capacity class's bounds "
+        "(vectors, documents, namespaces); absent with no class admitted",
+        unit="1",
     )
 
 
@@ -1805,7 +1832,7 @@ def register_state_gauges(
         _register_slack_follow_gauge(meter, slack_follow_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_vector_part_gauges(meter, vector_parts_probe)
-        _register_backlog_gauges(meter, reading)
+        _register_backlog_gauges(meter, cache)
         _register_process_gauges(meter)
         _register_read_batch_gauges(meter)
         _register_store_gauges(meter, reading)

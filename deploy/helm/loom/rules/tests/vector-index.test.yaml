@@ -213,6 +213,30 @@ tests:
       - eval_time: 50m
         alertname: LoomVectorMethodThreshold
         exp_alerts: []
+  - name: a deployment past 80% of its capacity class fires after 30 minutes, and one under it never does
+    interval: 1m
+    input_series:
+      - series: loom_capacity_class_share_ratio{job="loom/loom.loom",instance="loom-0:7"}
+        values: 0.5x5 0.85x40 0.79x40
+      - series: loom_capacity_class_share_ratio{job="loom/other",instance="other-0:7"}
+        values: 0.95x85
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomCapacityClassNearBound
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LoomCapacityClassNearBound
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "The deployment is at 85% of its capacity class bound"
+              description: "Past 80% of the admitted class's largest bound; loom doctor --capacity names the class, the bound used and the class run the next class needs."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcapacityclassnearbound
+      - eval_time: 80m
+        alertname: LoomCapacityClassNearBound
+        exp_alerts: []
   - name: a graph not helping fires after an hour, and resolves once none is
     interval: 1m
     input_series:

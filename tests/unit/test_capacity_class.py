@@ -1,0 +1,187 @@
+"""Capacity classes: the bounds each class admits, the state of a deployment against the
+class declared for it, the SLO marks, and the texts that name the next class run."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import get_args
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from server.core import capacity_class as cc
+from server.core.vectors.index.classes import VECTOR_COLUMNS, Excluded
+from server.settings import Settings
+
+ROOT = Path(__file__).resolve().parents[2]
+NEXT_100M = (
+    "the 100m class run on the reference shape (docs/benchmarks/running.md), then set "
+    "capacity_class to 100m"
+)
+
+
+def _at(share: float, kind: str = "vectors", cls: str = "10m") -> cc.Observed:
+    """A deployment at `share` of the `kind` bound of `cls`, and empty on the others."""
+    bound = getattr(cc.BOUNDS[cls], kind)  # type: ignore[index]
+    sizes = {"vectors": 0, "documents": 0, "namespaces": 0, kind: round(share * bound)}
+    return cc.Observed(**sizes)
+
+
+def test_the_bounds_pin_each_class_and_only_the_two_smallest_are_built() -> None:
+    assert {
+        n: (b.vectors, b.documents, b.largest_collection, b.namespaces, b.built)
+        for n, b in cc.BOUNDS.items()
+    } == {
+        "10m": (10_000_000, 1_000_000, 3_000_000, 10_000, True),
+        "100m": (100_000_000, 10_000_000, 30_000_000, 10_000, True),
+        "1b": (1_000_000_000, 100_000_000, None, None, False),
+        "10b": (10_000_000_000, 1_000_000_000, None, None, False),
+        "100b": (100_000_000_000, 10_000_000_000, None, None, False),
+    }
+    assert cc.ORDER == get_args(cc.ClassName)
+    assert get_args(cc.Admitted) == tuple(n for n, b in cc.BOUNDS.items() if b.built)
+
+
+def test_the_setting_takes_the_built_classes_alone() -> None:
+    field = Settings.model_fields["capacity_class"]
+    assert Settings().capacity_class == ""
+    assert set(get_args(field.annotation)) == {"", *get_args(cc.Admitted)}
+    with pytest.raises(ValidationError):
+        Settings(capacity_class="1b")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("share", "state"),
+    [
+        (0.0, "within"),
+        (0.5, "within"),
+        (0.8, "within"),
+        (0.85, "near_bound"),
+        (1.0, "near_bound"),
+        (1.01, "above_class"),
+    ],
+)
+def test_the_state_follows_the_share(share: float, state: str) -> None:
+    j = cc.judge("10m", _at(share))
+    assert (j.state, j.bound_used, j.bound) == (state, "vectors", 10_000_000)
+    assert j.share == pytest.approx(share)
+
+
+def test_the_bound_used_is_the_largest_share_and_a_tie_goes_in_order() -> None:
+    documents = cc.judge("10m", cc.Observed(1_000_000, 900_000, 10))
+    assert (documents.bound_used, documents.share) == ("documents", 0.9)
+    tie = cc.judge("10m", cc.Observed(5_000_000, 500_000, 5_000))
+    assert tie.bound_used == "vectors"
+    later = cc.judge("10m", cc.Observed(0, 500_000, 5_000))
+    assert later.bound_used == "documents"
+
+
+def test_10m_near_its_bound_admits_its_own_slos_and_none_of_100m() -> None:
+    j = cc.judge("10m", _at(0.85))
+    marks = cc.marks(j)
+    assert len(marks) == 2 * len(cc.SLOS)
+    assert {m["mark"] for m in marks if m["class"] == "10m"} == {"admitted"}
+    assert {m["mark"] for m in marks if m["class"] == "100m"} == {"not_admitted"}
+    assert {m["key"] for m in marks} == {s.key for s in cc.SLOS}
+
+
+@pytest.mark.parametrize("admitted", ["", "10m"])
+def test_above_the_class_or_with_none_admitted_every_slo_reads_not_admitted(
+    admitted: str,
+) -> None:
+    j = cc.judge(admitted, _at(1.01))
+    assert {m["mark"] for m in cc.marks(j)} == {"not_admitted"}
+
+
+def test_none_admitted_names_the_first_class_run() -> None:
+    j = cc.judge("", _at(0.5))
+    assert (j.admitted, j.state, j.share, j.next_class, j.next_built) == (
+        None,
+        "none_admitted",
+        None,
+        "10m",
+        True,
+    )
+    assert cc.next_run(j) == NEXT_100M.replace("100m", "10m")
+    assert cc.detail(j).startswith("no capacity class admitted: published SLOs read not_admitted")
+    assert cc.incident_text(j) == "" and not cc.warns(j)
+
+
+def test_100m_names_the_unbuilt_next_class() -> None:
+    j = cc.judge("100m", _at(0.9, cls="100m"))
+    assert (j.next_class, j.next_built) == ("1b", False)
+    assert cc.incident_text(j) == (
+        "capacity class 100m: past 80% of its vectors bound; the next class needs the 1b "
+        "class run, which is not built yet"
+    )
+
+
+def test_the_detail_names_the_bound_used_and_the_other_bounds() -> None:
+    j = cc.judge("10m", cc.Observed(8_500_000, 400_000, 2_300))
+    assert cc.detail(j) == (
+        "10m admitted; bound used: vectors 10,000,000; observed 8,500,000 (85%); "
+        "documents 400,000 of 1,000,000; namespaces 2,300 of 10,000"
+    )
+    assert cc.warns(j)
+
+
+def test_the_incident_names_the_class_and_the_next_run_and_carries_no_count() -> None:
+    near = cc.judge("10m", cc.Observed(8_500_000, 400_000, 2_300))
+    above = cc.judge("10m", cc.Observed(12_345_678, 400_000, 2_300))
+    assert cc.incident_text(near) == (
+        f"capacity class 10m: past 80% of its vectors bound; the next class needs {NEXT_100M}"
+    )
+    assert cc.incident_text(above) == (
+        "capacity class 10m: past its vectors bound; published SLOs read not_admitted; the "
+        f"next class needs {NEXT_100M}"
+    )
+    # The unauthenticated readiness probe shows the text: no count reaches it.
+    for j in (near, above, cc.judge("100m", _at(2.0, cls="100m"))):
+        assert not re.search(r"\d{4,}", cc.incident_text(j))
+
+
+def test_the_summary_is_the_health_checks_data_block() -> None:
+    j = cc.judge("10m", cc.Observed(8_500_000, 400_000, 2_300))
+    block = cc.summary(j)
+    assert {k: block[k] for k in ("class", "state", "share", "bound_used", "bound")} == {
+        "class": "10m",
+        "state": "near_bound",
+        "share": 0.85,
+        "bound_used": "vectors",
+        "bound": 10_000_000,
+    }
+    assert (block["vectors"], block["documents"], block["namespaces"]) == (
+        8_500_000,
+        400_000,
+        2_300,
+    )
+    assert block["next_run"] == NEXT_100M and block["slos"] == cc.marks(j)
+    assert {"class": "1b", "built": False} == {
+        k: v
+        for k, v in block["classes"][2].items()
+        if k != "bounds"  # type: ignore[index]
+    }
+
+
+def test_the_reading_counts_base_vector_tables_alone() -> None:
+    bases = {t for (t, _), c in VECTOR_COLUMNS.items() if not isinstance(c, Excluded)}
+    assert set(cc.VECTOR_TABLES) == bases and "chunks" in bases
+    # A graph or staging table holds a copy of a base table's vectors: never counted.
+    copies = {"chunk_vectors", "chunk_vectors_2", "memory_vectors", "code_hnsw"}
+    assert not copies & set(cc.VECTOR_TABLES)
+    assert cc.observed({"class_vectors": 3, "class_documents": None}) == cc.Observed(3, 0, 0)
+
+
+def test_the_class_alert_fires_at_the_near_share() -> None:
+    rules = yaml.safe_load((ROOT / "deploy/helm/loom/rules/vector-index.rules.yaml").read_text())
+    (clause,) = (
+        r
+        for g in rules["groups"]
+        for r in g["rules"]
+        if r.get("alert") == "LoomCapacityClassNearBound"
+    )
+    assert "loom_capacity_class_share_ratio" in clause["expr"]
+    threshold = float(re.search(r">\s*([0-9.]+)\s*$", clause["expr"].strip()).group(1))  # type: ignore[union-attr]
+    assert threshold == cc.NEAR_SHARE

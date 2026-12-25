@@ -46,10 +46,26 @@ class _CH:
         self.head_error: Exception | None = None
         self.entered: asyncio.Event | None = None
         self.release: asyncio.Event | None = None
+        # The deployment's size the capacity class reads, and the stored overrides.
+        self.class_vectors = 0
+        self.overrides: list[dict[str, Any]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        # The stored overrides alone: any other read fails, and is not counted.
+        if "FROM loom.runtime_overrides" not in sql:
+            raise RuntimeError(f"not served: {sql}")
+        self.calls.append((sql, dict(params or {})))
+        return list(self.overrides)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         self.calls.append((sql, dict(params or {})))
         self.quota_keys.add(ch_module.quota_key_var.get())
+        if "AS class_vectors" in sql:
+            return {
+                "class_vectors": self.class_vectors,
+                "class_documents": 400_000,
+                "class_namespaces": 2_300,
+            }
         if "sli_minute" in sql:
             if self.entered is not None:
                 self.entered.set()
@@ -500,7 +516,8 @@ def test_doctor_consumes_same_request_units_and_one_scope(
     selected = json.loads(checks["capacity_scope"]["detail"])
     assert selected["org"] == "org" and selected["namespace"] == "private"
     assert selected["live_heads"]["value"] == 8 and selected["vector_physical_rows"]["value"] == 12
-    assert len(observed.calls) == 3
+    # Two reads of the stored overrides, the class reading, and the scope's three.
+    assert len(observed.calls) == 6
 
 
 def test_doctor_rejects_partial_scope_without_reading_stores(
@@ -549,6 +566,109 @@ def test_doctor_refuses_scope_flags_without_capacity(
     assert (checks[0]["name"], checks[0]["grade"]) == ("capacity_scope", "FAIL")
     assert "requires --capacity" in checks[0]["detail"]
     assert observed.calls == []
+
+
+def _override(name: str, value: Any, at: datetime) -> dict[str, Any]:
+    """A stored `setting` override row, written at `at`."""
+    return {
+        "kind": "setting",
+        "key": json.dumps([name]),
+        "value": json.dumps(value),
+        "deleted": 0,
+        "version": int(at.timestamp() * 1e9),
+    }
+
+
+def _doctor(
+    observed: _CH,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    check: bool = False,
+) -> tuple[int, dict[str, dict[str, Any]]]:
+    """`loom doctor --capacity [--check] --json` with no scope: its exit and its checks."""
+    import argparse
+
+    from server.cli import doctor, doctor_capacity
+    from server.core import settings_overrides
+
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(settings, "capacity_class", "")
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda *_a: [])
+    monkeypatch.setattr(doctor, "_doctor_problems", lambda: [])
+    monkeypatch.setattr(doctor_capacity, "connect_declared", AsyncMock())
+    monkeypatch.setattr(doctor_capacity, "disconnect", AsyncMock())
+    monkeypatch.setattr(doctor_capacity, "get_client", lambda: observed)
+    monkeypatch.setattr(doctor_capacity, "vector_method_checks", lambda _org: [])
+    args = argparse.Namespace(
+        capacity=True, capacity_org=None, capacity_namespace=None, check=check, json=True
+    )
+    try:
+        code = doctor._cmd_doctor(args)
+    finally:
+        settings_overrides.reset()
+    return code, {c["name"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
+
+
+def test_doctor_names_the_class_near_its_bound_from_the_override_in_force(
+    observed: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    observed.class_vectors = 8_500_000
+    observed.overrides = [_override("capacity_class", "10m", _NOW)]
+    code, checks = _doctor(observed, monkeypatch, capsys)
+    line = checks["capacity_class"]
+    assert (code, line["grade"]) == (0, "WARN")
+    assert line["detail"].startswith(
+        "10m admitted; bound used: vectors 10,000,000; observed 8,500,000 (85%)"
+    )
+    assert line["detail"].endswith(
+        "past 80% of the class bound; the next class needs the 100m class run on the reference "
+        "shape (docs/benchmarks/running.md), then set capacity_class to 100m"
+    )
+    # The overrides are adopted before the class is read: the CLI's environment says ''.
+    sqls = [sql for sql, _ in observed.calls]
+    first_override = next(i for i, q in enumerate(sqls) if "runtime_overrides" in q)
+    assert first_override < next(i for i, q in enumerate(sqls) if "AS class_vectors" in q)
+
+
+def test_doctor_check_fails_past_80_percent_and_exits_1(
+    observed: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    observed.class_vectors = 8_500_000
+    observed.overrides = [_override("capacity_class", "10m", _NOW)]
+    code, checks = _doctor(observed, monkeypatch, capsys, check=True)
+    assert (code, checks["capacity_class"]["grade"]) == (1, "FAIL")
+
+
+def test_doctor_passes_with_no_class_admitted_and_names_the_first_run(
+    observed: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    observed.class_vectors = 80_000_000
+    code, checks = _doctor(observed, monkeypatch, capsys, check=True)
+    line = checks["capacity_class"]
+    assert (code, line["grade"]) == (0, "PASS")
+    assert line["detail"] == (
+        "no capacity class admitted: published SLOs read not_admitted until a class run admits "
+        "one; the 10m class run on the reference shape (docs/benchmarks/running.md), then set "
+        "capacity_class to 10m"
+    )
+
+
+def test_doctor_prints_each_classs_stored_thresholds_with_their_source(
+    observed: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.core.vectors.index.classes import VECTOR_CLASSES
+
+    observed.overrides = [
+        _override("vector_method_threshold_memory", 1_640_000, datetime(2026, 12, 10, tzinfo=UTC))
+    ]
+    _code, checks = _doctor(observed, monkeypatch, capsys)
+    line = checks["vector_method_threshold_settings"]
+    assert line["grade"] == "PASS"
+    per_class = dict(part.split(" scan ", 1) for part in line["detail"].split("; "))
+    assert list(per_class) == list(VECTOR_CLASSES)
+    assert per_class["memory"] == "1,640,000 (set 2026-12-10), exact 160,000 (default)"
+    assert per_class["documents"] == "2,200,000 (default), exact 300,000 (default)"
 
 
 @pytest.mark.asyncio

@@ -1,17 +1,24 @@
-"""The search bounds each vector class is sized to: the p95 latency and the CPU time one
-search of a scope may take at its method threshold.
+"""Capacity classes and the search bounds each vector class is sized to.
+
+A capacity class is a size a deployment is admitted to once the class run at that size
+passed on its reference shape: the bounds it admits, the SLOs it publishes, and the state
+of a deployment against the class a platform admin declared for it (`capacity_class`).
+Pure: no I/O. `READING_SQL` is the one statement text that reads a deployment's size,
+shared by `ops.health`, `loom doctor --capacity` and the state gauges.
 
 The threshold report projects a scope's latency and CPU from its share of its method
-threshold, linearly from these bounds: a scope at its threshold is projected at them.
+threshold, linearly from `TARGETS`: a scope at its threshold is projected at them.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Final, NamedTuple
+from typing import Any, Final, Literal, NamedTuple, cast
 
-from server.core.vectors.index.classes import VectorClass
+from server.core.vectors.index.classes import VECTOR_COLUMNS, Excluded, VectorClass
 
 
 class Target(NamedTuple):
@@ -35,3 +42,265 @@ TARGETS: Final[Mapping[VectorClass, Target]] = MappingProxyType(
 # The write-time conflict check's p95 bound, in milliseconds: a memory scope whose
 # conflict check's wall time passes it reads past its threshold.
 CONFLICT_P95_MS: Final = 200.0
+
+ClassName = Literal["10m", "100m", "1b", "10b", "100b"]
+# The classes a class run admits, and so the values `capacity_class` takes.
+Admitted = Literal["10m", "100m"]
+State = Literal["none_admitted", "within", "near_bound", "above_class"]
+Mark = Literal["admitted", "not_admitted"]
+BoundKind = Literal["vectors", "documents", "namespaces"]
+Unit = Literal["ms", "cpu_s", "ratio", "docs_per_hour", "days"]
+
+# Not a setting: past this share of its class's bound a deployment raises the incident
+# that names the next class run. The class alert rule pins the same figure.
+NEAR_SHARE: Final = 0.8
+# The order a tie between two shares goes in.
+BOUND_KINDS: Final[tuple[BoundKind, ...]] = ("vectors", "documents", "namespaces")
+
+
+@dataclass(frozen=True)
+class ClassBounds:
+    name: ClassName
+    vectors: int
+    documents: int
+    # The largest collection the class run loads; judged per scope by the method
+    # thresholds, shown here. None for a class no run defines yet.
+    largest_collection: int | None
+    namespaces: int | None
+    # False: no class run admits the class yet.
+    built: bool
+
+
+BOUNDS: Final[Mapping[ClassName, ClassBounds]] = MappingProxyType(
+    {
+        "10m": ClassBounds("10m", 10_000_000, 1_000_000, 3_000_000, 10_000, True),
+        "100m": ClassBounds("100m", 100_000_000, 10_000_000, 30_000_000, 10_000, True),
+        "1b": ClassBounds("1b", 1_000_000_000, 100_000_000, None, None, False),
+        "10b": ClassBounds("10b", 10_000_000_000, 1_000_000_000, None, None, False),
+        "100b": ClassBounds("100b", 100_000_000_000, 10_000_000_000, None, None, False),
+    }
+)
+ORDER: Final[tuple[ClassName, ...]] = tuple(BOUNDS)
+
+
+@dataclass(frozen=True)
+class Slo:
+    key: str
+    label: str
+    target: float
+    unit: Unit
+    # False: the target is a floor (recall, sync rate).
+    at_most: bool
+
+
+# Every built class publishes these targets; an unbuilt class publishes none.
+SLOS: Final[tuple[Slo, ...]] = (
+    Slo("knowledge_p95_ms", "Knowledge leg p95", 1500, "ms", True),
+    Slo("knowledge_p99_ms", "Knowledge leg p99", 3000, "ms", True),
+    Slo("unfiltered_p95_ms", "Unfiltered, with an index", 800, "ms", True),
+    Slo("permission_filtered_p95_ms", "Permission-filtered", 2000, "ms", True),
+    Slo("metadata_filtered_p95_ms", "Metadata-filtered", 1500, "ms", True),
+    Slo("recall_at_10", "Recall at 10", 0.95, "ratio", False),
+    Slo("link_depth1_ms", "Link read, depth 1", 300, "ms", True),
+    Slo("link_3hop_ms", "Link read, 3 hops", 1000, "ms", True),
+    Slo("sync_docs_per_hour", "Sync rate", 100_000, "docs_per_hour", False),
+    Slo("backfill_days", "Initial back-fill", 7, "days", True),
+    Slo("vector_warm_p95_ms", "Warm vector leg p95", 250, "ms", True),
+    Slo("vector_warm_cpu_s", "Warm vector leg CPU", 1.0, "cpu_s", True),
+    Slo("vector_cold_p95_ms", "Cold vector leg p95", 1000, "ms", True),
+    Slo("lexical_p95_ms", "Lexical leg p95", 500, "ms", True),
+    Slo("lexical_cpu_s", "Lexical leg CPU", 1.0, "cpu_s", True),
+    Slo("literal_p95_ms", "Literal leg p95", 300, "ms", True),
+    Slo("memory_vector_p95_ms", "Memory vector leg", 250, "ms", True),
+    Slo("memory_search_p95_ms", "memory.search p95", 1000, "ms", True),
+    Slo("memory_cpu_s", "Memory CPU per search", 0.5, "cpu_s", True),
+    Slo("memory_conflict_cpu_s", "Memory conflict scan CPU", 0.2, "cpu_s", True),
+    Slo("code_vector_p95_ms", "Code vector leg", 250, "ms", True),
+    Slo("code_search_p95_ms", "code.search p95", 1500, "ms", True),
+    Slo("code_cpu_s", "Code CPU per search", 1.0, "cpu_s", True),
+    Slo("conversations_vector_p95_ms", "Conversations vector leg", 250, "ms", True),
+    Slo("conversations_p95_ms", "Conversations search p95", 1000, "ms", True),
+    Slo("conversations_cpu_s", "Conversations CPU per search", 0.5, "cpu_s", True),
+    Slo("other_vector_p95_ms", "Entities, tracker, other vector leg", 250, "ms", True),
+    Slo("other_p95_ms", "Entities, tracker, other p95", 1000, "ms", True),
+    Slo("other_cpu_s", "Entities, tracker, other CPU per search", 0.5, "cpu_s", True),
+)
+
+# The base table of every vector column a search ranks: graph, staging and copy tables
+# hold copies of these rows, so counting them would count a vector two or three times.
+VECTOR_TABLES: Final[tuple[str, ...]] = tuple(
+    sorted({table for (table, _), cls in VECTOR_COLUMNS.items() if not isinstance(cls, Excluded)})
+)
+# A deployment's size, from part metadata and the namespaces table: no tenant row's
+# content is read. Part rows count unmerged versions and rows a lightweight delete
+# masks, so the reading can only overstate, and the warning only come early. Bound with
+# `{loom_db:String}` and `{vector_tables:Array(String)}` (`VECTOR_TABLES`).
+READING_SQL: Final = """
+            (SELECT sumIf(rows, NOT startsWith(name, 'patch')) FROM system.parts
+             WHERE database = {loom_db:String} AND active
+               AND has({vector_tables:Array(String)}, table)) AS class_vectors,
+            (SELECT sumIf(rows, NOT startsWith(name, 'patch')) FROM system.parts
+             WHERE database = {loom_db:String} AND active
+               AND table = 'documents') AS class_documents,
+            (SELECT uniqExact(org, namespace) FROM loom.namespaces) AS class_namespaces"""
+READING_KEYS: Final = ("class_vectors", "class_documents", "class_namespaces")
+
+
+@dataclass(frozen=True)
+class Observed:
+    # Active, non-patch part rows of every base vector table.
+    vectors: int
+    # Active, non-patch part rows of `documents`.
+    documents: int
+    # Distinct (org, namespace) in `namespaces`.
+    namespaces: int
+
+
+def observed(reading: Mapping[str, Any]) -> Observed:
+    """A `READING_SQL` row as the deployment's size; a missing figure reads 0."""
+    vectors, documents, namespaces = (int(reading.get(k) or 0) for k in READING_KEYS)
+    return Observed(vectors, documents, namespaces)
+
+
+@dataclass(frozen=True)
+class Judgement:
+    admitted: ClassName | None
+    state: State
+    # The largest of the shares of the class's bounds; None with no class.
+    share: float | None
+    bound_used: BoundKind | None
+    bound: int | None
+    observed: Observed
+    next_class: ClassName | None
+    next_built: bool
+
+
+def judge(admitted: str, seen: Observed) -> Judgement:
+    """The deployment of size `seen` against class `admitted` ('' for none)."""
+    bounds = BOUNDS.get(cast(ClassName, admitted))
+    if bounds is None:
+        return Judgement(None, "none_admitted", None, None, None, seen, ORDER[0], True)
+    shares = [
+        (getattr(seen, kind) / bound, kind, bound)
+        for kind in BOUND_KINDS
+        if (bound := getattr(bounds, kind)) is not None
+    ]
+    share, kind, bound = max(shares, key=lambda s: s[0])  # the first of a tie
+    state: State = (
+        "above_class" if share > 1.0 else "near_bound" if share > NEAR_SHARE else "within"
+    )
+    at = ORDER.index(bounds.name)
+    nxt = ORDER[at + 1] if at + 1 < len(ORDER) else None
+    return Judgement(
+        bounds.name, state, share, kind, bound, seen, nxt, nxt is not None and BOUNDS[nxt].built
+    )
+
+
+def warns(j: Judgement) -> bool:
+    """Whether the deployment is past `NEAR_SHARE` of its class's bound."""
+    return j.state in ("near_bound", "above_class")
+
+
+def marks(j: Judgement) -> list[dict[str, object]]:
+    """Every published SLO of every built class with its mark: `admitted` only for the
+    admitted class while the deployment is within its bound."""
+    holds = j.state in ("within", "near_bound")
+    return [
+        {
+            "class": c.name,
+            "key": s.key,
+            "label": s.label,
+            "target": s.target,
+            "unit": s.unit,
+            "at_most": s.at_most,
+            "mark": "admitted" if holds and c.name == j.admitted else "not_admitted",
+        }
+        for c in BOUNDS.values()
+        if c.built
+        for s in SLOS
+    ]
+
+
+def next_run(j: Judgement) -> str:
+    """What admits the next class, read after "the next class needs". The bench is not
+    in the installed package, so the sentence cites the page that names its command."""
+    nxt = j.next_class
+    if nxt is None:
+        return "a larger class, and none is defined"
+    if not j.next_built:
+        return f"the {nxt} class run, which is not built yet"
+    return (
+        f"the {nxt} class run on the reference shape (docs/benchmarks/running.md), then set "
+        f"capacity_class to {nxt}"
+    )
+
+
+def percent(share: float) -> int:
+    """A share as a whole percent, halves rounded up."""
+    return math.floor(share * 100 + 0.5)
+
+
+def detail(j: Judgement) -> str:
+    """One line: the class and the observed size against each of its bounds."""
+    if j.admitted is None or j.share is None or j.bound_used is None:
+        return (
+            "no capacity class admitted: published SLOs read not_admitted until a class run "
+            "admits one; " + next_run(j)
+        )
+    bounds = BOUNDS[j.admitted]
+    others = "".join(
+        f"; {kind} {getattr(j.observed, kind):,} of {bound:,}"
+        for kind in BOUND_KINDS
+        if kind != j.bound_used and (bound := getattr(bounds, kind)) is not None
+    )
+    return (
+        f"{j.admitted} admitted; bound used: {j.bound_used} {j.bound:,}; observed "
+        f"{getattr(j.observed, j.bound_used):,} ({percent(j.share)}%){others}"
+    )
+
+
+def incident_text(j: Judgement) -> str:
+    """The incident of a deployment past `NEAR_SHARE` of its bound, '' otherwise. It
+    carries no count: readiness reasons reach the unauthenticated readiness probe."""
+    if j.state == "near_bound":
+        return (
+            f"capacity class {j.admitted}: past {percent(NEAR_SHARE)}% of its {j.bound_used} "
+            f"bound; the next class needs {next_run(j)}"
+        )
+    if j.state == "above_class":
+        return (
+            f"capacity class {j.admitted}: past its {j.bound_used} bound; published SLOs read "
+            f"not_admitted; the next class needs {next_run(j)}"
+        )
+    return ""
+
+
+def summary(j: Judgement) -> dict[str, object]:
+    """The `capacity_class` check's data block of `ops.health`."""
+    return {
+        "class": j.admitted,
+        "state": j.state,
+        "share": None if j.share is None else round(j.share, 4),
+        "bound_used": j.bound_used,
+        "bound": j.bound,
+        "vectors": j.observed.vectors,
+        "documents": j.observed.documents,
+        "namespaces": j.observed.namespaces,
+        "next_class": j.next_class,
+        "next_built": j.next_built,
+        "next_run": next_run(j),
+        "classes": [
+            {
+                "class": c.name,
+                "built": c.built,
+                "bounds": {
+                    "vectors": c.vectors,
+                    "documents": c.documents,
+                    "largest_collection": c.largest_collection,
+                    "namespaces": c.namespaces,
+                },
+            }
+            for c in BOUNDS.values()
+        ],
+        "slos": marks(j),
+    }

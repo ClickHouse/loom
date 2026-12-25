@@ -393,6 +393,16 @@
           "type": "number",
           "description": "Seconds between each replica's re-read of the shared calibration (loom.embedder_calibration), so every replica serves the same gates."
         },
+        "capacity_class": {
+          "default": "",
+          "enum": [
+            "",
+            "10m",
+            "100m"
+          ],
+          "type": "string",
+          "description": "The capacity class this deployment was admitted to, after the class run at that class's size passed on its reference shape: '' (none admitted), 10m or 100m. Every published SLO of another class, and every SLO once the deployment passes this class's bound, reads not_admitted; past 80% of the bound an incident names the next class run."
+        },
         "capacity_observation_timeout_s": {
           "default": 3.0,
           "exclusiveMinimum": 0,

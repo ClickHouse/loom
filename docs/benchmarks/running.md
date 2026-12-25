@@ -1085,6 +1085,15 @@ rows it would hold fail. `settings.history` shows every write. A setting an admi
 says so. A value held in a table's definition, such as a column's codec, needs a rebuild
 of that table; the plan reports it and nothing writes it.
 
+A run that admits a deployment to its class takes `--admission` and every leg, on the
+reference shape, with the class's corpus loaded on the class-run deployment. Its report's
+`admission` block lists each target the class publishes with its measured value, and each
+leg's verdict ([overview](./overview.md)). Only when it reads `admissible: true` does the
+run print `admit: set capacity_class to <class> through settings.set`; a platform admin
+of a deployment of that release and shape then sets `capacity_class`
+([capacity class](../operations/monitoring.md#capacity-class)). A report that is not
+admissible names the targets not met or not measured, and leaves the setting as it is.
+
 ### Web CPU a call
 
 A web process's main thread runs its event loop, so the CPU one call takes there sets how
