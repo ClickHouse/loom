@@ -404,7 +404,7 @@ async def test_list_high_key_carries_no_value(client, me, ch_client) -> None:
     # value and not the label is still told why the value is absent. These are the
     # fields the dashboard's list at another time asks for. `said_by` and `stage` ride
     # every entry too: both are "" for a row with no speaker tag that is neither a coding
-    # capture nor a decision.
+    # capture nor a decision. An entry of a list at another time keeps its `source_class`.
     page_fields = ["memory_key", "memory_type", "value", "agent", "user_id", "session_id"]
     cut = await _list(
         client, me, known_as_of=t1 + timedelta(minutes=30), fields=[*page_fields, "recorded_at"]
@@ -418,6 +418,7 @@ async def test_list_high_key_carries_no_value(client, me, ch_client) -> None:
         "agent": AGENT,
         "user_id": "-",
         "session_id": "-",
+        "source_class": "asserted",
         "sensitivity": "high",
         "said_by": "",
         "stage": "",
@@ -449,6 +450,7 @@ async def test_list_refused_value_withheld(client, me) -> None:
     cut = await _list(client, me, known_as_of=held_at, prefix="copy", fields=["value"])
     assert cut["entries"][0] == {
         "memory_key": "copy",
+        "source_class": "asserted",
         "sensitivity": "",
         "said_by": "",
         "stage": "",
