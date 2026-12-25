@@ -16394,6 +16394,10 @@ class LabelPreview(TypedDict, total=False):
     admins_losing: NotRequired[list[str]]
     admins_losing_total: NotRequired[int]
     caller_keeps: NotRequired[bool]
+    working_for_rows: NotRequired[Optional[int]]
+    working_for_rows_not_by_named_bots: NotRequired[Optional[int]]
+    working_for_delegators_without_grant: NotRequired[Optional[int]]
+    working_for_delegators_capped: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
 

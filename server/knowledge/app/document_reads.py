@@ -224,6 +224,16 @@ async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None
     return await documents_repo.current_document_tally(org, namespace)
 
 
+async def document_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str]
+) -> tuple[int, int]:
+    """How many current documents the namespace holds, and how many of them no actor in
+    `not_by` wrote."""
+    from server.knowledge.store import documents as documents_repo
+
+    return await documents_repo.current_document_counts_by_writer(org, namespace, not_by=not_by)
+
+
 async def shared_document_count(org: str, namespace: str) -> int:
     """How many current documents of the namespace are written for no one user."""
     from server.knowledge.store import documents as documents_repo

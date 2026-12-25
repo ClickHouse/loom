@@ -469,6 +469,18 @@ def caller_only(r: Reach | None) -> AbstractContextManager[None]:
     return bound(dataclasses.replace(r, audience=SELF))
 
 
+def token_bound(auth: AuthInfo | None, org: str) -> AbstractContextManager[None]:
+    """The block reads as the token alone (`for_token`) where the request has bound no
+    reach: a step that runs before the transport binds the call's reach (the default
+    namespace of a call that names none, the fan-out an unaddressed search is addressed
+    among) then reads as the call will, and the gate admits a bot's delegated or strict
+    run to its working namespaces only within a bound run (`working`). Nothing changes
+    inside a bound request or with no caller."""
+    if auth is None or current() is not None:
+        return nullcontext()
+    return bound(for_token(auth, org))
+
+
 def narrowed() -> bool:
     """Whether the bound request's audience narrows what it reads."""
     held = _BOUND.get()
@@ -727,6 +739,7 @@ __all__ = [
     "resolve",
     "sent_argument",
     "state",
+    "token_bound",
     "withheld_counts",
     "withheld_namespaces",
 ]

@@ -37991,6 +37991,14 @@ pub struct LabelPreview {
     pub admins_losing_total: Integer,
     #[serde(default = "default_label_preview_caller_keeps")]
     pub caller_keeps: bool,
+    #[serde(default = "default_label_preview_working_for_rows")]
+    pub working_for_rows: Option<Integer>,
+    #[serde(default = "default_label_preview_working_for_rows_not_by_named_bots")]
+    pub working_for_rows_not_by_named_bots: Option<Integer>,
+    #[serde(default = "default_label_preview_working_for_delegators_without_grant")]
+    pub working_for_delegators_without_grant: Option<Integer>,
+    #[serde(default = "default_label_preview_working_for_delegators_capped")]
+    pub working_for_delegators_capped: bool,
     #[serde(default = "default_label_preview_preview_sha256")]
     pub preview_sha256: String,
 }
@@ -160811,6 +160819,18 @@ fn default_label_preview_admins_losing_total() -> Integer {
 }
 fn default_label_preview_caller_keeps() -> bool {
     serde_json::from_str("true").expect("schema default")
+}
+fn default_label_preview_working_for_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_label_preview_working_for_rows_not_by_named_bots() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_label_preview_working_for_delegators_without_grant() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_label_preview_working_for_delegators_capped() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_label_preview_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
