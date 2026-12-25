@@ -60,7 +60,7 @@ from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
 from server.knowledge.domain.source_fields import BYTES_KEY
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object, retention_governed
 from server.knowledge.domain.worker_originals import ObjectKind, kind_of
 from server.knowledge.store import blobs
 from server.knowledge.store import documents as documents_repo
@@ -129,7 +129,8 @@ async def _plan(
     """The put's original checked and placed, writing nothing; the first answer of these,
     in order, wins: invalid input (no field echoed), `too_large` past
     knowledge_source_worker_max_original_bytes, `unchanged` for an address the exclusion
-    list names, `access_missing`."""
+    list names, `access_missing`, `unchanged` for an upload the source's retention or
+    first-run window keeps out."""
     checked = turns.checked_upload(input)
     try:
         options = media.parse_media_options(
@@ -176,7 +177,9 @@ async def _placed(
 ) -> tuple[turns.Turn, turns.Copy] | Answer:
     """Where a put of an original or a transcript writes its copy, and the copy but for
     its text, writing nothing: `unchanged` for an address the exclusion list names, then
-    `access_missing`. The turn is `put_home`'s, with its mirror for a list."""
+    `access_missing`, then `unchanged` for an upload the source's retention or first-run
+    window keeps out (`kept_by_controls`). The turn is `put_home`'s, with its mirror for a
+    list."""
     src = turn.src
     uri = copy_uri(src, input.document_id)
     if await turns.excluded(turn, assigned_uri(src.source_id, input.document_id)):
@@ -186,6 +189,13 @@ async def _placed(
     if isinstance(homed, Answer):
         return homed
     turn, access, home = homed
+    # As a put answers it: a copy past retention is left to the governance pass. A
+    # mirrored source takes no retention, so nothing reads its mirror outside the scope.
+    if retention_governed(src) and await turns.kept_by_controls(
+        turn, checked.date, held=await turns.holds_copy(src, home, uri, input.moved_from)
+    ):
+        await turns.admitted(turn, uri)
+        return Answer(status="unchanged", source_uri=uri, format=fmt)
     tags, metadata = turns.upload_fields(
         turn,
         input,

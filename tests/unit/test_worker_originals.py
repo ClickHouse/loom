@@ -73,6 +73,8 @@ from tests.unit.test_source_worker_mirrored import MIRROR, _list, _mirrored
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
+from tests.unit.test_source_worker_put_controls import _assigned, _at
+from tests.unit.test_source_worker_put_controls import controls as controls  # the fixture
 
 PDF = b"%PDF-1.7 tide tables of the harbour"
 AUDIO = b"ID3 a recording of the weekly planning call"
@@ -402,6 +404,23 @@ def test_a_document_put_over_a_head_that_moved_keeps_its_upload_as_its_original(
     assert row["original_filename"] == "tide-tables.pdf"
 
 
+def test_an_original_past_retention_is_unchanged_before_its_upload(
+    world: ops._World, library: ops._Library, files: _Files, controls: dict[str, Any]
+) -> None:
+    """Fails when an original's put skips the source's retention a text put answers: its
+    bytes would be asked for and stored past retention."""
+    src = _assigned(world)
+    claim = ops._claim().claim
+    controls["now"] = Controls(src.source_id, 30, "all")
+    uri = assigned_uri(src.source_id, "page-1")
+    files.upload(PDF)
+    for fields in ({}, {"upload_id": UPLOAD_ID}):
+        out = ops._put(claim, _original(modified_at=_at(40), **fields))
+        assert (out.status, out.source_uri) == ("unchanged", uri)
+    assert (library.writes, files.extracted) == (0, [])
+    assert ops._put(claim, _original(modified_at=_at(20))).status == "upload_required"
+
+
 @pytest.mark.parametrize("case", ["no_extractor", "too_large"])
 def test_an_original_this_deployment_cannot_read_needs_no_upload(
     world: ops._World,
@@ -480,12 +499,12 @@ def stricter(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], None]]:
 
     def tighten() -> None:
         allowed[0] = ()
-        turns._turn_policies.clear()
+        turns._turn_controls.clear()
 
     monkeypatch.setattr(turns.source_controls, "controls_of", controls_of)
-    turns._turn_policies.clear()
+    turns._turn_controls.clear()
     yield tighten
-    turns._turn_policies.clear()
+    turns._turn_controls.clear()
 
 
 def test_a_new_title_under_a_stricter_policy_masks_the_value_in_the_description_too(

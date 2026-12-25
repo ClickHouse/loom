@@ -2740,11 +2740,7 @@ async def _store_upload(
     src = turn.src
     upload = checked_upload(input)
     uri = copy_uri(src, input.document_id)
-    with sequential_reads():  # a replica behind a person's write would say free
-        held = await store.document_at(src.org, home, uri)
-        # A document that moved is held while its copy at the listed id is, which the
-        # commit retires once this one is stored.
-        has_copy = held is not None or await _owns_copy(src, home, input.moved_from)
+    has_copy = await holds_copy(src, home, uri, input.moved_from)
     # No status of its own for any, decided in put_batch's order: a worker that does not
     # know one fails its turn on it. The exclusion list and the keep-out entries name a
     # document by its address in the namespace; a copy past retention is left to the
@@ -2978,6 +2974,16 @@ async def write_copy(
         },
     )
     return "stored"
+
+
+async def holds_copy(src: KnowledgeSource, home: str, uri: str, moved_from: str) -> bool:
+    """Whether the source holds the put's document at `home`, as its retention decides
+    (`kept_by_controls`): a document at `uri`, or a document that moved while the source's
+    own copy at the listed id `moved_from` is, which the commit retires once this one is
+    stored."""
+    with sequential_reads():  # a replica behind a person's write would say free
+        held = await store.document_at(src.org, home, uri)
+        return held is not None or await _owns_copy(src, home, moved_from)
 
 
 async def _owns_copy(src: KnowledgeSource, home: str, document_id: str) -> bool:
