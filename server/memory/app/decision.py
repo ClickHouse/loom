@@ -27,7 +27,6 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.ifc import copied_class
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
@@ -89,7 +88,12 @@ from server.memory.domain.decision_schema import (
     SUCCESS_TAG,
 )
 from server.memory.domain.decision_statement import alternatives, memory_value
-from server.memory.domain.provenance import DeclaredSourceClass, fenced_class, is_declarable
+from server.memory.domain.provenance import (
+    DeclaredSourceClass,
+    copied_of,
+    fenced_class,
+    is_declarable,
+)
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.sensitivity import (
     ATTRIBUTE_TAG_PREFIX,
@@ -175,7 +179,7 @@ async def _decision_rows(
     for key, rec in recs.items():
         rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace)
         if (writer := writers.get(key)) is not None:
-            row.source_class = copied_class(fenced_class(writer.source_class))
+            row.source_class = copied_of(writer.source_class)
         head = heads.get(key)
         if head is None:
             apply_trust(row, unread.get(headless[key]))
@@ -300,8 +304,7 @@ async def _writer_classes(
     return {
         rid: cls
         for rid, ident in idents.items()
-        if (row := rows.get(ident)) is not None
-        and (cls := copied_class(fenced_class(row.source_class)))
+        if (row := rows.get(ident)) is not None and (cls := copied_of(row.source_class))
     }
 
 

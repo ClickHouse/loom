@@ -377,8 +377,9 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     session_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
         default_factory=list, max_length=64, json_schema_extra=MCP_HIDDEN
     )
-    # Only document chunks of these classes, e.g. ["asserted"]; the other sections are
-    # skipped (`filtered_out`). Not with `as_of`. Empty = every class.
+    # Only chunks of documents that store one of these classes, e.g. ["asserted"]; a
+    # document that stores no class matches none, though its hits name `imported`. The
+    # other sections are skipped (`filtered_out`). Not with `as_of`. Empty = every class.
     source_classes: list[str] = Field(
         default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN
     )

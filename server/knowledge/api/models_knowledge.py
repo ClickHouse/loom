@@ -897,9 +897,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     session_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
         default_factory=list, max_length=64
     )
-    # Only chunks of these classes, e.g. ["asserted"] for what people and their
-    # agents wrote as their own, without what an agent derived or fetched.
-    # Empty = every class.
+    # Only chunks of documents that store one of these classes, e.g. ["asserted"] for
+    # what people and their agents wrote as their own, without what an agent derived or
+    # fetched; a document that stores no class matches none, though its hits name
+    # `imported`. Empty = every class.
     source_classes: list[str] = Field(default_factory=list, max_length=8)
     # Only chunks of documents in these formats: an ingested file's `format` (`sql`,
     # `toml`, `markdown`, ...), or '' for every other document, a synced one included

@@ -20317,8 +20317,8 @@ in ClickHouse as before.
      gives its reason), where N-1 serves it as written; another claim of the dispute
      names its own class and is read by it on both builds. A record of class `unknown` at
      the top of an answer, or under a record written in Loom, is served as written by
-     both. On a `memory.stack` entry whose row names no class, N's guidance
-     names `unknown` where N-1's names `imported`, and both fence the same text.
+     both. On a `memory.stack` entry whose row names no class, N's guidance names
+     `unknown` where N-1's names `imported`, and both fence the same text.
      `context.pack` lists each item's guidance in a record of its own (`use_guidance[]`),
      under no record that names the item's class, so on a line the pack reads as copied N
      names `imported` there where the guidance names `unknown`, in every section; N-1

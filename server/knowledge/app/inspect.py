@@ -1747,6 +1747,9 @@ async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeIns
                 InspectDocument(
                     source_uri=title.source_uri,
                     title=title.title,
+                    # A source's copy is text from outside Loom, and the title read
+                    # carries no class.
+                    source_class="imported",
                     format=title.format,
                     source_scheme=title.source_scheme,
                     version=title.version,

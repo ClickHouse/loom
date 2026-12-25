@@ -235,7 +235,7 @@ async def _open_to_the_public(org: str, collection: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def labelled_namespaces(control_plane_url: str, mint_test_token: Any) -> Labelled:
+def labelled_namespaces(control_plane_url: str) -> Labelled:
     with httpx.Client(base_url=control_plane_url, timeout=10) as c:
         health = c.get("/v1/health").json()
     from server.core import pg
@@ -246,12 +246,15 @@ def labelled_namespaces(control_plane_url: str, mint_test_token: Any) -> Labelle
     vault, handbook, team = f"vault-{tag}", f"col-handbook-{tag}", f"team-{tag}"
     _in_process.run(lambda: _seed_restricted(org, vault, owner))
     # A session of the person, whose claim names each namespace: a restricted one admits
-    # only a claim that names it beside a grant.
-    token = mint_test_token(
-        org=org,
-        namespaces=[vault, handbook, team],
-        roles=["writer"],
-        subject=owner,
+    # only a claim that names it beside a grant. Minted directly, as `mint_test_token`
+    # does: that fixture is a case's, and this one is the module's.
+    from server.auth.jwt import mint_token
+
+    token = mint_token(
+        owner,
+        org,
+        [vault, handbook, team],
+        ["writer"],
         is_service_account=False,
         session_id=uuid.uuid4().hex,
         ttl_seconds=1800,

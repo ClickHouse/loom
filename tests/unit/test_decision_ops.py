@@ -1200,8 +1200,19 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
         ("external", "external"),
         ("derived", "derived"),
         ("asserted", None),
+        ("extracted", None),
+        ("observed", None),
     ],
-    ids=["unclassed", "unknown", "imported", "external", "derived", "asserted"],
+    ids=[
+        "unclassed",
+        "unknown",
+        "imported",
+        "external",
+        "derived",
+        "asserted",
+        "extracted",
+        "observed",
+    ],
 )
 def test_a_rewrite_stores_the_class_its_row_is_read_by(
     monkeypatch: pytest.MonkeyPatch, stored: str, written: str | None
