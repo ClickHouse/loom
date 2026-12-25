@@ -171,17 +171,19 @@ def _shared_ends(a: Sequence[str], b: Sequence[str]) -> tuple[int, int]:
 def replaced_span(old: str, new: str) -> tuple[str, str] | None:
     """The span of `old` that `new` replaces and what replaces it ("theme: dark" /
     "theme: light" → ("dark", "light")), where the start and the end they share are at least
-    half of the shorter text and two words, or one word of two texts of two. None when one
-    text only adds to the other. Two texts of one word each are compared by character, which
-    reads a script written without spaces. Such a span can start inside a name, so the
-    triple plane, which writes a span as an object, takes `substituted_spans`."""
+    two words and half of the shorter text, rounded down, or one word when that text has two
+    and the other at most three. None when one text only adds to the other. Two texts of one
+    word each are compared by character, which reads a script written without spaces. Such a
+    span can start inside a name, so the triple plane, which writes a span as an object,
+    takes `substituted_spans`."""
     a, b = _tokens(old), _tokens(new)
     sep = " "
     if len(a) == len(b) == 1:
         a, b, sep = list(a[0]), list(b[0]), ""
     i, j = _shared_ends(a, b)
     shorter, longer = sorted((len(a), len(b)))
-    if i + j == shorter or 2 * (i + j) < shorter or i + j < min(2, longer - 1):
+    needed = 1 if shorter <= 2 and longer <= 3 else max(2, shorter // 2)
+    if i + j == shorter or i + j < needed:
         return None
     return sep.join(a[i : len(a) - j]), sep.join(b[i : len(b) - j])
 

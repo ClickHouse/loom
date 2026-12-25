@@ -209,10 +209,12 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     - peer at or above `LOOM_DUPLICATE_THRESHOLD` with the same content words, unless
       each side states a value the other lacks (`values_differ`) or the two sides state
       different negations (`merge_guard.negations`: every negation word counts as one
-      "not", a form of stop or quit as that word), compared with an "(updated from …)"
-      aside dropped and again on the main clauses, or one side states other words in one
-      span of the other and keeps the rest, at least half of the shorter text
-      (`replaced_span`; two texts of one word each are compared by character): `duplicate`;
+      "not", a form of stop or quit as that word) or one side states other words in one
+      span of the other and keeps the rest (`replaced_span`: at least two words and half
+      of the shorter text, rounded down, or one word when that text has two and the other
+      at most three; two texts of one word each are compared by character), the last two
+      compared with an "(updated from …)" aside dropped and again on the main clauses:
+      `duplicate`;
     - any other close peer: `conflict`.
 
     A `decision` row (`KEY_IDENTIFIED_TYPES`) is identified by its key: a close peer in

@@ -269,15 +269,14 @@ def same_content_words(a: str, b: str) -> bool:
     retry downloads"). Each negation word counts as one "not", so "None of the tests pass" /
     "Not all of the tests pass" read as the same."""
     # an aside counts ("resumable (not in Safari)"), not the old value an update names
-    if negations(_HISTORY_ASIDE_RE.sub("", a)) != negations(_HISTORY_ASIDE_RE.sub("", b)):
+    a, b = _HISTORY_ASIDE_RE.sub("", a), _HISTORY_ASIDE_RE.sub("", b)
+    if negations(a) != negations(b) or _value_replaced(a, b):
         return False
     a, b = strip_parentheticals(a), strip_parentheticals(b)
     # the main clauses must agree too: "resumable (not in Safari)" / "not resumable"
-    if values_differ(a, b) or negations(a) != negations(b):
+    if values_differ(a, b) or negations(a) != negations(b) or _value_replaced(a, b):
         return False
     wa, wb = _content_word_sets(a, b, negation_as_not=True)
-    if _value_replaced(a, b, wa & wb):
-        return False
     if not wa or not wb:
         return canonical(a or "") == canonical(b or "")
     # A restatement may add or drop words ("PR 1 has a bug" / "PR 1 has a bug:
@@ -295,33 +294,34 @@ def same_content_words(a: str, b: str) -> bool:
     return jaccard < 0.5
 
 
-def _value_replaced(a: str, b: str, shared: set[str]) -> bool:
+def _value_replaced(a: str, b: str) -> bool:
     """Whether the two texts differ by one replaced span that says something else
-    ("dark_mode is enabled" / "dark_mode is disabled"): a changed value, however few words
-    the texts share. `shared`: the content words both hold. Another form or spacing of the
-    same words ("retries" / "retried", "10 km" / "10km") and a swap of words too short to
-    count ("I" / "the user") say the same. A synonym ("likes" / "enjoys") reads as a new
-    value: nothing in the words tells the two apart."""
+    ("dark_mode is enabled" / "dark_mode is disabled"): a changed value, however short the
+    span ("Option A" / "Option B") and however few words the texts share. Another form or
+    spacing of the same words ("retries" / "retried", "10 km" / "10km"), a contraction
+    ("she's" / "she is") and a swap of function words alone ("a" / "the") say the same. A
+    synonym ("likes" / "enjoys") reads as a new value: nothing in the words tells the two
+    apart."""
     from server.memory.domain.triples_follow_rows import replaced_span
 
     spans = replaced_span(a, b)
     if spans is None:
         return False
     old, new = (canonical(s).replace(" ", "") for s in spans)
-    if old == new:
+    if old == new or _contracts(*spans) or _contracts(*reversed(spans)):
         return False
-    wa, wb = _content_word_sets(*spans, negation_as_not=True)
+    # between two texts of one word each, the span can be a piece of the word ("s" / "d")
+    one_word = " " not in canonical(a) + canonical(b)
+    wa, wb = _content_word_sets(*((a, b) if one_word else spans), negation_as_not=True)
     if wa and wb:
         return not (wa <= wb or wb <= wa)
-    if wa or wb:
-        # A function word gave way to a content word ("on" / "off"), unless the other text
-        # holds that word too ("the job" / "it").
-        return not (wa | wb) <= shared
-    # Words too short to count are a value when they hold a digit ("P1" / "P2") or end the
-    # text ("us" / "eu"), where no function word stands.
-    return any(c.isdigit() for c in old + new) or (
-        canonical(a).split()[-1] != canonical(b).split()[-1]
-    )
+    return any(w not in _CONTENT_STOP for s in spans for w in canonical(s).split())
+
+
+def _contracts(span: str, other: str) -> bool:
+    """Whether `span` is `other` with an apostrophe for the space and the letters after it
+    ("she's" / "she is", "we'll" / "we will")."""
+    return "'" in span and bool(re.fullmatch(re.escape(span).replace("'", r" \w*"), other))
 
 
 # The fold below takes only the Porter stemmer's inflection steps and its short-word test:

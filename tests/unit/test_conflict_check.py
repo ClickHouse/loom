@@ -483,17 +483,43 @@ _CHANGED_VALUES = [
     ("The login bug is P1", "The login bug is P2"),
     ("Priority P1 applies to the login bug", "Priority P2 applies to the login bug"),
     ("The deploy region is us", "The deploy region is eu"),
+    ("The us region hosts the primary", "The eu region hosts the primary"),
+    ("Option A is approved", "Option B is approved"),
+    ("Go is the backend language", "JS is the backend language"),
+    ("Li owns the billing service", "Wu owns the billing service"),
+    (
+        "Notifications are on for email and off for SMS",
+        "Notifications are off for email and off for SMS",
+    ),
     # two words, and names whose parts a mark joins
     ("theme: dark", "theme: light"),
+    ("theme: dark", "theme: solarized light"),
+    ("editor: vim", "editor: VS Code"),
     ("status: active", "status: inactive"),
     ("tool:mailbox:read", "tool:mailbox:write"),
     ("skill:repo-edits", "skill:repo-sync"),
+    ("db-read", "db-write"),
+    # five words that keep two
+    ("User works at Acme Corp", "User works for Globex Inc"),
+    # a value in parentheses, and one beside an aside only one text has
+    ("Dark mode (enabled)", "Dark mode (disabled)"),
+    ("The API gateway (Kong) terminates TLS", "The API gateway (Envoy) terminates TLS"),
+    ("The flag (see the team wiki) is on", "The flag is off"),
+    # a possessive is no contraction of a longer name
+    ("The dog is Al's", "The dog is Alice's"),
     # scripts written without spaces between words
     ("用户住在柏林", "用户住在慕尼黑"),
     ("ユーザーは東京に住んでいます", "ユーザーは大阪に住んでいます"),
     ("ผู้ใช้อาศัยอยู่ในเบอร์ลิน", "ผู้ใช้อาศัยอยู่ในมิวนิก"),
-    # a synonym cannot be told from a new value: the conflict check judges it
+    ("用户使用Postgres", "用户使用MySQL"),
+    # short words before a verb that comes last
+    ("사용자는 차를 마신다", "사용자는 술을 마신다"),
+    # a synonym or a pronoun cannot be told from a new value: the conflict check judges it
     ("The user likes tea", "The user enjoys tea"),
+    (
+        "The job runs nightly and the job posts to Slack",
+        "The job runs nightly and it posts to Slack",
+    ),
 ]
 
 
@@ -534,14 +560,15 @@ async def _check_in_bulk(value: str) -> Any:
         # another spacing or spelling of the same characters
         ("The run is 10 km", "The run is 10km"),
         ("The user lives in the US", "The user lives in the U.S."),
-        # only words too short to count, or a noun the other text repeats
-        ("I'm allergic to nuts", "I am allergic to nuts"),
+        # another form of the same word
+        ("retries", "retried"),
         ("I live in Berlin", "The user lives in Berlin"),
+        # a contraction, with either apostrophe
+        ("I'm allergic to nuts", "I am allergic to nuts"),
+        ("She’s allergic to nuts", "She is allergic to nuts"),
+        ("I've a dog", "I have a dog"),
+        # function words alone
         ("The user fixed a bug in login", "The user fixed the bug in login"),
-        (
-            "The job runs nightly and the job posts to Slack",
-            "The job runs nightly and it posts to Slack",
-        ),
     ],
 )
 def test_a_replaced_span_that_says_the_same_is_no_changed_value(old: str, new: str) -> None:
@@ -554,11 +581,10 @@ def test_the_calibration_paraphrases_keep_their_reading() -> None:
     from server.memory.app.embedder_calibration import PARAPHRASE_PAIRS
     from server.memory.domain.conflicts import same_content_words
 
-    # the pair that differs by one span shares over half of its words, so its words alone
-    # already keep it apart
-    replaced = [p for p in PARAPHRASE_PAIRS if conflict_rules._value_replaced(*p, set())]
-    assert replaced == [("User's car is a Tesla Model 3.", "The user drives a Tesla Model 3.")]
-    assert sum(same_content_words(*p) for p in PARAPHRASE_PAIRS) == 16
+    same = [p for p in PARAPHRASE_PAIRS if same_content_words(*p)]
+    assert len(same) == 16
+    # the one pair that differs by a replaced span
+    assert ("User's car is a Tesla Model 3.", "The user drives a Tesla Model 3.") not in same
 
 
 def test_later_valid_peers_needs_both_dates() -> None:
