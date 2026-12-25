@@ -232,11 +232,12 @@ async def test_stale_permission_evidence_admits_nobody_until_a_listing_completes
     async def admitted() -> frozenset[bytes]:
         rows = await source_access.registration(src)
         plan = await source_access.probe_plan(src, ANA, rows)
-        return await access_scope.mirror_admitted(plan, mirror, lists, shown=False)
+        copies = {_doc(1): groups.MirroredCopy(group.id)}
+        return await access_scope.mirror_admitted(plan, mirror, copies, lists, shown=False)
 
     assert await admitted() == frozenset()
     await mirrors.record_listing(org, mirror, src.source_id, "drive", datetime.now(UTC))
-    assert await admitted() == {group.id}
+    assert await admitted() == {_doc(1)}
 
 
 async def test_a_switched_sources_copies_stay_withheld_after_its_name_is_reused(
@@ -268,7 +269,7 @@ async def test_a_switched_sources_copies_stay_withheld_after_its_name_is_reused(
     principals = await access_scope.reader_principals(org, ANA)
 
     async def served() -> set[int]:
-        scope = await access_scope.access_scope(org, {"docs": entry.ns_id}, principals)
+        scope = await access_scope.shard_scope(org, {"docs": entry.ns_id}, principals)
         return await _served(client, entry.org_id, scope)
 
     assert await served() == {2, 3}
@@ -292,7 +293,7 @@ async def test_two_orgs_on_one_pooled_shard_never_match_each_others_rows(
     await _intern(client, b, [b_group])
     await _head(client, a, 1, a_group.id)
     await _head(client, b, 2, b_group.id)
-    principals = groups.principals(person=True, emails=ANA.emails)
+    principals = groups.principals(subject=ANA.subject, emails=ANA.emails)
     for mine, other, doc in ((a, b, 1), (b, a, 2)):
         # Even a scope that names the other org's namespace number reads only its own rows.
         terms = {mine.ns_id: groups.HeadTerms(), other.ns_id: groups.HeadTerms()}

@@ -22,7 +22,12 @@ from server.core import ch, content_directory, content_placement, pg
 from server.core.naming import new_mirror_name
 from server.knowledge.app import access_scope, source_access
 from server.knowledge.domain import access_groups as groups
-from server.knowledge.domain.access_groups import AccessScope, HeadTerms, SourceTraits
+from server.knowledge.domain.access_groups import (
+    AccessScope,
+    HeadTerms,
+    MirroredCopy,
+    SourceTraits,
+)
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import access_groups as store
@@ -113,22 +118,25 @@ async def _head(
 
 async def _admitted(
     client: Any, entry: content_directory.Entry, src: KnowledgeSource, principals: frozenset[bytes]
-) -> dict[int, bytes]:
-    """The heads the head check passes for `principals`, then those main's check admits
-    as it reads its evidence now: by document, each with its group."""
+) -> tuple[set[int], set[int]]:
+    """The documents whose heads the head check passes for `principals`, and of those the
+    ones main's check admits as it reads its evidence now."""
     params: dict[str, Any] = {}
     scope = AccessScope(principals, {entry.ns_id: HeadTerms()})
     where = store.access_sql(params, scope, org_id=entry.org_id, groups=_CANDIDATES, fetch=True)
     rows = await client.query_all(
-        "SELECT hex(h.doc_key) AS doc, hex(h.access_group) AS g FROM heads AS h FINAL "
-        f"WHERE h.ns_id = {{ns:UInt64}} AND {where}",
+        "SELECT hex(h.doc_key) AS doc, hex(h.access_group) AS g, h.access_checked_at AS at "
+        f"FROM heads AS h FINAL WHERE h.ns_id = {{ns:UInt64}} AND {where}",
         {**params, "ns": entry.ns_id},
     )
-    passed = {int(r["doc"], 16): bytes.fromhex(r["g"]) for r in rows}
-    lists = await access_scope.group_lists(client, entry.org_id, entry.ns_id, passed.values())
+    passed = {int(r["doc"], 16): MirroredCopy(bytes.fromhex(r["g"]), r["at"]) for r in rows}
+    lists = await access_scope.group_lists(
+        client, entry.org_id, entry.ns_id, [c.group for c in passed.values()]
+    )
     plan = await source_access.probe_plan(src, ANA, await source_access.registration(src))
-    kept = await access_scope.mirror_admitted(plan, entry.namespace, lists, shown=False)
-    return {doc: group for doc, group in passed.items() if group in kept}
+    copies = {doc.to_bytes(16, "big"): copy for doc, copy in passed.items()}
+    kept = await access_scope.mirror_admitted(plan, entry.namespace, copies, lists, shown=False)
+    return set(passed), {int.from_bytes(doc, "big") for doc in kept}
 
 
 async def stale_principals_cache(shards: Mapping[str, int]) -> list[str]:
@@ -151,15 +159,18 @@ async def stale_principals_cache(shards: Mapping[str, int]) -> list[str]:
     await _head(client, entry, 2, by_group.id, 1)
     # The principals a cache keeps from before the revocations.
     kept = await access_scope.reader_principals(ORG, ANA)
-    if set(await _admitted(client, entry, src, kept)) != {1, 2}:
+    if (await _admitted(client, entry, src, kept))[1] != {1, 2}:
         problems.append("setup: the reader was not admitted to both rows before the revocations")
     # The revocations: the first list narrowed away from the reader, who leaves the group.
     await _intern(client, entry, [other])
     await _head(client, entry, 1, other.id, 2)
     await _members(src, mirror, [], datetime.now(UTC).replace(microsecond=0))
-    found = await _admitted(client, entry, src, kept)
-    if 1 in found:
+    passed, found = await _admitted(client, entry, src, kept)
+    # Before main's check: the narrowed list's group names bob alone.
+    if 1 in passed:
         problems.append("the head check passed a row whose list no longer names the reader")
+    if 2 not in passed:
+        problems.append("setup: the head check refused the row of the group the reader left")
     if found:
         problems.append(f"rows {sorted(found)} were admitted with principals from before")
     return problems
@@ -181,7 +192,7 @@ async def run(payload: Mapping[str, Any]) -> dict[str, Any]:
     try:
         ports = {str(k): int(v) for k, v in payload["shards"].items()}
         # The shard containers as the directory cases register them, once.
-        shards = await directory_cases._shards(ports)
+        shards = await directory_cases.register_shards(ports)
         return {"invariant": invariant, "problems": await case(shards)}
     finally:
         await ch.disconnect_content_shard_clients()

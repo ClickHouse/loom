@@ -220,7 +220,6 @@ def group_rows(
             "source_id": g.source_id,
             "access_json": g.access_json,
             "namespace_wide": int(g.namespace_wide),
-            "discover_org_wide": int(g.discover_org_wide),
             "org": org,
             "namespace": namespace,
         }
@@ -263,7 +262,7 @@ def access_sql(
     reads only their `access_members` rows. A fetch-only row counts for a fetch by address
     (`fetch`), and for search and listing only in the groups of `shown`, the sources that
     set `discover_org_wide` now (`ReadPlan.opted_in`), whatever they set when the group was
-    interned. The term only narrows: for a mirrored copy main's check over the group's list
+    interned. The term only narrows: for a mirrored copy main's check over the copy's list
     decides (`access_scope.mirror_admitted`). Values bound in `params`."""
     params.update(ag_org=org_id, ag_ns=sorted(scope.terms))
     # A reader in thousands of groups has more principals than one form field holds.
@@ -300,7 +299,8 @@ def withheld_sql(params: dict[str, Any], scope: AccessScope, *, heads: str = "h"
     its own address and tags (`copy_freshness.Withheld.hides_address`): a copy address of
     a withheld source, or of a namespace whose stamps were not read; any other address
     carrying a withheld `source:<name>` tag, or any `source:` tag where the withhold cards
-    were not read. '' when nothing is withheld. Values bound in `params`."""
+    were not read. '' when nothing is withheld. Values bound in `params`, the withheld
+    pairs and tags in as many parameters as a form field's size needs, as main's are."""
     terms = scope.terms
     pairs = sorted((ns, s) for ns, t in terms.items() for s in t.copy_sources)
     unread = sorted(ns for ns, t in terms.items() if t.copies)
@@ -308,18 +308,21 @@ def withheld_sql(params: dict[str, Any], scope: AccessScope, *, heads: str = "h"
     unread_native = sorted(ns for ns, t in terms.items() if t.any_source_tag)
     copy, native = [], []
     if pairs:
-        params["wh_pairs"] = pairs
         source = copy_source_sql(params, start="wh_start", column=f"{heads}.source_uri")
-        copy.append(f"has({{wh_pairs:Array(Tuple(UInt64, String))}}, ({heads}.ns_id, {source}))")
+        term, bound = ch_params.one_of(
+            f"({heads}.ns_id, {source})", pairs, "wh_pairs", of="Tuple(UInt64, String)"
+        )
+        params.update(bound)
+        copy.append(term)
     if unread:
         params["wh_unread"] = unread
         copy.append(f"{heads}.ns_id IN {{wh_unread:Array(UInt64)}}")
     if tagged:
-        params["wh_tagged"] = tagged
-        native.append(
-            "arrayExists(t -> has({wh_tagged:Array(Tuple(UInt64, String))}, "
-            f"({heads}.ns_id, t)), {heads}.tags)"
+        term, bound = ch_params.one_of(
+            f"({heads}.ns_id, t)", tagged, "wh_tagged", of="Tuple(UInt64, String)"
         )
+        params.update(bound)
+        native.append(f"arrayExists(t -> {term}, {heads}.tags)")
     if unread_native:
         params.update(wh_unread_native=unread_native, wh_source=SOURCE_TAG_PREFIX)
         native.append(

@@ -4018,7 +4018,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_group_members
     `members` Array(String),
     `read_at` DateTime64(3, 'UTC'),
     `deleted` Bool DEFAULT false,
-    `version` UInt64
+    `version` UInt64,
+    INDEX members_spelled_bloom arrayMap(m -> lowerUTF8(trimBoth(m)), members) TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_id, group)

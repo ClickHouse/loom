@@ -1,6 +1,6 @@
 """What a content shard's statements check access by: the caller's principals, each
 namespace's withholding terms on the head's own columns, and, for a mirrored copy, main's
-check over its access group's list (docs/architecture/content-shards.md#access-groups).
+check over the copy's list (docs/architecture/content-shards.md#access-groups).
 
 A request carries principals, never groups: a reader of a namespace of per-file shares may
 read tens of millions of groups, and the statement joins `access_members` on its candidates'
@@ -11,9 +11,11 @@ and group marks), so a lagging copy only costs that reader recall until it is re
 A bot reads as the principals its sources map it to, and a caller with no person as
 `anyone`.
 
-Main decides a mirrored copy: the process runs `ReadPlan.admits` over its group's list, with
-the plan's group evidence read on every check and no admission kept. An interned list never
-changes, so lists are kept by group id.
+Main judges a mirrored copy's list: the process runs `ReadPlan.admits` over the copy's
+list, its group's list with the time the head keeps, with the plan's group evidence read on
+every check and no admission kept. An interned list never changes, so lists are kept by
+group id. A copy past its source's recheck age is not served on that alone: the served
+path asks its source first, as main's `ReadPlan.confirm` does (`mirror_admitted`).
 
 What a request withholds is `copy_freshness.withheld`'s answer, turned into terms on the
 head's address and tags (`HeadTerms`); the namespaces the request's audience cut leave its
@@ -35,10 +37,15 @@ from server.knowledge.app import copy_freshness
 from server.knowledge.app.copy_freshness import StampsUnread, Withheld
 from server.knowledge.app.source_access import Mapped, ReadPlan, classifies, opts_in
 from server.knowledge.domain import access_groups as groups_domain
-from server.knowledge.domain.access_groups import AccessScope, HeadTerms, SourceTraits, StoredList
+from server.knowledge.domain.access_groups import (
+    AccessScope,
+    HeadTerms,
+    MirroredCopy,
+    SourceTraits,
+    StoredList,
+)
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.org_identity import ORG_SOURCE_ID
-from server.knowledge.domain.sources import group_evidence_value
 from server.knowledge.store import access_groups as store
 from server.knowledge.store import group_members
 from server.knowledge.store import org_identity as org_store
@@ -66,11 +73,8 @@ def reset() -> None:
 
 def source_traits(row: Mapping[str, Any]) -> SourceTraits:
     """What an `active_sources` row says about the lists the writer interns for it."""
-    return SourceTraits(
-        discover_org_wide=opts_in(dict(row)),
-        classified=classifies(dict(row)),
-        org_evidence=group_evidence_value(str(row.get("group_evidence") or "")).org,
-    )
+    data = dict(row)
+    return SourceTraits(discover_org_wide=opts_in(data), classified=classifies(data))
 
 
 async def reader_principals(org: str, reader: ReaderIdentity | None) -> frozenset[bytes]:
@@ -78,7 +82,7 @@ async def reader_principals(org: str, reader: ReaderIdentity | None) -> frozense
     alone for none. Kept per reader while the grant fence is fresh and the org's grant and
     group marks have not moved, for `grant_cache_ttl_seconds` at most."""
     if reader is None:
-        return groups_domain.principals(person=False)
+        return groups_domain.principals()
     key = (org, reader.subject.lower())
     marks = (grant_cache.mark(org, grant_cache.GRANTS), grant_cache.mark(org, grant_cache.GROUPS))
     hit = _principals.get(key)
@@ -86,7 +90,7 @@ async def reader_principals(org: str, reader: ReaderIdentity | None) -> frozense
         return hit[2]
     started = time.monotonic()
     found = groups_domain.principals(
-        person=True,
+        subject=reader.subject,
         emails=reader.emails,
         domains=reader.domains,
         groups=await _upstream_groups(org, reader.emails),
@@ -107,19 +111,13 @@ async def _upstream_groups(org: str, emails: Collection[str]) -> list[tuple[str,
     return found
 
 
-def bot_principals(
-    mappings: Mapping[tuple[str, str], Mapped], org_evidence: Collection[tuple[str, str]]
-) -> frozenset[bytes]:
+def bot_principals(mappings: Mapping[tuple[str, str], Mapped]) -> frozenset[bytes]:
     """The principals a bot reads as: `anyone`, and each email and group a source maps it
-    to, a group under the source whose memberships prove it. Never an owner or a domain."""
+    to, a group under that source, which every list of the source keys its groups under
+    whatever evidence proves them. Never an owner or a domain."""
     return groups_domain.principals(
-        person=False,
         emails={e for m in mappings.values() for e in m.emails},
-        groups={
-            (ORG_SOURCE_ID if key in org_evidence else key[1], g)
-            for key, m in mappings.items()
-            for g in m.groups
-        },
+        groups={(key[1], g) for key, m in mappings.items() for g in m.groups},
     )
 
 
@@ -127,7 +125,7 @@ async def plan_principals(plan: ReadPlan) -> frozenset[bytes]:
     """The principals of a mirror leg's reader: the plan's person, else the bot its
     mappings read as, else `anyone` alone."""
     if plan.reader is None and plan.bot is not None:
-        return bot_principals(plan.mappings, plan.org_evidence.keys())
+        return bot_principals(plan.mappings)
     return await reader_principals(plan.org, plan.reader)
 
 
@@ -159,7 +157,7 @@ def refuses(held: Withheld, namespace: str, uris: Sequence[str] | None = None) -
     )
 
 
-async def access_scope(
+async def shard_scope(
     org: str,
     namespaces: Mapping[str, int],
     principals: frozenset[bytes],
@@ -208,25 +206,36 @@ def shown_sources(plan: ReadPlan, mirror: str) -> frozenset[UUID]:
 
 
 async def mirror_admitted(
-    plan: ReadPlan, mirror: str, lists: Mapping[bytes, StoredList], *, shown: bool
+    plan: ReadPlan,
+    mirror: str,
+    copies: Mapping[bytes, MirroredCopy],
+    lists: Mapping[bytes, StoredList],
+    *,
+    shown: bool,
 ) -> frozenset[bytes]:
-    """The groups of mirror namespace `mirror` whose list admits the plan's reader now, by
-    main's check (`ReadPlan.admits`, its group evidence read for this call), and with
-    `shown`, for search and listing, that main's `discoverable` shows. A group the shard
-    does not hold, a namespace-wide one and an unread list admit nobody."""
-    sets = {
-        group: (mirror, str(stored.source_id), stored.access_json)
-        for group, stored in lists.items()
-        if not stored.namespace_wide
-    }
+    """The keys of `copies`, mirrored heads of mirror namespace `mirror`, whose list admits
+    the plan's reader now by main's check (`ReadPlan.admits`, its group evidence read for
+    this call): each copy's group's list from `lists` with the time the head keeps, so a
+    worker's copy is judged by its own list's age, and with `shown`, for search and
+    listing, that main's `discoverable` shows. A group the shard does not hold, a
+    namespace-wide one and an unread list admit nobody.
+
+    The check is main's `check` less its `confirm`: a copy of a source with a recheck age
+    whose listing is past it is still to be asked of its source, and withheld where it
+    cannot be asked, before it is served (`ReadPlan.confirm`)."""
+    sets: dict[bytes, tuple[str, str, str]] = {}
+    for key, (group, checked_at) in copies.items():
+        stored = lists.get(group)
+        if stored is not None and not stored.namespace_wide:
+            form = groups_domain.copy_list(stored.access_json, checked_at)
+            sets[key] = (mirror, str(stored.source_id), form)
     if not sets:
         return frozenset()
     admitted = await plan.admits(sorted(set(sets.values())), shown=shown)
-    return frozenset(group for group, s in sets.items() if s in admitted)
+    return frozenset(key for key, s in sets.items() if s in admitted)
 
 
 __all__ = [
-    "access_scope",
     "bot_principals",
     "group_lists",
     "head_terms",
@@ -235,6 +244,7 @@ __all__ = [
     "reader_principals",
     "refuses",
     "reset",
+    "shard_scope",
     "shown_sources",
     "source_traits",
 ]

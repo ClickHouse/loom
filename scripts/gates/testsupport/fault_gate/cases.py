@@ -230,7 +230,8 @@ CASES: Mapping[str, Case] = registry(
             "principals kept from before a revocation admit nothing: the head check refuses a"
             " narrowed list, and main's check, reading its group evidence each time, a revoked"
             " membership",
-            ("postgres", "clickhouse"),
+            # principals kept stale in the process, with no fault on a store
+            ("process",),
         ),
     )
 )
