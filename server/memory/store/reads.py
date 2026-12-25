@@ -586,8 +586,7 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
     names = (
         ""
         if label.targets is None
-        else " AND "
-        + label_scope.key_sql(label, params, own_actor=own_actor, table="loom.memory")
+        else " AND " + label_scope.key_sql(label, params, own_actor=own_actor, table="loom.memory")
     )
     columns = ""
     if label.reads_labels or own_actor:
@@ -678,7 +677,9 @@ async def live_heads(
     ]
     if label.targets is None:
         return await _org_wide(org, heads, label, strong=strong, ch=ch, own_actor=own_actor)
-    return [h for h in heads if label_scope.admits(h, label, own_actor=own_actor, table="loom.memory")]
+    return [
+        h for h in heads if label_scope.admits(h, label, own_actor=own_actor, table="loom.memory")
+    ]
 
 
 async def _org_wide(

@@ -54,8 +54,8 @@ def test_none_reads_no_set_that_carries_items() -> None:
     # A shadow whose readable sets all carry items is not read at all.
     sql, params = _render(_scope((ITEMS,)), per_item="none")
     assert sql == "(namespace = {ls_t0:String})" and "ls_s0" not in params
-    assert label_scope.names_read(_scope((ITEMS,)), per_item="none") == ["c"]
-    assert label_scope.names_read(_scope((ITEMS,))) == ["c", SHADOW]
+    assert label_scope.read_names(_scope((ITEMS,)), per_item="none") == ["c"]
+    assert label_scope.read_names(_scope((ITEMS,))) == ["c", SHADOW]
 
 
 def test_own_reads_the_readers_own_per_item_rows_by_actor() -> None:
@@ -115,12 +115,12 @@ def test_a_ceiling_bounds_every_read_of_its_block() -> None:
 def test_postgres_renders_the_modes_as_clickhouse_does() -> None:
     args: list[Any] = []
     sql = label_scope.pg_namespaces(
-        _scope(), args, per_item="own", own_actor="sa:x", table="loom.memory"
+        _scope(), label_scope.binder(args), per_item="own", own_actor="sa:x", table="loom.memory"
     )
     assert [PLAIN] in args and [ITEMS] in args and "sa:x" in args
     assert "row->>'actor' = $" in sql
     args = []
-    label_scope.pg_namespaces(_scope(), args, per_item="none")
+    label_scope.pg_namespaces(_scope(), label_scope.binder(args), per_item="none")
     assert [PLAIN] in args and [ITEMS] not in args
 
 

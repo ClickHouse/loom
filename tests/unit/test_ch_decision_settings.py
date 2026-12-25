@@ -87,10 +87,10 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LABEL_READER_MIGRATION
+from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.core.label_scope import ItemRef as LabelItem
 from server.erasure.app import (
     label_reach,
     org_delete,
@@ -1860,6 +1860,7 @@ async def _lineage_erase(client: _SettingsRecorder) -> None:
 
 
 _LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
+
 
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:

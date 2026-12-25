@@ -305,7 +305,13 @@ async def test_a_read_past_the_cap_caps_the_shadow_it_stopped_in_and_those_after
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rows = [
-        {"namespace": ns, "label_set_id": i, "input_namespaces": [f"r{i}#0"]}
+        {
+            "namespace": ns,
+            "label_set_id": i,
+            "input_namespaces": [f"r{i}#0"],
+            "item_set_id": 0,
+            "item_count": 0,
+        }
         for ns, i in (("a~derived", 1), ("b~derived", 2), ("b~derived", 3), ("b~derived", 4))
     ]
     reads: list[list[str]] = []
@@ -319,8 +325,10 @@ async def test_a_read_past_the_cap_caps_the_shadow_it_stopped_in_and_those_after
     namespace_labels._shadow_sets.clear()
     wanted = ["a~derived", "b~derived", "c~derived"]
     got = await namespace_labels.shadow_sets(ORG, wanted)
-    assert got["a~derived"] == ShadowSets(((1, ("r1#0",)),))
-    assert got["b~derived"] == ShadowSets(((2, ("r2#0",)), (3, ("r3#0",))), capped=True)
+    assert got["a~derived"] == ShadowSets((ShadowSet(1, ("r1#0",)),))
+    assert got["b~derived"] == ShadowSets(
+        (ShadowSet(2, ("r2#0",)), ShadowSet(3, ("r3#0",))), capped=True
+    )
     assert got["c~derived"] == ShadowSets(capped=True)
     # The shadows kept answer from this process; the one the read never reached is read.
     again = await namespace_labels.shadow_sets(ORG, wanted)
@@ -341,7 +349,9 @@ class _Sets:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:
-    sets = _Sets({"c~derived": ShadowSets((ShadowSet(R1, ("r1#0",)), ShadowSet(R12, ("r1#0", "r2#0"))))})
+    sets = _Sets(
+        {"c~derived": ShadowSets((ShadowSet(R1, ("r1#0",)), ShadowSet(R12, ("r1#0", "r2#0"))))}
+    )
     # `audience_reads`: what a narrowed audience reads, None for none.
     w = SimpleNamespace(sets=sets, reads={"r1"}, audience_reads=None)
 

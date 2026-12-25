@@ -35,6 +35,8 @@ def _set(namespace: str = "c~derived", *entries: str, **fields: Any) -> dict[str
         "first_at": AT,
         "actor": "bot",
         "removed": 0,
+        "item_set_id": 0,
+        "item_count": 0,
         **fields,
     }
 
@@ -102,7 +104,8 @@ def _page(
 def test_the_sets_copy_walks_every_set_and_keeps_the_unsigned_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rows = [_set(), _set("d~derived", "r1#0", "r2#0", label_set_id=3, removed=1)]
+    items = {"item_set_id": BIG, "item_count": 2}
+    rows = [_set(), _set("d~derived", "r1#0", "r2#0", label_set_id=3, removed=1, **items)]
     args, call = _page(monkeypatch, label_state_boot.SETS, rows, [])
     _, table, key, columns, after = call["args"]
     assert (table, after) == ("loom.label_sets", '["after"]')
@@ -110,12 +113,15 @@ def test_the_sets_copy_walks_every_set_and_keeps_the_unsigned_id(
     # Not partitioned, and a removed set is copied too: the walk reads every row.
     assert "partition" not in call and "live" not in call
     assert args is not None
-    orgs, namespaces, ids, entries, first, actors, removed = args
+    orgs, namespaces, ids, entries, first, actors, removed, item_sets, item_counts = args
     assert namespaces == ["c~derived", "d~derived"]
     assert [u64(i) for i in ids] == [BIG, 3] and ids[0] < 0
     # Each set's entries as the text of one JSON array (`label_sets_pg._COPY_SETS`).
     assert [json.loads(e) for e in entries] == [["r1#0"], ["r1#0", "r2#0"]]
     assert first == [AT.replace(tzinfo=UTC)] * 2 and removed == [False, True]
+    # A set keeps the item set it carries: copied without it, its rows would read by
+    # namespace alone.
+    assert [u64(i) for i in item_sets] == [0, BIG] and item_counts == [0, 2]
 
 
 def test_the_removals_copy_keeps_a_cleared_entry_and_its_estimate(

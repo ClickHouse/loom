@@ -521,10 +521,14 @@ def test_a_dependent_row_of_a_set_the_loader_did_not_read_is_left_out() -> None:
         org="acme",
         admit=label_scope.AdmitContext(frozenset({"r1#0"})),
     )
-    head = {"namespace": "c~derived", "label_set_id": 5, "input_namespaces": ["r1#0"]}
+    label = label_scope.label_identity(["r1#0"], 0)
+    head = {"namespace": "c~derived", "label_set_id": label, "input_namespaces": ["r1#0"]}
     assert label_scope.admits(head, scope)
     assert not label_scope.admits({**head, "input_namespaces": ["r1#0", "r2#0"]}, scope)
-    assert not label_scope.admits({"namespace": "c~derived", "label_set_id": 5}, scope)
+    assert not label_scope.admits({"namespace": "c~derived", "label_set_id": label}, scope)
+    # A row whose label carries items is never let in by its entries alone.
+    items = label_scope.label_identity(["r1#0"], 7)
+    assert not label_scope.admits({**head, "label_set_id": items}, scope)
 
 
 # --- The facts of a target, from the org's primitives -----------------------------------

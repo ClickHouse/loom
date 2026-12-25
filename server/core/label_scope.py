@@ -1174,9 +1174,7 @@ def key_sql(
     return f"{col} IN {{{names_param(prefix)}:Array(String)}}"
 
 
-def _key_names(
-    scope: LabelScope, own_actor: str, table: str, per_item: PerItemMode
-) -> list[str]:
+def _key_names(scope: LabelScope, own_actor: str, table: str, per_item: PerItemMode) -> list[str]:
     """The names `key_sql` and `pg_key` bind for a scope of named targets: the targets
     and their readable shadows under `per_item` (`read_names`), or every target's shadow
     for a write's own-writer clause."""
@@ -1282,6 +1280,7 @@ def pg_namespaces(
     them."""
     col, a = _column(column, alias)
     render = _render(per_item, own_actor, table)
+    writer = render.writer
     if row:
         removed = f"({a}{row}->'reach_removed')"
         count, elements = f"jsonb_array_length({removed})", f"jsonb_array_elements_text({removed})"
@@ -1320,7 +1319,7 @@ def pg_namespaces(
                 if shadow.own:
                     names.append(
                         f"({col} = {bind(shadow.name)}::text AND {in_sets(shadow.own)}"
-                        f" AND {field(render.writer)} = {bind(own_actor)}::text)"
+                        f" AND {field(writer)} = {bind(own_actor)}::text)"
                     )
             part = " OR ".join(names)
             if entries:
@@ -1330,7 +1329,7 @@ def pg_namespaces(
             shadows = [naming.shadow_of(t) for t in scope.targets]
             alternatives.append(
                 f"({col} = ANY({bind(shadows)}::text[])"
-                f" AND {field(render.writer)} = {bind(own_actor)}::text)"
+                f" AND {field(writer)} = {bind(own_actor)}::text)"
             )
         condition = " OR ".join(alternatives)
     if scope.summary_unread:
@@ -1419,9 +1418,7 @@ def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> b
     if scope.admit is None or (len(ids) <= SHADOW_IDS_BOUND_MAX and shadow not in scope.capped):
         return False  # the term binds the ids alone
     entries = [str(e) for e in get("input_namespaces", ()) or ()]
-    return (
-        bool(entries) and label == set_ids.set_id(entries) and set_admitted(entries, scope.admit)
-    )
+    return bool(entries) and label == set_ids.set_id(entries) and set_admitted(entries, scope.admit)
 
 
 def judged_rows[R: Mapping[str, Any]](rows: Sequence[R], *, deleted_column: str) -> list[R]:

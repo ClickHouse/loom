@@ -89,6 +89,7 @@ class PerItemWorld:
             self.label,
             self.entries,
             actor=WRITER.subject,
+            held=None,
             item_set_id=item_set,
             item_count=len(set(items)),
         )
@@ -100,7 +101,7 @@ class PerItemWorld:
         sets no row carries, which every reader of the entries reads."""
         for label_set_id in ids:
             await label_sets.insert_set(
-                self.org, SHADOW, label_set_id, self.entries, actor=WRITER.subject
+                self.org, SHADOW, label_set_id, self.entries, actor=WRITER.subject, held=None
             )
         namespace_labels.drop_shadow_sets(self.org, SHADOW)
 

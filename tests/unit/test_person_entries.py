@@ -180,7 +180,9 @@ async def test_a_readers_address_is_read_from_the_directory_once_per_request(
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     sets = {
-        "c~derived": ShadowSets((ShadowSet(21, (P1,)), ShadowSet(22, (P1_X,)), ShadowSet(23, ("r1#0", P1)))),
+        "c~derived": ShadowSets(
+            (ShadowSet(21, (P1,)), ShadowSet(22, (P1_X,)), ShadowSet(23, ("r1#0", P1)))
+        ),
     }
     w = SimpleNamespace(auth=None, reads={"r1"}, bot="", uncounted=False)
 

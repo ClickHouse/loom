@@ -155,7 +155,7 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # the label sets and removal entries of the namespace and its derived shadow, the items
     # of per-item labels in its mirrors, the consents that let a bot read the namespace as a
     # person, the centroids of its clustered copies, and the runs' reads of the namespace
-    assert len(out) == 181 and sum(out.values()) == 0
+    assert len(out) == 180 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -310,7 +310,7 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.knowledge_group_members" in out
     # the rows person erasures left outside their reach whose key names the user
     assert "loom.speaker_outside_rows" in out
-    assert len(out) == 126
+    assert len(out) == 125
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

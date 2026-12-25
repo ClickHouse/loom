@@ -21,8 +21,8 @@ from server.auth.namespace_labels import ShadowSet
 from server.core import authority_copy, ch_params, governance_journal, label_scope
 from server.core.ch import sequential_reads_active
 from server.core.governance_journal import GovernanceBypass
-from server.knowledge.app.removal_audit import address_sha256
 from server.core.label_scope import RETIRED_ITEM, ItemRef, item_set_id
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
 from server.memory.app import labels

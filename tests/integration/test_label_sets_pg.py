@@ -24,6 +24,7 @@ import pytest
 
 from server import boot
 from server.auth import namespace_labels
+from server.auth.namespace_labels import ShadowSet
 from server.core import boot_copies, grant_cache, label_scope, mode_steps, pg, set_ids
 from server.erasure.domain.scopes import unfinished
 from server.erasure.store import steps_pg
@@ -107,7 +108,7 @@ async def test_a_labelled_write_stores_its_set_and_removal_once(
         count = "SELECT count(*) FROM loom.label_removals WHERE org = $1"
         assert await admin.fetchval(count, org) == 1
         loaded = await namespace_labels.shadow_sets(org, ["c~derived"])
-        assert loaded["c~derived"].sets == ((label.label_set_id, ("r1#0", "r2#0")),)
+        assert loaded["c~derived"].sets == (ShadowSet(label.label_set_id, ("r1#0", "r2#0")),)
 
 
 async def test_a_set_id_past_the_signed_range_reads_back_unsigned(
@@ -123,7 +124,7 @@ async def test_a_set_id_past_the_signed_range_reads_back_unsigned(
         )
         assert stored < 0 and set_ids.u64(stored) == label.label_set_id
         loaded = await namespace_labels.shadow_sets(org, ["c~derived"])
-        assert loaded["c~derived"].sets == ((label.label_set_id, entries),)
+        assert loaded["c~derived"].sets == (ShadowSet(label.label_set_id, entries),)
 
 
 async def test_an_entry_a_count_cleared_is_live_again_after_the_next_write(
@@ -216,18 +217,21 @@ def _ch_set(namespace: str, *entries: str, **fields: Any) -> dict[str, Any]:
         "first_at": AT,
         "actor": "bot",
         "removed": 0,
+        "item_set_id": 0,
+        "item_count": 0,
         **fields,
     }
 
 
 # A page of one set of one entry, and a page of every shape a set takes: entry counts that
-# differ, no entry, person entries, removed, an id past the signed range.
+# differ, no entry, person entries, removed, an id past the signed range, an item set.
 ONE_ENTRY = [_ch_set("c~derived", "r1#0")]
 MIXED = [
     _ch_set("a~derived", "r1#0", "r2#0"),
     _ch_set("b~derived", "r3#0", removed=1, label_set_id=2**63 + 5),
     _ch_set("c~derived"),
     _ch_set("d~derived", "r1#0", PERSON, WIDE),
+    _ch_set("e~derived", "r1#0", item_set_id=2**63 + 7, item_count=3),
 ]
 
 
@@ -282,6 +286,7 @@ async def _stored(admin: Any) -> list[dict[str, Any]]:
             **dict(r),
             "label_set_id": set_ids.u64(r["label_set_id"]),
             "input_namespaces": list(r["input_namespaces"]),
+            "item_set_id": set_ids.u64(r["item_set_id"]),
         }
         for r in rows
     ]
