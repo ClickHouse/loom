@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 
 from server.memory.app.ask.identity import memory_identity_where
 from server.memory.domain.definitions import fold_name, joined_chars, unspaced
-from server.memory.domain.excerpt import EXCERPT_LIMIT, readable_json
+from server.memory.domain.excerpt import EXCERPT_LIMIT, JSON_ESCAPE, readable_json
 from server.memory.domain.passage_trim import SPEAKER_TAG
 from server.memory.domain.search_types import hit_row_key, named_row, names_row
 from server.observability import degradations
@@ -42,8 +42,12 @@ _KEY_TAG_RE = re.compile(r"\s*\(#[^)]*\)\s*$")
 def _statement_text(text: str) -> str:
     """A fact excerpt on the ask path reads `"<statement>" (#<key>)`; the key
     tag is a citation, not part of the statement, and its tokens would make
-    two values look alike (`(#capital_france)` / `(#capital_france_harare)`)."""
-    return _KEY_TAG_RE.sub("", text or "").strip().strip('"').strip()
+    two values look alike (`(#capital_france)` / `(#capital_france_harare)`). The
+    statement is JSON unless it is a procedure's text, and an escape that
+    `readable_json` leaves in it, such as a line break, is no part of a word."""
+    if text.startswith(('"', "{", "[")):
+        text = JSON_ESCAPE.sub(" ", text)
+    return _KEY_TAG_RE.sub("", text).strip().strip('"').strip()
 
 
 def _is_content(word: str, length: int) -> bool:
@@ -61,11 +65,10 @@ def _word_kind(c: str) -> str:
 
 
 def _stale_words(text: str) -> list[str]:
-    """The words a statement is compared by, in order and in any script. A script
+    """The words a text is compared by, in order and in any script. A script
     written without spaces shows no words, so its text reads as its pairs of
     neighbouring characters. A vowel sign is part of its letter and adds
     nothing to the length of a word."""
-    text = _statement_text(text)
     folded = text.lower() if text.isascii() else fold_name(text)  # the same, but faster
     if not any(unspaced(c) or unicodedata.category(c)[0] == "M" for c in set(folded)):
         # With no such script or sign, a word is a run of letters and digits: one
@@ -84,7 +87,7 @@ def _stale_words(text: str) -> list[str]:
 
 
 def _stale_tokens(text: str) -> set[str]:
-    """Those words, each once."""
+    """The words of `text` (`_stale_words`), each once."""
     return set(_stale_words(text))
 
 
@@ -192,14 +195,14 @@ async def superseded_rows_for_pool(
     return [
         SimpleNamespace(
             memory_key=str(r.get("memory_key") or ""),
-            content_excerpt=readable_json(str(r.get("value") or "")).strip('"'),
+            content_excerpt=readable_json(str(r.get("value") or "")),
             source="fact",
             status="superseded",
             fact_keys=(
                 (namespace, str(r.get("user_id") or ""), str(r.get("memory_key") or "")),
                 (namespace, str(r.get("successor_user") or ""), str(r.get("successor_key") or "")),
             ),
-            successor_text=readable_json(str(r.get("successor_value") or "")).strip('"'),
+            successor_text=readable_json(str(r.get("successor_value") or "")),
         )
         for r in rows
     ]
@@ -335,10 +338,14 @@ def split_pool_by_state(hits: list[Any]) -> tuple[list[Any], list[Any]]:
 # (single and double), Amharic, Burmese, Khmer. Escaped, because an editor
 # reorders the right-to-left ones and others look alike.
 _END_MARKS = "\u061f\u06d4\u0964\u0965\u1362\u104b\u17d4"
-# A sentence within its line. It ends past the space after its mark; at the mark
-# of Chinese or Japanese, which no space follows, with the marks and the closing
-# brackets and quotes after it.
-_SENTENCE_RE = re.compile(rf".*?(?:[.!?{_END_MARKS}]\s|[。！？｡][。！？｡」』｣）】》”’]*|$)")
+# What closes a quote, a bracket or the emphasis of Markdown after an end mark.
+_CLOSING = "\"'`)\\]*_»」』｣）】》”’"
+# A sentence within its line. It ends past what closes it and the space after that; at
+# the mark of Chinese or Japanese, which no space follows, with the marks and what
+# closes it. Before a space “ ‘ and « close too, as in German and Danish.
+_SENTENCE_RE = re.compile(
+    rf".*?(?:[.!?{_END_MARKS}][{_CLOSING}“‘«]*\s|[。！？｡][。！？｡{_CLOSING}]*|$)"
+)
 # Thai and Lao write no mark: a space between two of their characters ends a sentence,
 # or only a phrase of one.
 _PHRASE_RE = re.compile(r"(?<=[\u0e00-\u0eff]\s)(?=[\u0e00-\u0eff])")
@@ -413,33 +420,37 @@ def stale_masks(pool: list[Any], retired: list[Any], namespace: str) -> list[Sta
     `namespace` is that of a hit that names none. Pure."""
     if not retired:
         return []
+    # A successor is often a retired row too, and one current row serves many. A
+    # statement is read in order no further than the pool holds it.
+    read = functools.cache(lambda text: _stale_words(_statement_text(text)))
+    in_order = functools.cache(lambda text: _ordered_tokens(text[:EXCERPT_LIMIT]))
     current: defaultdict[tuple[str, str, str], list[str]] = defaultdict(list)
-    stated: set[str] = set()
+    # By the two words that all statements of one attribute of one subject open with.
+    stated: defaultdict[tuple[str, ...], set[str]] = defaultdict(set)
     for h in pool:
         if (
             str(getattr(h, "source", "fact") or "fact") == "fact"
             and str(getattr(h, "status", "") or "") != "superseded"
         ):
-            stated.add(_excerpt(h))
+            text = _excerpt(h)
+            stated[tuple(in_order(text)[:2])].add(text)
             if names_row(h):
-                current[_fact_key(h, namespace)].append(_excerpt(h))
-    # A successor is often a retired row too, and one current row serves many.
-    read, in_order = functools.cache(_stale_words), functools.cache(_ordered_tokens)
+                current[_fact_key(h, namespace)].append(text)
     masks: list[StaleMask] = []
     for o in retired:
         said = read(_excerpt(o))
         words = set(said)
         later = [str(getattr(o, "successor_text", "") or "")]
+        # A statement under another key can have retired the row or its successor.
+        for was in map(in_order, (_excerpt(o), later[0])):
+            alike = stated.get(tuple(was[:2]), ())
+            later += [text for text in alike if templated_conflict(in_order(text), was)]
         if keys := getattr(o, "fact_keys", None) or (names_row(o) and [_fact_key(o, namespace)]):
             for key in keys:
                 later += current.get(key, ())
-        else:  # retired by a statement under another key, as its successor can be in turn
-            its = in_order(_excerpt(o))
-            later += [
-                text
-                for text in stated
-                if read(text) == said or templated_conflict(in_order(text), its)
-            ]
+        else:  # a statement that others retired can be made again
+            alike = stated.get(tuple(in_order(_excerpt(o))[:2]), ())
+            later += [text for text in alike if read(text) == said]
         succ = set[str]().union(*map(read, later))
         # The old value is what the retired row says and none of these does. A
         # row restated word for word by its successor (a same-key

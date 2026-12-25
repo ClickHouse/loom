@@ -15,6 +15,7 @@ from server.memory.app.ask import pool
 from server.memory.app.ask.supersession import (
     StaleMask,
     _ordered_tokens,
+    _statement_text,
     mask_stale_sentences,
     resolve_templated_conflicts,
     split_pool_by_state,
@@ -302,8 +303,6 @@ def test_write_order_breaks_a_created_at_tie_by_version_and_long_values_still_co
 
 
 def test_the_key_tag_on_an_ask_excerpt_is_not_part_of_the_statement() -> None:
-    from server.memory.app.ask.supersession import _stale_tokens
-
     # Live pool rows read `"<statement>" (#<key>)`; the resolver must not go
     # inert on them because the tags' tokens overlap.
     assert _conflict(
@@ -314,11 +313,8 @@ def test_the_key_tag_on_an_ask_excerpt_is_not_part_of_the_statement() -> None:
         '"The capital of France is Paris." (#capital_france)',
         '"The capital of France is Harare." (#capital_france_harare)',
     )
-    assert _stale_tokens('"The capital of France is Paris." (#capital_france_paris)') == {
-        "capital",
-        "france",
-        "paris",
-    }
+    tagged = '"The capital of France is Paris." (#capital_france_paris)'
+    assert _statement_text(tagged) == "The capital of France is Paris."
 
 
 _port = "The default server port is {}.".format
@@ -401,6 +397,12 @@ def test_a_line_with_no_words_left_goes_too(said) -> None:
     assert _masked(*PORT, _turns(("user", said.format(PORT[0])))) == (placeholder, 1)
 
 
+@pytest.mark.parametrize("said", ['"{}"', "**{}**", "(_{}_)", "`{}`", "„{}“", "»{}«"])
+def test_what_closes_a_sentence_goes_with_it(said) -> None:
+    rest = "Postgres 16 runs on db-3."
+    assert _masked(*PORT, f"{said.format(PORT[0])} {rest}") == (rest, 1)
+
+
 def test_a_sentence_that_also_states_the_new_value_stays() -> None:
     why = "The default server port moved from 7777 to 8123 because 7777 clashed with the proxy."
     assert _masked(*PORT, why) == (why, 0)
@@ -444,9 +446,30 @@ def test_what_a_longer_value_pushed_past_an_excerpt_is_not_retired(monkeypatch) 
     assert _masked_from_store(monkeypatch, rows, opening, text) == (notes, 1)
 
 
-async def _settled(monkeypatch, rows, ranked, *, first=(), window=2):
+@pytest.mark.parametrize("gap", ["\n", "\t", "\r\n", '"', "\x0b"])
+def test_an_escape_of_the_stored_json_is_no_part_of_a_word(monkeypatch, gap) -> None:
+    kept = "Postgres 16 runs on db-3"
+    rows = [("k", f"{PORT[0]} {kept}.", "k", f"{PORT[1]}{gap}{kept}.")]
+    text = f"{PORT[0]}\n{kept}"
+    assert _masked_from_store(monkeypatch, rows, PORT[1], text) == (kept, 1)
+    # A backslash that the value holds escapes nothing: `\\new` is the folder `new`.
+    rows = [
+        ("k", r"The default server log is in C:\old", "k", r"The default server log is in C:\new")
+    ]
+    moved = r"The default server log moved from C:\old to C:\new"
+    assert _masked_from_store(monkeypatch, rows, rows[0][3], moved) == (moved, 0)
+
+
+def test_a_line_break_is_no_part_of_an_attribute() -> None:
+    boston, paris = (json.dumps(f"Maria lives in {c}") for c in ("Boston\nMA", "Paris"))
+    assert _ordered_tokens(boston) == ["maria", "lives", "boston"]
+    assert _conflict(boston, paris)
+
+
+async def _settled(monkeypatch, rows, ranked, *, first=(), window=2, gone=(), rel_floor=None):
     """The rows the final pass leaves in a window of the `ranked` ones, which joined
-    the `first` rows that the search of the ask found."""
+    the `first` rows that the search of the ask found. The rows of `gone` had left the
+    store by then, and `rel_floor` is the request's `window_rel_floor`."""
 
     async def search(_):
         return SimpleNamespace(results=first)
@@ -457,14 +480,19 @@ async def _settled(monkeypatch, rows, ranked, *, first=(), window=2):
     run = pool._AskRun(
         search_input=SimpleNamespace(org="o", namespace="n"),
         question="which port?",
-        settings=SimpleNamespace(memory_ask_exclude_unverified_external=False),
+        settings=SimpleNamespace(
+            memory_ask_exclude_unverified_external=False,
+            memory_ask_code_namespace="",
+            memory_ask_relevance_gate_min_keep=1,
+        ),
         target_k=window,
         window=window,
         recency_weight=0.0,
     )
     await pool._retrieve(run)
-    run.ranked = [*ranked, *run.ranked]
+    run.ranked = [*ranked, *(h for h in run.ranked if h not in gone)]
     run.synth_pool = run.ranked[:window]
+    await pool._ground_and_cut(run, rel_floor)
     await pool._settle_window(run, token_budget=None)
     return run.memories
 
@@ -505,25 +533,72 @@ async def test_the_final_pass_reads_a_current_value_a_later_search_found(
     assert [m.content_excerpt for m in memories] == [statement(new), moved]
 
 
-def _capitals(*cities):
-    """The facts that each of `cities` is the capital of France, in write order."""
-    said = '"The capital of France is {}." (#{})'.format
-    facts = [_hit(f"k{i}", said(city, f"k{i}")) for i, city in enumerate(cities)]
+_capital = "The capital of France is {}.".format
+_home = "Maria lives in {}.".format
+
+
+def _facts(statement, *values):
+    """The facts that state each of `values`, in write order."""
+    facts = [_hit(f"k{i}", f'"{statement(v)}" (#k{i})') for i, v in enumerate(values)]
     for version, fact in enumerate(facts):
         fact.version = version
     return facts
 
 
-async def test_the_final_pass_keeps_a_value_that_a_later_search_found_set_back(monkeypatch) -> None:
-    *first, paris = _capitals("Paris", "Harare", "Paris")
-    text = "The capital of France is Paris. Lint is clean."
-    late = [paris, _hit("c", text, source="chunk", status="")]
+@pytest.mark.parametrize(
+    ("statement", "values"),
+    [
+        (_capital, ("Paris", "Harare", "Paris")),
+        # The last two share a word, so neither retires the other.
+        (_home, ("New York City", "Boston", "Kansas City, Missouri", "New York City")),
+    ],
+    ids=["capital", "home"],
+)
+async def test_the_final_pass_keeps_a_value_that_a_later_search_found_set_back(
+    monkeypatch, statement, values
+) -> None:
+    *first, newest = _facts(statement, *values)
+    text = f"{statement(values[-1])} Lint is clean."
+    late = [newest, _hit("c", text, source="chunk", status="")]
     assert await _settled(monkeypatch, [], late, first=first) == late
+
+
+@pytest.mark.parametrize(
+    ("city", "current"),
+    [("Taipei", "The capital of France moved from Paris to Taipei."), ("Paris", _capital("Paris"))],
+    ids=["replaced-again", "set-back"],
+)
+async def test_a_statement_under_another_key_outdates_the_successor_the_store_names(
+    monkeypatch, city, current
+) -> None:
+    harare, newest = _facts(_capital, "Harare", city)
+    rows = [("k0", _capital("Paris"), "k0", _capital("Harare"))]
+    text = f"{_capital('Harare')} {current}"
+    late = [newest, _hit("c", text, source="chunk", status="")]
+    [fact, chunk] = await _settled(monkeypatch, rows, late, first=[harare], window=3)
+    assert (fact, chunk.content_excerpt) == (newest, current)
+
+
+async def test_the_final_pass_reads_a_current_value_that_the_knee_cut(monkeypatch) -> None:
+    moved = "The default server port moved from 7777 to 9000."
+    chunk = _hit("c", moved, source="chunk", status="")
+    chunk.similarity = 0.9  # a row a later leg found has none
+    retired = _hit("k", _port(7777), status="superseded")
+    late = [chunk, _hit("k", _port(9000))]
+    assert await _settled(monkeypatch, [], late, first=[retired], rel_floor=0.8) == [chunk]
+
+
+async def test_a_row_that_left_the_store_does_not_state_a_current_value(monkeypatch) -> None:
+    old, new = _hit("k", _port(7777)), _hit("k", _port(8123))
+    chunk = _hit("c", f"{_port(7777)} Lint is clean.", source="chunk", status="")
+    rows = [("k", _port(7777), "k", _port(8123))]
+    [fact, left] = await _settled(monkeypatch, rows, [new, chunk], first=[old], gone=[old])
+    assert (fact, left.content_excerpt) == (new, "Lint is clean.")
 
 
 @pytest.mark.parametrize("window", [3, 4], ids=["past-the-window", "in-the-window"])
 async def test_a_statement_that_a_later_search_outdated_is_not_current(monkeypatch, window) -> None:
-    paris, harare, taipei = _capitals("Paris", "Harare", "Taipei")
+    paris, harare, taipei = _facts(_capital, "Paris", "Harare", "Taipei")
     text = "The capital of France moved from Paris to Harare. Lint is clean."
     late = [paris, taipei, _hit("c", text, source="chunk", status="")]
     [fact, chunk] = await _settled(monkeypatch, [], late, first=[harare], window=window)
@@ -680,6 +755,12 @@ def test_turns_that_search_put_on_one_line_are_still_turns() -> None:
             "测试通过了。",
         ),
         (
+            "默认服务器端口是7777",
+            "默认服务器端口是8123",
+            "**默认服务器端口是7777。**测试通过了。",
+            "测试通过了。",
+        ),
+        (
             "ユーザーは東京に住んでいます",
             "ユーザーは大阪に住んでいます",
             "ユーザーは東京に住んでいます！？テストは通りました。",
@@ -718,6 +799,7 @@ def test_turns_that_search_put_on_one_line_are_still_turns() -> None:
         "japanese",
         "japanese-quote",
         "chinese-quotes",
+        "chinese-emphasis",
         "japanese-marks",
         "japanese-name",
         "thai",

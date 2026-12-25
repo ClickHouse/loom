@@ -138,11 +138,10 @@ class _AskRun:
     # the store checks the window against them.
     precedent_scopes: Mapping[str, LabelScope] | None = None
     # Rows dropped as superseded, sentences masked as stale, and the superseded rows
-    # with the pool they were read for (the final pass builds its masks from both).
+    # (the final pass builds its masks from them too).
     superseded_dropped: int = 0
     stale_sentences_masked: int = 0
     retired: list[Any] = dc_field(default_factory=list)
-    first_pool: list[Any] = dc_field(default_factory=list)
     # The question-shaped widening legs: decomposition parts and the bridge
     # entities followed.
     decomposed: list[str] = dc_field(default_factory=list)
@@ -161,10 +160,12 @@ class _AskRun:
     # Facet completion: the key facets pulled and the rows they added.
     facets: list[str] = dc_field(default_factory=list)
     facet_added: int = 0
-    # The similarity knee over the window, as it cut.
+    # The similarity knee over the window, as it cut, and the rows it cut: a fact among
+    # them still states a current value to the final pass.
     gate_mode: str = ""
     gate_kept: int = 0
     gate_dropped: int = 0
+    cut: list[Any] = dc_field(default_factory=list)
     # The settled synthesis window (what the reader reads) and what shaped it.
     memories: list[Any] = dc_field(default_factory=list)
     context_tokens_est: int = 0
@@ -289,14 +290,14 @@ async def _retrieve(run: _AskRun) -> None:
     # and summaries that restate them are masked.
     run.superseded_dropped = 0
     run.stale_sentences_masked = 0
-    run.retired, run.first_pool = [], []
+    run.retired = []
     if _drop_superseded(search_input):
         run.ranked, _old_rows = split_pool_by_state(run.ranked)
         run.ranked, _tpl = resolve_templated_conflicts(run.ranked)
         _old_rows = list(_old_rows) + _tpl
         run.superseded_dropped = len(_old_rows)
         _old_rows += await superseded_rows_for_pool(search_input, run.ranked)
-        run.retired, run.first_pool = _old_rows, run.ranked
+        run.retired = _old_rows
         run.ranked, run.stale_sentences_masked = mask_stale_sentences(
             run.ranked, stale_masks(run.ranked, _old_rows, str(search_input.namespace))
         )
@@ -736,6 +737,7 @@ async def _ground_and_cut(run: _AskRun, window_rel_floor: float | None) -> None:
             run.gate_kept = len(knee.kept)
             run.gate_dropped = len(knee.dropped)
         if knee.dropped:
+            run.cut = knee.dropped
             _knee_ids = {id(m) for m in knee.dropped}
             run.ranked = [m for m in run.ranked if id(m) not in _knee_ids]
             run.synth_pool = [m for m in run.synth_pool if id(m) not in _knee_ids]
@@ -773,9 +775,9 @@ async def _settle_window(run: _AskRun, *, token_budget: int | None) -> bool:
         _retired = run.retired + run.old_late
         _retired += await superseded_rows_for_pool(search_input, run.memories)
         # The current row can be one a later leg found, one the window leaves out or one
-        # a cut took from the pool. Most rows are in two of the three lists, and the rows
-        # just retired are still in the last two.
-        _found = {id(m): m for m in [*run.memories, *run.ranked, *run.first_pool]}
+        # the knee cut. Most rows are in two of the three lists, and the rows just
+        # retired are still in the last two.
+        _found = {id(m): m for m in [*run.memories, *run.ranked, *run.cut]}
         _known, _ = resolve_templated_conflicts(list(_found.values()))
         _masks = stale_masks(_known, _retired, str(search_input.namespace))
         if logger.isEnabledFor(logging.DEBUG):
