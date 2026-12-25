@@ -496,11 +496,12 @@ class _Read:
             flow["frontier"] = [self.outline(sid) for sid in leaves[:MAX_SITES]]
             flow["frontier_more"] = len(leaves[MAX_SITES:])
             ids += leaves[:MAX_SITES]
+            if self.stop:
+                flow["status"] = "limit"
+        # The preview shares the source cap. It cannot change a completed walk.
         await self.sources(
             [*ids, *(r["id"] for r in flow.get("siblings", []) if not r["outline_only"])]
         )
-        if self.stop and not walk.chain and walk.start != walk.end:
-            flow["status"] = "limit"
         scoped = ids if walk.chain else list(walk.paths[0])
         boundaries = [
             dict(b, owner=sid)

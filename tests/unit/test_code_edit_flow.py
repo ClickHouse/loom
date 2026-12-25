@@ -651,3 +651,13 @@ def test_java_ordinary_method_is_not_a_python_lookup():
     facts = inspect_body(row, 'void run() { client.getattr("name"); }')
     assert facts.calls == {(10, "getattr")}
     assert not facts.boundaries
+
+
+async def test_destination_preview_does_not_turn_an_exhausted_search_into_a_limit(
+    graph, monkeypatch
+):
+    graph.node("start")
+    monkeypatch.setattr(flow, "_MAX_BODIES", 1)
+    result = await run()
+    assert result["status"] == "no_path"
+    assert result["symbols"][-1]["source_unavailable"]
