@@ -20,9 +20,9 @@ from server.code.domain.definition_header import (
     shown_header_lines,
 )
 from server.code.domain.symbol_body import (
-    CONTINUED_LINE_PREFIX,
     CONTINUED_LINE_SUFFIX,
     complete_source_span,
+    has_continuation_note,
     retained_source_lines,
 )
 from server.code.store.index import CodeRepo
@@ -534,9 +534,7 @@ def _marked_fragment(row: dict[str, Any]) -> bool:
         (CONTINUED_LINE_SUFFIX, CONTINUED_LINE_SUFFIX + "\n")
     ):
         return True
-    return row.get("kind") == "other" and text.endswith(
-        f"\n{CONTINUED_LINE_PREFIX}{int(row['end_line']) + 1}\n"
-    )
+    return has_continuation_note(row, text)
 
 
 async def recover_split_lines(

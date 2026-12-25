@@ -229,6 +229,10 @@ async def test_requested_grep_context_crosses_declaration_boundaries(
         "marker",
         "multi",
         "multi marker",
+        "scoped",
+        "sql",
+        "sql missing",
+        "sql marker",
     ],
 )
 async def test_grep_confirms_a_split_line_before_reporting_it(
@@ -253,7 +257,30 @@ async def test_grep_confirms_a_split_line_before_reporting_it(
         source = "header\nflags:\n  - flag: target\nuntouched\n"
         chunk.update(end_line=3, content="flags:\n  - flag: target\n… continued at line 4\n")
     other = dict(chunk, indexed_commit="b" * 40) if mode == "mixed" else dict(chunk)
+    if mode == "scoped":
+        from server.code.domain.extract.chunker import _split_oversized
+
+        path = "flags.py"
+        source = "def flags():\n    s = 'target" + "a" * 9012 + "target'\n    return s\n"
+        windows = _split_oversized(source, "def flags():", 1, 6000, leader="#")
+        chunk, other = [
+            dict(chunk, path=path, kind="function", scope="flags", symbol_ids=["id"], content=text)
+            for text, start, end in windows
+            if start == end == 2 and "target" in text
+        ]
+    if mode.startswith("sql"):
+        from server.code.domain.extract.lang_sql import _split_lines
+
+        path = "flags.sql"
+        source = "-- header\nINSERT INTO flags VALUES ('target" + "a" * 7200 + "'),\n('b');\n"
+        text, start, end = _split_lines(source.split("\n", 1)[1], 2, 6000)[0]
+        chunk = dict(chunk, path=path, start_line=start, end_line=end, content=text)
+        other = dict(chunk)
     calls = []
+
+    async def spans(org, ns, ids):
+        assert ids == ["id"]
+        return [{"path": path, "symbol_id": "id", "start_line": 1, "end_line": 3}]
 
     async def paths(org, ns, wanted):
         assert (org, ns, wanted) == ("org", "ns", [path])
@@ -271,7 +298,9 @@ async def test_grep_confirms_a_split_line_before_reporting_it(
 
     async def blob(git_dir, blob_path, commit, digest, *, max_bytes):
         calls.append((git_dir, blob_path, commit, digest, max_bytes))
-        return (None, 0) if mode == "missing" else (source.encode(), len(source.encode()))
+        if mode in {"missing", "sql missing"}:
+            return None, 0
+        return source.encode(), len(source.encode())
 
     monkeypatch.setattr(read, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=()))
     monkeypatch.setattr(read, "present_dir", present)
@@ -281,8 +310,10 @@ async def test_grep_confirms_a_split_line_before_reporting_it(
     pattern = "line continues" if mode == "marker" else "target"
     if mode == "multi marker":
         pattern = "continued at line 4"
+    if mode == "sql marker":
+        pattern = "continued at line 3"
     pool, matches, commits, _ = await grep._read_line_matches(
-        cast(CodeRepo, SimpleNamespace(file_rows_for_paths=paths)),
+        cast(CodeRepo, SimpleNamespace(file_rows_for_paths=paths, symbol_spans_by_ids=spans)),
         "org",
         "ns",
         [chunk, other],
@@ -291,8 +322,15 @@ async def test_grep_confirms_a_split_line_before_reporting_it(
         10,
         None,
     )
-    assert len(calls) == int(multi or mode in {"complete", "marker", "missing"})
-    if mode in {"complete", "multi"}:
+    recoverable = (
+        multi or mode.startswith("sql") or mode in {"complete", "marker", "missing", "scoped"}
+    )
+    if mode == "scoped":
+        assert [(m["scope"], m["scope_start_line"], m["scope_end_line"]) for m in matches] == [
+            ("flags", 1, 3)
+        ]
+    assert len(calls) == int(recoverable)
+    if mode in {"complete", "multi", "scoped", "sql"}:
         line = 3 if multi else 2
         assert [(m["path"], m["line"], m["text"]) for m in matches] == [
             (path, line, source.splitlines()[line - 1].strip()[:300])
@@ -300,7 +338,7 @@ async def test_grep_confirms_a_split_line_before_reporting_it(
         assert commits == {(path, line): revision}
     else:
         assert not matches
-    if multi or mode in {"complete", "marker"}:
+    if recoverable and not mode.endswith("missing"):
         assert len(pool) == 1 and pool[0]["content"] == "".join(
             source.splitlines(keepends=True)[1:-1]
         )

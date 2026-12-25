@@ -9,13 +9,20 @@ CONTINUED_LINE_PREFIX = "… continued at line "
 CONTINUED_LINE_SUFFIX = " … line continues"
 
 
+def has_continuation_note(row: dict[str, Any], text: str) -> bool:
+    """An oversized SQL line can run straight into the window's final note."""
+    return row.get("kind") == "other" and text.endswith(
+        f"{CONTINUED_LINE_PREFIX}{int(row.get('end_line') or 0) + 1}\n"
+    )
+
+
 def retained_source_lines(row: dict[str, Any]) -> list[str] | None:
     """Physical source lines, excluding presentation prefixes and unmappable skeletons."""
     if row.get("kind") == "class_skeleton":
         return None
     text = str(row.get("content") or "")
     # A trailing non-LF separator can be a truncated physical line.
-    if text.endswith(UNMAPPABLE_SOURCE_ENDINGS):
+    if text.endswith(UNMAPPABLE_SOURCE_ENDINGS) or has_continuation_note(row, text):
         return None
     # Index spans count LF boundaries; Unicode separators inside strings are text.
     parts = text.split("\n")

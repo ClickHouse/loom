@@ -1008,10 +1008,11 @@ async def _read_line_matches(
     chunks = await recover_source_chunks(
         repo, org, ns, chunks, max_chars=_LINE_SCAN_MAX_CHARS, budget=budget
     )
+    # Combining fragments drops the headers and repeated rows that identify a split unit.
+    spans = await _unit_spans(repo, org, ns, chunks)
     chunks = await recover_split_lines(
         repo, org, ns, chunks, max_chars=_LINE_SCAN_MAX_CHARS, budget=budget
     )
-    spans = await _unit_spans(repo, org, ns, chunks)
     # Scanning the chunk pool must not stall other requests on this worker.
     commits: dict[tuple[str, int], str] = {}
     priority_until = budget.until if priority_limit and budget is not None else None
