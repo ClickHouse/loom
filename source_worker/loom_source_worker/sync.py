@@ -1191,7 +1191,10 @@ class _Turn(_Paced):
             # The server paces the source: the next turn goes on from the checkpoint,
             # after the wait the answer asked.
             paced = e.retry_after_s or POLL_INTERVAL_S
-        except LoomError:
+        except LoomError as e:
+            # The source's status says only `internal`: the log names the code the turn
+            # ended on. It is the client's or the server's fixed one: no server text.
+            log.warning("source turn failed: source=%r code=%s", self.source, e.code)
             error = error or "internal"
         try:
             await self._commit(

@@ -1797,6 +1797,24 @@ async def test_a_claim_that_fails_is_logged_once_a_day_by_its_code(
     assert server.sent("stored") == [] and upstream.started == []
 
 
+async def test_a_turn_a_refusal_ends_names_its_code_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    upstream, server = _four(), _Server()
+    server.scripted["put"] = [_refused("MODEL_ENDPOINT_INSECURE", message="plain HTTP at a host")]
+
+    report = await _turn(server, upstream)
+
+    # The source's status says only `internal`: the log names the code, never the text.
+    assert (report.outcome, report.error) == ("done", "internal")
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+    assert [line for line in lines if line.startswith("source turn failed")] == [
+        "source turn failed: source='team/wiki' code=MODEL_ENDPOINT_INSECURE"
+    ]
+    assert not any("plain HTTP" in line for line in lines)
+
+
 async def test_the_engine_is_quiet_against_a_server_without_the_ops(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
