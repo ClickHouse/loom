@@ -16104,21 +16104,6 @@ fn working_memory_compact() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
-        encoded["label_checked"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "working_memory.compact:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "working_memory.compact:label_unchecked_reason"
-    );
-    assert_eq!(
-        encoded["input_namespaces"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "working_memory.compact:input_namespaces"
-    );
-    assert_eq!(
         encoded["fill_ratio"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "working_memory.compact:fill_ratio"

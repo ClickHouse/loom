@@ -16411,7 +16411,6 @@ var storesContentOperations = map[string]bool{
 	"memory.pin":             true,
 	"memory.set":             true,
 	"working_memory.append":  true,
-	"working_memory.compact": true,
 	"working_memory.replace": true,
 	"working_memory.set":     true,
 }
@@ -16516,7 +16515,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"task.list":                              {{"for_me", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"tracker.source.set_mapping":             {{"allow_address_ids", "store"}, {"store", "store"}, {"store_spec", "store"}},
 	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
-	"working_memory.compact":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"agents.connected":                       {{"reply_offset", ""}},

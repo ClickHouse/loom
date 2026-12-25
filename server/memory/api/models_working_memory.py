@@ -59,7 +59,7 @@ class WorkingMemoryReplaceInput(_Identity, LabelFields):
     new: str = ""
 
 
-class WorkingMemoryCompactInput(_Identity, LabelFields):
+class WorkingMemoryCompactInput(_Identity):
     """Archive a slice of a working-memory block to `context.offload` and replace it
     with a deterministic pointer bookmark under the block's write lease."""
 
@@ -163,12 +163,22 @@ class WorkingMemoryMutationOutput(LabelReply):
     pointer: str | None = None
 
 
-class WorkingMemoryCompactOutput(WorkingMemoryMutationOutput):
+class WorkingMemoryCompactOutput(BaseModel):
+    # The block that was compacted.
+    block_key: str
+    # Version of the row this compaction created (or existing version when no-op).
+    version: int
+    # The block's size cap in characters after the compaction.
+    char_limit: int
+    # Length of the block's content after the compaction, in characters.
+    value_length: int
+    # `value_length / char_limit`, to three places.
+    fill_ratio: float = 0.0
     # Content-addressed key of the archived slice in `context.offload` (empty when no-op).
     archived_blob_key: str = ""
     # Number of characters archived to `context.offload` (0 when no-op).
     archived_chars: int = 0
-    # Deterministic one-line bookmark inserted into the block (ready for `context.fetch`).
+    # Metadata-only offload bookmark (key and byte/line counts; no user text).
     pointer: str = ""
 
 

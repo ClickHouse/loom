@@ -15,10 +15,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 from typing import Any, Final
 
@@ -28,13 +29,14 @@ from server.auth import machines
 from server.core import governance_journal, label_scope, lease_writes, naming, pg, request_work
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
+from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
 from server.core.set_ids import set_id
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
-from server.memory.api.models_context_offload import ContextOffloadInput
+from server.memory.api.models_context_offload import ContextFetchInput, ContextOffloadInput
 from server.memory.api.models_working_memory import (
     DEFAULT_CHAR_LIMIT,
     WorkingMemoryAppendInput,
@@ -51,7 +53,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemoryReplaceInput,
     WorkingMemorySetInput,
 )
-from server.memory.app import context_offload, labels, private_echo
+from server.memory.app import context_offload, labels, offload_heads, private_echo
 from server.memory.app.provenance import writer_actor
 from server.memory.app.scratchpad import carried, note_served_blocks, run_rows
 from server.memory.domain import labels as label_rules
@@ -253,7 +255,10 @@ class _NoOpCompact(Exception):
 class _CompactionRecord:
     blob_key: str
     archived_chars: int
-    pointer: str
+    block_pointer: str
+    response_pointer: str
+    created_new: bool = False
+    write_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -543,7 +548,7 @@ def _mutation_output(
         extra = {
             "archived_blob_key": compaction.blob_key,
             "archived_chars": compaction.archived_chars,
-            "pointer": compaction.pointer,
+            "pointer": compaction.response_pointer,
         }
     return WorkingMemoryMutationOutput(
         block_key=row["block_key"],
@@ -665,13 +670,72 @@ def _plan_overflow_compaction(
     return existing, "", min_summary
 
 
+def _refuse_labelled_compaction(stored: LabelSet) -> None:
+    """Refuse archiving labelled content to `context.offload`, which is an unlabelled
+    table and would strip block labels and audience restrictions on recovery."""
+    if stored.entries:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "LABELLED_COMPACTION_UNSUPPORTED",
+                "message": (
+                    "working-memory compaction cannot archive labelled content because "
+                    "context.offload does not carry block labels"
+                ),
+            },
+        )
+
+
+def _metadata_pointer(archived_slice: str, blob_key: str) -> str:
+    """Server-generated offload bookmark carrying only key and byte/line counts (no user
+    text or summary), safe to return on non-content write responses."""
+    raw = archived_slice.encode("utf-8")
+    lines = archived_slice.count("\n") + (0 if archived_slice.endswith("\n") else 1)
+    return context_offload.render_pointer(blob_key, len(raw), lines, "")
+
+
 async def _offload_slice(
     input: Any,
     archived_slice: str,
     summary: str,
     ttl_seconds: int,
 ) -> _CompactionRecord:
-    """Archive `archived_slice` via `context.offload` and return its compaction record."""
+    """Archive `archived_slice` via `context.offload` without shortening any existing live
+    bookmark's lifetime, and record whether this call created a new blob."""
+    _, blob_key = context_offload.content_key(archived_slice)
+    raw = archived_slice.encode("utf-8")
+    lines = archived_slice.count("\n") + (0 if archived_slice.endswith("\n") else 1)
+    block_pointer = context_offload.render_pointer(blob_key, len(raw), lines, summary)
+    response_pointer = context_offload.render_pointer(blob_key, len(raw), lines, "")
+    desired_expires = _now() + timedelta(seconds=int(ttl_seconds))
+
+    existing = await context_offload._stored(
+        ContextFetchInput(
+            org=input.org,
+            namespace=input.namespace,
+            agent=input.agent,
+            user_id=input.user_id,
+            session_id=input.session_id,
+            run_id=input.run_id,
+            blob_key=blob_key,
+        )
+    )
+    if existing is not None:
+        existing_content, _, _, existing_expires = existing
+        if (
+            existing_expires is not None
+            and to_naive_utc(existing_expires) >= desired_expires
+            and existing_content == archived_slice
+        ):
+            return _CompactionRecord(
+                blob_key=blob_key,
+                archived_chars=len(archived_slice),
+                block_pointer=block_pointer,
+                response_pointer=response_pointer,
+                created_new=False,
+                write_id=None,
+            )
+
     offload_out = await context_offload.handle_context_offload(
         ContextOffloadInput(
             org=input.org,
@@ -685,10 +749,49 @@ async def _offload_slice(
             ttl_seconds=ttl_seconds,
         )
     )
+    created_new = existing is None
+    write_id: uuid.UUID | None = None
+    if created_new and pg.enabled():
+        write_id = await offload_heads.current_write_id(
+            input.org, input.namespace, offload_out.blob_key
+        )
     return _CompactionRecord(
         blob_key=offload_out.blob_key,
         archived_chars=len(archived_slice),
-        pointer=offload_out.pointer,
+        block_pointer=offload_out.pointer,
+        response_pointer=_metadata_pointer(archived_slice, offload_out.blob_key),
+        created_new=created_new,
+        write_id=write_id,
+    )
+
+
+async def _reclaim_offload(input: Any, rec: _CompactionRecord) -> None:
+    """Reclaim an uncommitted archive created by this compaction call without touching
+    any blob that already existed for another bookmark."""
+    if not rec.created_new:
+        return
+    if pg.enabled():
+        if rec.write_id is not None:
+            await offload_heads.reclaim(input.org, input.namespace, rec.blob_key, rec.write_id)
+        return
+    now = _now()
+    await get_client().insert(
+        "loom.context_blobs",
+        [
+            {
+                **_row_identity(input),
+                "blob_key": rec.blob_key,
+                "content": "",
+                "content_bytes": 0,
+                "content_type": "text/plain",
+                "summary": "",
+                "sha256": "",
+                "created_at": now,
+                "expires_at": now,
+                "tombstoned_at": now,
+                "version": next_version(),
+            }
+        ],
     )
 
 
@@ -703,11 +806,12 @@ async def _write_block_with_offload(
 
     `context.offload` is never invoked while holding the Postgres `FOR UPDATE` transaction
     or ClickHouse block lease, avoiding nested connection-pool acquisition and long-held
-    locks across external I/O. Instead, the write validates under the lock, exits to
-    offload the content-addressed slice when needed, and re-enters the lock to verify and
-    commit atomically (retrying if a concurrent writer modified the block in between)."""
+    locks across external I/O. Any newly created archive that is not committed (due to a
+    failed second pass or a superseded retry) is reclaimed in `finally` without touching
+    archives that already existed for another bookmark."""
     offloaded: dict[tuple[str, str], _CompactionRecord] = {}
     used: list[_CompactionRecord] = []
+    committed: _CompactionRecord | None = None
 
     def change(head: dict[str, Any] | None) -> tuple[str, int]:
         result = plan_fn(head)
@@ -717,26 +821,41 @@ async def _write_block_with_offload(
         rec = offloaded.get(key)
         if rec is None:
             raise _NeedsOffload(result)
-        compacted = result.rebuild(rec.pointer)
+        compacted = result.rebuild(rec.block_pointer)
         _trim_to_limit(compacted, result.char_limit)
         used.append(rec)
         return compacted, result.char_limit
 
-    for _ in range(_COMPACT_MAX_ATTEMPTS):
-        used.clear()
-        try:
-            row, stored = await _write_block(input, change, label, keeps_text=keeps_text)
-            return row, stored, (used[-1] if used else None)
-        except _NeedsOffload as need:
-            plan = need.plan
-            rec = await _offload_slice(input, plan.archived_slice, plan.summary, plan.ttl_seconds)
-            offloaded[(plan.archived_slice, plan.summary)] = rec
+    try:
+        for _ in range(_COMPACT_MAX_ATTEMPTS):
+            used.clear()
+            try:
+                row, stored = await _write_block(input, change, label, keeps_text=keeps_text)
+                committed = used[-1] if used else None
+                return row, stored, committed
+            except _NeedsOffload as need:
+                plan = need.plan
+                rec = await _offload_slice(
+                    input, plan.archived_slice, plan.summary, plan.ttl_seconds
+                )
+                offloaded[(plan.archived_slice, plan.summary)] = rec
 
-    raise BackendUnavailableError(
-        "working-memory block changed concurrently during compaction; retry",
-        operation="working_memory",
-        retryable=True,
-    )
+        raise BackendUnavailableError(
+            "working-memory block changed concurrently during compaction; retry",
+            operation="working_memory",
+            retryable=True,
+        )
+    finally:
+        for rec in offloaded.values():
+            if rec is not committed and rec.created_new:
+                try:
+                    await _reclaim_offload(input, rec)
+                except Exception:
+                    log.warning(
+                        "working_memory: failed to reclaim uncommitted offload %s",
+                        rec.blob_key,
+                        exc_info=True,
+                    )
 
 
 def _char_limit(head: dict[str, Any]) -> int:
@@ -755,7 +874,7 @@ async def _label(input: Any, op: str) -> LabelSet:
     a write refused after that (its size, its width, a missing block or substring) leaves
     them stored with no row, as `record_write` allows."""
     ctx = labels.WriteContext.current(input.org, input.namespace, op)
-    label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
+    label = await labels.label_for_write(ctx, labels.Declared())
     # Asked for no user, `person_user` answers the handle rather than refusing another.
     if (user := await labels.person_user(ctx, label, "")) and input.user_id != user:
         raise ValidationError(_PERSON_BLOCK_TEXT.format(user=user), reason="person_entry_user")
@@ -838,6 +957,7 @@ async def handle_working_memory_append(
         if input.on_overflow != "compact":
             _trim_to_limit(content, char_limit)
             return content, char_limit
+        _refuse_labelled_compaction(_stored_label(head, label, keeps_text=True))
         archived_slice, tail, eff_summary = _plan_overflow_compaction(
             existing, kept, input.separator, char_limit, kept_summary
         )
@@ -906,8 +1026,10 @@ async def handle_working_memory_replace(
 async def handle_working_memory_compact_op(
     input: WorkingMemoryCompactInput,
 ) -> WorkingMemoryCompactOutput:
-    """working_memory.compact over the wire, labelled and counted as `append` is."""
-    label = await _label(input, WORKING_MEMORY_COMPACT)
+    """working_memory.compact over the wire; refuses labelled content before writing a blob."""
+    ctx = labels.WriteContext.current(input.org, input.namespace, WORKING_MEMORY_COMPACT)
+    label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
+    _refuse_labelled_compaction(label)
     out = await handle_working_memory_compact(input, label=label)
     if out.archived_chars > 0:
         labels.count_stored(WORKING_MEMORY_COMPACT, label)
@@ -934,6 +1056,7 @@ async def handle_working_memory_compact(
                     "message": f"working-memory block {input.block_key!r} does not exist",
                 },
             )
+        _refuse_labelled_compaction(_stored_label(head, label, keeps_text=True))
         content = str(head.get("content") or "")
         char_limit = _char_limit(head)
 
@@ -1024,7 +1147,6 @@ async def handle_working_memory_compact(
             archived_blob_key="",
             archived_chars=0,
             pointer="",
-            **labels.reply_fields(noop.stored, stored=False),
         )
 
     assert rec is not None
@@ -1037,8 +1159,7 @@ async def handle_working_memory_compact(
         fill_ratio=fill_ratio(len(content), char_limit),
         archived_blob_key=rec.blob_key,
         archived_chars=rec.archived_chars,
-        pointer=rec.pointer,
-        **labels.reply_fields(stored, stored=True),
+        pointer=rec.response_pointer,
     )
 
 

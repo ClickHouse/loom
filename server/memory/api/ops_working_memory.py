@@ -77,7 +77,6 @@ working_memory_replace = Operation(
 
 working_memory_compact = Operation(
     name="working_memory.compact",
-    stores_content=True,
     maturity="experimental",
     input_model=WorkingMemoryCompactInput,
     output_model=WorkingMemoryCompactOutput,

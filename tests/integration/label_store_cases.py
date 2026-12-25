@@ -100,23 +100,6 @@ STORE_CASES: dict[str, StoreCase] = {
             ),
         ),
     ),
-    "working_memory.compact": StoreCase(
-        {
-            "agent": AGENT,
-            "block_key": f"{BLOCK}-compacted",
-            "replace_prefix_chars": 10,
-            "summary": "compacted",
-        },
-        "loom.working_memory",
-        "block_key",
-        f"{BLOCK}-compacted",
-        before=(
-            (
-                "working_memory.set",
-                {"agent": AGENT, "block_key": f"{BLOCK}-compacted", "content": TEXT},
-            ),
-        ),
-    ),
 }
 
 # Each op that ingests content -> the test of its implicit declaration.

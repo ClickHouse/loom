@@ -9131,11 +9131,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_run": "label_checked",
         "labels": "label_checked",
     },
-    "working_memory.compact": {
-        "derived_from_complete": "label_checked",
-        "derived_from_run": "label_checked",
-        "labels": "label_checked",
-    },
     "working_memory.replace": {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
@@ -10033,7 +10028,6 @@ STORES_CONTENT: frozenset[str] = frozenset(
         "memory.pin",
         "memory.set",
         "working_memory.append",
-        "working_memory.compact",
         "working_memory.replace",
         "working_memory.set",
     }
@@ -48719,9 +48713,6 @@ class WorkingMemoryMutationOutput(TypedDict, total=False):
 class WorkingMemoryCompactInput(TypedDict, total=False):
     "Archive a slice of a working-memory block to `context.offload` and replace it"
 
-    derived_from_run: NotRequired[str]
-    labels: NotRequired[Optional[list[str]]]
-    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -48739,9 +48730,6 @@ class WorkingMemoryCompactInput(TypedDict, total=False):
 class WorkingMemoryCompactBody(TypedDict, total=False):
     "Archive a slice of a working-memory block to `context.offload` and replace it"
 
-    derived_from_run: NotRequired[str]
-    labels: NotRequired[Optional[list[str]]]
-    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -48757,9 +48745,6 @@ class WorkingMemoryCompactBody(TypedDict, total=False):
 
 
 class WorkingMemoryCompactOutput(TypedDict, total=False):
-    label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
-    input_namespaces: NotRequired[list[str]]
     block_key: Required[str]
     version: Required[int]
     char_limit: Required[int]

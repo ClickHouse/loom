@@ -31182,40 +31182,34 @@ type WorkingMemoryBlock struct {
 
 // WorkingMemoryCompactInput is the request to working_memory.compact.
 type WorkingMemoryCompactInput struct {
-	DerivedFromRun      *string            `json:"derived_from_run,omitempty"`
-	Labels              Optional[[]string] `json:"labels,omitempty"`
-	DerivedFromComplete *bool              `json:"derived_from_complete,omitempty"`
-	Org                 string             `json:"org"`
-	Namespace           string             `json:"namespace"`
-	Agent               string             `json:"agent"`
-	UserID              *string            `json:"user_id,omitempty"`
-	SessionID           *string            `json:"session_id,omitempty"`
-	RunID               *string            `json:"run_id,omitempty"`
-	BlockKey            *string            `json:"block_key,omitempty"`
-	ReplacePrefixChars  Optional[int64]    `json:"replace_prefix_chars,omitempty"`
-	TargetText          Optional[string]   `json:"target_text,omitempty"`
-	KeepTailChars       Optional[int64]    `json:"keep_tail_chars,omitempty"`
-	Summary             *string            `json:"summary,omitempty"`
-	TTLSeconds          *int64             `json:"ttl_seconds,omitempty"`
+	Org                string           `json:"org"`
+	Namespace          string           `json:"namespace"`
+	Agent              string           `json:"agent"`
+	UserID             *string          `json:"user_id,omitempty"`
+	SessionID          *string          `json:"session_id,omitempty"`
+	RunID              *string          `json:"run_id,omitempty"`
+	BlockKey           *string          `json:"block_key,omitempty"`
+	ReplacePrefixChars Optional[int64]  `json:"replace_prefix_chars,omitempty"`
+	TargetText         Optional[string] `json:"target_text,omitempty"`
+	KeepTailChars      Optional[int64]  `json:"keep_tail_chars,omitempty"`
+	Summary            *string          `json:"summary,omitempty"`
+	TTLSeconds         *int64           `json:"ttl_seconds,omitempty"`
 }
 
 // WorkingMemoryCompactOutput is the response from working_memory.compact.
 type WorkingMemoryCompactOutput struct {
-	IgnoredArgs          *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean           *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored             *bool              `json:"mirrored,omitempty"`
-	Degraded             *[]string          `json:"degraded,omitempty"`
-	LabelChecked         Optional[bool]     `json:"label_checked,omitempty"`
-	LabelUncheckedReason *string            `json:"label_unchecked_reason,omitempty"`
-	InputNamespaces      *[]string          `json:"input_namespaces,omitempty"`
-	BlockKey             string             `json:"block_key"`
-	Version              int64              `json:"version"`
-	CharLimit            int64              `json:"char_limit"`
-	ValueLength          int64              `json:"value_length"`
-	FillRatio            *float64           `json:"fill_ratio,omitempty"`
-	ArchivedBlobKey      *string            `json:"archived_blob_key,omitempty"`
-	ArchivedChars        *int64             `json:"archived_chars,omitempty"`
-	Pointer              *string            `json:"pointer,omitempty"`
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	BlockKey        string             `json:"block_key"`
+	Version         int64              `json:"version"`
+	CharLimit       int64              `json:"char_limit"`
+	ValueLength     int64              `json:"value_length"`
+	FillRatio       *float64           `json:"fill_ratio,omitempty"`
+	ArchivedBlobKey *string            `json:"archived_blob_key,omitempty"`
+	ArchivedChars   *int64             `json:"archived_chars,omitempty"`
+	Pointer         *string            `json:"pointer,omitempty"`
 }
 
 // WorkingMemoryDeleteInput is the request to working_memory.delete.
