@@ -1565,19 +1565,11 @@ async def _commit(
             accepted=schedule.accepts_absent(state, turn.claimed_at),
         )
         answer.absent_held = absent.held
-        # The copies the upstream no longer serves; over the absent share nothing a
-        # listing lacks is retired.
-        observed = [
-            copy_uri(src, seen.document_id)
-            for seen in input.observations
-            if not (absent.held > 0 and seen.kind == observations.ABSENT)
-        ]
         # Before the checkpoint: a commit never moves the cursor past a removal it did
-        # not apply, so a retirement that fails, or that unread holds keep back, fails
-        # the commit. A revoked last commit retires them past the lease with every other
-        # copy (`_retire_revoked`), so unread holds do not refuse it.
-        answer.retired = 0 if revoked else await _retire_uris(turn, observed)
-        await _cancel_media_jobs(turn, observed)
+        # not apply.
+        observed, answer.retired = await _retire_observed(
+            turn, input, absent_held=absent.held > 0, revoked=revoked
+        )
         qualified, probe = await _canary_probed(turn, input, turn.config.profile_digest)
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
@@ -2216,6 +2208,26 @@ def _absent_state(absent: _Absent, turn_id: str, *, clears: bool) -> dict[str, A
         # A turn that reported no copy absent and leaves nothing to hold.
         keys.update(absent_held=0, copies=0)
     return keys
+
+
+async def _retire_observed(
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, absent_held: bool, revoked: bool
+) -> tuple[list[str], int]:
+    """The addresses of the copies `input.observations` report the upstream no longer
+    serves, less the `absent` ones with `absent_held` (over the share nothing a listing
+    lacks is retired), and how many of them the commit retired before its checkpoint
+    (`_retire_uris`): a retirement that fails, or that unread holds keep back, refuses
+    the commit. A `revoked` last commit retires none here: they go past the lease with
+    every other copy (`_retire_revoked`), so unread holds do not refuse it. Either way
+    their open media jobs are asked to stop (`_cancel_media_jobs`)."""
+    observed = [
+        copy_uri(turn.src, seen.document_id)
+        for seen in input.observations
+        if not (absent_held and seen.kind == observations.ABSENT)
+    ]
+    retired = 0 if revoked else await _retire_uris(turn, observed)
+    await _cancel_media_jobs(turn, observed)
+    return observed, retired
 
 
 async def _cancel_media_jobs(turn: Turn, uris: Sequence[str]) -> None:
