@@ -22,20 +22,25 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
 
 - `codes-grid`: per class and per codec the running ClickHouse accepts, a scratch copy of
   the class's largest scope with the column re-declared under that codec, searched at
-  each shortlist multiplier of `GRID_MULTIPLIERS` (at least the shortlist floor's) against
-  the exact scan of the same rows. A cell passes at a mean recall@10 of 0.99 with no
-  probe under 0.95; the chosen cell is the passing one of least median CPU. It stores
+  each shortlist multiplier of `GRID_MULTIPLIERS` (at least the server's shortlist
+  floor's; multipliers the floor raises to one value are one cell) against the exact
+  scan of the same rows. A cell passes at a mean recall@10 of 0.99 with no probe under
+  0.95; the chosen cell is the passing one of least median CPU. It stores
   `vector_codes_first_multiplier_<class>`; a class with no passing cell plans its default
   method `exact`. The codec is fixed when a table is created, so it is reported only.
-- `thresholds`: a ladder of scopes per class, each searched by the class's codes-first
-  statement 300 times at 4 a second beside the load mix; straight lines fitted to CPU
-  and p95 against rows give the rows where either reaches the class's target, the lower
-  rounded down to 10,000 and stored as `vector_method_threshold_<class>`. A fit with R²
-  under 0.9 is unresolved and stores nothing.
+- `thresholds`: a ladder of scopes per class, each searched 300 times at 4 a second
+  beside the load mix, once by the class's codes-first statement and once by its exact
+  statement, up to the first rung past both targets; straight lines fitted to CPU and
+  p95 against rows give the rows where either reaches the class's target, the lower
+  rounded down to 10,000 and stored as `vector_method_threshold_<class>` (codes first)
+  and `vector_method_threshold_exact_<class>` (exact). A fit with R² under 0.9 is
+  unresolved and stores nothing. `vector_method_not_helping_share` is not measured and
+  keeps its default.
 - `graph`: the graph's loaded bytes per quantization against the block model, the
   documents graph's recall and cost over `vector_hnsw_ef_search` x
-  `vector_hnsw_rescore_multiplier` (stored: the cheapest passing cell), the cold-load
-  time, the merge-rebuild CPU and the parts a scope's graph takes.
+  `vector_hnsw_rescore_multiplier` (stored: the smallest `ef`, then the smallest rescore
+  multiplier, that meets the probe rule), the cold-load time, the merge-rebuild CPU and
+  the parts a scope's graph takes.
 - `ivf`: the probe-list method's settings, when the server serves the method.
 - `part-budget`: the planning and restart-load time of a scratch graph table at 500 to
   5,000 parts; stores the most parts planned within 25 ms and attached within 60 s as
@@ -53,15 +58,19 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
 - `ivf-vs-scan`: at class `100m` only, the probe-list method against the codes scan.
 - `stored-bytes`: the documents harness's leg of that name, when this checkout has it.
 
-Settings. Each leg's measured values form a plan (`plan`): a live setting is written
-through `POST /v1/admin/settings.set` with the value in force as `expected`, so a change
-made during the run is never overwritten and every write shows in the settings history;
-a restart setting is merged into `--settings-file`, the YAML settings file; a value rendered
-into a table's DDL is reported only. Without `--apply-settings` the plan is printed and
-nothing changes. A sweep restores each setting it moved in a `finally`.
+Settings. Each leg's measured values form a plan (`plan`), every one a live setting:
+each is written through `POST /v1/admin/settings.set` with the value in force as
+`expected`, so a change made during the run is never overwritten and every write shows in
+the settings history. Without `--apply-settings` the plan is printed and nothing changes.
+A sweep restores each setting it moved in a `finally`.
 
-Scratch tables live in the database `loom_bench`, dropped by their exact names on exit.
-Scopes are namespaces of the bench org and stay for later runs.
+The graph legs wait for builds and the scoped leg reads the threshold report, both made
+by background workers: the server runs them (`LOOM_BACKGROUND_WORKERS=on`) or has a
+worker process beside it.
+
+Scratch tables live in the database `loom_bench`, each created under a name no table
+holds and dropped by that name. Scopes are namespaces of the bench org and stay for later
+runs.
 
 Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
 token or the store refuses the setup, 3 for a refused admission or a withheld run.
@@ -81,6 +90,7 @@ import os
 import random
 import re
 import statistics
+import struct
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -95,6 +105,7 @@ import httpx
 from bench import documents_scale as ds
 from bench import documents_scale_corpus as cf
 from bench import documents_scale_load as dsl
+from bench import vector_loaded_bytes as vlb
 from bench._gate import Verdict, worst
 from bench.scale_load import (
     BASE_TS,
@@ -112,13 +123,12 @@ from bench.scale_load import (
     saturated_qps,
     schedule,
 )
+from server.core.ch_errors import error_code
 from server.core.schema import vector_index_ddl
 from server.core.schema.vector_codec_ddl import CODEC_SETTING
-from server.core.vectors.index import arena
-from server.core.vectors.index.budget import CACHE_BYTES
-from server.core.vectors.index.classes import VECTOR_CLASSES, VectorClass
-from server.core.vectors.index.domain import neighbours_found
-from server.core.vectors.search_settings import shortlist_multiplier
+from server.core.vectors.index import arena, build
+from server.core.vectors.index.classes import CLASS_TABLES, VECTOR_CLASSES, VectorClass
+from server.core.vectors.index.domain import INDEX_INSERT_SETTINGS, neighbours_found
 
 ClassName = Literal["10m", "100m"]
 CAPACITY_CLASSES: Final[tuple[ClassName, ...]] = get_args(ClassName)
@@ -190,12 +200,22 @@ PROBE_MEAN: Final = 0.99
 PROBE_MIN: Final = 0.95
 GRID_MULTIPLIERS: Final = (3, 5, 10, 30, 100)
 CODECS: Final = ("rabitq", "turboquant")
+# The codes a probe of a codec meets when ClickHouse does not serve it: the codec gated
+# off (BAD_ARGUMENTS), an unknown method (INCORRECT_DATA), no such setting
+# (UNKNOWN_SETTING), no such codec family (UNKNOWN_CODEC), a width it refuses
+# (ILLEGAL_CODEC_PARAMETER).
+CODEC_REFUSALS: Final = frozenset({36, 115, 117, 432, 433})
+SHORTLIST_FLOOR: Final = "vector_search_quantized_min_shortlist"
 LADDER: Final = (50_000, 200_000, 500_000, 1_000_000, 2_000_000, 4_000_000)
 LADDER_SEARCHES: Final = 300
 LADDER_RATE: Final = 4.0
 FIT_R2: Final = 0.9
 THRESHOLD_STEP: Final = 10_000
-THRESHOLD_BOUNDS: Final = (10_000, 50_000_000)  # vector_method_threshold_<class>'s
+# Each scan the ladder searches by, and the setting its threshold is stored as.
+THRESHOLD_SETTINGS: Final = {
+    "codes": "vector_method_threshold_{}",
+    "exact": "vector_method_threshold_exact_{}",
+}
 GRAPH_EF: Final = (64, 128, 256, 512)
 GRAPH_RESCORE: Final = (4, 8, 16)
 GRAPH_PARTS: Final = 8
@@ -204,9 +224,13 @@ IVF_PROBES: Final = (16, 32, 64, 128)
 IVF_CODES: Final = (10, 20, 50)
 IVF_CLUSTER_ROWS: Final = (5_000, 10_000, 20_000)
 PART_COUNTS: Final = (500, 1_000, 2_500, 5_000)
+# The probe table's active parts at which an insert is delayed or refused: above every
+# rung, so no rung's inserts are.
+PART_ROOM: Final = 2 * PART_COUNTS[-1]
 PLANNING_MS: Final = 25.0  # a tenth of the warm vector statement's p95
 ATTACH_S: Final = 60.0
 PLANNING_PROBES: Final = 50
+MIN_CHUNKS_QUERIES: Final = 100
 FILTER_SHARES: Final = (0.1, 0.01, 0.001)
 FILTER_QUERIES: Final = 100
 FILTER_P95_MS: Final = 1500.0
@@ -219,9 +243,19 @@ CONCURRENT_SETTING: Final = "vector_scan_concurrent_read_min_rows"
 CONCURRENT_STATEMENT: Final = "merge_tree_min_rows_for_concurrent_read"
 SCOPED_RATE: Final = 2.0
 CONFLICT_RATE: Final = 0.2
+CONFLICT_KEY: Final = "conflict-probe-"  # outside the memory loader's keys
 SATURATION_RATES: Final = (1.0, 2.0, 4.0, 8.0, 16.0, 32.0)
 SATURATION_S: Final = 60.0
 POLL_S: Final = 30.0
+# The worker that builds and verifies a documents graph, and the one that writes the
+# threshold report.
+GRAPH_BUILDER: Final = "knowledge_vector_index"
+THRESHOLD_WATCH: Final = "knowledge_vector_method_watch"
+# Seconds the graph builder may take to report its first pass: the bound
+# `workers.status` calls a worker that has reported one stalled at.
+BUILDER_FIRST_PASS_S: Final = max(
+    3 * build.PASS_INTERVAL_SECONDS, build.PASS_INTERVAL_SECONDS + build.MAX_PASS_SECONDS
+)
 MAX_IN_FLIGHT: Final = 128
 SPEND_CAP: Final = "spend cap reached"
 NOT_EVIDENCE: Final = "not evidence"
@@ -237,8 +271,20 @@ class SpendCapReached(Exception):
     """The spend reached the cap: no leg goes on."""
 
 
-class NotBuilt(Exception):
+class Withheld(Exception):
+    """What a class or leg measures cannot be taken here: its row is withheld with the
+    message."""
+
+
+class NotBuilt(Withheld):
     """The server under test lacks what a leg measures."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(f"not built: {what}")
+
+
+# What withholds a class's or a leg's row, naming why.
+WITHHOLDS: Final = (Withheld, cf.ScopeRefused)
 
 
 Row = dict[str, Any]
@@ -320,20 +366,26 @@ def recall_of(found: Sequence[Mapping[Any, float]], exact: Sequence[Mapping[Any,
 
 @dataclass(frozen=True)
 class GridCell:
-    """One codec and shortlist multiplier of the grid: the multiplier asked for, the one
-    sent, recall, the statement's p95 and its median CPU per search."""
+    """One codec and shortlist multiplier of the grid: the multipliers asked for that
+    send one statement (the smallest first), the multiplier sent, recall, the
+    statement's p95 and its median CPU per search."""
 
     codec: str
-    multiplier: float
+    multipliers: tuple[float, ...]
     effective: float
     recall: Recall
     p95_ms: float
     cpu_ms: float
 
+    @property
+    def multiplier(self) -> float:
+        return self.multipliers[0]
+
     def figures(self) -> dict[str, Any]:
         return {
             "codec": self.codec,
             "multiplier": self.multiplier,
+            "multipliers": list(self.multipliers),
             "effective_multiplier": self.effective,
             **self.recall.figures(),
             "p95_ms": self.p95_ms,
@@ -341,10 +393,25 @@ class GridCell:
         }
 
 
-def effective_multiplier(m: float) -> float:
-    """The multiplier a codes-first read of `TOP_K` rows sends for `m`: never under the
-    shortlist floor's."""
-    return shortlist_multiplier(TOP_K, m)
+def effective_multiplier(m: float, floor: int) -> float:
+    """The multiplier a codes-first read of `TOP_K` rows sends for `m` on a server whose
+    shortlist floor is `floor`: `shortlist_multiplier`'s rule at the server's floor, not
+    this process's. ClickHouse holds the multiplier as a Float32."""
+    (held,) = struct.unpack("f", struct.pack("f", m))
+    if TOP_K * held >= floor:
+        return m
+    return min((floor + 0.5) / TOP_K, 1000.0)
+
+
+def grid_multipliers(floor: int) -> dict[float, tuple[float, ...]]:
+    """Each multiplier the grid sends under the shortlist floor `floor`, with the
+    multipliers of `GRID_MULTIPLIERS` that send it: those the floor raises to one value
+    are one cell."""
+    out: dict[float, tuple[float, ...]] = {}
+    for m in GRID_MULTIPLIERS:
+        eff = effective_multiplier(m, floor)
+        out[eff] = (*out.get(eff, ()), m)
+    return out
 
 
 def choose_cell(cells: Sequence[GridCell]) -> GridCell | None:
@@ -361,8 +428,12 @@ def grid_outcome(
 ) -> tuple[Row, list[Measured]]:
     """The class's grid row and what it stores: the chosen cell's multiplier, or with no
     passing cell the class's default method `exact`. A chosen cell on a codec other than
-    the live table's is information: the codec is fixed when a table is created."""
-    chosen = choose_cell([c for c in cells if c.codec == live_codec])
+    the live table's is information: the codec is fixed when a table is created. With no
+    cell of the live codec measured, nothing is stored."""
+    live = [c for c in cells if c.codec == live_codec]
+    if not live:
+        raise NotBuilt(f"no cell of the live codec {live_codec} was measured")
+    chosen = choose_cell(live)
     better = choose_cell(cells)
     shown = [c.figures() for c in cells]
     codec = f"{live_codec} (fixed: a table's codec is set when it is created)"
@@ -383,11 +454,9 @@ def grid_outcome(
         figures = {"best": best.figures() if best else None}
         return (
             row("fail", reason, codec=codec, cells=shown, **figures, **other),
-            [Measured(name, "exact", "live", "codes-grid")],
+            [Measured(name, "exact", "codes-grid")],
         )
-    measured = Measured(
-        f"vector_codes_first_multiplier_{cls}", chosen.multiplier, "live", "codes-grid"
-    )
+    measured = Measured(f"vector_codes_first_multiplier_{cls}", chosen.multiplier, "codes-grid")
     return (
         row(
             "pass",
@@ -440,13 +509,31 @@ def linear_fit(xs: Sequence[float], ys: Sequence[float]) -> Fit:
     return Fit(float(intercept), float(slope), r2)
 
 
+def bounds_of(name: str) -> tuple[float, float]:
+    """The least and the greatest value `server.settings` takes for the setting `name`."""
+    import annotated_types
+
+    from server.settings import Settings
+
+    low, high = -math.inf, math.inf
+    for m in Settings.model_fields[name].metadata:
+        if isinstance(m, annotated_types.Ge):
+            low = float(m.ge)  # type: ignore[arg-type]
+        elif isinstance(m, annotated_types.Le):
+            high = float(m.le)  # type: ignore[arg-type]
+    return low, high
+
+
 def fit_threshold(
-    rungs: Sequence[Rung], cpu_target_ms: float, p95_bar_ms: float
+    rungs: Sequence[Rung],
+    cpu_target_ms: float,
+    p95_bar_ms: float,
+    bounds: tuple[float, float] = (THRESHOLD_STEP, math.inf),
 ) -> tuple[int | None, Row]:
     """The scan threshold the ladder gives: the rows where the CPU line reaches the CPU
     target or the p95 line the p95 bar, whichever comes first, rounded down to
-    `THRESHOLD_STEP`; None, with an unresolved or failed row, when the ladder gives
-    none."""
+    `THRESHOLD_STEP` and held to the setting's `bounds`; None, with an unresolved or
+    failed row, when the ladder gives none."""
     xs = [r.rows for r in rungs]
     shown = [asdict(r) for r in rungs]
     if len(rungs) < 3:
@@ -468,10 +555,11 @@ def fit_threshold(
         return None, row("unresolved", "cost does not grow with rows over the ladder", **fits)
     binding = min(crossings, key=lambda k: crossings[k])
     n = math.floor(crossings[binding] / THRESHOLD_STEP) * THRESHOLD_STEP
-    low, high = THRESHOLD_BOUNDS
+    low, high = bounds
     if n < low:
-        return None, row("fail", f"the scan misses its {binding} target below {low:,} rows", **fits)
-    n = min(n, high)
+        under = f"{max(low, THRESHOLD_STEP):,.0f}"
+        return None, row("fail", f"the scan misses its {binding} target below {under} rows", **fits)
+    n = int(min(n, high))
     figures = {k: round(v) for k, v in crossings.items()}
     return n, row("pass", f"{n:,} rows, bound by {binding}", threshold=n, crossings=figures, **fits)
 
@@ -496,14 +584,23 @@ def ladder(size: ClassSize, cls: VectorClass) -> list[int]:
 
 @dataclass(frozen=True)
 class PartTiming:
+    """One rung of the part budget: the parts it times, the active parts `system.parts`
+    counted, the median planning time and the attach time."""
+
     parts: int
+    active: int
     planning_ms: float
     attach_s: float
 
 
 def choose_part_budget(timings: Sequence[PartTiming]) -> int | None:
-    """The most parts planned within `PLANNING_MS` and attached within `ATTACH_S`."""
-    fit = [t.parts for t in timings if t.planning_ms <= PLANNING_MS and t.attach_s <= ATTACH_S]
+    """The most parts planned within `PLANNING_MS` and attached within `ATTACH_S`, of
+    the rungs timed at their own count of active parts."""
+    fit = [
+        t.parts
+        for t in timings
+        if t.active == t.parts and t.planning_ms <= PLANNING_MS and t.attach_s <= ATTACH_S
+    ]
     return max(fit, default=None)
 
 
@@ -547,48 +644,42 @@ def ivf_vs_scan_withheld(cls: ClassName) -> str:
 
 # --- the settings plan --------------------------------------------------------------------
 
-Kind = Literal["live", "restart", "render"]
-
 
 @dataclass(frozen=True)
 class Measured:
-    """A value a leg measured for a setting: `live` through the settings op, `restart`
-    into the settings file, `render` (a value a table's DDL takes) reported only."""
+    """A value a leg measured for a live setting, stored through the settings op."""
 
     name: str
     value: int | float | str
-    kind: Kind
     leg: str
     current: Any = None
 
 
 class PlanRefused(ValueError):
-    """A measured value names no setting, or a live one the settings op cannot set."""
+    """A measured value names no setting, or one the settings op cannot set."""
 
 
 def plan(rows: Sequence[Measured], current: Mapping[str, Any] | None = None) -> list[Measured]:
     """The settings to store, one per name (the last leg's), each with the value in
-    force (`current`). Refuses a live or restart row whose name is no setting of
-    `server.settings`, and a live row whose field is not LIVE."""
+    force (`current`). Refuses a name that is no setting of `server.settings`, and one
+    whose field is not LIVE."""
     from server.settings import Settings
     from server.settings._live import is_live
 
     fields = Settings.model_fields
     out: dict[str, Measured] = {}
     for m in rows:
-        if m.kind != "render" and m.name not in fields:
+        if m.name not in fields:
             raise PlanRefused(f"{m.leg} measured {m.name}, which is no setting")
-        if m.kind == "live" and not is_live(fields[m.name]):
-            raise PlanRefused(f"{m.leg} measured {m.name} as live; the setting is not LIVE")
-        out[m.name] = Measured(
-            m.name, m.value, m.kind, m.leg, (current or {}).get(m.name, m.current)
-        )
+        if not is_live(fields[m.name]):
+            raise PlanRefused(f"{m.leg} measured {m.name}; the setting is not LIVE")
+        out[m.name] = Measured(m.name, m.value, m.leg, (current or {}).get(m.name, m.current))
     return list(out.values())
 
 
 def plan_table(planned: Sequence[Measured]) -> str:
-    lines = ["name | current | measured | kind | leg"]
-    lines += [f"{m.name} | {m.current} | {m.value} | {m.kind} | {m.leg}" for m in planned]
+    lines = ["name | current | measured | leg"]
+    lines += [f"{m.name} | {m.current} | {m.value} | {m.leg}" for m in planned]
     return "\n".join(lines)
 
 
@@ -600,21 +691,18 @@ def _server_says(r: httpx.Response) -> str:
     return str(detail or r.text)[:300]
 
 
-def apply(planned: Sequence[Measured], http: httpx.Client, settings_file: Path | None) -> list[Row]:
-    """Store the plan. A live row is set with the value in force as `expected`: a 409
+def apply(planned: Sequence[Measured], http: httpx.Client) -> list[Row]:
+    """Store the plan, each setting with the value in force as `expected`: a 409
     (changed during the run) withholds it and the apply goes on; any other refusal fails
-    it and stops the apply. Each set's history entry is kept. Restart rows are written
-    to `settings_file`; render rows are reported only."""
+    it and stops the apply. A setting the server does not list (no value in force) is
+    withheld unsent. Each set's history entry is kept."""
     out: list[Row] = []
     stopped = ""
-    restart: dict[str, Any] = {}
     for m in planned:
-        named = {"name": m.name, "value": m.value, "kind": m.kind, "leg": m.leg}
-        if m.kind == "render":
-            out.append(row("withheld", "needs a copy or graph rebuild", **named))
-            continue
-        if m.kind == "restart":
-            restart[m.name] = m.value
+        named = {"name": m.name, "value": m.value, "leg": m.leg}
+        if m.current is None:
+            # Every setting the plan writes holds a value; None is one the server lacks.
+            out.append(row("withheld", f"the server has no setting {m.name}", **named))
             continue
         if stopped:
             out.append(row("withheld", f"not applied: the apply stopped at {stopped}", **named))
@@ -631,69 +719,50 @@ def apply(planned: Sequence[Measured], http: httpx.Client, settings_file: Path |
         history = http.post("/v1/admin/settings.history", json={"name": m.name, "limit": 1})
         changes = history.json().get("changes", []) if history.status_code == 200 else []
         out.append(row("pass", "set", history=changes[:1], **named))
-    unwritten = ""
-    if restart and settings_file is not None:
-        try:
-            write_settings_file(settings_file, restart)
-        except (OSError, ValueError) as e:  # a file the server would refuse is left as it is
-            unwritten = str(e)
-    for name, value in restart.items():
-        leg = next(m.leg for m in planned if m.name == name)
-        named = {"name": name, "value": value, "kind": "restart", "leg": leg}
-        if settings_file is None:
-            out.append(row("withheld", "no --settings-file to write it to", **named))
-        elif unwritten:
-            out.append(row("fail", f"not written: {unwritten}", **named))
-        else:
-            out.append(row("pass", f"written to {settings_file}: restart to apply", **named))
     return out
-
-
-def write_settings_file(path: Path, values: Mapping[str, Any]) -> None:
-    """Merge `values` into the YAML settings file at `path` (`LOOM_SETTINGS_FILE`),
-    keeping every other setting it holds; a file the server would refuse is refused."""
-    import yaml
-
-    from server.settings import Settings
-    from server.settings._file import VERSIONS, read_settings_file
-
-    held: dict[str, Any] = {}
-    if path.exists():
-        read_settings_file(str(path), set(Settings.model_fields))
-        held = dict((yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("settings") or {})
-    doc = {"version": VERSIONS[-1], "settings": {**held, **values}}
-    path.write_text(yaml.safe_dump(doc, sort_keys=True), encoding="utf-8")
 
 
 # --- shared state -------------------------------------------------------------------------
 
 
 class Scratch:
-    """The scratch tables the run created in `BENCH_DB`, dropped by their exact names."""
+    """The scratch tables the run created in `BENCH_DB`, dropped by their exact names.
+    A table another run holds is never taken over: a name in use refuses the create."""
 
     def __init__(self, ch: Any) -> None:
         self.ch = ch
         self.created: list[str] = []
 
     def create(self, name: str, ddl: str, settings: Mapping[str, Any] | None = None) -> str:
-        """Create `BENCH_DB.<name>` with `ddl` (which names it) and keep its name."""
+        """Create `BENCH_DB.<name>` with `ddl` (which names it) and keep its name;
+        SetupRefused when a table of that name exists."""
         if not re.fullmatch(r"[a-z0-9_]+", name):
             raise ValueError(f"{name!r} is no scratch table name")
         table = f"{BENCH_DB}.{name}"
         self.ch.command(f"CREATE DATABASE IF NOT EXISTS {BENCH_DB}")
-        self.drop(table)
+        held = self.ch.query(
+            "SELECT count() FROM system.tables WHERE database = {db:String} AND name = {t:String}",
+            parameters={"db": BENCH_DB, "t": name},
+        ).result_rows[0][0]
+        if held:
+            raise SetupRefused(
+                f"{table} exists: another class run uses it, or an earlier one left it; "
+                "drop it once no run does"
+            )
         self.ch.command(ddl, settings=dict(settings or {}))
         self.created.append(table)
         return table
 
     def drop(self, table: str) -> None:
+        """Drop a table the run created."""
         self.ch.command(f"DROP TABLE IF EXISTS {table} SYNC")
+        self.created.remove(table)
 
     def drop_all(self) -> None:
-        """Drop every table the run created, then the database when nothing else is in
-        it."""
-        for table in reversed(dict.fromkeys(self.created)):
-            self.drop(table)
+        """Drop every table the run created and has not dropped, then the database when
+        nothing else is in it."""
+        for table in reversed(self.created):
+            self.ch.command(f"DROP TABLE IF EXISTS {table} SYNC")
         self.created.clear()
         left = self.ch.query(
             "SELECT count() FROM system.tables WHERE database = {db:String}",
@@ -752,6 +821,8 @@ class ClassRun:
     settings: dict[str, dict[str, Any]] = field(default_factory=dict)
     measured: list[Measured] = field(default_factory=list)
     chosen: dict[str, Any] = field(default_factory=dict)
+    # The codecs ClickHouse serves and those it refuses, probed once (`served_codecs`).
+    codecs: tuple[tuple[str, ...], tuple[str, ...]] | None = None
     queries: int = QUERIES
     index_wait_s: float = 4 * 3600
     scoped_s: float = 600.0
@@ -796,7 +867,8 @@ class ClassRun:
         return self._pool
 
     def scope(self, cls: VectorClass, rows: int) -> str:
-        """The namespace of the class's `rows`-row scope, loaded unless it is."""
+        """The namespace of the class's `rows`-row scope, loaded unless it is;
+        `cf.ScopeRefused` when it holds another count or the corpus is too small."""
         namespace = f"class-{cls}-{rows}"
         cf.load_scope(self.ch, self.corpus, cls, ds.ORG, namespace, rows, agent=AGENT)
         return namespace
@@ -821,7 +893,11 @@ class ClassRun:
         """The shortlist multiplier the codes grid chose for the class, else the
         server's."""
         name = f"vector_codes_first_multiplier_{cls}"
-        return float(self.chosen.get(name, self.setting(name)))
+        return float(self.chosen[name] if name in self.chosen else self.setting(name))
+
+    def floor(self) -> int:
+        """The server's shortlist floor."""
+        return int(self.setting(SHORTLIST_FLOOR))
 
 
 # --- statements ---------------------------------------------------------------------------
@@ -926,21 +1002,36 @@ def mix_plan(run: ClassRun, seconds: float) -> dsl.Plan:
 
 
 def under_mix[T](run: ClassRun, seconds: float, extra: Callable[[], Awaitable[T]]) -> tuple[Row, T]:
-    """`extra` beside the load mix for `seconds`: the mix's verdict row and what `extra`
-    returned. Without the mix (no load run) the row is withheld."""
+    """`extra` beside the load mix for `seconds`: the mix's row (`mix_row`) and what
+    `extra` returned. Without the mix (no load run) the row is withheld. The spend is
+    read once the mix ends, so a mix the cap stopped stops the leg."""
     if run.load is None:
         got = asyncio.run(_alone(extra))
         return row("withheld", "the load mix did not run"), got
     report, got = asyncio.run(dsl.run_mix(run.load, mix_plan(run, seconds), run.mirrored, extra))
-    verdict = report.get("verdict", {})
-    return (
-        row(verdict.get("verdict", "withheld"), "; ".join(verdict.get("reasons", []))),
-        got,
-    )
+    run.charge()
+    return mix_row(report), got
 
 
 async def _alone[T](extra: Callable[[], Awaitable[T]]) -> T:
     return await extra()
+
+
+def mix_row(report: Mapping[str, Any]) -> Row:
+    """The load mix's row beside a leg. It is withheld only when the load did not run as
+    scheduled: a rate shortfall, the spend cap or an unread spend withholds the mix's
+    rate row (`dsl.judge`). The entries the mix left out of its schedule (not built) or
+    that sent no call withhold nothing; the row is the worst of the entries it judged,
+    and names those it left out."""
+    rate = (report.get("rows") or {}).get("rate") or row("withheld", "the mix reported no rate")
+    left_out = sorted(report.get("not_built") or {})
+    if rate["verdict"] == "withheld":
+        return row("withheld", rate["reason"], left_out=left_out)
+    judged = [e for e in (report.get("entries") or {}).values() if e["verdict"] != "withheld"]
+    verdict = worst(e["verdict"] for e in judged)
+    reasons = [f"{e['name']}: {e['reason']}" for e in judged if e["verdict"] == verdict]
+    said = "; ".join(reasons) if verdict != "pass" else "every entry it judged holds its bars"
+    return row(verdict, said, left_out=left_out)
 
 
 def mix_withholds(mix: Row) -> str:
@@ -1108,11 +1199,31 @@ class Sweep:
 
 
 SCAN: Final = "brute_force"  # a documents namespace's scan, codes first where coded
+# The background worker that builds a documents method, where this build names it.
+BUILDERS: Final = {"hnsw": GRAPH_BUILDER}
+
+
+def worker_idle(run: ClassRun, name: str, *, grace_s: float = 0.0) -> str:
+    """Why the background worker `name` makes no progress, from `workers.status`; '' while
+    it does. A worker that is off, stalled or not registered makes none, and so does one
+    that has reported no pass once its `grace_s` seconds are spent. A status that cannot
+    be read names none: a wait goes on to its own bound."""
+    with run.http() as http:
+        r = http.get("/v1/admin/workers.status")
+    if r.status_code != 200:
+        return ""
+    state = (r.json()["workers"].get(name) or {}).get("state", "not registered")
+    if state in ("healthy", "degraded") or (state == "waiting" and grace_s > 0):
+        return ""
+    return (
+        f"the {name} worker is {state}: run the server with LOOM_BACKGROUND_WORKERS=on, "
+        "or a worker process beside it"
+    )
 
 
 def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
     """Set the documents namespace's method after its dry run, and wait until it serves
-    (at once for the scan); NotBuilt when the server refuses it."""
+    (at once for the scan); NotBuilt when the server refuses it, or no worker builds it."""
     scope = {"org": ds.ORG, "namespace": namespace}
     with run.http() as http:
         dry = http.post(
@@ -1126,6 +1237,7 @@ def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
             raise NotBuilt(f"{method} on {namespace} answered {r.status_code}: {_server_says(r)}")
         if method == SCAN:
             return dict(r.json())
+        builder = BUILDERS.get(method)
         waited = 0.0
         while True:
             status = http.post("/v1/knowledge.vector_search_status", json=scope).json()
@@ -1136,6 +1248,10 @@ def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
                     f"{namespace}'s {method} did not serve within {waited:,.0f} s "
                     f"(state {status.get('state')}, reason {status.get('reason') or '-'})"
                 )
+            if builder and (
+                idle := worker_idle(run, builder, grace_s=BUILDER_FIRST_PASS_S - waited)
+            ):
+                raise NotBuilt(f"{namespace}'s {method} is not built: {idle}")
             time.sleep(POLL_S)
             waited += POLL_S
 
@@ -1151,17 +1267,13 @@ def each_class(
     classes: Iterable[VectorClass],
     measure: Callable[[ClassRun, VectorClass], Row],
 ) -> None:
-    """`measure` of each class, its row put as it is measured; a class the server or the
-    corpus cannot serve is withheld, naming why."""
+    """`measure` of each class, its row put as it is measured; a class the server, the
+    store or the corpus cannot serve is withheld, naming why."""
     for cls in classes:
         try:
             put(cls, measure(run, cls))
-        except NotBuilt as e:
-            put(cls, row("withheld", f"not built: {e}"))
-        except SystemExit as e:
-            if not isinstance(e.code, str):
-                raise
-            put(cls, row("withheld", e.code))
+        except WITHHOLDS as e:
+            put(cls, row("withheld", str(e)))
 
 
 def codec_of(ch: Any, table: str, column: str) -> str:
@@ -1175,24 +1287,30 @@ def codec_of(ch: Any, table: str, column: str) -> str:
     return found.group(1) if found else ""
 
 
-def served_codecs(run: ClassRun) -> tuple[list[str], list[str]]:
+def served_codecs(run: ClassRun) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The codecs of `CODECS` the running ClickHouse accepts on a vector column of the
-    run's width, and those it refuses: each probed, never assumed."""
-    served, refused = [], []
-    for codec in CODECS:
-        try:
-            table = run.scratch.create(
-                "codec_probe",
-                f"CREATE TABLE {BENCH_DB}.codec_probe (v Array(BFloat16) "
-                f"CODEC(Quantized('{codec}', {run.dim}, 0))) ENGINE = MergeTree ORDER BY tuple()",
-                {CODEC_SETTING: 1},
-            )
-        except Exception:  # noqa: BLE001 — a refused codec is reported, never fails the grid
-            refused.append(codec)
-            continue
-        run.scratch.drop(table)
-        served.append(codec)
-    return served, refused
+    run's width, and those it refuses (`CODEC_REFUSALS`): each probed once a run, never
+    assumed. Any other error, such as a missing grant, is no answer and raises."""
+    if run.codecs is None:
+        served, refused = [], []
+        for codec in CODECS:
+            try:
+                table = run.scratch.create(
+                    "codec_probe",
+                    f"CREATE TABLE {BENCH_DB}.codec_probe (v Array(BFloat16) "
+                    f"CODEC(Quantized('{codec}', {run.dim}, 0))) "
+                    "ENGINE = MergeTree ORDER BY tuple()",
+                    {CODEC_SETTING: 1},
+                )
+            except Exception as e:
+                if error_code(e) not in CODEC_REFUSALS:
+                    raise
+                refused.append(codec)
+                continue
+            run.scratch.drop(table)
+            served.append(codec)
+        run.codecs = (tuple(served), tuple(refused))
+    return run.codecs
 
 
 def codes_copy(run: ClassRun, cls: VectorClass, codec: str, namespace: str) -> str:
@@ -1222,29 +1340,33 @@ def grid_class(run: ClassRun, cls: VectorClass) -> Row:
     live = codec_of(run.ch, loader.table, loader.column)
     if not live:
         raise NotBuilt(f"loom.{loader.table}.{loader.column} has no Quantized codec")
-    namespace = run.scope(cls, largest_scope(run.size, cls))
     served, refused = served_codecs(run)
+    if live not in served:
+        raise NotBuilt(f"ClickHouse refuses the live codec {live} at {run.dim} dimensions")
+    namespace = run.scope(cls, largest_scope(run.size, cls))
+    multipliers = grid_multipliers(run.floor())
     cells: list[GridCell] = []
     for codec in served:
         table = codes_copy(run, cls, codec, namespace)
-        sql = {"table": table, "column": "embedding", "key": "k"}
-        exact_sql = vector_sql(
-            **sql, codes=False, multiplier=None, comment=f"bench.class.grid.{cls}.exact"
-        )
-        exact = [ranked(run.ch, exact_sql, run, namespace, q.vector) for q in run.probes()]
-        run.charge()
-        for m in GRID_MULTIPLIERS:
-            eff = effective_multiplier(m)
-            comment = f"bench.class.grid.{cls}.{codec}.{m}"
-            cell_sql = vector_sql(**sql, codes=True, multiplier=eff, comment=comment)
-            since = time.time()
-            found = [ranked(run.ch, cell_sql, run, namespace, q.vector) for q in run.probes()]
-            stats = statement_stats(run.ch, [comment], since).get(comment, {})
-            recall = recall_of(found, exact)
-            p95, cpu = stats.get("p95_ms", 0.0), stats.get("cpu_ms_median", 0.0)
-            cells.append(GridCell(codec, m, eff, recall, p95, cpu))
+        try:
+            sql = {"table": table, "column": "embedding", "key": "k"}
+            exact_sql = vector_sql(
+                **sql, codes=False, multiplier=None, comment=f"bench.class.grid.{cls}.exact"
+            )
+            exact = [ranked(run.ch, exact_sql, run, namespace, q.vector) for q in run.probes()]
             run.charge()
-        run.scratch.drop(table)
+            for eff, ms in multipliers.items():
+                comment = f"bench.class.grid.{cls}.{codec}.{ms[0]:g}"
+                cell_sql = vector_sql(**sql, codes=True, multiplier=eff, comment=comment)
+                since = time.time()
+                found = [ranked(run.ch, cell_sql, run, namespace, q.vector) for q in run.probes()]
+                stats = statement_stats(run.ch, [comment], since).get(comment, {})
+                recall = recall_of(found, exact)
+                p95, cpu = stats.get("p95_ms", 0.0), stats.get("cpu_ms_median", 0.0)
+                cells.append(GridCell(codec, ms, eff, recall, p95, cpu))
+                run.charge()
+        finally:
+            run.scratch.drop(table)
     out, measured = grid_outcome(cls, cells, live)
     if refused:
         out["not_served"] = {c: "codec not served" for c in refused}
@@ -1257,14 +1379,18 @@ def codes_grid(run: ClassRun, put: Put) -> None:
     each_class(run, put, VECTOR_CLASSES, grid_class)
 
 
-def threshold_class(run: ClassRun, cls: VectorClass) -> Row:
-    m = run.multiplier(cls)
-    eff = effective_multiplier(m)
+def ladder_rungs(run: ClassRun, cls: VectorClass, eff: float | None) -> list[Rung] | Row:
+    """The class's ladder searched beside the load mix by its codes-first statement at
+    the multiplier `eff`, or by its exact statement when `eff` is None: a rung per scope
+    up to the first past both the CPU target and the p95 bar (a larger scope only costs
+    more), or the withheld row of the first rung that gives no figure."""
+    scan = "exact" if eff is None else "codes"
+    target = cpu_target_ms(cls)
     rungs: list[Rung] = []
     for n in ladder(run.size, cls):
         namespace = run.scope(cls, n)
-        comment = f"bench.class.thresholds.{cls}.{n}"
-        sql = base_sql(cls, codes=True, multiplier=eff, comment=comment)
+        comment = f"bench.class.thresholds.{cls}.{scan}.{n}"
+        sql = base_sql(cls, codes=eff is not None, multiplier=eff, comment=comment)
         since = time.time()
         mix, stream = under_mix(
             run,
@@ -1272,64 +1398,81 @@ def threshold_class(run: ClassRun, cls: VectorClass) -> Row:
             partial(statement_stream, run, sql, namespace, LADDER_SEARCHES, LADDER_RATE),
         )
         failed = f"{stream['failed']} statements failed" if stream["failed"] else ""
-        why = mix_withholds(mix) or stream["shortfall"] or failed
-        if why:
-            return row("withheld", f"at {n:,} rows: {why}", multiplier=m)
+        if why := mix_withholds(mix) or stream["shortfall"] or failed:
+            return row("withheld", f"at {n:,} rows: {why}")
         stats = statement_stats(run.ch, [comment], since).get(comment)
         if not stats:
-            return row("withheld", f"at {n:,} rows: no statement was logged", multiplier=m)
+            return row("withheld", f"at {n:,} rows: no statement was logged")
         rungs.append(Rung(n, stats["p95_ms"], stats["cpu_ms_median"]))
-        run.charge()
-    threshold, out = fit_threshold(rungs, cpu_target_ms(cls), VECTOR_P95_MS)
-    if threshold is not None:
-        run.measured.append(
-            Measured(f"vector_method_threshold_{cls}", threshold, "live", "thresholds")
+        if rungs[-1].p95_ms > VECTOR_P95_MS and rungs[-1].cpu_ms > target:
+            break
+    return rungs
+
+
+def threshold_class(run: ClassRun, cls: VectorClass) -> Row:
+    """Both scan thresholds of the class: the codes-first scan's at the multiplier the
+    codes grid chose, and the exact scan's, each fitted to its own ladder."""
+    m = run.multiplier(cls)
+    eff = effective_multiplier(m, run.floor())
+    scans: dict[str, Row] = {}
+    for scan, multiplier in (("codes", eff), ("exact", None)):
+        name = THRESHOLD_SETTINGS[scan].format(cls)
+        rungs = ladder_rungs(run, cls, multiplier)
+        if isinstance(rungs, dict):
+            scans[scan] = rungs
+            continue
+        threshold, scans[scan] = fit_threshold(
+            rungs, cpu_target_ms(cls), VECTOR_P95_MS, bounds_of(name)
         )
-    return {**out, "multiplier": m, "effective_multiplier": eff}
+        if threshold is not None:
+            run.measured.append(Measured(name, threshold, "thresholds"))
+    verdict = worst(r["verdict"] for r in scans.values())
+    reason = "; ".join(f"{scan}: {r['reason']}" for scan, r in scans.items())
+    return row(verdict, reason, multiplier=m, effective_multiplier=eff, **scans)
 
 
 def thresholds(run: ClassRun, put: Put) -> None:
     each_class(run, put, VECTOR_CLASSES, threshold_class)
 
 
-def cache_bytes(ch: Any) -> int:
-    return sum(int(r[1]) for r in ch.query(CACHE_BYTES).result_rows)
+def active_parts(run: ClassRun, table: str) -> list[int]:
+    """The rows of each active part of the scratch table `table`."""
+    database, name = table.split(".")
+    return [
+        int(r[0])
+        for r in run.ch.query(
+            "SELECT rows FROM system.parts WHERE database = {db:String} AND table = {t:String} "
+            "AND active",
+            parameters={"db": database, "t": name},
+        ).result_rows
+    ]
 
 
 def graph_copy(run: ClassRun, q: str, rows: int, parts: int, namespace: str) -> str:
-    """A scratch graph table of `rows` of the documents scope's vectors at quantization
-    `q`, in `parts` parts."""
+    """A scratch graph table (`vector_loaded_bytes.ddl`) of `rows` of the documents
+    scope's vectors at quantization `q`, in `parts` parts: a partition each, written in
+    the usual blocks with the graph left to the merge that folds each partition into one
+    part, as a graph table is written."""
     name = f"hnsw_{q}"
-    table = run.scratch.create(
-        name,
-        f"CREATE TABLE {BENCH_DB}.{name} (k String, embedding Array(BFloat16), "
-        f"INDEX {vector_index_ddl.INDEX_NAME} embedding TYPE "
-        f"{vector_index_ddl.index_type(run.dim, q)} GRANULARITY {vector_index_ddl.GRANULARITY}) "
-        "ENGINE = MergeTree ORDER BY k",
-    )
-    run.ch.command(f"SYSTEM STOP MERGES {table}")
-    per = rows // parts
-    for i in range(parts):
+    partition = f"id % {parts}" if parts > 1 else ""
+    table = run.scratch.create(name, vlb.ddl(f"{BENCH_DB}.{name}", run.dim, q, partition))
+    try:
         run.ch.command(
-            f"INSERT INTO {table} SELECT concat(source_uri, '#', toString(chunk_idx)), "
-            "embedding FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND embedding_model = {em:String} ORDER BY source_uri, chunk_idx "
-            "LIMIT {per:UInt64} OFFSET {at:UInt64}",
-            parameters={
-                "org": ds.ORG,
-                "ns": namespace,
-                "em": run.corpus.model,
-                "per": per,
-                "at": i * per,
-            },
-            settings={
-                "max_insert_threads": 1,
-                "max_threads": 1,
-                "max_insert_block_size": per + 1,
-                "min_insert_block_size_rows": per + 1,
-                "min_insert_block_size_bytes": 0,
-            },
+            f"INSERT INTO {table} SELECT toUInt32(rowNumberInAllBlocks()), embedding FROM ("
+            "SELECT CAST(embedding AS Array(BFloat16)) AS embedding FROM loom.chunks "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND embedding_model = {em:String} LIMIT {rows:UInt64})",
+            parameters={"org": ds.ORG, "ns": namespace, "em": run.corpus.model, "rows": rows},
+            settings={**INDEX_INSERT_SETTINGS, "max_insert_threads": 2},
         )
+        for p in range(parts) if parts > 1 else (None,):
+            run.ch.command(f"OPTIMIZE TABLE {table}{'' if p is None else f' PARTITION {p}'} FINAL")
+        held = len(active_parts(run, table))
+        if held != parts:
+            raise NotBuilt(f"{table} holds {held} parts after its merges, not {parts}")
+    except BaseException:
+        run.scratch.drop(table)
+        raise
     return table
 
 
@@ -1337,7 +1480,7 @@ def warm_search(run: ClassRun, table: str) -> float:
     """Seconds of one search of `table` through its graph."""
     t = time.perf_counter()
     run.ch.query(
-        f"SELECT k FROM {table} ORDER BY cosineDistance(embedding, {{q:Array(Float32)}}) "
+        f"SELECT id FROM {table} ORDER BY cosineDistance(embedding, {{q:Array(Float32)}}) "
         f"ASC LIMIT {TOP_K}",
         parameters={"q": run.probes()[0].vector},
     )
@@ -1346,48 +1489,46 @@ def warm_search(run: ClassRun, table: str) -> float:
 
 def loaded_bytes_row(run: ClassRun, q: str, rows: int, parts: int, namespace: str) -> Row:
     """The cache's growth when the graphs of a scratch table load, against the block
-    model of its parts; with one part, also the cold load's seconds per million rows
-    and the merge-rebuild CPU of 1% more rows."""
+    model of its parts, off by a share of the loaded bytes as `vector_loaded_bytes`
+    counts it; with one part, also the cold load's seconds per million rows and the
+    merge-rebuild CPU of 1% more rows."""
     table = graph_copy(run, q, rows, parts, namespace)
-    part_rows = [
-        int(r[0])
-        for r in run.ch.query(
-            "SELECT rows FROM system.parts WHERE database = {db:String} AND table = {t:String} "
-            "AND active",
-            parameters={"db": BENCH_DB, "t": table.split(".")[1]},
-        ).result_rows
-    ]
-    modelled = sum(
-        arena.model_bytes(n, run.dim, q, vector_index_ddl.MAX_CONNECTIONS) for n in part_rows
+    try:
+        part_rows = active_parts(run, table)
+        modelled = sum(
+            arena.model_bytes(n, run.dim, q, vector_index_ddl.MAX_CONNECTIONS) for n in part_rows
+        )
+        run.ch.command("SYSTEM DROP VECTOR SIMILARITY INDEX CACHE")
+        before = vlb.cache_bytes(run.ch)
+        cold_s = warm_search(run, table)
+        grown = vlb.cache_bytes(run.ch) - before
+        figures: dict[str, Any] = {
+            "rows": rows,
+            "parts": len(part_rows),
+            "loaded_bytes": grown,
+            "model_bytes": modelled,
+            "cold_load_s_per_million": round(cold_s / max(1, rows) * 1e6, 3),
+        }
+        if parts == 1:
+            figures["merge_rebuild_cpu_s_per_million"] = merge_cpu(run, table, rows)
+    finally:
+        run.scratch.drop(table)
+    off = vlb.off_by(grown, modelled)
+    if abs(off) <= LOADED_BAND:
+        return row("pass", f"the model is {off:+.1%} off the loaded bytes", **figures)
+    return row(
+        "fail", f"loaded {grown:,} bytes, the model {modelled:,} ({off:+.1%} off)", **figures
     )
-    run.ch.command("SYSTEM DROP VECTOR SIMILARITY INDEX CACHE")
-    before = cache_bytes(run.ch)
-    cold_s = warm_search(run, table)
-    grown = cache_bytes(run.ch) - before
-    figures: dict[str, Any] = {
-        "rows": rows,
-        "parts": len(part_rows),
-        "loaded_bytes": grown,
-        "model_bytes": modelled,
-        "cold_load_s_per_million": round(cold_s / max(1, rows) * 1e6, 3),
-    }
-    if parts == 1:
-        figures["merge_rebuild_cpu_s_per_million"] = merge_cpu(run, table, rows)
-    run.scratch.drop(table)
-    off = abs(grown - modelled) / modelled if modelled else math.inf
-    if off <= LOADED_BAND:
-        return row("pass", f"loaded within {off:.1%} of the model", **figures)
-    return row("fail", f"loaded {grown:,} bytes, the model {modelled:,} ({off:.1%} off)", **figures)
 
 
 def merge_cpu(run: ClassRun, table: str, rows: int) -> float:
     """The CPU seconds per million rows of merging 1% more rows into the table's part."""
     since = time.time()
     run.ch.command(
-        f"INSERT INTO {table} SELECT concat('new-', k), embedding FROM {table} "
-        f"LIMIT {max(1, rows // 100)}"
+        f"INSERT INTO {table} SELECT id + {rows}, embedding FROM {table} "
+        f"LIMIT {max(1, rows // 100)}",
+        settings=INDEX_INSERT_SETTINGS,
     )
-    run.ch.command(f"SYSTEM START MERGES {table}")
     run.ch.command(f"OPTIMIZE TABLE {table} FINAL")
     flush_logs(run.ch, log="part_log")
     cpu_us, merged = run.ch.query(
@@ -1431,8 +1572,8 @@ def graph_sweep(run: ClassRun, namespace: str) -> Row:
     if chosen is None:
         return row("fail", "no cell meets the recall rules", **figures)
     run.measured += [
-        Measured(names[0], chosen["ef"], "live", "graph"),
-        Measured(names[1], chosen["rescore"], "live", "graph"),
+        Measured(names[0], chosen["ef"], "graph"),
+        Measured(names[1], chosen["rescore"], "graph"),
     ]
     return row(
         "pass", f"ef {chosen['ef']} at multiplier {chosen['rescore']}", chosen=chosen, **figures
@@ -1480,8 +1621,8 @@ def graph(run: ClassRun, put: Put) -> None:
                 run.charge()
     try:
         put("documents", graph_sweep(run, namespace))
-    except NotBuilt as e:
-        put("documents", row("withheld", f"not built: {e}"))
+    except WITHHOLDS as e:
+        put("documents", row("withheld", str(e)))
     for cls in VECTOR_CLASSES[1:]:
         put(cls, row("withheld", f"not built: no op sets a {cls} scope's method in this build"))
     put("quantization", declared_quantizations(run))
@@ -1516,13 +1657,13 @@ def ivf(run: ClassRun, put: Put) -> None:
             sizes.append({"cluster_rows": target, **graph_cell(run, bodies, exact)})
             run.charge()
     run.measured += [
-        Measured(names[0], chosen["probes"], "live", "ivf"),
-        Measured(names[1], chosen["codes"], "live", "ivf"),
+        Measured(names[0], chosen["probes"], "ivf"),
+        Measured(names[1], chosen["codes"], "ivf"),
     ]
     sized = [c for c in sizes if not c["misses"]]
     if sized:
         best = min(sized, key=lambda c: c["cpu_ms"])
-        run.measured.append(Measured(names[2], best["cluster_rows"], "live", "ivf"))
+        run.measured.append(Measured(names[2], best["cluster_rows"], "ivf"))
     put(
         "documents",
         row(
@@ -1548,46 +1689,66 @@ def planning_ms(run: ClassRun, table: str, parts: int) -> float:
 
 
 def attach_s(run: ClassRun, table: str) -> float:
+    """Seconds `table` takes to attach once detached. Its merges are stopped again after:
+    a table merges again once attached, whatever stopped its merges before."""
     run.ch.command(f"DETACH TABLE {table}")
     t = time.perf_counter()
     run.ch.command(f"ATTACH TABLE {table}")
-    return time.perf_counter() - t
+    took = time.perf_counter() - t
+    run.ch.command(f"SYSTEM STOP MERGES {table}")
+    return took
+
+
+def held_graph_table(run: ClassRun) -> str:
+    """A documents graph table holding a row of the bench org: a build places a scope's
+    graph in whichever of the class's tables has the most room."""
+    for table in CLASS_TABLES["documents"][0].graph:
+        held = run.ch.query(
+            f"SELECT count() FROM {table} WHERE org = {{org:String}}", parameters={"org": ds.ORG}
+        ).result_rows[0][0]
+        if held:
+            return table
+    raise NotBuilt(f"no documents graph table holds a row of {ds.ORG} to copy: run the graph leg")
 
 
 def part_budget(run: ClassRun, put: Put) -> None:
-    graph_table = "loom.chunk_vectors"
-    held = run.ch.query(
-        f"SELECT count() FROM {graph_table} WHERE org = {{org:String}}",
-        parameters={"org": ds.ORG},
-    ).result_rows[0][0]
-    if not held:
-        raise NotBuilt(f"{graph_table} holds no row of {ds.ORG} to copy: run the graph leg first")
+    graph_table = held_graph_table(run)
     ddl = str(run.ch.query(f"SHOW CREATE TABLE {graph_table}").result_rows[0][0])
     probe = re.sub(
         rf"^CREATE TABLE {re.escape(graph_table)}\b", f"CREATE TABLE {BENCH_DB}.parts_probe", ddl
     )
     table = run.scratch.create("parts_probe", probe)
-    run.ch.command(f"SYSTEM STOP MERGES {table}")
-    timings, have = [], 0
-    for n in PART_COUNTS:
-        while have < n:
-            run.ch.command(
-                f"INSERT INTO {table} SELECT * FROM {graph_table} WHERE org = {{org:String}} "
-                "LIMIT 1",
-                parameters={"org": ds.ORG},
-                settings={"insert_deduplicate": 0},
-            )
-            have += 1
-        timings.append(PartTiming(n, planning_ms(run, table, n), attach_s(run, table)))
-        run.charge()
-    run.scratch.drop(table)
+    timings: list[PartTiming] = []
+    try:
+        run.ch.command(
+            f"ALTER TABLE {table} MODIFY SETTING parts_to_delay_insert = {PART_ROOM}, "
+            f"parts_to_throw_insert = {PART_ROOM}"
+        )
+        run.ch.command(f"SYSTEM STOP MERGES {table}")
+        for n in PART_COUNTS:
+            for _ in range(n - len(active_parts(run, table))):
+                run.ch.command(
+                    f"INSERT INTO {table} SELECT * FROM {graph_table} WHERE org = {{org:String}} "
+                    "LIMIT 1",
+                    parameters={"org": ds.ORG},
+                    settings={"insert_deduplicate": 0},
+                )
+            active = len(active_parts(run, table))
+            if active != n:
+                why = f"the probe holds {active:,} active parts where the rung times {n:,}"
+                put("budget", row("withheld", why, timings=[asdict(t) for t in timings]))
+                return
+            timings.append(PartTiming(n, active, planning_ms(run, table, n), attach_s(run, table)))
+            run.charge()
+    finally:
+        run.scratch.drop(table)
     shown = [asdict(t) for t in timings]
     budget = choose_part_budget(timings)
     if budget is None:
         why = f"no part count plans within {PLANNING_MS:g} ms and attaches within {ATTACH_S:g} s"
         put("budget", row("fail", why, timings=shown))
         return
-    run.measured.append(Measured("vector_index_part_budget", budget, "live", "part-budget"))
+    run.measured.append(Measured("vector_index_part_budget", budget, "part-budget"))
     put("budget", row("pass", f"{budget:,} parts", budget=budget, timings=shown))
 
 
@@ -1599,7 +1760,7 @@ def min_chunks(run: ClassRun, put: Put) -> None:
         sweep.set(name, 0)
         for n in ladder(run.size, "documents"):
             namespace = run.scope("documents", n)
-            bodies = [search_body(namespace, q.text) for q in run.probes()[:FILTER_QUERIES]]
+            bodies = [search_body(namespace, q.text) for q in run.probes()[:MIN_CHUNKS_QUERIES]]
             set_method(run, namespace, SCAN)
             scan = searches(run, bodies, rate=LADDER_RATE)
             try:
@@ -1622,7 +1783,7 @@ def min_chunks(run: ClassRun, put: Put) -> None:
             row("fail", "no rung where the graph beats the scan", dim=run.dim, rungs=rungs),
         )
         return
-    run.measured.append(Measured(name, chosen, "live", "min-chunks"))
+    run.measured.append(Measured(name, chosen, "min-chunks"))
     put(
         "documents",
         row("pass", f"{chosen:,} chunks at {run.dim} dimensions", dim=run.dim, rungs=rungs),
@@ -1711,7 +1872,6 @@ def metadata_filter(run: ClassRun, put: Put) -> None:
                 sweep.set(names[1], fetch)
                 cell = filter_cell(run, namespace, exact, ceiling)
                 cells.append({"postfilter_min_share": share, "fetch_multiplier": fetch, **cell})
-                run.charge()
     withheld = [mix_withholds(c["mix"]) for c in cells if mix_withholds(c["mix"])]
     over = sorted({n for c in cells for n in c["over_ceiling"]})
     if withheld:
@@ -1735,8 +1895,8 @@ def metadata_filter(run: ClassRun, put: Put) -> None:
         )
         return
     run.measured += [
-        Measured(names[0], chosen["postfilter_min_share"], "live", "metadata-filter"),
-        Measured(names[1], chosen["fetch_multiplier"], "live", "metadata-filter"),
+        Measured(names[0], chosen["postfilter_min_share"], "metadata-filter"),
+        Measured(names[1], chosen["fetch_multiplier"], "metadata-filter"),
     ]
     put(
         "documents",
@@ -1796,7 +1956,7 @@ def concurrency(run: ClassRun, put: Put) -> None:
             said = "kept: faster" if faster else "0 is faster"
             put(f"documents.{n}", row("pass", f"the default at {top} clients is {said}", **figures))
     if not keep:
-        run.measured.append(Measured(CONCURRENT_SETTING, 0, "live", "concurrency"))
+        run.measured.append(Measured(CONCURRENT_SETTING, 0, "concurrency"))
 
 
 def report_entry(run: ClassRun, cls: VectorClass, namespace: str) -> dict[str, Any] | None:
@@ -1812,7 +1972,8 @@ def report_entry(run: ClassRun, cls: VectorClass, namespace: str) -> dict[str, A
 
 async def conflict_writes(run: ClassRun, namespace: str, n: int) -> dict[str, Any]:
     """`n` memory writes into the scope at `CONFLICT_RATE`, each checked for conflicts
-    against its candidates."""
+    against its candidates. Their keys are outside the loader's, so the scope still
+    counts as loaded on the next run (`ScopeLoader.own`)."""
     probes = run.probes()
     failed: dict[str, int] = {}
     async with httpx.AsyncClient(base_url=run.base_url, timeout=600, headers=run.admin) as http:
@@ -1822,7 +1983,7 @@ async def conflict_writes(run: ClassRun, namespace: str, n: int) -> dict[str, An
                 "org": ds.ORG,
                 "namespace": namespace,
                 "agent": AGENT,
-                "memory_key": f"scoped-write-{time.time_ns()}-{i}",
+                "memory_key": f"{CONFLICT_KEY}{time.time_ns()}-{i}",
                 "memory_type": "semantic",
                 "value": probes[i % len(probes)].text,
             }
@@ -1859,15 +2020,17 @@ def conflict_row(run: ClassRun, writes: dict[str, Any]) -> Row:
 def scoped_class(run: ClassRun, cls: VectorClass) -> Row:
     target = SCOPED[cls]
     namespace = run.scope(cls, SCOPED_TIMES * target.largest)
-    entry = report_entry(run, cls, namespace)
-    recommended = (entry or {}).get("recommended") or []
-    method = (
-        f"the report recommends {recommended[0]}; no op sets a {cls} scope's method in this "
-        "build: the class default serves"
-        if recommended
-        else "the report recommends nothing: the class default serves"
-    )
-    eff = effective_multiplier(run.multiplier(cls))
+    recommended = (report_entry(run, cls, namespace) or {}).get("recommended") or []
+    if recommended:
+        method = (
+            f"the report recommends {recommended[0]}; no op sets a {cls} scope's method in "
+            "this build: the class default serves"
+        )
+    elif idle := worker_idle(run, THRESHOLD_WATCH):
+        method = f"no threshold report: {idle}; the class default serves"
+    else:
+        method = "the report recommends nothing: the class default serves"
+    eff = effective_multiplier(run.multiplier(cls), run.floor())
     comment = f"bench.class.scoped.{cls}"
     sql = base_sql(cls, codes=True, multiplier=eff, comment=comment)
     n = int(run.scoped_s * SCOPED_RATE)
@@ -1897,8 +2060,8 @@ def scoped_class(run: ClassRun, cls: VectorClass) -> Row:
         conflict = conflict_row(run, wrote)
         figures["conflict"] = conflict
         judged.append(("conflict", conflict["verdict"], conflict["reason"]))
-    why = mix_withholds(mix) or read["shortfall"]
-    if why:
+    failed = f"{read['failed']} statements failed" if read["failed"] else ""
+    if why := mix_withholds(mix) or read["shortfall"] or failed:
         return row("withheld", why, **figures)
     verdict = worst(v for _n, v, _r in judged)
     return row(
@@ -1997,10 +2160,10 @@ MIXED: Final = frozenset({"thresholds", "metadata-filter", "scoped", "stored-byt
 
 
 def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
-    """Each leg in order, each row kept as it is measured. A leg the server lacks is
-    withheld naming what is missing; a leg that fails on an error fails its row and the
-    run goes on. At the spend cap the leg in progress and every later one are
-    withheld."""
+    """Each leg in order, each row kept as it is measured. A leg the server, the store or
+    the corpus cannot serve (`WITHHOLDS`) is withheld naming why; a leg that fails on an
+    error fails its row and the run goes on. At the spend cap the leg in progress and
+    every later one are withheld."""
     verdicts: list[str] = []
     capped = False
 
@@ -2024,8 +2187,8 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
         except SpendCapReached:
             capped = True
             put("leg", row("withheld", SPEND_CAP))
-        except NotBuilt as e:
-            put("leg", row("withheld", f"not built: {e}"))
+        except WITHHOLDS as e:
+            put("leg", row("withheld", str(e)))
         except Exception as e:  # noqa: BLE001 — one leg's error fails its row, not the others
             put("leg", row("fail", f"{type(e).__name__}: {str(e)[:300]}"))
     return worst(verdicts)
@@ -2145,7 +2308,7 @@ def run_class(args: argparse.Namespace) -> int:
         run.keep("plan", [asdict(m) for m in planned])
         if args.apply_settings:
             with run.http() as http:
-                applied = apply(planned, http, args.settings_file)
+                applied = apply(planned, http)
             run.keep("applied", applied)
             verdict = worst([verdict, *(a["verdict"] for a in applied)])
         else:
@@ -2184,9 +2347,6 @@ def parser() -> argparse.ArgumentParser:
         "--admission", action="store_true", help="refuse a corpus that is no evidence (exit 3)"
     )
     p.add_argument("--apply-settings", action="store_true", help="store the measured settings")
-    p.add_argument(
-        "--settings-file", type=Path, help="the YAML file restart settings are written to"
-    )
     p.add_argument(
         "--compute-usd-per-hour", type=float, default=0.0, help="the deployment's compute cost"
     )
