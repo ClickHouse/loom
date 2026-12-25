@@ -821,7 +821,8 @@ async def test_a_service_runs_an_http_live_operation_on_its_recording_and_at_the
 async def test_a_live_operation_posts_only_where_the_mapping_marks_a_read(read_post: bool) -> None:
     """Fails when a live operation whose binding is a POST the mapping does not mark a
     read passes as read-only, or sends its request: a mapping that holds one is refused
-    when it loads, and the operation refuses it again."""
+    when it loads, the operation's model refuses it, and the operation refuses one built
+    past the model again."""
     site = Origin(lambda request: json_answer({"pages": 4}))
     mapping = load(json.dumps(HTTP_MAPPING).encode())
     call = {
@@ -830,7 +831,14 @@ async def test_a_live_operation_posts_only_where_the_mapping_marks_a_read(read_p
         "body": {"space": {"$param": "space"}},
         "read_post": read_post,
     }
-    op = LiveOp.model_validate_json(json.dumps({**_PAGE_COUNT, "call": call}))
+    op = LiveOp.model_validate_json(
+        json.dumps({**_PAGE_COUNT, "call": {**call, "read_post": True}})
+    )
+    if not read_post:
+        with pytest.raises(ValueError, match="POST is marked a read"):
+            LiveOp.model_validate_json(json.dumps({**_PAGE_COUNT, "call": call}))
+        # Built past the model's check, which the operation does not rely on.
+        op = op.model_copy(update={"call": op.call.model_copy(update={"read_post": False})})
     origin = PinnedOrigin(ORIGIN, site, site.resolve, site.sleep)
 
     def binder_of(upstream: Recorded | None) -> HttpBinder:

@@ -95,6 +95,7 @@ from ..mapping_read import (
     matches,
     next_cursor,
     optional,
+    result_value,
     size,
     strings,
     transport,
@@ -140,6 +141,10 @@ class Reply:
     refusal: ReaderError | None = None
     next_link: str = ""
     url: str = ""
+
+    def value(self, mode: str) -> Any:
+        """The value the answer holds, read as `mode` says (`result_value`)."""
+        return result_value(self.structured, self.texts, mode)
 
 
 class Binder(Protocol):
@@ -267,23 +272,6 @@ def refuse(mapping: Mapping, reply: Reply, *, expired: Matcher | None = None) ->
         raise ReaderError("denied")
     if reply.refusal is not None:
         raise reply.refusal
-
-
-def _value(reply: Reply, mode: str) -> Any:
-    """The value an answer holds, read as `mode` says: its structured content, its one
-    text, or that text parsed as JSON."""
-    if mode == "structured":
-        if reply.structured is None:
-            raise ReaderError("protocol")
-        return reply.structured
-    if len(reply.texts) != 1:
-        raise ReaderError("protocol")
-    if mode == "text":
-        return reply.texts[0]
-    try:
-        return json.loads(reply.texts[0])
-    except (ValueError, RecursionError):
-        raise ReaderError("protocol") from None
 
 
 def _tombstoned(value: Any, tombstone: Tombstone | None) -> bool:
@@ -723,7 +711,7 @@ class MappedReader:
             link = position or ""
         ask = partial(self._ask, lister, sent, deadline=deadline, expired=expired, link=link)
         reply, asked, _ = await self._ask_stepping(lister, ask, deadline, resizable=not link)
-        value = _value(reply, lister.result)
+        value = reply.value(lister.result)
         listed = _listed(value, lister.items_path)
         following: str | None = None
         ended = not listed or (lister.sized and len(listed) < asked)
@@ -763,7 +751,7 @@ class MappedReader:
             item = (page - 1) * declared + len(listed)  # the page's next item to read
             ask = partial(self._ask, lister, values, deadline=deadline, expired=expired, item=item)
             reply, asked, tries = await self._ask_stepping(lister, ask, deadline, tries=tries)
-            part = _listed(_value(reply, lister.result), lister.items_path)
+            part = _listed(reply.value(lister.result), lister.items_path)
             ended = len(part) < asked
             if asked == declared:
                 listed = part  # the whole page, at the declared size
@@ -1061,7 +1049,7 @@ class MappedReader:
                 call = _sourced(follow_up.call, sources, values)
                 reply = await self._call(call, values, deadline)
                 refuse(self._mapping, reply)
-                results[follow_up.name] = _value(reply, follow_up.result)
+                results[follow_up.name] = reply.value(follow_up.result)
             except ReaderError as e:
                 e.follow_up = True
                 raise
@@ -1084,7 +1072,7 @@ class MappedReader:
                 read = [canonical(reply.structured).decode()]
             if any(marker in text for text in read):
                 raise ReaderError("too_large")
-        value = _value(reply, fetch.result)
+        value = reply.value(fetch.result)
         if _tombstoned(value, fetch.tombstone):
             # No document; `removed` is the call that reports the id gone.
             self._tombstoned.add(document_id)
@@ -1180,7 +1168,7 @@ class MappedReader:
             try:
                 reply = await self._call(listing.call(), {"scope": self._scope}, deadline)
                 refuse(self._mapping, reply)
-                listed = at(_value(reply, listing.result), listing.items_path)
+                listed = at(reply.value(listing.result), listing.items_path)
                 if isinstance(listed, list) and listed:
                     _identity(at(listed[0], listing.id_path))
                     return True
@@ -1428,5 +1416,5 @@ class MappedOperation:
             await binder.verify(ends)
             reply = await binder.call(op.call, params, ends, marker=PARAM)
         refuse(self._mapping, reply)
-        value = _value(reply, op.result)
+        value = reply.value(op.result)
         return value if op.result_path is None else at(value, op.result_path)

@@ -1,6 +1,7 @@
 """How the mapped reader reads a result through a mapping: its paths, its dates, the
 revision that carries a listed link, the answers its matchers and error states name,
-and which transport runs a mapping.
+and which transport runs a mapping. The request an HTTP call sends, and the bound and
+the value of an answer, are the same for a live operation of a live profile.
 
 A path is a version 1 list of object keys or a version 2 JSON path (`jsonpath`). A key
 list keeps the reader's rules of version 1. A JSON path reaches nothing through an
@@ -11,19 +12,25 @@ with `protocol`: no value is guessed.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections import abc
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
+from urllib.parse import quote, urlencode
+
+import httpx
 
 from . import jsonpath
-from ._syntax import folded_revision, utf8_size
+from ._syntax import canonical, folded_revision, utf8_size
 from .jsonpath import Star
-from .mapping import DateFormat, HttpCall, Mapping, Matcher, PathSpec
-from .sync_types import ReaderCode, ReaderError
+from .mapping import PLACEHOLDER, DateFormat, HttpCall, Mapping, Matcher, PathSpec
+from .sync_types import ReaderCode, ReaderError, ToolResult
 
 EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+# The `Accept` header of an HTTP call, by the result it reads.
+_ACCEPT: Final = {"json": "application/json", "text": "text/*"}
 _DIGITS: Final = re.compile(r"[0-9]{1,20}")
 
 
@@ -234,6 +241,80 @@ def fields_profile(m: Mapping) -> frozenset[str]:
         "access": fetch.access_paths(),
     }
     return frozenset(name for name, paths in mapped.items() if any(p is not None for p in paths))
+
+
+def placeholder_text(value: Any) -> str:
+    """A placeholder's value as a request writes it: a string as it is, a number or a
+    boolean as JSON writes it."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool | int | float):
+        return json.dumps(value)
+    raise ReaderError("protocol")
+
+
+def request_target(
+    call: HttpCall,
+    values: abc.Mapping[str, Any],
+    marker: str = PLACEHOLDER,
+    *,
+    keep_empty: bool = False,
+) -> str:
+    """The path and query of `call` with its placeholders, `{marker: name}`, filled:
+    each path part one encoded segment. A path part with no value refuses; a query key
+    with none is left out, and so is one whose value is "" unless `keep_empty`."""
+    parts: list[str] = []
+    for part in call.path:
+        value = part if isinstance(part, str) else values.get(part.get(marker, ""))
+        if value is None or value == "":
+            raise ReaderError("protocol")
+        parts.append(quote(placeholder_text(value), safe=""))
+    query = []
+    for key, part in call.query.items():
+        value = part if isinstance(part, str) else values.get(part.get(marker, ""))
+        if value is not None and (keep_empty or value != ""):
+            query.append((key, placeholder_text(value)))
+    path = "/" + "/".join(parts)
+    return f"{path}?{urlencode(query, quote_via=quote)}" if query else path
+
+
+def request_headers(call: HttpCall) -> httpx.Headers:
+    """The headers `call` sends: the `Accept` of the result it reads, which the
+    mapping's own headers replace in any spelling."""
+    headers = httpx.Headers({"accept": _ACCEPT[call.result]})
+    headers.update(call.headers)
+    return headers
+
+
+def sized(result: ToolResult, most: int) -> ToolResult:
+    """`result`, refused `too_large` when its texts and structured content pass `most`
+    bytes."""
+    try:
+        total = sum(map(size, result.texts))
+        if result.structured is not None:
+            total += len(canonical(result.structured))
+    except (TypeError, ValueError):
+        raise ReaderError("protocol") from None
+    if total > most:
+        raise ReaderError("too_large")
+    return result
+
+
+def result_value(structured: Any, texts: Sequence[str], mode: str) -> Any:
+    """The value an answer holds, read as `mode` says: its structured content, its one
+    text, or that text parsed as JSON."""
+    if mode == "structured":
+        if structured is None:
+            raise ReaderError("protocol")
+        return structured
+    if len(texts) != 1:
+        raise ReaderError("protocol")
+    if mode == "text":
+        return texts[0]
+    try:
+        return json.loads(texts[0])
+    except (ValueError, RecursionError):
+        raise ReaderError("protocol") from None
 
 
 def transport(m: Mapping) -> Literal["tool", "http"] | None:

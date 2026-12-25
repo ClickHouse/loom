@@ -23,14 +23,18 @@ From a checkout, `loom lite` needs chdb-core at or above the release `server.cor
 
 The operations, store modules, migrations and workers are the full server's. Lite changes the transport, not the statements, and MCP clients connect over HTTP and MCP as they do to that server. The analyst SQL operation is the exception: chDB runs every statement as its one user, so `insights.query` answers `ANALYSIS_UNAVAILABLE`.
 
-A team runs the full server, with Docker or on Kubernetes. With `LOOM_STORAGE=chdb` the settings refuse a Postgres memory authority, a cell, and a replica count above 1. Live memories, and documents with their originals, move while this daemon is stopped. Run the export under this directory's settings and [the sealing root Lite starts with](../use-cases/loom-lite.md#moving-to-the-full-server), which opens the model settings saved in the dashboard. Once model settings are saved there, the export stops without it:
+A team runs the full server, with Docker or on Kubernetes. With `LOOM_STORAGE=chdb` the settings refuse a Postgres memory authority, a cell, and a replica count above 1. Live memories, and documents with their originals, move while this daemon is stopped. Run the export under this directory's settings and [the sealing root Lite starts with](../use-cases/loom-lite.md#moving-to-the-full-server), which opens the model settings saved in the dashboard. Once model settings are saved there, the export stops without it. With sign-in off and no sealing root given, that root is Lite's signing root: pass its value, `LOOM_JWT_SECRET`, else the directory's `loom.key`, as `LOOM_SEALING_SECRET`. For `loom.key`, run this line on its own first:
+
+```bash
+export LOOM_SEALING_SECRET="$(cat ~/.loom/lite/loom.key)"
+```
+
+Then:
 
 ```bash
 export LOOM_STORAGE=chdb
 export LOOM_CHDB_PATH=~/.loom/lite
 export LOOM_ENV_FILE=~/.loom/lite/loom.env
-# only with sign-in off and neither LOOM_SEALING_SECRET nor LOOM_JWT_SECRET set
-export LOOM_SEALING_SECRET="$(cat ~/.loom/lite/loom.key)"
 loom instance export --org <org> --out ./loom-bundle
 ```
 

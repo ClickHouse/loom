@@ -20397,7 +20397,36 @@ in ClickHouse as before.
      and `tests/unit/test_knowledge_removals_domain.py` check N's side; the
      mixed-version gate does not check this rule.
 
-844. **The parties a call runs through are part of its caller on N** (`Idempotency-Key`,
+844. **`context.pack` fences a section that prints a check line** (no migration; no
+     stored form, wire field or setting differs). A decision's `Check …` line quotes a
+     meeting's words and may suggest a glossary term that was copied, and its flag keeps
+     no class for either. N's `context.pack` fences, in `rendered`, a `decisions`,
+     `memories`, `taken_up_memories` or `private_notes` section that prints such a line,
+     whatever the decision's class, and sets `section_meta.<section>.copied`; N-1 prints
+     the section as written and sets `copied` only when a line of it names a copied
+     class. N keeps the fence's room in the section's budget (`fence_room`) whenever a
+     line it may print has a check line, so its section can end a line earlier than
+     N-1's. `sections` and `blocks` carry the body unfenced on both builds. Each process
+     renders its own packs, so while both builds serve, the same call reads the section
+     fenced from N and as written from N-1. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_context_pack_decisions.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+845. **A live profile in the worker routes file** (the source worker and the worker routes
+     file, no migration): a routes file profile entry may carry `live_ops: true`, which
+     marks its digest as a live profile's whose mapped operations the worker runs on
+     `POST /v1/live-op`. A server one release behind refuses to load a routes file that
+     holds the key, so it is added only once every server replica runs N, and removed
+     before a server rollback. A worker one release behind refuses to start on a
+     configuration that holds `live_ops`; one without the key answers the route `404`,
+     which Loom reads as `denied`. So every worker replica that serves live profiles runs
+     N before its digests go into the routes file. N's routes leave such a profile out of
+     the approval list, refuse it as a document source and enroll no account on it, so a
+     document source never reads through it on either build. `tests/unit/test_mcp_worker_route_config.py`
+     and `tests/unit/test_mcp_worker_routes.py` check N's side, and the mixed-version
+     gate does not check this rule.
+
+846. **The parties a call runs through are part of its caller on N** (`Idempotency-Key`,
      `_idempotency_key`; no migration, no stored form, no wire field): a stored answer
      belongs to the caller that caused it, and a party a call runs through is part of
      that caller. N keeps each stored idempotent answer for the caller, and the caller
