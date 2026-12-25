@@ -2418,6 +2418,9 @@ class BackendUnavailableError(LoomServerError):
     `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the
     namespace's vocabulary or its entity types could not be read: nothing was filtered,
     so resend the call.
+    `erasure.suppressions_remove` with `address` answers it when resolving the link could
+    not read what `knowledge.source.locate` reads, or more keep-out entries hold the
+    link's addresses than `erasure_keep_out_max_entries`: nothing was removed.
     `namespace.confirm_ontology` answers it with `reason: "ref_access_unread"` when the
     repository registry or a grant that decides whether the caller reads a stale ref's
     repository could not be read: nothing was written; resend the call.

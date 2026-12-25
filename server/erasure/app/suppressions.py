@@ -39,6 +39,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.source_locate import UNRECOGNISED_WORDS
 from server.memory.app.provenance import writer_actor
 from server.observability import degradations
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -55,9 +56,6 @@ LET_BACK = (
 # Another Remove of the same entry held its claim past the wait.
 _BUSY = "another Remove of this keep-out entry is being saved; retry shortly"
 _NO_DROPS = store.Dropped(0, 0, 0, None)
-# The longest the held-out count beside a page may run, all its statements together: it
-# hashes every address of the namespace, and the page answers without it rather than wait.
-_HELD_OUT_READ_S = 5.0  # not a setting: a count that must not hold the page it is beside
 
 
 async def handle_erasure_suppressions_list(
@@ -97,14 +95,15 @@ async def _held_out(
 ) -> dict[str, int | None]:
     """Per entry of the page that keeps documents out whole, how many of them the namespace
     does not store, from the reads of the documents at all their hashes
-    (`document_state.stored_at`). A count that fails or runs past `_HELD_OUT_READ_S` leaves
-    each such count None, noted in `degraded`, so the entries and their Remove stay
-    listed."""
+    (`document_state.stored_at`), which hashes every address of the namespace. A count
+    that fails or runs past `erasure_held_out_read_s` leaves each such count None, noted in
+    `degraded`, so the entries and their Remove stay listed."""
     added = {str(r["entry_id"]): r["added_sha256"] for r in rows if r["added_sha256"]}
     if not added:
         return {}
-    read_s = class_timeout_s("read")
-    bound_s = min(read_s, _HELD_OUT_READ_S) if read_s > 0 else _HELD_OUT_READ_S
+    bound_s = settings.erasure_held_out_read_s
+    if (read_s := class_timeout_s("read")) > 0:
+        bound_s = min(read_s, bound_s)
     try:
         # One deadline over every statement of the count, each stopped when it is cut.
         async with asyncio.timeout(bound_s):
@@ -262,7 +261,9 @@ async def _resolved(org: str, namespace: str, given: str) -> str:
     """The one address `given` resolves to, as Check a link resolves it. A match answered
     by its listing state alone (an item the caller is not admitted to) carries no address,
     so a link with only such matches is not recognised, in the words of one nothing
-    resolves."""
+    resolves. Resolving reads what `knowledge.source.locate` reads, the entries holding
+    the link's addresses included: a failed read, or more holders than
+    `erasure_keep_out_max_entries`, answers its BackendUnavailableError before any write."""
     resolved = await source_locate.resolve_entry(org, namespace, given)
     addresses = sorted({a for _, a in resolved.addresses})
     if not addresses:

@@ -37,6 +37,7 @@ from server.knowledge.app.suppression import SUPPRESSED_EVENT
 from server.observability import degradations
 from server.observability.audit import audit_row
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit import speaker_world as sw
 from tests.unit.claims_fake import memory_claims
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -563,7 +564,7 @@ async def test_a_held_out_count_that_cannot_be_read_leaves_the_entries_listed(
         ANA_ENTRY: None,
         BEN_ENTRY: None,
     }
-    assert bounds == [suppressions._HELD_OUT_READ_S]
+    assert bounds == [settings.erasure_held_out_read_s]
     [note] = degradations.current()
     assert note.startswith("erasure.suppressions_list: held_out_unread")
     [logged] = [r for r in caplog.records if r.name == suppressions.__name__]
@@ -590,7 +591,7 @@ async def test_the_held_out_count_runs_beside_the_page_under_one_deadline(
 
     monkeypatch.setattr(store, "dropped_counts", dropped_once_the_count_runs)
     monkeypatch.setattr(document_state, "stored_at", stored_at)
-    monkeypatch.setattr(suppressions, "_HELD_OUT_READ_S", 0.05)
+    monkeypatch.setattr(settings, "erasure_held_out_read_s", 0.05)
     degradations.begin()
     out = {e.entry_id: e for e in (await _list()).entries}
     assert {e.documents_held_out for e in out.values()} == {None}

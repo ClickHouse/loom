@@ -3746,6 +3746,12 @@
           "type": "integer",
           "description": "Bytes of text after which an `erasure.export` page ends its `conversations`, `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the row that crosses it."
         },
+        "erasure_held_out_read_s": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds the words-kept-out list gives its count of documents kept out whole, all its statements together (at most the read timeout); past it the page answers without it."
+        },
         "erasure_keep_out_max_entries": {
           "default": 10000,
           "maximum": 50000,

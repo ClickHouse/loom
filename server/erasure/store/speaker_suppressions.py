@@ -318,7 +318,7 @@ async def mark_removed(
     removed = _next_version(
         org, namespace, row, state="removed", removed_by=by, removed_at=naive_utc_now_ms()
     )
-    await _write(removed, ch)
+    await _write(removed, ch, stored=row)
 
 
 async def remove_address(
@@ -345,8 +345,9 @@ async def _write(
     row: dict[str, Any], ch: _CHClient | None, *, stored: Mapping[str, Any] | None = None
 ) -> None:
     """Insert `row` through `governed_write`. `stored` is the entry's row as `entry`'s
-    sequential read just returned it, compared instead of a read of its own; that read
-    selects no org or namespace, so the row's are its key."""
+    sequential read just returned it, which every next version is built from, compared
+    instead of a read of its own; that read selects no org or namespace, so the row's are
+    its key. A new entry has none, and `governed_write` reads the key itself."""
     client = ch or _default_client()
     held = (
         None if stored is None else [{**stored, "org": row["org"], "namespace": row["namespace"]}]
