@@ -23,6 +23,16 @@ const { answerScope, buildObservation, fallbackReason, withoutMiddle } = await i
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 
+test("only explicit run expiry requests expiry at observation capture", async () => {
+  for (const mode of ["", "keep", "demote", "invalid", " EXPIRE "]) {
+    await withEnv({ LOOM_PLUGIN_RUN_RETAIN: mode }, () => {
+      const body = buildObservation("PostToolUse", { tool_name: "Read" }, scope);
+      if (mode === " EXPIRE ") assert.equal(body.demote_after_capture, true);
+      else assert.ok(!("demote_after_capture" in body));
+    });
+  }
+});
+
 test("an observation carries the server's canonical fields, bounded", () => {
   const body = buildObservation(
     "PostToolUse",

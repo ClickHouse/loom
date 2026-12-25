@@ -2890,6 +2890,12 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
     assert "export each once those have run" in text, text
     assert "has judged, in 2 of the 40 namespaces to export," in text, text
     assert "export each once an admin" in text, text
+    assert (
+        "Copies left by an erasure that named the person by upstream ids alone are listed only "
+        "by a preview that matches one of those ids in a namespace it searches, such as a "
+        "namespace that holds a source of the id's kind, or a repository namespace for a login."
+        in text
+    ), text
     assert "counted in both" not in text, text
     assert text.count("o/z") == 2, text  # in the list of names, and in what it holds
     assert text.endswith("o/z (erasures: e1, e2)."), text
