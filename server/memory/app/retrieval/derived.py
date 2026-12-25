@@ -288,7 +288,7 @@ async def _live_operands(
     """The liveness test of the operands `matched` selects: the memory at the operand's
     key, judged at its newest version (FINAL) under the namespace condition the request
     reads (`label_scope.where`), with a pack's `rule` one the pack would serve, and with
-    `probation` none an external row nobody attested holds; and the classes of those
+    `probation` not one that is `external` and unattested; and the classes of those
     memories, a scalar the aggregate selects, which its items' text is served under. Each
     reads loom.memory at the matched operands' keys alone, which is a range of its sort
     key, never the namespace."""

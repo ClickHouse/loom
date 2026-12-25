@@ -808,12 +808,13 @@ class _PromptLLM(_LLM):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("copied", "stored"), [("external", "external"), ("", "imported")])
+@pytest.mark.parametrize(("copied", "stored"), [("imported", "imported"), ("", "imported")])
 async def test_a_merge_of_a_copied_memory_takes_its_class_and_fences_it_in_the_prompt(
     monkeypatch: pytest.MonkeyPatch, copied: str, stored: str
 ) -> None:
     # A merged row that names no class counts as copied; the summary is stored under the
     # class, never with a fence marker, and each member's value reaches the model fenced.
+    # `imported` is the one copied class a merge can carry: no external row is a candidate.
     from server.memory.domain.prompt_fence import FENCE_NOTE
 
     async def _no_emb_tomb(*_a: Any, **_k: Any) -> int:

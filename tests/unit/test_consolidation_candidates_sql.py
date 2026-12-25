@@ -208,9 +208,10 @@ _HELD = {
 
 
 def test_a_named_row_that_is_held_or_under_review_is_not_read() -> None:
-    """Rows put under review, pinned, locked, labelled `high` or deleted after a preview.
-    Fails when the read that names such a row's id and key answers it: an apply would
-    take it as a member still as previewed and retire it."""
+    """Rows put under review, pinned, locked, labelled `high` or deleted after a preview,
+    and an external row, which a preview another build made may name. Fails when the read
+    that names such a row's id and key answers it: an apply would take it as a member
+    still as previewed and retire it."""
     ids = tuple(f"{n}0000000-0000-4000-8000-000000000000" for n in range(1, len(_HELD) + 1))
     held = [
         _row(f"k_{column}", 100, _ONES, ["bowie"], memory_id, **{column: value})

@@ -324,13 +324,24 @@ def test_the_answer_class_reads_the_class_each_input_carries(name: str) -> None:
 
 @pytest.mark.parametrize(
     "copied",
-    ["ranked", "memories", "followed_from", "passages", "other_claims", "order", "nr", "deep"],
+    [
+        "ranked",
+        "memories",
+        "followed_from",
+        "passages",
+        "other_claims",
+        "order",
+        "nr",
+        "deep",
+        "run_blocks",
+    ],
 )
 def test_the_answer_class_reads_every_input_a_synthesis_read(copied: str) -> None:
     """Each input the synthesis reads moves the class alone, so dropping one fails: the
     ranked rows, the window, the pool the bridge entities came from, the knowledge
-    passages, a disputed definition's other claims, and the turns of the order window,
-    the not-recorded second reading and the deep pass."""
+    passages, a disputed definition's other claims, the turns of the order window, the
+    not-recorded second reading and the deep pass, and the working-memory blocks of the
+    run the ask names, which name no class."""
     from server.memory.app.ask.context_blocks import AskBlock
     from server.memory.app.ask.pipeline import _answer_class
     from server.memory.domain.use_guidance import DefinitionDisputeDetail
@@ -353,16 +364,20 @@ def test_the_answer_class_reads_every_input_a_synthesis_read(copied: str) -> Non
         memories=rows("memories"),
         followed_from=rows("followed_from"),
     )
-    reader = SimpleNamespace(order_turns_text="turns" if copied == "order" else "")
+    reader = SimpleNamespace(
+        order_turns_text="turns" if copied == "order" else "",
+        scratchpad="[block] the tool said" if copied == "run_blocks" else "",
+    )
     ans = SimpleNamespace(
         when_turns_used=2 if copied == "nr" else 0,
         answered_depth="raw" if copied == "deep" else "excerpt",
     )
     block = AskBlock(passages=tuple(rows("passages")))
-    turns = copied in ("order", "nr", "deep")
+    turns = copied in ("order", "nr", "deep", "run_blocks")
     assert _answer_class(run, reader, ans, block) == ("imported" if turns else "external")
     every = SimpleNamespace(ranked=[_classed("asserted")], memories=[], followed_from=[])
-    assert _answer_class(every, SimpleNamespace(order_turns_text=""), ans, AskBlock()) == (
+    plain = SimpleNamespace(order_turns_text="", scratchpad="")
+    assert _answer_class(every, plain, ans, AskBlock()) == (
         "imported" if copied in ("nr", "deep") else ""
     )
 

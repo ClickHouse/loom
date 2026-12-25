@@ -189,9 +189,11 @@ async def _reuse_precedent(
 def _answer_class(run: _AskRun, reader: _AskReader, ans: _AskAnswer, block: AskBlock) -> str:
     """The class a synthesized answer is served under (`answer_class`): that of the pool's
     rows, the rows its bridge entities were read from and the knowledge passages, or
-    `imported` when a synthesis read session turns, which name no class: the order
-    window's, the not-recorded second reading's or the deep pass's."""
-    if reader.order_turns_text or ans.when_turns_used > 0 or ans.answered_depth == "raw":
+    `imported` when a synthesis read text that names no class: the working-memory blocks
+    of the run the ask names, which can hold a tool's output, or session turns (the order
+    window's, the not-recorded second reading's or the deep pass's)."""
+    turns = reader.order_turns_text or ans.when_turns_used > 0 or ans.answered_depth == "raw"
+    if reader.scratchpad or turns:
         return "imported"
     return answer_class([*run.ranked, *run.memories, *run.followed_from], block.passages)
 

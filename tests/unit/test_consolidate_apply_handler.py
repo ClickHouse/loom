@@ -251,13 +251,14 @@ async def test_applying_a_previewed_cluster_calls_no_model_and_embeds_once(
     assert world.claims == [('consolidate-apply:["o", "n", "a", "u"]', 120)]
 
 
-@pytest.mark.parametrize("copied", ["imported", "external"])
 @pytest.mark.asyncio
 async def test_a_summary_sent_back_fenced_as_served_is_applied_under_the_copied_class(
-    monkeypatch: pytest.MonkeyPatch, copied: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A copied cluster's summary reaches an MCP client fenced; that client sends it back
     # as it read it. Fails when the apply skips it, or stores the fence or no copied class.
+    # `imported` is the one copied class a merge can carry: no external row is a candidate.
+    copied = "imported"
     from server.memory.domain import prompt_fence
 
     rows = _two_row_cluster()

@@ -19334,6 +19334,7 @@ in ClickHouse as before.
      leaves the column, which N-1 neither reads nor writes.
      `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
      check this rule.
+
 807. **A person erasure erases the rows its requester adds from the identifier search
      once every process runs the step that does** (`406_person_added_rows_gate.sql`, no
      statement; `scopes.PERSON_ADDED_MIGRATION`). N's `erasure.speaker_preview` takes
