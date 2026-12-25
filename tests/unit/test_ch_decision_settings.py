@@ -1237,6 +1237,7 @@ async def _own_uploaded_originals(client: _SettingsRecorder) -> None:
             ch=client,  # type: ignore[arg-type]
         )
     assert len(client.sent) == 1
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
 async def _provisioning_decision(client: _SettingsRecorder) -> None:

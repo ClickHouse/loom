@@ -226,6 +226,15 @@ it: the head, an older version whose row is stored, or the head of a deleted doc
 (`legal_holds.held_originals`).
 An open job needs the file it was uploaded with, the transcript it reads and the artifact it
 stored.
+Ahead of this step a purge of every version of an address deletes the address's jobs created
+before its removal under the ClickHouse authority, unless the address was written since the
+purge's first read, and only the finished ones under the Postgres authority, where an open one
+stays until a later pass; a purge below a live head's revision or of named revisions deletes no
+job.
+An open job a purge leaves at a purged address keeps its file, its transcript and its artifact
+until it ends or its row is dropped after its retention (at a merge under the ClickHouse
+authority, by the `knowledge_pg_retention_sweep` worker under the Postgres authority), and the
+original-blob GC then deletes what nothing names, once the namespace has no active hold.
 Under the Postgres authority the step also keeps an original that a stored version names at
 an address whose head committed in Postgres, published to ClickHouse or not, carries a held
 source's tag.
