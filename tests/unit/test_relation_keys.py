@@ -28,9 +28,9 @@ def test_single_valued_relation_names_the_key() -> None:
     )
     c = _f(
         "rex_holt_position",
-        "The chief executive officer of Fabrikam Inc. is Mara Lind.",
-        ["fabrikam inc", "mara lind"],
-        [("fabrikam inc", "ceo_of", "mara lind")],
+        "The chief executive officer of Fabrikam Inc. is Dev Sorrell.",
+        ["fabrikam inc", "dev sorrell"],
+        [("fabrikam inc", "ceo_of", "dev sorrell")],
     )
     assert relation_canonical_key(b) == "fabrikam_inc_ceo_of" == relation_canonical_key(c)
     # a namespace declaration makes author_of single-valued for that corpus
@@ -47,9 +47,9 @@ def test_ambiguous_or_foreign_relations_keep_the_model_key() -> None:
     assert relation_canonical_key(two) is None
     foreign = _f(
         "k",
-        "Velmora was developed by Northwind Group.",
-        ["velmora", "northwind group"],
-        [("someone else", "ceo_of", "northwind group")],
+        "Velmora was developed by Quarrow Group.",
+        ["velmora", "quarrow group"],
+        [("someone else", "ceo_of", "quarrow group")],
     )
     assert relation_canonical_key(foreign) is None
     none = _f("k", "User likes tea.", ["user"], [])
@@ -77,11 +77,11 @@ def test_apply_rewrites_only_what_has_a_canonical_key() -> None:
     # the value's leading subject counts when the entity list missed it
     v = _f(
         "k",
-        '"Ada Quill died in the city of New York City."',
+        '"Lise Ambry died in the city of New York City."',
         ["new york city"],
-        [("ada quill", "die_in", "new york city")],
+        [("lise ambry", "die_in", "new york city")],
     )
-    assert relation_canonical_key(v) == "ada_quill_die_in"
+    assert relation_canonical_key(v) == "lise_ambry_die_in"
 
 
 def test_the_key_spells_the_relation_as_written_so_it_matches_a_model_key() -> None:

@@ -48,10 +48,10 @@ def _conflict(a, b):
 
 def test_superseded_rows_leave_the_pool_and_chunks_stay() -> None:
     hits = [
-        _hit("contoso_ceo", "The chief executive officer of Contoso is Hugo Banks."),
+        _hit("contoso_ceo", "The chief executive officer of Contoso is Bram Hollis."),
         _hit(
             "contoso_ceo_of",
-            "The chief executive officer of Contoso is Ivo Lark.",
+            "The chief executive officer of Contoso is Dara Voss.",
             status="superseded",
         ),
         _hit("chunk:c:2", "Some text.", source="chunk", status=""),
@@ -65,29 +65,29 @@ def test_stale_sentences_are_masked_in_chunks_and_summaries_only() -> None:
     old = [
         _hit(
             "contoso_ceo",
-            "The chief executive officer of Contoso is Ivo Lark.",
+            "The chief executive officer of Contoso is Dara Voss.",
             status="superseded",
         )
     ]
     hits = [
-        _hit("contoso_ceo", "The chief executive officer of Contoso is Hugo Banks."),
+        _hit("contoso_ceo", "The chief executive officer of Contoso is Bram Hollis."),
         _hit(
             "summary:chunk-00002",
-            "The chief executive officer of Contoso is Ivo Lark. Kestrel Phone was developed by Contoso. "
-            "The chief executive officer of Contoso is Hugo Banks.",
+            "The chief executive officer of Contoso is Dara Voss. Orvane Phone was developed by Contoso. "
+            "The chief executive officer of Contoso is Bram Hollis.",
             source="summary",
             status="",
         ),
-        _hit("chunk:chunk-00002:1", "Ivo Lark is a citizen of India.", source="chunk", status=""),
+        _hit("chunk:chunk-00002:1", "Dara Voss is a citizen of India.", source="chunk", status=""),
     ]
     out, n = _mask(hits, old)
     assert n == 1
-    assert out[0].content_excerpt.endswith("Hugo Banks.")  # fact rows untouched
-    assert "Lark" not in out[1].content_excerpt.split("Kestrel")[0]
-    assert "Kestrel Phone was developed by Contoso." in out[1].content_excerpt
-    assert "Hugo Banks" in out[1].content_excerpt  # the current statement stays
+    assert out[0].content_excerpt.endswith("Bram Hollis.")  # fact rows untouched
+    assert "Voss" not in out[1].content_excerpt.split("Orvane")[0]
+    assert "Orvane Phone was developed by Contoso." in out[1].content_excerpt
+    assert "Bram Hollis" in out[1].content_excerpt  # the current statement stays
     # A sentence about the same entity that does not restate the attribute survives.
-    assert out[2].content_excerpt == "Ivo Lark is a citizen of India."
+    assert out[2].content_excerpt == "Dara Voss is a citizen of India."
 
 
 def test_masking_is_silent_without_superseded_rows_or_distinguishing_tokens() -> None:
@@ -173,8 +173,8 @@ def test_same_value_for_different_subjects_is_not_a_conflict() -> None:
     # the middle, or sharing a token.
     assert _conflict("The capital of France is Paris.", "The capital of France is Harare.")
     assert _conflict(
-        "Eli Marsh plays the position of center.",
-        "Eli Marsh plays the position of quarterback.",
+        "Wes Dunmore plays the position of center.",
+        "Wes Dunmore plays the position of quarterback.",
     )
     assert _conflict(
         "The author of Our Mutual Friend is Lena Hawkes.",
@@ -293,10 +293,10 @@ def test_write_order_breaks_a_created_at_tie_by_version_and_long_values_still_co
     kept, retired = resolve_templated_conflicts(hits)
     assert [h.memory_key for h in retired] == ["christianity_foundation_jerusalem"]
     assert kept[0].memory_key == "christianity_foundation_taipei"
-    # A titled value ("Noel Hart, Baron Hart of Birkenhead") is still one value.
+    # A titled value ("Ned Corley, Baron Corley of Birkenhead") is still one value.
     assert _conflict(
-        "The director of Fabrikam Broadcasting Corporation is Noel Hart, Baron Hart of Birkenhead.",
-        "The director of Fabrikam Broadcasting Corporation is Nora Pike.",
+        "The director of Halden Broadcasting Corporation is Ned Corley, Baron Corley of Birkenhead.",
+        "The director of Halden Broadcasting Corporation is Asha Kember.",
     )
 
 
