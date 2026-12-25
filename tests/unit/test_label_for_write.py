@@ -258,7 +258,7 @@ async def test_unreadable_label_state_is_derivation_pending(world: World) -> Non
 async def test_an_unread_grant_is_derivation_pending(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def down(org: str, names: Any) -> Any:
+    async def down(org: str, names: Any, **_: Any) -> Any:
         raise TimeoutError("down")
 
     monkeypatch.setattr(labels.namespace_labels, "grant_facts", GRANT_FACTS)

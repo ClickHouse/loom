@@ -185,9 +185,8 @@ class GrantsRevokeInput(BaseModel):
     # An address no verified account holds that never held a row here takes the rows of
     # the unverified accounts naming it.
     subject: str
-    # Report the rows the revoke would hide from readers outside the namespace's remaining
-    # grants, per place the caller reads, and change nothing. Refused wherever the revoke
-    # would be.
+    # List the places the revoke would hide rows in, with their estimated rows, and change
+    # nothing; default false.
     dry_run: bool = False
 
 

@@ -1307,7 +1307,9 @@ source row that carries a label or a removal (422 `LABELLED_COPY_REFUSED`, a rul
 `labelled`), and a source namespace with a default label (422 `VALIDATION_FAILED`, reason
 `source_labelled`, and a rule out of one stands `restricted`). A copy that replica refused
 during the upgrade writes nothing, and is asked again once every replica runs the new
-build.
+build. The new build's dashboard and `loom copy-rule run` no longer word the rule's
+`labelled` and `labelled_copy_refused`: a run that replica answered lists such a memory as
+held back for a reason the dashboard does not know, and the CLI prints the code.
 
 ## The speaker erasure request
 

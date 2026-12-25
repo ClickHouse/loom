@@ -203,7 +203,7 @@ Remove a subject's grant on a namespace.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `subject` | `str` | required | Whose grant to revoke: a login handle, an email or a service-account `sub`; the person's row under each verified spelling goes, and a pending request is rejected. |
-| `dry_run` | `bool` | `False` | Report the rows the revoke would hide from readers outside the namespace's remaining grants, per place the caller reads, and change nothing. |
+| `dry_run` | `bool` | `False` | List the places the revoke would hide rows in, with their estimated rows, and change nothing; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

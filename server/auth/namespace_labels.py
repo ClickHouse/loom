@@ -49,6 +49,7 @@ import time
 from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
+from itertools import batched
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
@@ -1030,11 +1031,12 @@ async def _reader_handle(org: str, address: str) -> str:
 async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts:
     """What holds now for `target`'s removals of `names` (`label_scope.grant_facts` over
     the org's `primitives`), which a write's label removes under `public`, `everyone` and
-    `org_readable`. Raises `LabelStateUnavailable` when the label state, the collection
+    `org_readable`. No incarnation is read, so each is 0: a write's label takes them from
+    its evidence. Raises `LabelStateUnavailable` when the label state, the collection
     tree or a grant cannot be read."""
     wanted = set(names)
     try:
-        p = await primitives(org, {target, *wanted})
+        p = await primitives(org, {target, *wanted}, incarnations=False)
     except LabelStateUnavailable:
         raise
     except Exception as e:  # an unread grant refuses the write (503), never decides a removal
@@ -1044,14 +1046,15 @@ async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts
     return label_scope.grant_facts(target, wanted, p)
 
 
-async def primitives(org: str, names: Iterable[str]) -> Primitives:
+async def primitives(org: str, names: Iterable[str], *, incarnations: bool = True) -> Primitives:
     """The org facts the lapse rule reads for `names`, from values cached until a change
     moves their watermark: the label state (default labels, working namespaces), the
     collection tree, the grants to everyone and to the public and, when a name is code,
-    the repositories' audience grants, beside the incarnations of the names, read by key.
-    A collection's grant counts once it is in the tree. Raises `LabelStateUnavailable`
-    when the label state or the audience grants cannot be read, and the grant cache's
-    error when a grant cannot."""
+    the repositories' audience grants, beside the incarnations of the names, read by key
+    unless `incarnations` is false (none is then read, and each is 0). A collection's
+    grant counts once it is in the tree. Raises `LabelStateUnavailable` when the label
+    state or the audience grants cannot be read, and the grant cache's error when a grant
+    cannot."""
     from server.auth import authz, sharing
     from server.auth.directory import directory
 
@@ -1064,7 +1067,9 @@ async def primitives(org: str, names: Iterable[str]) -> Primitives:
     public = await grant_cache.grant_map(org, PUBLIC)
     code = frozenset(n for n in wanted if directory().code_entry(org, n) is not None)
     return Primitives(
-        incarnations=MappingProxyType(await _incarnations(org, sorted(wanted))),
+        incarnations=MappingProxyType(
+            await _incarnations(org, sorted(wanted)) if incarnations else {}
+        ),
         everyone_direct=_granted(everyone, tree.parent),
         public_direct=_granted(public, tree.parent),
         parent=MappingProxyType(tree.parent),
@@ -1233,26 +1238,29 @@ async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], 
     target, and whether the list was cut at `LAPSE_PREVIEW_TARGETS_MAX`. A target is
     listed only when it holds rows, or entries no count has estimated yet, and the caller
     reads it: one the gate refuses or cannot verify leaves no trace, its name, its count
-    or its absence. The gate is asked `_GATE_CHECKS_AT_ONCE` targets at a time, and keeps
-    none of its checks for a repeat of the call: they decide what the reply lists, not a
-    namespace the call acts on."""
+    or its absence. The gate is asked about `_GATE_CHECKS_AT_ONCE` targets at a time, in
+    order, until more than the bound are listed, and keeps none of its checks for a repeat
+    of the call: they decide what the reply lists, not a namespace the call acts on."""
     from server.auth import authz
-    from server.core.background import bounded_gather
     from server.operations.base import Role
 
     newly = await newly_lapsing(org, change)
     # A cleared entry still lapses, and a count found it on no row.
     live = {t: [r for r in held if not r.cleared] for t, held in newly.items()}
     targets = sorted(t for t, held in live.items() if held)
+    out: list[Withheld] = []
     with request_work.handler_checks_unnoted():
-        verdicts = await bounded_gather(
-            _GATE_CHECKS_AT_ONCE, (authz.row_reach(org, t, Role.VIEWER) for t in targets)
-        )
-    out = [
-        Withheld(t, sum(r.est_rows for r in live[t]), all(r.est_rows for r in live[t]))
-        for t, verdict in zip(targets, verdicts, strict=True)
-        if verdict is True
-    ]
+        for chunk in batched(targets, _GATE_CHECKS_AT_ONCE):
+            verdicts = await gather_or_cancel(
+                *(authz.row_reach(org, t, Role.VIEWER) for t in chunk)
+            )
+            out.extend(
+                Withheld(t, sum(r.est_rows for r in live[t]), all(r.est_rows for r in live[t]))
+                for t, verdict in zip(chunk, verdicts, strict=True)
+                if verdict is True
+            )
+            if len(out) > LAPSE_PREVIEW_TARGETS_MAX:
+                break
     return out[:LAPSE_PREVIEW_TARGETS_MAX], len(out) > LAPSE_PREVIEW_TARGETS_MAX
 
 

@@ -750,7 +750,7 @@ async def test_the_grant_facts_tell_org_readable_code_from_collections(
     told apart from a collection granted to everyone: an `org_readable` removal and an
     `everyone` one are recorded under different rules."""
 
-    async def primitives(org: str, names: Any) -> Primitives:
+    async def primitives(org: str, names: Any, **_: Any) -> Primitives:
         return Primitives(
             everyone_direct=frozenset({"col-all"}),
             parent={"col-all": "", "col-other": ""},
@@ -766,7 +766,7 @@ async def test_the_grant_facts_tell_org_readable_code_from_collections(
 async def test_grant_facts_that_cannot_be_read_say_the_label_state_is_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def primitives(org: str, names: Any) -> Primitives:
+    async def primitives(org: str, names: Any, **_: Any) -> Primitives:
         raise TimeoutError("grants down")
 
     monkeypatch.setattr(namespace_labels, "primitives", primitives)

@@ -10,6 +10,8 @@ them; the caller reads `t1` and not `t2`."""
 
 from __future__ import annotations
 
+import asyncio
+import math
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -155,6 +157,35 @@ async def test_the_cut_is_taken_after_the_reach_filter(world: Any) -> None:
     assert ([w.target for w in listed], cut) == (names[:200], True)
 
 
+async def test_the_gate_is_not_asked_past_the_targets_the_reply_lists(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a dry run over 2,000 targets the caller reads asks the gate about every
+    one of them, or all at once, to list 200: it asks in order, a batch at a time, and
+    stops after the batch that lists more than the bound."""
+    summary, _ = world
+    names = [f"t{i:04}" for i in range(2000)]
+    summary.entries = [Removal(t, "n", 0, "everyone", est_rows=1) for t in names]
+    asked: list[str] = []
+    running = peak = 0
+
+    async def row_reach(org: str, namespace: str, role: Any = None) -> bool:
+        nonlocal running, peak
+        asked.append(namespace)
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    listed, cut = await namespace_labels.lapse_preview(ORG, REVOKE)
+    assert ([w.target for w in listed], cut) == (names[:200], True)
+    # The batches up to the one that lists the 201st target, and no more.
+    batch = namespace_labels._GATE_CHECKS_AT_ONCE
+    assert (asked, peak) == (names[: math.ceil(201 / batch) * batch], batch)
+
+
 # A repository the public reads by its audience grants, `code-a`, with the branch
 # `code-a-1` that takes its readers; `n` is a collection everyone in the org reads.
 _REPOSITORY = Primitives(
@@ -292,7 +323,8 @@ async def test_the_facts_are_read_from_the_grants_the_tree_and_the_label_state(
     the collection tree; mixes the grants to everyone and to the public; or misses a code
     namespace, its org-readable mark, a default label, a working namespace or an
     incarnation. The names a working namespace's default label holds are asked too, since
-    the public reaches it through them."""
+    the public reaches it through them. Fails too when a write's grant facts read an
+    incarnation, a statement every labelled write would pay for nothing."""
     tree = {"col-a": "", "col-b": "col-a", "col-c": ""}
     grants = {
         # A revoked grant (rank 0), and a grant on a name the tree does not hold, add none.
@@ -324,8 +356,14 @@ async def test_the_facts_are_read_from_the_grants_the_tree_and_the_label_state(
     monkeypatch.setattr(directory, "_directory", _Directory())
     try:
         p = await namespace_labels.primitives(ORG, ["w", "code-y-1", "code-z", "code-r", "t"])
+        written = await namespace_labels.grant_facts(ORG, "t", ["col-b", "code-x", "code-r"])
     finally:
         grant_cache.clear()
+    # A write's facts read no incarnation: its label takes them from its evidence.
+    assert (written.granted_everyone, dict(written.incarnations)) == (
+        {"col-b", "code-x"},
+        {"code-r": 0, "code-x": 0, "col-b": 0},
+    )
     assert (p.everyone_direct, p.public_direct, dict(p.parent)) == ({"col-a"}, {"col-c"}, tree)
     assert (p.code, p.org_readable) == ({"code-x", "code-y-1", "code-z", "code-r"}, {"code-x"})
     assert (dict(p.default_label), p.working_for) == ({"w": ("code-x",)}, {"w"})

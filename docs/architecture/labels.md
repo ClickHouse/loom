@@ -57,32 +57,33 @@ for a content table in none of the three, and for a labelled table whose columns
 `schemas/schema.sql` lacks.
 
 `memory.promote` and `memory.move_to_team` copy no labelled row out of its namespace, which
-they would store as it is. The copy would be stored in the destination itself, whose reads check no label set, so every reader there would be
-served it. A removal the row carries was judged for the readers of the row's namespace, and
-can be wrong for the destination from its first read: an `everyone` removal says that every
-reader of the row's namespace reads the removed one, which the readers of a public
-destination need not. The destination's summary lists none of the row's removals either, so
-none of them would lapse there. `label_scope.copy_widens` decides, and
-`refuse_labelled_copy` in `server/memory/domain/labels.py` refuses with 422
-`LABELLED_COPY_REFUSED` before anything is written: a row stored in a shadow, one that
-holds a label set or entries, and one that carries a removal, unless the copy stays in the
-row's own namespace, whose summary tests its removals. A removal of the destination itself
-is refused too. No reader of the destination needs it, but a row that carries it is
-labelled, so the destination's `namespace.snapshot` (`labels_not_in_release`) and an
-instance export that selects it would refuse from then on. Moving a private note that
-carries its team's removal into that team therefore answers 422. `memory.promote` copies
-into `loom.shared`, which has no label column and so keeps no removal: it refuses every
-one, its own namespace's included (`refuse_labelled_copy` with no destination namespace).
-`memory.copy_to`, `memory.cross_promote` and a copy rule's run copy a labelled row: they
-compute a label of their own for the copy ([lapsed removals](#lapsed-removals)).
+they would store as it is. The copy would be stored in the destination itself, whose reads
+check no label set, so every reader there would be served it. A removal the row carries was
+judged for the readers of the row's namespace, and can be wrong for the destination from
+its first read: an `everyone` removal says that every reader of the row's namespace reads
+the removed one, which the readers of a public destination need not. The destination's
+summary lists none of the row's removals either, so none of them would lapse there.
+`label_scope.copy_widens` decides, and `refuse_labelled_copy` in
+`server/memory/domain/labels.py` refuses with 422 `LABELLED_COPY_REFUSED` before anything
+is written: a row stored in a shadow, one that holds a label set or entries, and one that
+carries a removal, unless the copy stays in the row's own namespace, whose summary tests
+its removals. A removal of the destination itself is refused too. No reader of the
+destination needs it, but a row that carries it is labelled, so the destination's
+`namespace.snapshot` (`labels_not_in_release`) and an instance export that selects it would
+refuse from then on. Moving a private note that carries its team's removal into that team
+therefore answers 422. `memory.promote` copies into `loom.shared`, which has no label
+column and so keeps no removal: it refuses every one, its own namespace's included
+(`refuse_labelled_copy` with no destination namespace). `memory.copy_to`,
+`memory.cross_promote` and a copy rule's run copy a labelled row: they compute a label of
+their own for the copy ([lapsed removals](#lapsed-removals)).
 
 A copy rule's candidates are the source's own rows, read in the call's label scope: a row
-whose removal lapsed for the caller is no candidate, as for a missing row, so a preview never
-names it. A row of the source's shadow is never one, since a rule never copies it, so an
-owner's run and the worker's scheduled run, which has no caller and reads no shadow, count
-the same rows toward the bound of 1,000 candidates. A run's write reads its source again: a
-read that finds another row under the key than the one evaluated, such as a newer row of the
-shadow at the same identity, is `refused`, reason `changed`.
+whose removal lapsed for the caller is no candidate, as for a missing row, so a preview
+never names it. A row of the source's shadow is never one, since a rule never copies it, so
+an owner's run and the worker's scheduled run, which has no caller and reads no shadow,
+count the same rows toward the bound of 1,000 candidates. A run's write reads its source
+again: a read that finds another row under the key than the one evaluated, such as a newer
+row of the shadow at the same identity, is `refused`, reason `changed`.
 `memory.move_to_team` refuses a note stored in the home's derived shadow that the caller is
 served, where its read of the home alone would answer it as missing; one the caller is not
 served answers as missing. A row whose only label column is `derived_from_run` is copied
@@ -660,8 +661,10 @@ every replica applies a change within `acl_watermark_poll_seconds`, or
 everyone when it or an ancestor holds the grant (`label_scope.grant_facts`), walked up the
 tree as the gate walks it (`collection_tree.lineage`), while a public grant reaches only
 the collection it names. The audience grants are read only when a name the rule asks
-about is code, and grants that cannot be read refuse 503 rather than decide a removal.
-An entry lapses when:
+about is code, and grants that cannot be read refuse 503 rather than decide a removal. A
+labelled write reads the same facts to decide its removals (`namespace_labels.grant_facts`)
+but no incarnation, which its label takes from its evidence, so it adds no statement to
+the cached reads. An entry lapses when:
 
 | Change                                                                           | Entries that lapse                                                               |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
@@ -693,9 +696,10 @@ its target is listed as not counted (`counted: false`), its rows a lower bound. 
 is listed only when it holds rows, or entries not yet counted, and the caller reads it
 (`authz.row_reach` answers yes): a target the caller does not read, or whose reach cannot
 be verified, leaves no name, count or absence in the reply. The gate is asked about 16
-targets at a time, and none of its checks is kept for a repeat of the call. The list is
-cut at `LAPSE_PREVIEW_TARGETS_MAX` (200) after that filter. The default label's dry run applies
-both settings it changes, the default label and `working_for`, before it counts.
+targets at a time, in order, and none of its checks is kept for a repeat of the call. The
+list is cut at `LAPSE_PREVIEW_TARGETS_MAX` (200) after that filter, and the gate is asked
+about no batch past the one that lists the 201st target. The default label's dry run
+applies both settings it changes, the default label and `working_for`, before it counts.
 
 A copy carries no label column as stored: it computes its own from what the source row
 passes on (`labels.label_for_copy`), so a removal the source carries, lapsed or not, stays
@@ -1064,8 +1068,8 @@ account of its label:
   each item through `labels.source_entry_declaration`. The copies (`memory.copy_to`,
   `memory.cross_promote`, `memory.copy_rule.run`) take no content and write a row read
   from another namespace: they are listed in `DERIVES` as carrying the labels of the row
-  they copy (`labels.label_for_copy`), a source's [default label](#reading-a-labelled-namespace)
-  included.
+  they copy (`labels.label_for_copy`), a source's
+  [default label](#reading-a-labelled-namespace) included.
 - **Workers.** Each row of the worker registry has one row in
   `server/workers/derivation_census.py`: it writes no content row (`no_content`), carries
   the label columns of what it rewrites (`carries`), reads no shadow so writes no

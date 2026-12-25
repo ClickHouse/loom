@@ -11,8 +11,9 @@ removal, and no vector is written again. Narrowing a default label lapses the re
 the namespaces it no longer names the same way, and so does a grant to the public on `t`,
 seeded in the store since no op writes one, or, where `t` is a repository, audience grants
 that name the public, whose dry run lists `t`. A revoke dry run lists `t`, leaves no trace
-of a place its caller does not read and changes nothing. A revision and a copy keep the
-removal, so the change hides them too, and a copy carries the source's default label.
+of a place its caller does not read and changes nothing. A revision, a copy and a merge
+with an unlabelled row keep the removal, so the change hides them too, and a copy carries
+the source's default label.
 
 Nothing here drives a revoke of a grant to the public or a failed summary read: the unit
 tests cover those (`tests/unit/test_label_lapse.py`).
@@ -75,10 +76,10 @@ class World:
     entry: str
     memory_id: str
 
-    def listed(self, token: str, namespace: str = "", *, base: str = "") -> bool:
+    def listed(self, token: str, namespace: str = "", *, base: str = "", key: str = _KEY) -> bool:
         r = post(base or self.base, token, "memory.list", _at(self.org, namespace or self.t))
         assert r.status_code == 200, r.text[:300]
-        return any(e.get("memory_key") == _KEY for e in r.json().get("entries", []))
+        return any(e.get("memory_key") == key for e in r.json().get("entries", []))
 
     def found(self, token: str) -> bool:
         r = post(self.base, token, "memory.get", {**_at(self.org, self.t), "memory_key": _KEY})
@@ -98,13 +99,13 @@ class World:
         return r.text.replace(memory_id, "<id>")
 
 
-def _stored(ch_client: Any, org: str, namespace: str) -> list[str]:
+def _stored(ch_client: Any, org: str, namespace: str, key: str = _KEY) -> list[str]:
     """The `reach_removed` of the key's live row, as ClickHouse holds it."""
     rows = ch_client.query(
         "SELECT reach_removed FROM loom.memory FINAL WHERE org = {org:String}"
         " AND namespace = {ns:String} AND memory_key = {key:String}"
         " AND tombstoned_at IS NULL",
-        parameters={"org": org, "ns": namespace, "key": _KEY},
+        parameters={"org": org, "ns": namespace, "key": key},
     ).result_rows
     assert len(rows) == 1, rows
     return list(rows[0][0])
@@ -513,6 +514,55 @@ def test_a_revision_and_a_copy_keep_the_removal(
         description="the revised row and its copy hidden",
     )
     assert w.listed(w.holding)
+
+
+def test_a_merge_with_an_unlabelled_row_keeps_the_removal(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when `memory.consolidate_apply` merges a row that carries the removal of `n`
+    with an unlabelled row of `t` and stores the summary without the removal: the revoke
+    would then leave text written from `n` served to readers who cannot read `n`."""
+    w = _world(control_plane_url, mint_test_token, ch_client)
+    plan = "The quarterly plan for the platform team lists three goals"
+    row = {**_at(w.org, w.t), "entities": ["roadmap"], "classify": False}
+    source = [f"memory:{w.n}/src"]
+    derived = {**row, "memory_key": "plan_owner", "value": f"{plan} and one owner."}
+    ok(control_plane_url, w.writer, "memory.set", {**derived, "derived_from": source})
+    plain = {**row, "memory_key": "plan_due", "value": f"{plan}, due in March.", "labels": []}
+    ok(control_plane_url, w.owner, "memory.set", plain)
+    assert _stored(ch_client, w.org, w.t, "plan_due") == []
+
+    # The rows share an entity, so they cluster at this cosine.
+    preview = {
+        **_at(w.org, w.t),
+        "dry_run": True,
+        "min_age_seconds": 0,
+        "similarity_threshold": 0.3,
+    }
+
+    def previewed() -> dict[str, Any] | None:
+        out = ok(control_plane_url, w.owner, "memory.consolidate", preview)
+        both = {"plan_owner", "plan_due"}
+        return next((c for c in out["consolidated"] if both <= set(c["merged_keys"])), None)
+
+    # A row is a candidate once its vector is stored, after the write answers.
+    cluster = wait_until(
+        previewed, max_wait=90, interval=1.0, description="the two rows previewed as one"
+    )
+    apply = {**_at(w.org, w.t), "clusters": [cluster]}
+    [answer] = ok(control_plane_url, w.owner, "memory.consolidate_apply", apply)["clusters"]
+    assert answer["status"] == "applied", answer
+    summary = answer["canonical_key"]
+    assert _stored(ch_client, w.org, w.t, summary) == [w.entry]
+    assert w.listed(w.lacking, key=summary)
+
+    _revoke(w)
+    wait_until(
+        lambda: not w.listed(w.lacking, key=summary),
+        max_wait=_POLL_S,
+        description="the summary hidden",
+    )
+    assert w.listed(w.holding, key=summary)
 
 
 def test_a_copy_carries_its_source_s_default_label(
