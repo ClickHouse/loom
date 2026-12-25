@@ -42,7 +42,7 @@ from loom_source_worker.conformance.fake_upstream import (
 )
 from loom_source_worker.conformance.harness import Subject
 from loom_source_worker.mapping import Mapping, load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.readers.sitemap import SitemapSite
 from loom_source_worker.readers.table import TableSource
 from loom_source_worker.sync_binding import SyncBinding
@@ -131,7 +131,7 @@ class MappedCaller:
     def __init__(self, model: ModelUpstream) -> None:
         self._model = model
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return [
             ToolDefinition(tool["name"], tool["inputSchema"], tool.get("outputSchema"), True)
             for tool in _TOOLS
@@ -258,7 +258,7 @@ async def _no_wait(seconds: float) -> None:
 
 
 def _mapped(model: ModelUpstream, caller: Any, scratch: Path) -> SourceReader:
-    return MappedReader(mapping(), caller, items=[], scope=SCOPE, now=lambda: model.now)
+    return mcp_reader(mapping(), caller, items=[], scope=SCOPE, now=lambda: model.now)
 
 
 def _sitemap(model: ModelUpstream, transport: Any, scratch: Path) -> SourceReader:

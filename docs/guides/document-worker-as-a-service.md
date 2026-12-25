@@ -28,14 +28,21 @@ A profile is a JSON file: the reader to run and that reader's configuration.
 - `reader` names a reader class the worker runs. A reader is registered under its name
   in `READERS` (`source_worker/loom_source_worker/service_backend.py`). The package
   registers `sitemap`, for
-  [a public documentation site](#a-public-documentation-site-from-its-sitemap), and
-  `table`, for [a table of documents](#a-table-of-documents-in-a-teams-own-clickhouse); a
-  deployment adds its own there, as `pages` is here. The other keys are the reader's.
+  [a public documentation site](#a-public-documentation-site-from-its-sitemap), `table`,
+  for [a table of documents](#a-table-of-documents-in-a-teams-own-clickhouse), and
+  `http_mapped` and `mcp_mapped`, for
+  [an upstream read through a mapping](#an-upstream-read-through-a-mapping); a deployment
+  adds its own there, as `pages` is here. The other keys are the reader's.
   A reader class is called with the profile and the keywords `transport`, `resolve` and
-  `sleep`: what it sends every request with, resolves the origin's name with and waits
-  any delay between requests with. [Qualification](#qualify-a-profile) replays a
-  recording through them, so a class that takes only the profile fails `harness_error`
-  on each claimed word whose check reads through a reader.
+  `paced`: what it sends every request with, what it resolves the origin's name with,
+  and whether a request waits for a delay or a pace of the upstream.
+  [Qualification](#qualify-a-profile) replays a recording through them, with `paced`
+  false since a recording answers at once, so a class that takes only the profile fails
+  `harness_error` on each claimed word whose check reads through a reader. Each reader
+  a class builds sets `budgeted`, whether the turn paces its steps to the source's share
+  of the upstream budget, and `absence_retires`, whether a complete listing retires
+  the copies it leaves unnamed (`True`, as the package's `sitemap` reader sets it). The
+  turn reads both, and a reader without them stops the worker.
 - `origin` and `credential_file` are the same for every reader: the upstream's
   `https://host[:port]`, and a file that holds its bearer credential. The worker sends
   the credential only to `origin` and follows no redirect. Leave both out for a reader
@@ -108,7 +115,9 @@ The settings file, named by `LOOM_SOURCE_SYNC_CONFIG`:
 }
 ```
 
-`loom_ca_file` names PEM roots for a Loom served under a private CA. An unknown key, a
+`loom_ca_file` names PEM roots for a Loom served under a private CA.
+`call_timeout_seconds`, from 1 to 120 and 30 by default, bounds each upstream call of a
+mapped reader: the connection, the answer's headers and its whole body. An unknown key, a
 `loom_origin` that is not `https://host[:port]`, a `profiles_dir` that cannot be listed,
 a file that is not a profile, a profile its reader does not admit and a token file that
 cannot be read stop the process when it starts, with a message that names no value
@@ -141,6 +150,19 @@ most.
 - After a turn that ended, the next claim follows at once. When nothing is due the
   worker waits what the claim answered, `poll_seconds` at most. A turn that a rate limit
   of Loom ended is followed by the wait that answer asked, `poll_seconds` at most.
+- A turn moves its source on once it finishes a page, or once Loom stores one of its
+  uploads or answers `unchanged` for a copy it held. An upload Loom keeps out is
+  answered `unchanged` too, and moves nothing on.
+- A turn that a mapping's `pacing` ended leaves its profile out of the claims until its
+  next request may start, in two cases: it moved nothing on, or that request may start
+  so late that a turn claimed then would leave it less than `call_timeout_seconds`.
+- While a profile is left out, the other profiles' sources are claimed. When none of
+  them is due, the worker waits for the first profile left out, `poll_seconds` at most.
+- After any other turn the pace ended, the profile's next turn waits for the pace.
+- A turn that moved nothing on ends `timeout` when the `pacing` alone would have cut it:
+  one interval for each request since its listing's first already reaches the turn's
+  end at the request it cut. The `pacing` then leaves a turn too few requests to read
+  on. A wait for a qualification or the share, or a slow answer, does not count.
 - A turn uploads `documents_per_turn` documents at most and ends `importing` when more
   are left; the next turn goes on from the checkpoint.
 - A turn sends its uploads in batches of `batch_entries` documents at most, one write
@@ -185,10 +207,10 @@ most.
   until the document's next revision is uploaded. It also holds no retirement: a turn
   through it retires every copy the listing no longer names.
 - `SIGTERM` stops the process. A request to Loom in flight is awaited to its answer and
-  none is sent after it; a wait a rate limit asked for ends at once. A turn that is
-  reading its upstream goes on until its next request to Loom, within the turn's lease,
-  and is cut with the process when that outlasts the grace period: a read holds no
-  write. The turn's lease ends by its age
+  none is sent after it; a wait a rate limit or a mapped reader's pace asked for ends at
+  once. A turn that is reading its upstream goes on until its next request to Loom,
+  within the turn's lease, and is cut with the process when that outlasts the grace
+  period: a read holds no write. The turn's lease ends by its age
   (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, 600 at the default), and the next
   claim resumes the source from the committed checkpoint.
 - A call to Loom that fails during a turn, as it does while Loom restarts, ends the
@@ -204,8 +226,9 @@ most.
   ([pacing](../architecture/document-sources.md#a-worker-subjects-turn)). A Loom one
   release behind answers no share, and the turn paces as its reader does. A table
   source is paced only to a rate a namespace admin declared for it.
-- The log has one line a turn: the source's namespace and name, the outcome and the
-  counts, and for a turn a share paced a second,
+- The log has one line a turn: the source's namespace and name, its reader, the
+  outcome, the upstream calls of a mapped reader and the counts, and for a turn a share
+  paced a second,
   `budget: rps=<r> renewals=<n> paused=<s>s`. No claim, title, text or header value is
   logged, and the process has no health endpoint.
 
@@ -299,13 +322,12 @@ and 1; at 1 no retirement is held
 
 The `loom-source-spec` skill of the coding-agent plugins
 (`/clickhouse-loom:loom-source-spec` under Claude Code, `$loom-source-spec` under Codex)
-drafts a read mapping from the API reference you give it. The readers a service runs
-read no mapping, so it writes a profile only for a reader you name that your worker
-runs. It maps read calls only, writes a credential only as the path of a file you
-mount, and runs `spec-check` until the files pass, at most three rounds. It calls no
+drafts a read mapping from the API reference you give it, and writes a profile only for a
+reader you name. It maps read calls only, writes a credential only as the path of a file
+you mount, and runs `spec-check` until the files pass, at most three rounds. It calls no
 upstream: recording fixtures and qualifying on them stay with you, where the credential
-is, and the skill only checks that your worker runs the mapping
-(`qualify --offline --mapping`).
+is. The profile of the `http_mapped` or `mcp_mapped` reader holds the mapping at its
+`mapping` key ([an upstream read through a mapping](#an-upstream-read-through-a-mapping)).
 
 `spec-check` reads a mapping, a profile or both, offline:
 
@@ -402,11 +424,20 @@ loom-source-sync qualify --live --profile /etc/loom-source-sync/profiles/docs.js
 ```
 
 Both stages first build the profile's reader class over each recorded epoch with the
-`transport`, `resolve` and `sleep` [a reader class
-takes](#1-write-a-profile-and-print-its-digest): the recording answers every request, and
-no delay between requests is waited. The profile the class is given sends through the
-recording too, so a reader that sends its credential through the profile's `upstream`
-reaches no origin. `--live` then reads the upstream with the reader the worker runs.
+`transport`, `resolve` and `paced` [a reader class
+takes](#1-write-a-profile-and-print-its-digest): the recording answers every request,
+and no delay or pace between requests is waited. The profile the class is given sends
+through the recording too, so a reader that sends its credential through the profile's
+`upstream` reaches no origin. An `mcp_mapped` profile's recording holds tool calls
+rather than HTTP exchanges (`"transport": "mcp"`), so its reader calls the recorded
+tools through its mapping instead, with no session and no wait between calls. A mapped
+profile's reader reads its clock at the time the manifest's `clock` names, so a listing
+of what changed since asks the time the recording asked. `--live` then reads the
+upstream with the reader the worker runs. A mapped profile's live
+operations run the same way: on each recorded epoch with no wait, then against the
+upstream at the pace of the profile's readers. A live check whose next request that pace
+would start only past the check's deadline fails `deadline`, as one that ran out of time
+does: the upstream was not asked.
 
 The profile is read as the source it will serve. A reader that serves only the
 namespaces and items its profile names, as the `table` reader does, needs them named as
@@ -819,6 +850,84 @@ six hours at the default full-listing interval.
 A page whose text a required regression suite holds is counted `failed` and the turn
 goes on; the source's status lists the page with its hash
 ([read the status](#read-the-status)).
+
+## An upstream read through a mapping
+
+A [read mapping](../architecture/source-mapping.md) names the calls that list an
+upstream's documents and fetch one, and how each result is read. The worker runs it over
+HTTP requests to the upstream's API (`http_mapped`), or over the tools of a protocol
+server at the upstream's origin (`mcp_mapped`). The mapping is held in the profile, so
+the profile's digest covers it: an edit of the mapping is a new digest to approve.
+
+```json
+{
+  "reader": "http_mapped",
+  "origin": "https://pages.example.com",
+  "credential_file": "/run/loom-source-sync/credentials/pages-token",
+  "mapping": {
+    "version": 2,
+    "link_origins": ["https://pages.example.com"],
+    "limits": {
+      "max_result_bytes": 200000,
+      "max_text_bytes": 100000,
+      "max_pages_per_turn": 8
+    },
+    "list": {
+      "http": {
+        "path": ["v1", "pages"],
+        "query": { "cursor": { "$value": "cursor" } }
+      },
+      "result": "structured",
+      "items_path": "$.data",
+      "id_path": "$.id",
+      "revision_path": "$.updated_at",
+      "next_cursor_path": "$.next_cursor",
+      "complete": true,
+      "changed_since": false
+    },
+    "fetch": {
+      "http": { "path": ["v1", "pages", { "$value": "document_id" }] },
+      "result": "structured",
+      "id_path": "$.id",
+      "title_path": "$.title",
+      "text_path": "$.body",
+      "link_path": "$.url"
+    },
+    "removed": { "mode": "listing" }
+  }
+}
+```
+
+The profile lists the pages of `/v1/pages` by cursor and fetches each at
+`/v1/pages/{id}`; `loom-source-sync spec-check --profile FILE` checks it
+([draft and check a spec](#draft-and-check-a-spec)). An `mcp_mapped` profile names the
+server's `path` at the origin as well, such as `"path": "/mcp"`, and every call of its
+mapping is a tool call. Each profile's origin is `https`. Its `conformance` block, when
+it claims words ([qualify a profile](#qualify-a-profile)), is its own key beside
+`mapping`: one inside the mapping is refused. It takes no other key.
+
+- Every request goes to the one public address the origin's name resolved to, with the
+  credential file read before it and sent as a bearer token. No redirect is followed, no
+  proxy setting is read, and a next page the upstream names on another origin is
+  refused.
+- A tool is called only while the server advertises it read-only under the definition
+  the mapping pins: otherwise the turn ends `mapping_changed`. A `POST` goes only where
+  the mapping marks it a read.
+- Each call ends `call_timeout_seconds` after it starts, and each call of a turn, a
+  follow-up or a page of a listing level included, waits for the turn's share of the
+  upstream budget and for the mapping's `pacing`. The pacing spaces the requests that
+  open an `mcp_mapped` session and list its tools as well, and each of those requests
+  ends `call_timeout_seconds` after it starts. The wait for the pacing comes before a
+  call's or a request's time starts.
+- An answer that matches one of the mapping's `error_states` ends the turn in that
+  state. `upstream_disabled` reaches a Loom server that lists it among the claim's
+  `server_features`, with the mapping's `action` for the upstream's admin; any other
+  server records `upstream_unavailable`. Otherwise a `401` ends the turn
+  `reconnect_required`, a `429` or an outage ends it as a wait or `upstream_unavailable`,
+  and a `403`, `404` or `410` costs that one document, or ends the turn `protocol` when
+  it answers a page of the listing.
+- A version 2 mapping retires no copy its complete listing leaves unnamed, and an item
+  its listing marks removed is neither fetched nor taken as proof of a removal.
 
 ## A table of documents in a team's own ClickHouse
 
