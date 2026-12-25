@@ -80,15 +80,16 @@ async def test_wait_for_declares_its_cut_to_the_work_and_its_tasks() -> None:
 
 @pytest.mark.asyncio
 async def test_context_pack_sections_run_under_the_pack_s_cut() -> None:
-    from server.memory.app.context_pack import _sections_by
+    from server.memory.app.context_pack import _await_sections
 
     async def _left() -> tuple[float, float]:
         return cut_deadline.left_s(), cut_deadline.fixed_at()
 
     until = asyncio.get_running_loop().time() + 3.0
-    cut: list[str] = []
-    [(left, fixed)] = await _sections_by(until, {"memories": _left()}, cut)
-    assert 2.5 < left <= 3.0 and fixed == until and cut == []
+    [(left, fixed)], stopped, timed_out = await _await_sections(
+        until, {"memories": _left()}, advisory=()
+    )
+    assert 2.5 < left <= 3.0 and fixed == until and stopped == [] and not timed_out
 
 
 @pytest.mark.asyncio

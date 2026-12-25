@@ -2795,8 +2795,9 @@ with authentication off, where no subject is recorded, the reads that carry none
 and no count in `usage` includes them. When they cannot be read, `skipped` names
 `every_agent_reads` and `writes_never_read` is not told. The agent `*` or `-` holds those rows as
 its own.
-`context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
-MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
+`context.pack` renders up to three hints at session start, from the token's profile. A pack whose other sections finish
+before the profile's read leaves the section out, and the read goes on for the packs after it. A successful response
+carries at most one hint (`hint` on MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 A call carries a hint only for a namespace the role gate checked or the namespace its handler admitted the caller
 on: an op that skips the gate's namespace check carries one only once its handler has admitted the caller on a
 namespace (`memory.verify`, `decision.review`, `audit.list`, `extraction_policy.get`, `namespace.register`, `code.why`,
@@ -2860,7 +2861,8 @@ process runs at most an eighth of `LOOM_CH_POOL_MAXSIZE` of these background rea
 (8 at the default of 64, at least 1, and 8 when the pool is unbounded), so the reads of a
 burst of new namespaces do not queue ahead of requests. A call that finds that many in
 flight starts none; a later call of the same agent starts it, and its profile hints arrive
-later.
+later. A `context.pack` that stops waiting for a profile's read leaves it running outside
+this bound, one read per agent, window, token and host.
 
 A hint from the agent's profile gives counts and names no memory key, on a response, in a
 pack and at the MCP handshake. A hint fired by a call's own arguments can name the key
