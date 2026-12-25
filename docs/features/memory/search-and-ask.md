@@ -771,8 +771,9 @@ A server with no server-side LLM (`LOOM_LLM_PROVIDER=none`) answers `retrieval_o
 it would synthesize, with `abstain_reason: "llm_disabled"` when the request asked for an
 answer; it reads no budget and calls no model ([no server-side LLM](../../architecture/llm-architecture.md#no-server-side-llm)).
 
-Superseded rows leave synthesis and sentences restating a retired value are masked
-(`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps them as
+Superseded rows leave synthesis, and a sentence or line of a chunk or summary that
+restates a retired value is masked unless it also states the current one
+(`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps both as
 former values. A question whose premise no memory records is answered with that fact
 first (per request `presupposition_rule`). Cited keys get a `used_cited` usage event, so
 ranking follows use.

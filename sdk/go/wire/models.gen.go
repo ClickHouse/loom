@@ -19267,6 +19267,7 @@ type MemoryRecordConflictRow struct {
 	IncomingMemoryID *string          `json:"incoming_memory_id,omitempty"`
 	DetectedAt       Optional[string] `json:"detected_at,omitempty"`
 	ResolvedAt       Optional[string] `json:"resolved_at,omitempty"`
+	SourceClass      *string          `json:"source_class,omitempty"`
 }
 
 // MemoryRecordConflictsInput is the request to memory.record.conflicts.
@@ -19365,6 +19366,7 @@ type MemoryRecordRow struct {
 	ValidBasis   Optional[string]            `json:"valid_basis,omitempty"`
 	Since        Optional[string]            `json:"since,omitempty"`
 	SupersededAt Optional[string]            `json:"superseded_at,omitempty"`
+	SourceClass  *string                     `json:"source_class,omitempty"`
 }
 
 // MemoryRecordWriteInput is the request to memory.record.write.
@@ -19382,6 +19384,7 @@ type MemoryRecordWriteInput struct {
 	ValidAt         Optional[string]            `json:"valid_at,omitempty"`
 	ValidTo         Optional[string]            `json:"valid_to,omitempty"`
 	IfRecordVersion Optional[string]            `json:"if_record_version,omitempty"`
+	SourceClass     Optional[string]            `json:"source_class,omitempty"`
 	IncludePerItem  json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
@@ -19400,6 +19403,7 @@ type MemoryRecordWriteOutput struct {
 	SupersededRecordID *string                     `json:"superseded_record_id,omitempty"`
 	Conflicts          *int64                      `json:"conflicts,omitempty"`
 	Finding            Optional[FindingLink]       `json:"finding,omitempty"`
+	SourceClass        *string                     `json:"source_class,omitempty"`
 }
 
 // MemoryRedactInput is the request to memory.redact.
@@ -25071,6 +25075,7 @@ type RecallTurn struct {
 	Content       *string `json:"content,omitempty"`
 	Truncated     *bool   `json:"truncated,omitempty"`
 	MatchedTokens *int64  `json:"matched_tokens,omitempty"`
+	SourceClass   *string `json:"source_class,omitempty"`
 }
 
 // ReceiptCoverage is a model used by Loom operations.

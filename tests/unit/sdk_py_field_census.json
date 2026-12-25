@@ -645,6 +645,7 @@
   "memory.record.query::reply_set": 1,
   "memory.record.write::audience": 1,
   "memory.record.write::include_per_item": 1,
+  "memory.record.write::source_class": 1,
   "memory.related::audience": 1,
   "memory.related::include_per_item": 1,
   "memory.related::reply_chars": 1,
